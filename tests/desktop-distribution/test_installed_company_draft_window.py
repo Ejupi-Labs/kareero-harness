@@ -1694,7 +1694,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
                 # These wrappers intentionally omit the return value just as the real registry does.
                 def register(callback, kind):
-                    native.EventListener.new(callback, None)
+                    native.EventListener.new(lambda event, _: callback(event), None)
                     listener.register(kind)
 
                 def deregister(_callback, kind):
