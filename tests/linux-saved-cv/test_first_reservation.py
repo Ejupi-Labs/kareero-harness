@@ -493,25 +493,19 @@ class GuardFirstSchedule(unittest.TestCase):
         run = SimpleNamespace(report=defaultdict(int, schema="linux-saved-cv-v9"), no_actors=Mock())
         held = {first.ORIGINAL: "original", first.LOCK: "lock", first.LEDGER: "uncommitted"}
         committed = {**held, first.LEDGER: "committed"}
-        case = SimpleNamespace(root=Path("/fixture"), unchanged=Mock(),
+        case = SimpleNamespace(root=Path("/fixture"),
+                               unchanged=Mock(side_effect=lambda *_: events.append("inventory-read")),
                                snapshot=Mock(side_effect=(held, committed)))
         material = ["original review"]
-        opened_movements = 0
-
         @contextmanager
-        def movement(_):
-            nonlocal opened_movements
-            opened_movements += 1
-            reopened = opened_movements == 2
-            watch = Mock()
-            watch.add.return_value = 17
-            def drain():
-                if not reopened:
-                    return []
+        def close_watch(_, __):
+            def check():
                 events.append("reopen-close-read")
-                return [] if fault == "close" else [(17, 0x10, 0, b"")]
-            watch.drain.side_effect = drain
-            yield watch
+                # This simulates the observer's own snapshot read producing a
+                # close. It cannot satisfy the check before the snapshot runs.
+                if fault == "close" and "inventory-read" not in events:
+                    raise observe.Refusal("RESERVATION_RECORDS")
+            yield check
 
         @contextmanager
         def actor(owner, specimen, mode):
@@ -538,7 +532,7 @@ class GuardFirstSchedule(unittest.TestCase):
             return None
 
         with ExitStack() as patches:
-            patches.enter_context(patch.object(publication, "Movement", side_effect=movement))
+            patches.enter_context(patch.object(publication, "Movement", return_value=nullcontext(Mock())))
             for name, options in (
                 ("prepared_original", {"return_value": (held, material, {}, "generation")}),
                 ("choose_passages", {"return_value": (held, ("claim", "positions", "rows"))}),
@@ -549,6 +543,8 @@ class GuardFirstSchedule(unittest.TestCase):
                 ("settle_case", {}),
             ):
                 patches.enter_context(patch.object(first, name, **options))
+            patches.enter_context(patch.object(first, "watch_reopened_lock", side_effect=close_watch, create=True))
+            patches.enter_context(patch.object(first, "require_guard_processes", create=True))
             if fault is None:
                 first.guard_first(run, case, route, None)
             else:
@@ -562,7 +558,8 @@ class GuardFirstSchedule(unittest.TestCase):
                 events, report = self.exercise(route)
                 self.assertEqual(events[0], ("enter", first_role))
                 self.assertLess(events.index(("reserve-recorded", "passages-reopened")), events.index("reopen-close-read"))
-                self.assertLess(events.index("reopen-close-read"), events.index("ledger"))
+                self.assertLess(events.index("reopen-close-read"), events.index("inventory-read"))
+                self.assertLess(events.index("inventory-read"), events.index("ledger"))
                 self.assertLess(events.index("ledger"), events.index(("enter", "guard-first")))
                 self.assertEqual(events.count("writer-prepared"), 1)
                 self.assertLess(events.index("writer-prepared"), events.index(("race-lose", "reservation-refused")))
@@ -580,6 +577,41 @@ class GuardFirstSchedule(unittest.TestCase):
                 self.assertNotIn(("enter", "guard-first"), events)
                 self.assertEqual(report["reservationWriterGuardFirstBlocks"], 0)
 
+
+    def test_exact_lock_close_watch_rejects_missing_extra_and_replaced_evidence(self):
+        import first_reservation as first
+
+        for fault in (None, "missing", "foreign-event", "replacement", "wrong-inode"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                case = SimpleNamespace(root=Path(directory))
+                lock = case.root / first.LOCK
+                lock.parent.mkdir(parents=True)
+                lock.write_bytes(b"fixture")
+                lock.chmod(0o600)
+                info = lock.lstat()
+                expected = observe.Entry(False, info.st_dev, info.st_ino + (fault == "wrong-inode"),
+                                         0o600, 1, info.st_size, "")
+                watch = Mock()
+                watch.add.return_value = 17
+                event = (17, 0x10, 0, b"")
+                watch.drain.return_value = ([] if fault == "missing" else
+                                            [event, (17, 0x10, 0, b"other")] if fault == "foreign-event" else [event])
+
+                def check():
+                    with first.watch_reopened_lock(case, expected) as confirm:
+                        if fault == "replacement":
+                            lock.rename(lock.with_suffix(".before"))
+                            lock.write_bytes(b"fixture")
+                        confirm()
+
+                with patch.object(publication, "Movement", return_value=nullcontext(watch)):
+                    if fault is None:
+                        check()
+                    else:
+                        with self.assertRaises(observe.Refusal):
+                            check()
+                if fault != "wrong-inode":
+                    self.assertRegex(str(watch.add.call_args.args[0]), r"^/proc/self/fd/[0-9]+$")
 
 class GuardFirstSequenceDiagnostics(unittest.TestCase):
     def writer_failure(self, lines, label, *, ordinal=2, route="campaign",
