@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import installed_applicant_check as applicant
 import installed_company_draft_window as driver
@@ -1617,10 +1617,25 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 app.key.assert_not_called()
 
     def test_passive_note_native_exceptions_report_only_the_first_fixed_phase(self):
-        phases = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
-                  'local-status', 'local-note-body')
-        for phase in phases:
-            with self.subTest(phase=phase):
+        class BridgeError(Exception):
+            pass
+
+        phases = (
+            'desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+            'local-status', 'local-note-body',
+        )
+        operations = (
+            ('cache', BridgeError, 'bridge'), ('owner', NotImplementedError, 'capability'),
+            ('identity', RuntimeError, 'local'), ('role', AttributeError, 'local'),
+            ('state', ValueError, 'local'), ('name', RuntimeError, 'local'),
+            ('heading-text', NotImplementedError, 'capability'), ('count', OSError, 'other'),
+            ('child', BridgeError, 'bridge'),
+        )
+        for phase, operation, error, family in (
+            *((phase, None, RuntimeError, None) for phase in phases),
+            *(('retained-route', operation, error, family) for operation, error, family in operations),
+        ):
+            with self.subTest(phase=phase, operation=operation):
                 app, desktop, display, _, _, new_node = self.native_tree()
 
                 def accessible(role, name='', *children):
@@ -1645,11 +1660,33 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 desktop.get_text = Mock(side_effect=lambda item, **kwargs: item.name)
                 pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note,
                           (0, 0, 1, 0): note_title}
-                diagnostic = RuntimeError('private exception payload')
-                if phase == 'desktop-root':
+                desktop.GLib = SimpleNamespace(Error=BridgeError)
+                desktop.ACCESS_ERRORS = (BridgeError, RuntimeError, AttributeError, NotImplementedError,
+                                         ValueError, OSError)
+                diagnostic = error('private exception payload')
+                clock = Mock(return_value=100)
+                if operation == 'cache':
+                    root.clear_cache.side_effect = diagnostic
+                elif operation == 'owner':
+                    company.get_process_id.side_effect = diagnostic
+                elif operation == 'identity':
+                    root.__eq__ = Mock(side_effect=diagnostic)
+                elif operation == 'role':
+                    root.getRoleName.side_effect = diagnostic
+                elif operation == 'state':
+                    root.getState.return_value.contains.side_effect = diagnostic
+                elif operation == 'name':
+                    desktop.normalize = Mock(side_effect=diagnostic)
+                elif operation == 'heading-text':
+                    desktop.get_text.side_effect = diagnostic
+                elif operation == 'count':
+                    type(root).childCount = PropertyMock(side_effect=diagnostic)
+                elif operation == 'child':
+                    root.getChildAtIndex.side_effect = diagnostic
+                elif phase == 'desktop-root':
                     desktop.pyatspi.Registry.getDesktop.side_effect = diagnostic
                 elif phase == 'retained-route':
-                    root.clear_cache.side_effect = diagnostic
+                    clock.side_effect = (100, diagnostic)
                 elif phase == 'adjacent-status':
                     progress.getRoleName.side_effect = diagnostic
                 elif phase == 'retained-busy-heading':
@@ -1666,14 +1703,20 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 route = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 1)), ('editor', (0, 0, 1, 1)),
                                              pinned, (0, 0, 2), (), driver.NOTE)
                 expected = 'company-draft-private-note-save-result-passive-tree-read-' + phase
+                if operation is not None:
+                    expected += f'-{operation}-{family}'
                 with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
                       patch.object(driver, 'destination_tree', wraps=driver.destination_tree) as passive,
                       patch.object(driver, 'snapshot') as full,
-                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'monotonic', clock),
                       patch.object(driver.time, 'sleep') as sleep,
                       self.assertRaisesRegex(CheckFailure, '^' + expected + '$')):
                     driver.note_step('save-result', lambda: driver.await_note_save(
                         app, (company_name, driver.NOTE_REGION), route, 115, driver.NOTE))
+                if operation == 'cache':
+                    root.clear_cache.assert_called_once_with()
+                    root.getRoleName.assert_not_called()
+                    root.getChildAtIndex.assert_not_called()
                 passive.assert_called_once()
                 full.assert_not_called()
                 sleep.assert_not_called()

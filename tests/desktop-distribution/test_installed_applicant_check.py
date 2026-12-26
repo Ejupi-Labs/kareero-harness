@@ -72,7 +72,10 @@ class RouteReceiptTests(unittest.TestCase):
                        evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
         phases = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
                   'local-status', 'local-note-body')
-        for phase in phases:
+        operations = ('cache', 'owner', 'identity', 'role', 'state', 'name', 'heading-text', 'count', 'child')
+        families = ('bridge', 'capability', 'local', 'other')
+        details = tuple(f'retained-route-{operation}-{family}' for operation in operations for family in families)
+        for phase in (*phases, *details):
             with self.subTest(phase=phase):
                 reason = 'company-draft-private-note-save-result-passive-tree-read-' + phase
                 bounded = {**receipt, 'reason': reason}
@@ -82,6 +85,17 @@ class RouteReceiptTests(unittest.TestCase):
                 self.assertIsNone(check.valid_receipt({**bounded, 'reason': reason + '-private-value'}, route, pins, 0))
         self.assertIsNone(check.valid_receipt(
             {**receipt, 'reason': 'company-draft-private-note-save-result-passive-tree-read-unknown'}, route, pins, 0))
+        base = 'company-draft-private-note-save-result-passive-tree-read-'
+        bounded = {**receipt, 'reason': base + details[0]}
+        for changes in (
+            {'outcome': 'PASS'}, {'outcome': 'INCOMPLETE'},
+            {'evidence': {key: 'e' * 64 for key in ('enrollment', 'genesis')}},
+            {'evidence': {**receipt['evidence'], 'saved': 'e' * 64}},
+            {'reason': base + 'local-status-cache-bridge'},
+            {'reason': base + 'retained-route-cache-runtime-error'},
+            {'nativeError': 'private'},
+        ):
+            self.assertIsNone(check.valid_receipt({**bounded, **changes}, route, pins, 0))
 
     def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
         route = check.DRAFT_ROUTE
