@@ -92,9 +92,12 @@ async fn a_removed_page_in_another_visit_cannot_supply_a_next_request() {
     let removal = owner
         .review_retained_forget(caller, entry, current.display)
         .unwrap();
-    owner
-        .confirm_retained_forget(caller, entry, current.display, removal.reference)
-        .unwrap();
+    assert_eq!(
+        owner
+            .confirm_retained_forget(caller, entry, current.display, removal.reference)
+            .unwrap(),
+        RetainedForgetStatus::Confirmed
+    );
     let before = original_files(&caller.profile);
     assert!(
         page.owner

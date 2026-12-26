@@ -98,10 +98,15 @@ async fn first_page(f: &Fixture, agent: bool) -> FirstPage {
     let waiting = owner
         .compute_first_result(caller, entry, selection)
         .unwrap();
-    let (_, _, actions) = owner
+    let (_, display, actions) = owner
         .release_first_with_actions(caller, entry, selection, waiting)
         .unwrap();
     assert!(actions.is_empty());
+    assert!(
+        owner
+            .inspect_displayed_next(caller, entry, display, |_| panic!("unsettled first page"))
+            .is_err()
+    );
     let (client, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .unwrap()
