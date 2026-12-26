@@ -98,6 +98,42 @@ fn confirmation_scope_includes_the_original_review_file_owner_and_ordered_source
     assert!(MatchedPassages::compare(&source, original_bytes(), &review(), String::new()).is_err());
 }
 
+#[test]
+fn the_writer_binds_compared_passages_to_the_exact_verified_original() {
+    let binding = binding();
+    let original = verified(&binding);
+    let retained = review();
+    let compare = |saved: &VerifiedSavedVersion| {
+        MatchedPassages::compare(saved, original_bytes(), &retained, "1".repeat(64)).unwrap()
+    };
+    let matched = compare(&original);
+    assert!(matched.binds_saved(&original));
+
+    let mut sibling = binding.clone();
+    sibling.file_version_id = "same-word-bytes-other-version".into();
+    let sibling = verified(&sibling);
+    let sibling_match = compare(&sibling);
+    assert!(!matched.binds_saved(&sibling));
+
+    let mut renamed = binding;
+    renamed.filename = "Other CV.docx".into();
+    let renamed = verified(&renamed);
+    assert_eq!(renamed.binding().file_version_id, original.binding().file_version_id);
+    assert!(!matched.binds_saved(&renamed));
+
+    let mut crossed_version = compare(&original);
+    crossed_version.claim.file_version_id = sibling_match.claim.file_version_id;
+    assert!(!crossed_version.binds_saved(&original));
+
+    let mut crossed_binding = compare(&original);
+    crossed_binding.claim.binding_digest = sibling_match.claim.binding_digest;
+    assert!(!crossed_binding.binds_saved(&original));
+
+    let mut crossed_page = compare(&original);
+    crossed_page.page_binding_digest = sibling_match.page_binding_digest;
+    assert!(!crossed_page.binds_saved(&original));
+}
+
 fn confirmation(positions: PassagePositions) -> PassageConfirmation {
     PassageConfirmation {
         operation: uuid::Uuid::new_v4(),
