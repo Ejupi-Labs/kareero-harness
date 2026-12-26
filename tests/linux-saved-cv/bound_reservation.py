@@ -348,6 +348,7 @@ def actor_type():
             ))
             publication.Actor.__init__(self, run, case, mode, ())
             self.mode = mode
+            self.inspection_failure = getattr(run.args, "inspection_failure", None)
             self.bound_role = {
                 "bound-writer-first": "producer", "bound-inspection-first": "producer",
                 "bound-contender": "competitor", "bound-cold-empty": "cold-reader",
@@ -380,9 +381,11 @@ def confirmations_ready(producer):
 
 def prior_choices_refused(producer, latest, unchanged):
     """A stale reading or a sibling cannot start another Materials transaction."""
+    failure = getattr(producer, "inspection_failure", None)
     for stage in ("stale-refused", "sibling-refused", "current"):
-        producer.reply()
-        producer.paused(stage, latest if stage == "current" else None)
+        with failure.at("confirmed-readings", protocol=True) if failure is not None else nullcontext():
+            producer.reply()
+            producer.paused(stage, latest if stage == "current" else None)
         unchanged()
 
 
