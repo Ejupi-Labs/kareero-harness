@@ -9,9 +9,13 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
+from installed_packet_check import MANUAL_LISTING_BINDING_DETAILS
+
 
 class CheckFailure(Exception):
-    pass
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def require(condition, reason):
@@ -22,6 +26,7 @@ def require(condition, reason):
 def load_window():
     fixtures = types.ModuleType("installed_packet_check")
     fixtures.CheckFailure = CheckFailure
+    fixtures.MANUAL_LISTING_BINDING_DETAILS = MANUAL_LISTING_BINDING_DETAILS
     fixtures.require = require
     fixtures.sha = lambda value: value
     fixtures.GOAL = "Laboratory work"
@@ -184,12 +189,14 @@ def assignment_projection(result, viewport, *, fault=None):
     return rows
 
 
-def assignment_visit(viewport, *, rejected=None, fault=None):
+def assignment_visit(viewport, *, rejected=None, fault=None, shelf=None):
     driver = window.Window.__new__(window.Window)
     driver.client = Mock(return_value=viewport)
     driver.type = Mock()
     driver.active = Mock()
-    driver.disclose = Mock(side_effect=CheckFailure("reached assessment"))
+    if shelf is None:
+        driver.disclose = Mock(side_effect=CheckFailure("reached assessment"))
+    driver.listing_ref = None
     driver.mark = Mock()
     events = []
     phase = None
@@ -197,6 +204,8 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
     samples = count()
 
     def snapshot():
+        if phase == "manual shelf":
+            return shelf.snapshot()
         assert phase in (SAVE_RESULT, LINK_RESULT)
         strict = getattr(driver, "_form_observation", False)
         events.append((phase, "owned snapshot" if strict else "ordinary snapshot"))
@@ -224,6 +233,9 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
 
     def click(name, reason="control-unavailable", roles=window.BUTTONS):
         nonlocal phase, scrolled
+        if phase == "manual shelf":
+            events.append((phase, name))
+            raise CheckFailure("reached assessment")
         if phase is not None:
             return window.Window.click(driver, name, reason, roles)
         if name == "Save listing":
@@ -235,10 +247,12 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
 
     def key(name, reason):
         nonlocal phase
+        if phase == "manual shelf":
+            return shelf.key(name, reason)
         assert phase in (SAVE_RESULT, LINK_RESULT) and reason == "listing-link"
         events.append((phase, name))
         if name == "Return":
-            phase = None
+            phase = "manual shelf" if phase == LINK_RESULT and shelf is not None else None
 
     def wheel(*_):
         nonlocal scrolled
@@ -252,6 +266,440 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
     driver.key = key
     driver.wheel = wheel
     return driver, events
+
+
+def manual_listing_article(changes=None, *, reference=LISTING, action_reference=LISTING, below=False, shift=0):
+    changes = changes or {}
+    rows = []
+
+    def add(key, parent, depth, value, role, y, **overrides):
+        item = record(value, role, rect=(20, y - shift, 220, 30))
+        item.update(id=key, parent=parent, depth=depth, **overrides)
+        rows.append(item)
+
+    add(0, None, 0, "Application", "application", 0)
+    add(1, 0, 1, "Kareero", "frame", 0)
+    add(2, 1, 2, "", "document web", 0)
+    add(3, 2, 3, "", "section", 90)
+    add(4, 3, 4, "", "article", 90)
+    add(5, 4, 5, window.TITLE, "heading", 100)
+    rows[-1].update(changes.get("title", {}))
+    add(6, 4, 5, "", "description list", 134)
+    for index, (term, field, value) in enumerate((
+        ("Entry method", "entry-method", "Entered manually"),
+        ("Entered in Kareero", "entered", "2 January 2026 UTC"),
+        ("Original posting", "address", window.ADDRESS),
+        ("Employer", "employer", window.EMPLOYER),
+        ("Excerpt", "excerpt", window.EXCERPT),
+        ("Source status", "source-status", "Source unverified"),
+        ("Listing ID", "reference", reference),
+    )):
+        y = 140 + 38 * index
+        add(7 + index * 2, 6, 6, term, "description term", y)
+        change = changes.get(field, {})
+        if change is not None:
+            key = 8 + index * 2
+            add(key, 6, 6, value, "description value", y)
+            rows[-1].update(change)
+    add(21, 3, 4, "", "section", 370)
+    label = f"Assess for this goal for {window.TITLE}, entered manually, listing {action_reference}"
+    add(22, 21, 5, label, "push button", 805 if below else 370)
+    rows[-1].update(changes.get("assessment", {}))
+    return rows
+
+
+class ManualShelf:
+    def __init__(self, fault):
+        self.fault = fault
+        self.keys = []
+        self.focused = False
+        self.expanded = fault in ("expanded without rows", "expanded with hidden rows")
+        self.action = f"Assess for this goal for {window.TITLE}, entered manually, listing {LISTING}"
+        self.prepare = f"Prepare application packet for {window.TITLE}, entered manually, listing {LISTING}"
+
+    def key(self, key, reason):
+        self.keys.append(key)
+        if key == "Tab":
+            if self.fault == "input lost during traversal":
+                raise CheckFailure("window-input")
+            self.focused = self.fault != "unreachable"
+        elif key == "Return":
+            if self.fault == "activation refused":
+                raise CheckFailure(reason)
+            self.expanded = True
+        else:
+            raise AssertionError(f"Unexpected shelf key {key}")
+
+    def snapshot(self):
+        if self.focused and self.fault == "window lost":
+            raise CheckFailure("window-identity")
+        states = ENABLED | {"FOCUSABLE"}
+        if self.focused:
+            states |= {"FOCUSED"}
+        if self.expanded:
+            states |= {"EXPANDED"}
+        rect = (10, 680, 500, 35) if self.fault == "clipped" else (10, 10, 500, 35)
+        name = "Entered manually, 1 linked"
+        if self.focused and self.fault == "changed":
+            name = "Entered manually, 2 linked"
+        rows = [record(name, "push button", rect=rect, states=states)]
+        if not self.expanded or self.fault == "expanded without rows":
+            return rows
+
+        row_states = ENABLED - {"VISIBLE", "SHOWING"} if self.fault == "expanded with hidden rows" else ENABLED
+        action = self.action if self.fault != "wrong action" else self.action.removesuffix(LISTING) + "unverified"
+        changes = {field: None for field, value in window.MANUAL_LISTING_FIELDS if value == self.fault}
+        article = manual_listing_article(changes)
+        assessment = article[-1]
+        assessment.update(name=action, states=row_states)
+        article.append(dict(record(self.prepare, "push button", states=row_states), id=23, parent=21, depth=5))
+        if self.fault == "duplicate action":
+            article.append(dict(assessment, id=24))
+        rows[0].update(id=25, parent=2, depth=3)
+        return article[:3] + rows + article[3:]
+
+
+class LinkedManualShelfControls(unittest.TestCase):
+    def exercise(self, fault, expected):
+        shelf = ManualShelf(fault)
+        driver, events = assignment_visit((0, 0, 960, 700), shelf=shelf)
+        ticks = count()
+        with (patch.object(window.time, "sleep"),
+              patch.object(window.time, "monotonic", side_effect=lambda: next(ticks) / 10),
+              self.assertRaises(CheckFailure) as refused):
+            driver.prepare()
+        self.assertEqual(str(refused.exception), expected)
+        driver.mark.assert_any_call("listing-linked")
+        if expected != "reached assessment":
+            self.assertNotIn(call("manual-listing-opened"), driver.mark.call_args_list)
+            self.assertNotIn(("manual shelf", shelf.action), events)
+        self.assertLessEqual(shelf.keys.count("Return"), 1)
+        return shelf, driver, events
+
+    def test_listing_shelf_focus_and_geometry_fail_before_return(self):
+        for fault, reason in (("unreachable", "listing-shelf-focus"), ("changed", "listing-shelf-focus"),
+                              ("clipped", "listing-shelf-geometry")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertIn("Tab", shelf.keys)
+                self.assertNotIn("Return", shelf.keys)
+
+    def test_listing_shelf_preserves_input_and_identity_refusals(self):
+        for fault, reason in (("input lost during traversal", "window-input"), ("window lost", "window-identity")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertNotIn("Return", shelf.keys)
+
+    def test_listing_shelf_activation_and_row_exposure_are_distinct(self):
+        for fault, reason, returns in (
+            ("activation refused", "listing-shelf-activation", 1),
+            ("expanded without rows", "listing-row-exposure", 0),
+            ("expanded with hidden rows", "listing-row-exposure", 0),
+        ):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertEqual(shelf.keys.count("Return"), returns)
+
+    def test_listing_shelf_checks_exact_assessment_control_and_ordinary_evidence(self):
+        for fault, reason in (("wrong action", "listing-assessment-control"),
+                              ("duplicate action", "listing-assessment-control"),
+                              (window.EXCERPT, "listing-evidence")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertEqual(shelf.keys.count("Return"), 1)
+
+    def test_listing_shelf_ordinary_visit_opens_once_and_preserves_listing_identity(self):
+        shelf, driver, events = self.exercise(None, "reached assessment")
+        self.assertEqual(shelf.keys, ["Tab", "Return"])
+        self.assertEqual(driver.listing_ref, LISTING)
+        self.assertEqual(events[-1], ("manual shelf", shelf.action))
+        driver.mark.assert_any_call("manual-listing-opened")
+
+
+class ManualListingEvidenceDiagnostics(unittest.TestCase):
+    article = staticmethod(manual_listing_article)
+
+    def driver(self, rows):
+        driver = object.__new__(window.Window)
+        driver.listing_ref = LISTING
+        driver.client = Mock(return_value=VIEW)
+        driver.snapshot = Mock(side_effect=rows)
+        driver.wheel = Mock()
+        driver.key = Mock()
+        driver.click = Mock()
+        return driver
+
+    def refused(self, driver):
+        with (patch.object(window.time, "sleep") as pause,
+              patch.object(window.time, "monotonic", return_value=0),
+              self.assertRaisesRegex(CheckFailure, "^listing-evidence$") as raised):
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertEqual(raised.exception.reason, "listing-evidence")
+        self.assertEqual(str(raised.exception), "listing-evidence")
+        self.assertEqual(driver.snapshot.call_args_list, [call()] * 24)
+        self.assertEqual(driver.wheel.call_args_list, [call(4, 36, "listing-link")]
+                         + [call(5, 2, "listing-link")] * 22)
+        self.assertEqual(pause.call_args_list, [call(0.17)] + [call(0.13)] * 22)
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+        self.refusal = raised.exception
+        return getattr(self.refusal, "manual_listing_diagnostic", None)
+
+    def test_exact_facts_accumulate_across_existing_views_and_flattened_actions(self):
+        first = self.article({"excerpt": {"rect": (20, 715, 220, 30)}}, below=True)
+        last = self.article(shift=170)
+        last[-1].update(parent=3, depth=4)
+        value = next(row for row in last if row["name"] == window.EXCERPT)
+        value.update(rect=None)
+        last.append(dict(record(window.EXCERPT, "static", rect=(20, 120, 220, 30)),
+                         id=23, parent=value["id"], depth=7))
+        driver = self.driver([first, [], last])
+        with patch.object(window.time, "sleep") as pause:
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertEqual(driver.snapshot.call_args_list, [call()] * 3)
+        driver.wheel.assert_called_once_with(4, 36, "listing-link")
+        pause.assert_called_once_with(0.17)
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+
+    def test_facts_require_own_exact_pairs_current_visibility_and_full_geometry(self):
+        for fault in ("foreign", "reversed", "wrong", "hidden", "clipped", "duplicate", "hidden child",
+                      "control child", "contradictory"):
+            with self.subTest(fault=fault):
+                rows = self.article()
+                value = next(row for row in rows if row["name"] == window.EXCERPT)
+                at = rows.index(value)
+                if fault == "foreign":
+                    rows.pop(at)
+                    rows.append(dict(value, id=23, parent=2, depth=3))
+                elif fault == "reversed":
+                    # Keep the orphan value away from the preceding Employer pair.
+                    term = rows[at - 1]
+                    del rows[at - 1:at + 1]
+                    first_term = next(i for i, row in enumerate(rows) if row["role"] == "description term")
+                    rows[first_term:first_term] = [value, term]
+                elif fault == "wrong":
+                    value["name"] += " Extra text."
+                elif fault == "hidden":
+                    value["states"] = ENABLED - {"SHOWING"}
+                elif fault == "clipped":
+                    value["rect"] = (20, 685, 220, 30)
+                elif fault == "duplicate":
+                    rows[at + 1:at + 1] = [dict(rows[at - 1], id=23), dict(value, id=24)]
+                elif fault in ("hidden child", "control child"):
+                    child = record(window.EXCERPT, "static" if fault == "hidden child" else "push button",
+                                   states=ENABLED - {"VISIBLE"} if fault == "hidden child" else ENABLED)
+                    rows.append(dict(child, id=23, parent=value["id"], depth=7))
+                else:
+                    value["text"] = "A contradictory excerpt."
+                diagnostic = self.refused(self.driver([rows] * 24))
+                cause = "-clipped" if fault == "clipped" else ""
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-excerpt" + cause)
+                self.assertEqual(diagnostic, ("excerpt", "clipped") if fault == "clipped" else None)
+
+    def test_positive_identity_conflict_on_final_frame_refuses_earlier_evidence(self):
+        early = self.article({"excerpt": {"rect": (20, 715, 220, 30)}}, below=True)
+        for conflict in ("different identifier", "duplicate heading", "duplicate action"):
+            with self.subTest(conflict=conflict):
+                last = self.article(reference=CROSSED_LISTING if conflict == "different identifier" else LISTING)
+                if conflict in ("duplicate heading", "duplicate action"):
+                    original = last[5] if conflict == "duplicate heading" else last[-1]
+                    last.append(dict(original, id=23))
+                self.assertIsNone(self.refused(self.driver([early] * 23 + [last])))
+                detail = {"different identifier": "identity", "duplicate heading": "article-structure",
+                          "duplicate action": "action-ambiguous"}[conflict]
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_extra_value_in_pair_refuses_even_when_the_first_value_matches(self):
+        for label, wrong, detail in (("Listing ID", CROSSED_LISTING, "binding-reference-pair"),
+                                     ("Excerpt", "A different excerpt.", "excerpt")):
+            with self.subTest(label=label):
+                rows = self.article()
+                at = next(i for i, row in enumerate(rows) if row["name"] == label) + 1
+                rows.insert(at + 1, dict(rows[at], id=23, name=wrong))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-" + detail)
+
+    def test_conflicting_final_field_vetoes_earlier_credit_on_the_same_listing(self):
+        early = self.article({"excerpt": {"rect": (20, 715, 220, 30)}})
+        for conflict in ("different employer", "duplicate employer term", "changed text child"):
+            with self.subTest(conflict=conflict):
+                final = self.article()
+                at = next(i for i, row in enumerate(final) if row["name"] == "Employer")
+                if conflict == "different employer":
+                    final[at + 1]["name"] = "Another employer"
+                elif conflict == "duplicate employer term":
+                    final[at + 2:at + 2] = [dict(final[at], id=23), dict(final[at + 1], id=24)]
+                else:
+                    value = final[at + 1]
+                    final.append(dict(record("Another employer", "static", rect=value["rect"]),
+                                      id=23, parent=value["id"], depth=7))
+                self.assertIsNone(self.refused(self.driver([early] * 23 + [final])))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-employer")
+
+    def test_interactive_child_cannot_supply_a_displayed_value(self):
+        for role, state in (("text", "EDITABLE"), ("label", "FOCUSABLE")):
+            with self.subTest(role=role, state=state):
+                rows = self.article()
+                value = next(row for row in rows if row["name"] == window.EXCERPT)
+                value.update(name="", rect=None)
+                rows.append(dict(record(window.EXCERPT, role, states=ENABLED | {state}),
+                                 id=23, parent=value["id"], depth=7))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-excerpt")
+
+    def test_collapsed_ownership_paths_cannot_supply_visible_descendant_evidence(self):
+        for node in (2, 3, 4, 6, 21):
+            with self.subTest(node=node):
+                rows = self.article()
+                ancestor = next(row for row in rows if row["id"] == node)
+                ancestor["states"].add("COLLAPSED")
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                detail = "node-state" if node in (2, 3, 21) else "article-state"
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_absent_article_never_supplies_evidence(self):
+        rows = [dict(record(window.EXCERPT), id=0, parent=None, depth=0)]
+        self.assertIsNone(self.refused(self.driver([rows] * 24)))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+
+    def test_binding_boundaries_come_from_one_snapshot(self):
+        for node, change, detail in (
+            (22, {"role": "label"}, "action-absent"),
+            (22, {"parent": None, "depth": 0}, "owner-missing"),
+            (22, {"parent": None}, "ancestry"),
+            (4, {"role": "group"}, "article-alternate"),
+            (5, {"role": "label"}, "heading-missing"),
+            (6, {"role": "group"}, "description-alternate"),
+            (19, {"name": "Other term"}, "reference-term"),
+            (20, {"role": "label"}, "reference-pair"),
+            (20, {"name": ""}, "displayed-text"),
+        ):
+            with self.subTest(detail=detail):
+                rows = self.article()
+                next(row for row in rows if row["id"] == node).update(change)
+                self.refused(self.driver([[], rows] + [[]] * 22))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_flattened_description_requires_an_exact_unique_visible_pair(self):
+        for fault, detail in (
+            (None, "description-alternate"), ("duplicate", "article-structure"),
+            ("foreign", "description-missing"), ("hidden", "description-missing"),
+        ):
+            with self.subTest(fault=fault):
+                rows = [row for row in self.article() if row["id"] != 6]
+                for row in rows:
+                    if row["parent"] == 6:
+                        row.update(parent=4, depth=5)
+                term = next(row for row in rows if row["id"] == 19)
+                value = next(row for row in rows if row["id"] == 20)
+                if fault == "duplicate":
+                    at = rows.index(value) + 1
+                    rows[at:at] = [dict(term, id=23), dict(value, id=24)]
+                elif fault == "foreign":
+                    value["name"] = CROSSED_LISTING
+                elif fault == "hidden":
+                    value["states"] = value["states"] - {"VISIBLE"}
+                self.refused(self.driver([rows] * 24))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_binding_keeps_first_conflict_after_a_later_healthy_sample(self):
+        first = self.article(reference=CROSSED_LISTING)
+        later = self.article()
+        later.append(dict(later[-1], id=23))
+        self.refused(self.driver([first, later] + [self.article()] * 22))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-identity")
+        foreign = self.article(reference=CROSSED_LISTING, action_reference=CROSSED_LISTING)
+        self.refused(self.driver([foreign] * 24))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+
+    def test_first_missing_field_has_one_bounded_role_or_geometry_cause(self):
+        excluded_with_bounds = {"role": "list", "states": ENABLED | {"FOCUSED"}}
+        for changes, expected in (
+            ({"title": {"rect": (20, 685, 220, 30)}}, ("title", "clipped")),
+            ({"employer": excluded_with_bounds, "excerpt": {"rect": None}}, ("employer", "role")),
+            ({"address": {"rect": None}}, ("address", "bounds-unavailable")),
+            ({"excerpt": {"rect": (20, 702, 220, 30)}}, ("excerpt", "outside")),
+            ({"source-status": {"rect": (20, -17, 220, 30)}}, ("source-status", "clipped")),
+            ({"entry-method": excluded_with_bounds}, ("entry-method", "role")),
+        ):
+            with self.subTest(field=expected[0], cause=expected[1]):
+                # A visible assessment label can itself contain the title.
+                rows = self.article(changes, below=expected[0] == "title")
+                self.assertEqual(self.refused(self.driver([rows] * 24)), expected)
+
+    def test_foreign_mismatched_and_duplicate_rows_cannot_supply_a_diagnostic(self):
+        changes = {"excerpt": {"rect": (20, 680, 220, 30)}}
+        for issue in ("wrong article identifier", "wrong assessment reference", "foreign field", "duplicate action"):
+            with self.subTest(issue=issue):
+                if issue == "wrong article identifier":
+                    rows = self.article(changes, reference=CROSSED_LISTING)
+                elif issue == "wrong assessment reference":
+                    rows = self.article(changes, action_reference=CROSSED_LISTING)
+                elif issue == "foreign field":
+                    rows = self.article({"excerpt": None})
+                    rows.append(dict(record(window.EXCERPT, "description value", rect=(20, 680, 220, 30)),
+                                     id=23, parent=2, depth=3))
+                else:
+                    rows = self.article(changes)
+                    rows.append(dict(next(row for row in rows if row["id"] == 22), id=23))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+
+    def test_sampling_and_unobserved_motion_require_direct_evidence_on_the_same_sweep(self):
+        missing = {"excerpt": None}
+        complete = self.article(missing)
+        stationary = self.article(missing, below=True)
+        moving = self.article(missing, below=True, shift=160)
+        clipped = self.article({"excerpt": {"rect": (20, 689, 220, 30)}})
+        outside = self.article({"excerpt": {"rect": (20, 715, 220, 30)}})
+        for case, rows, expected in (
+            ("sample lost", [complete, [], *([complete] * 22)], ("excerpt", "sampling")),
+            ("downward motion unobserved", [stationary] * 24, ("excerpt", "motion-unobserved")),
+            ("no below edge evidence", [complete] * 24, None),
+            ("observed motion", [stationary, stationary, stationary, *([moving] * 21)], None),
+            ("clipped before outside", [clipped, *([outside] * 23)], ("excerpt", "clipped")),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.refused(self.driver(rows)), expected)
+
+    def test_motion_requires_both_anchors_showing_before_and_after_the_step(self):
+        missing = {"excerpt": None}
+        in_client = self.article(missing)
+        showing = self.article(missing, below=True)
+        for anchor in ("title", "assessment"):
+            stale = self.article({**missing, anchor: {"states": ENABLED - {"SHOWING"}}}, below=True)
+            for when, pair in (("before", (stale, showing)), ("after", (showing, stale))):
+                with self.subTest(anchor=anchor, when=when):
+                    # The stale node retains identical positive bounds and VISIBLE.
+                    rows = [in_client, in_client, *pair, *([in_client] * 20)]
+                    self.assertIsNone(self.refused(self.driver(rows)))
+
+    def test_equal_anchors_separated_by_lost_samples_do_not_establish_motion(self):
+        missing = {"excerpt": None}
+        in_client = self.article(missing)
+        showing = self.article(missing, below=True)
+        stale = self.article({**missing, "assessment": {"states": ENABLED - {"SHOWING"}}}, below=True)
+        for gap, expected in ((stale, None), ([], ("excerpt", "sampling"))):
+            with self.subTest(gap="stale anchor" if gap else "empty sample"):
+                rows = [in_client, in_client, showing, gap, showing, *([in_client] * 19)]
+                self.assertEqual(self.refused(self.driver(rows)), expected)
+
+    def test_original_success_and_earlier_window_refusal_leave_no_field_diagnostic(self):
+        driver = self.driver([self.article()])
+        driver.listing_details("listing-link", missing_reason="listing-evidence")
+        driver.snapshot.assert_called_once_with()
+        driver.wheel.assert_not_called()
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+
+        driver = self.driver([CheckFailure("window-identity")])
+        with self.assertRaisesRegex(CheckFailure, "^window-identity$") as refused:
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertIsNone(getattr(refused.exception, "manual_listing_diagnostic", None))
+        driver.snapshot.assert_called_once_with()
+        driver.wheel.assert_not_called()
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
 
 
 class Observations(unittest.TestCase):
