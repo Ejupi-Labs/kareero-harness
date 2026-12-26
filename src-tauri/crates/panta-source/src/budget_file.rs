@@ -36,7 +36,7 @@ fn identity(path: &Path, directory: bool, private: bool) -> Result<[u8; 16], Acc
 
 #[cfg(windows)]
 fn identity(path: &Path, directory: bool, _: bool) -> Result<[u8; 16], AccessError> {
-    windows_object(path, directory, true).map(|(_, identity)| identity)
+    windows_object(path, directory, true, None).map(|(_, identity)| identity)
 }
 
 #[cfg(windows)]
@@ -44,20 +44,20 @@ fn windows_object(
     path: &Path,
     directory: bool,
     share_delete: bool,
+    access: Option<u32>,
 ) -> Result<(fs::File, [u8; 16]), AccessError> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let share =
         FILE_SHARE_READ | FILE_SHARE_WRITE | if share_delete { FILE_SHARE_DELETE } else { 0 };
     let mut options = fs::OpenOptions::new();
-    if directory && !share_delete {
-        options.access_mode(FILE_READ_ATTRIBUTES);
-    } else {
-        options.read(true);
-    }
+    match access {
+        Some(access) => options.access_mode(access),
+        None => options.read(true),
+    };
     let file = options
         .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -65,6 +65,23 @@ fn windows_object(
         .map_err(|_| UNAVAILABLE)?;
     let identity = windows_handle_identity(file.as_raw_handle(), directory)?;
     Ok((file, identity))
+}
+
+#[cfg(windows)]
+fn windows_review_directory(
+    path: &Path,
+    share_delete: bool,
+) -> Result<(fs::File, [u8; 16]), AccessError> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_TRAVERSE};
+
+    // Attribute access alone does not participate in the delete share check.
+    // Traversal adds participating access without requiring directory listing.
+    windows_object(
+        path,
+        true,
+        share_delete,
+        Some(FILE_READ_ATTRIBUTES | FILE_TRAVERSE),
+    )
 }
 
 #[cfg(windows)]
@@ -101,7 +118,13 @@ pub(crate) mod windows;
 
 #[cfg(windows)]
 pub(crate) struct WindowsReviewRoot {
-    original: [u8; 16],
+    canonical: PathBuf,
+    ancestry: Vec<WindowsReviewAncestor>,
+}
+
+#[cfg(windows)]
+struct WindowsReviewAncestor {
+    identity: [u8; 16],
     _witness: fs::File,
 }
 
@@ -114,27 +137,61 @@ pub(crate) struct WindowsReviewGuard {
 #[cfg(windows)]
 impl WindowsReviewRoot {
     pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
-        let (_witness, original) = windows_object(profile, true, true)?;
-        Ok(Self { original, _witness })
+        let (_profile, original) = windows_object(profile, true, true, None)?;
+        // Resolve inherited junctions once and witness every physical ancestor.
+        let canonical = fs::canonicalize(profile).map_err(|_| UNAVAILABLE)?;
+        let mut guards = Vec::new();
+        let mut ancestry = Vec::new();
+        for part in Self::canonical_ancestry(&canonical) {
+            let (guard, current) = windows_review_directory(part, false)?;
+            let (_witness, identity) = windows_review_directory(part, true)?;
+            if identity != current {
+                return Err(UNAVAILABLE);
+            }
+            guards.push(guard);
+            ancestry.push(WindowsReviewAncestor { identity, _witness });
+        }
+        if ancestry.last().map(|ancestor| ancestor.identity) != Some(original)
+            || fs::canonicalize(profile).map_err(|_| UNAVAILABLE)? != canonical
+            || profile_identity(profile)? != original
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(Self {
+            canonical,
+            ancestry,
+        })
+    }
+
+    fn canonical_ancestry(path: &Path) -> Vec<&Path> {
+        let mut ancestry: Vec<_> = path.ancestors().filter(|part| part.has_root()).collect();
+        ancestry.reverse();
+        ancestry
     }
 
     pub(crate) fn guard(&self, profile: &Path) -> Result<WindowsReviewGuard, AccessError> {
-        // Use the physical name for this operation. Previously accepted aliases
-        // for its ancestry cannot redirect any storage call.
-        let path = fs::canonicalize(profile).map_err(|_| UNAVAILABLE)?;
-        let mut ancestry: Vec<_> = path.ancestors().collect();
-        ancestry.reverse();
-        let ancestry = ancestry
+        if fs::canonicalize(profile).map_err(|_| UNAVAILABLE)? != self.canonical {
+            return Err(UNAVAILABLE);
+        }
+        let ancestry = Self::canonical_ancestry(&self.canonical)
             .into_iter()
-            .filter(|part| part.has_root())
-            .map(|part| windows_object(part, true, false).map(|(held, _)| held))
+            .zip(&self.ancestry)
+            .map(|(part, ancestor)| {
+                let (held, current) = windows_review_directory(part, false)?;
+                if current != ancestor.identity {
+                    return Err(UNAVAILABLE);
+                }
+                Ok(held)
+            })
             .collect::<Result<_, _>>()?;
-        if profile_identity(&path)? != self.original || profile_identity(profile)? != self.original
+        let original = self.ancestry.last().ok_or(UNAVAILABLE)?.identity;
+        if fs::canonicalize(profile).map_err(|_| UNAVAILABLE)? != self.canonical
+            || profile_identity(profile)? != original
         {
             return Err(UNAVAILABLE);
         }
         Ok(WindowsReviewGuard {
-            path,
+            path: self.canonical.clone(),
             _ancestry: ancestry,
         })
     }
@@ -160,7 +217,7 @@ impl WindowsReviewGuard {
             uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir(&stage).map_err(|_| UNAVAILABLE)?;
-        let (_stage_witness, staged) = windows_object(&stage, true, true)?;
+        let (_stage_witness, staged) = windows_review_directory(&stage, true)?;
         let wide = |name: &Path| {
             let mut encoded: Vec<_> = name.as_os_str().encode_wide().collect();
             if encoded.contains(&0) {
@@ -181,7 +238,7 @@ impl WindowsReviewGuard {
                 .hold_history()
                 .map(|(directory, leaf)| (directory, leaf, false));
         }
-        let (directory, published) = windows_object(&provider, true, false)?;
+        let (directory, published) = windows_review_directory(&provider, false)?;
         if published != staged {
             return Err(UNAVAILABLE);
         }
@@ -197,8 +254,9 @@ impl WindowsReviewGuard {
     }
 
     pub(crate) fn hold_history(&self) -> Result<(fs::File, fs::File), AccessError> {
-        let (directory, _) = windows_object(&self.path.join("swiss-listing-access"), true, false)?;
-        let (ledger, _) = windows_object(&path(&self.path), false, false)?;
+        let (directory, _) =
+            windows_review_directory(&self.path.join("swiss-listing-access"), false)?;
+        let (ledger, _) = windows_object(&path(&self.path), false, false, None)?;
         Ok((directory, ledger))
     }
 

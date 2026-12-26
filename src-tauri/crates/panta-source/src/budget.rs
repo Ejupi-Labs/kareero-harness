@@ -103,6 +103,13 @@ impl PreviewBudget {
         (std::sync::Arc::clone(&self.root), self.profile.clone())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn review_origin(
+        &self,
+    ) -> (std::sync::Arc<budget_file::WindowsReviewRoot>, PathBuf) {
+        (std::sync::Arc::clone(&self.root), self.profile.clone())
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn open(&self, before_use: impl FnOnce()) -> Result<Budget, AccessError> {
         self.open_with_cuts(before_use, |_| (), || ())

@@ -205,6 +205,11 @@ pub struct PantaAccess {
         Arc<crate::budget_file::linux::ReviewRoot>,
         std::path::PathBuf,
     )>,
+    #[cfg(windows)]
+    review_origin: Option<(
+        Arc<crate::budget_file::WindowsReviewRoot>,
+        std::path::PathBuf,
+    )>,
     client: reqwest::Client,
 }
 
@@ -266,7 +271,6 @@ impl PantaAccess {
     #[cfg(any(target_os = "linux", windows))]
     pub fn for_review(profile: &Path) -> Result<Self, AccessError> {
         let original = PreviewBudget::pin(profile)?;
-        #[cfg(target_os = "linux")]
         let review_origin = Some(original.review_origin());
         let access = Self::with_budget(|| {
             if original.has_history() {
@@ -280,7 +284,6 @@ impl PantaAccess {
             }
         })?;
         Ok(Self {
-            #[cfg(target_os = "linux")]
             review_origin,
             ..access
         })
@@ -298,7 +301,7 @@ impl PantaAccess {
         Ok(Self {
             current: Mutex::new(None),
             budget: Arc::new(Mutex::new(budget()?)),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             review_origin: None,
             client,
         })
@@ -322,6 +325,12 @@ impl PantaAccess {
         if let Some((root, profile)) = &self.review_origin {
             root.verify(profile)?;
         }
+        #[cfg(windows)]
+        let _origin_guard = self
+            .review_origin
+            .as_ref()
+            .map(|(root, profile)| root.guard(profile))
+            .transpose()?;
         let mut current = self
             .current
             .lock()
