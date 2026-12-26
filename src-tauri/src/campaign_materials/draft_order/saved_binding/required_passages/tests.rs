@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     fault_controls::{binding, original_bytes, verified},
     ordered_content::tests::review,
-    saved_cv_inspection::plain_content::{Provenance, Style},
+    saved_cv_inspection::{native_custody::PassageConfirmation, plain_content::{Provenance, Style}},
 };
 
 fn choices() -> PassagePositions {
@@ -93,4 +93,111 @@ fn confirmation_scope_includes_the_original_review_file_owner_and_ordered_source
     assert!(MatchedPassages::compare(&source, original_bytes(), &changed, "1".repeat(64)).is_err());
     assert!(MatchedPassages::compare(&source, &[], &review(), "1".repeat(64)).is_err());
     assert!(MatchedPassages::compare(&source, original_bytes(), &review(), String::new()).is_err());
+}
+
+fn confirmation(positions: PassagePositions) -> PassageConfirmation {
+    PassageConfirmation {
+        operation: uuid::Uuid::new_v4(),
+        predecessor: None,
+        revision: 1,
+        positions,
+        confirmed_at_ms: 1_700_000_000_123,
+    }
+}
+
+#[test]
+fn inspection_roles_keep_original_word_occurrences_and_confirmation_identity() {
+    use crate::ordered_content::{ApprovedSpan, Role, RoleAuthority};
+
+    let source = verified(&binding());
+    let mut retained = review();
+    retained.groups[2].paragraphs[0].text = "Filed cafe\u{301} receipts & tags.".to_owned();
+    let matched =
+        MatchedPassages::compare(&source, original_bytes(), &retained, "1".repeat(64)).unwrap();
+    let current = confirmation(PassagePositions {
+        name: 2,
+        contact: vec![2, 3],
+        essential: vec![4, 5],
+    });
+    let generation = uuid::Uuid::new_v4();
+    let mapped = matched
+        .inspection_evidence(&retained.key, generation, &matched.claim, &current, current.operation)
+        .unwrap();
+    assert_eq!(mapped.claim, matched.claim);
+    assert_eq!(mapped.generation, generation);
+    assert_eq!(mapped.operation, current.operation);
+    assert_eq!(mapped.revision, current.revision);
+    assert_eq!(mapped.confirmed_at_ms, current.confirmed_at_ms);
+    assert_eq!(mapped.roles.review, retained.key);
+    let RoleAuthority::ExplicitConfirmation(reviewer) = &mapped.roles.authority else {
+        panic!("inspection must carry the original explicit confirmation");
+    };
+    assert_eq!(reviewer.name, matched.claim.owner_digest);
+    assert_eq!(reviewer.time, "2023-11-14T22:13:20.123Z");
+
+    let roles = &mapped.roles.roles;
+    assert_eq!(roles.len(), 5);
+    assert_eq!(roles[0].role, Role::ApprovedName);
+    assert_eq!(roles[1].role, Role::ApprovedContact);
+    assert_eq!(roles[2].role, Role::ApprovedContact);
+    assert!(matches!(roles[3].role, Role::EssentialSection(_)));
+    assert!(matches!(roles[4].role, Role::EssentialSection(_)));
+    assert_ne!(roles[3].role, roles[4].role);
+    for (role, occurrence) in roles.iter().zip([1, 1, 2, 3, 4]) {
+        assert_eq!(role.span, ApprovedSpan::Occurrences(occurrence..occurrence + 1));
+    }
+    assert_eq!(matched.paragraphs[0].style, Style::Title);
+    assert_eq!(matched.paragraphs[3].text, "Filed café receipts & tags.");
+    assert_eq!(matched.paragraphs[3].text, matched.paragraphs[4].text);
+    assert!(matched.paragraphs[3].equivalent);
+    assert!(!matched.paragraphs[4].equivalent);
+
+    let successor = PassageConfirmation {
+        operation: uuid::Uuid::new_v4(),
+        predecessor: Some(current.operation),
+        revision: 2,
+        ..current.clone()
+    };
+    assert!(matched.inspection_evidence(
+        &retained.key, generation, &matched.claim, &successor, current.operation,
+    ).is_err());
+    let renewed = matched.inspection_evidence(
+        &retained.key, generation, &matched.claim, &successor, successor.operation,
+    ).unwrap();
+    assert_eq!(renewed.roles, mapped.roles);
+    assert_eq!(renewed.operation, successor.operation);
+    assert_eq!(renewed.revision, 2);
+}
+
+#[test]
+fn inspection_roles_refuse_foreign_claims_and_invalid_occurrences() {
+    let source = verified(&binding());
+    let retained = review();
+    let compare = |file, owner: &str| {
+        MatchedPassages::compare(file, original_bytes(), &retained, owner.repeat(64)).unwrap()
+    };
+    let matched = compare(&source, "1");
+    let mut sibling = binding();
+    sibling.file_version_id = "separate-version".to_owned();
+    let sibling = compare(&verified(&sibling), "1");
+    let different_owner = compare(&source, "2");
+    let generation = uuid::Uuid::new_v4();
+    let current = confirmation(choices());
+    for claim in [&sibling.claim, &different_owner.claim] {
+        assert!(matched.inspection_evidence(
+            &retained.key, generation, claim, &current, current.operation,
+        ).is_err());
+    }
+    for positions in [
+        PassagePositions { name: 1, ..choices() },
+        PassagePositions { contact: vec![7], ..choices() },
+        PassagePositions { contact: vec![], ..choices() },
+        PassagePositions { essential: vec![4, 4], ..choices() },
+        PassagePositions { essential: vec![5, 4], ..choices() },
+    ] {
+        let invalid = confirmation(positions);
+        assert!(matched.inspection_evidence(
+            &retained.key, generation, &matched.claim, &invalid, invalid.operation,
+        ).is_err());
+    }
 }
