@@ -959,7 +959,7 @@ pub use retained_dispatch::{
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "retained_dispatch_tests.rs"]
-mod retained_dispatch_tests;
+pub(crate) mod retained_dispatch_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "retained_removed_dispatch_tests.rs"]

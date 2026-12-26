@@ -336,6 +336,12 @@ async fn run(
     if now > wall_now {
         return RetainedDispatchStatus::Uncertain;
     }
+    #[cfg(test)]
+    super::retained_dispatch_tests::first_response_before_settlement(
+        charge.consent,
+        &evidence,
+        now,
+    );
     if charge.settle_first(evidence, now).is_ok() && report_settled {
         RetainedDispatchStatus::Settled
     } else {

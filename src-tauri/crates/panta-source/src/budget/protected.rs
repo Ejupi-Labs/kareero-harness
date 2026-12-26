@@ -299,7 +299,10 @@ impl ProtectedBudget {
             |rows| {
                 let rows = Rows::Protected(rows);
                 validate_links(&rows, binding).map_err(|_| PrivateStoreUnavailable)?;
-                verify_forgotten(&rows, binding, review).map_err(|_| PrivateStoreUnavailable)
+                verify_forgotten(&rows, binding, review).map_err(|_| PrivateStoreUnavailable)?;
+                #[cfg(test)]
+                crate::retained_search::retained_dispatch_tests::forget_transaction_barrier();
+                Ok(())
             },
         );
         match result {

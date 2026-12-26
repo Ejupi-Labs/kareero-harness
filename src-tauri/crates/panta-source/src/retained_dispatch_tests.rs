@@ -848,3 +848,293 @@ async fn earlier_committed_hold_and_expired_prepared_deadline_refuse_without_a_p
         assert_eq!(std::fs::read(ledger).unwrap(), bytes);
     }
 }
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock, mpsc},
+};
+
+struct RemovalObservation {
+    observed: mpsc::Sender<i64>,
+    contention: Option<mpsc::Sender<()>>,
+}
+
+fn removal_observations() -> &'static Mutex<HashMap<Uuid, RemovalObservation>> {
+    static OBSERVATIONS: OnceLock<Mutex<HashMap<Uuid, RemovalObservation>>> = OnceLock::new();
+    OBSERVATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+thread_local! {
+    static FORGET_BARRIER: Cell<bool> = const { Cell::new(false) };
+    static EXPECT_ORDER_CONTENTION: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn forget_transaction_barrier() {
+    if FORGET_BARRIER.replace(false) {
+        child_barrier("forget-transaction-held");
+    }
+}
+
+pub(crate) fn ordered_settlement_waiting() {
+    if let Some(waiting) = EXPECT_ORDER_CONTENTION.take() {
+        let _ = waiting.send(());
+    }
+}
+
+pub(super) fn first_response_before_settlement(
+    consent: Uuid,
+    evidence: &FirstSettlement,
+    observed: i64,
+) {
+    let observation = removal_observations().lock().unwrap().remove(&consent);
+    if let Some(observation) = observation {
+        assert!(matches!(
+            evidence,
+            FirstSettlement::ResponseFailure {
+                failure: crate::ProviderFailure::RateLimited(crate::RetryDelay::Seconds(80)),
+                ..
+            }
+        ));
+        EXPECT_ORDER_CONTENTION.set(observation.contention);
+        observation.observed.send(observed).unwrap();
+    }
+}
+
+fn child_barrier(marker: &str) {
+    println!("{marker}");
+    std::io::stdout().flush().unwrap();
+    let mut resume = String::new();
+    std::io::stdin().read_line(&mut resume).unwrap();
+    assert_eq!(resume.trim(), "resume");
+}
+
+const FORGET_CHILD_PROFILE: &str = "KAREERO_TEST_FORGET_RATE_LIMIT_PROFILE";
+
+fn forget_rate_limit_child(profile: &Path) {
+    let id = |name| Uuid::parse_str(&std::env::var(name).unwrap()).unwrap();
+    let goal = id("KAREERO_TEST_FORGET_RATE_LIMIT_GOAL");
+    let collection = id("KAREERO_TEST_FORGET_RATE_LIMIT_COLLECTION");
+    let consent = id("KAREERO_TEST_FORGET_RATE_LIMIT_CONSENT");
+    let removal_first = std::env::var("KAREERO_TEST_FORGET_RATE_LIMIT_ORDER").unwrap() == "forget";
+    RetainedSearches::new(profile)
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                let witness = current.with_original_first_selection(
+                    &origin,
+                    collection,
+                    consent,
+                    |_, result, witness| {
+                        assert!(matches!(result, RetainedFirstResult::InFlight));
+                        Ok(witness)
+                    },
+                )?;
+                let review = current.review_forget(&origin, &witness)?;
+                let operation = review.operation();
+                if removal_first {
+                    FORGET_BARRIER.set(true);
+                } else {
+                    child_barrier("forget-review-held");
+                }
+                let result = current.confirm_forget(&origin, review);
+                if removal_first {
+                    assert_eq!(result?, RetainedForgetStatus::Confirmed);
+                } else {
+                    assert!(result.is_err());
+                }
+                println!("forget-operation {operation}");
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_process_forget_and_observed_rate_limit_preserve_one_original_debit() {
+    if let Some(profile) = std::env::var_os(FORGET_CHILD_PROFILE) {
+        forget_rate_limit_child(Path::new(&profile));
+        return;
+    }
+    for removal_first in [true, false] {
+        exercise_cross_process_rate_limit(removal_first).await;
+    }
+}
+
+async fn exercise_cross_process_rate_limit(removal_first: bool) {
+    let timeout = Duration::from_secs(5);
+    let dir = tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let stamp = RetainedEntryStamp::issue();
+    let charge = RetainedSearches::new(dir.path())
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let review = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                current.reserve_start_for_entry(review.consent, clock(), &stamp)
+            },
+        )
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let profile = dir.path().to_owned();
+    let (observed, observation) = mpsc::channel();
+    let (contended, contention) = mpsc::channel();
+    removal_observations().lock().unwrap().insert(
+        charge.consent,
+        RemovalObservation {
+            observed,
+            contention: removal_first.then_some(contended),
+        },
+    );
+    let wait = charge
+        .launch_first_observed_fixture(
+            listener.local_addr().unwrap(),
+            Arc::clone(&polls),
+            move |send| {
+                RetainedSearches::new(&profile)
+                    .with_current_goal(
+                        goal,
+                        |_, _| Ok(()),
+                        |current| send.poll_current(current, &stamp, true),
+                    )
+                    .unwrap();
+                HandoffDecision::Authorized
+            },
+        )
+        .unwrap();
+    let (socket, _) = tokio::time::timeout(timeout, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut socket = socket.into_std().unwrap();
+    socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(timeout)).unwrap();
+    let mut reader = BufReader::new(&socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(
+        line,
+        "GET /api/v1/jobs?q=synthetic+engineer&limit=5 HTTP/1.1\r\n"
+    );
+    while line != "\r\n" {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+    }
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "retained_search::retained_dispatch_tests::cross_process_forget_and_observed_rate_limit_preserve_one_original_debit", "--nocapture"])
+        .env(FORGET_CHILD_PROFILE, dir.path())
+        .env("KAREERO_TEST_FORGET_RATE_LIMIT_GOAL", goal.to_string())
+        .env("KAREERO_TEST_FORGET_RATE_LIMIT_COLLECTION", charge.collection.to_string())
+        .env("KAREERO_TEST_FORGET_RATE_LIMIT_CONSENT", charge.consent.to_string())
+        .env("KAREERO_TEST_FORGET_RATE_LIMIT_ORDER", if removal_first { "forget" } else { "settle" })
+        .stdin(Stdio::piped()).stdout(Stdio::piped())
+        .spawn().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (lines_out, lines) = mpsc::channel();
+    let drain = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if lines_out.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let event = |predicate: &dyn Fn(&str) -> bool| {
+        let until = Instant::now() + timeout;
+        loop {
+            let line = lines
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if predicate(&line) {
+                break line;
+            }
+        }
+    };
+    let ready = if removal_first {
+        "forget-transaction-held"
+    } else {
+        "forget-review-held"
+    };
+    event(&|line| line == ready);
+    socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 80\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let observed = observation.recv_timeout(timeout).unwrap();
+    let resume = |child: &mut std::process::Child| {
+        child.stdin.take().unwrap().write_all(b"resume\n").unwrap();
+    };
+    if removal_first {
+        // The worker has parsed the reply and hit the exact held directory lock.
+        // Release immediately, before the original bounded acquisition can expire.
+        contention.recv_timeout(timeout).unwrap();
+        resume(&mut child);
+        assert_eq!(wait.wait().await, RetainedDispatchStatus::Settled);
+    } else {
+        assert_eq!(wait.wait().await, RetainedDispatchStatus::Settled);
+        resume(&mut child);
+    }
+    let marker = event(&|line| line.starts_with("forget-operation "));
+    let operation = Uuid::parse_str(marker.strip_prefix("forget-operation ").unwrap()).unwrap();
+    assert!(child.wait().unwrap().success());
+    drain.join().unwrap();
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+
+    let deadline = observed + 80_001;
+    RetainedSearches::new(dir.path()).with_current_goal(goal, |_, _| Ok(()), |current| {
+        let shelf = current.pin_shelf()?;
+        let status = current.check_forget(&shelf, charge.collection, charge.consent, operation)?;
+        if removal_first {
+            assert_eq!(status, RetainedForgetStatus::Confirmed);
+            assert!(current.list()?.is_empty());
+            assert!(current.with_original_first_result(&shelf, charge.collection, charge.consent, Ok).is_err());
+        } else {
+            assert_eq!(status, RetainedForgetStatus::Uncertain);
+            assert_eq!(current.list()?.len(), 1);
+            let result = current.with_original_first_result(&shelf, charge.collection, charge.consent, Ok)?;
+            assert!(matches!(result, RetainedFirstResult::Settled {
+                observed: exact_observed,
+                outcome: RetainedFirstOutcome::Failure {
+                    failure: RetainedFirstFailure::Response {
+                        failure: crate::ProviderFailure::RateLimited(crate::RetryDelay::Seconds(80)),
+                        retry_at: Some(retry_at),
+                    }, ..
+                },
+            } if exact_observed == observed && retry_at == deadline));
+        }
+        Ok(())
+    }).unwrap();
+    let other = Uuid::new_v4();
+    let blocked = RetainedSearches::new(dir.path()).with_current_goal(
+        other,
+        |_, _| Ok(()),
+        |current| {
+            current.review_start(
+                ReviewedBrief::new("other synthetic work", None, None, false).unwrap(),
+                true,
+                deadline - 1,
+            )
+        },
+    );
+    assert!(matches!(blocked, Err(AccessError::WaitUntil(value)) if value == deadline));
+    let cold = protected_reader(dir.path()).unwrap().unwrap();
+    cold.read(|rows| {
+        let (attempts, outcomes, retry_at, hold): (i64, i64, i64, i64) = rows.query_row(
+            "SELECT (SELECT count(*) FROM attempts),(SELECT count(*) FROM retained_outcomes),retry_at,hold_until
+             FROM attempts,provider WHERE consent=?1",
+            [charge.consent.to_string()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        )?;
+        assert_eq!((attempts, outcomes, retry_at, hold), (1, i64::from(!removal_first), deadline, deadline));
+        Ok(())
+    }).unwrap();
+}

@@ -310,6 +310,8 @@ impl ProviderDirectoryGuard {
                     return Ok(guard);
                 }
                 Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    crate::retained_search::retained_dispatch_tests::ordered_settlement_waiting();
                     thread::sleep(remaining.min(Duration::from_millis(5)))
                 }
                 Err(_) => return Err(UNAVAILABLE),
