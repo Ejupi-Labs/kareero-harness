@@ -667,6 +667,25 @@ async fn retained_first_prepoll_review_changes_keep_the_original_request_and_col
     }
 }
 
+fn released_first_json(
+    owner: &Entries,
+    caller: &Caller,
+    handle: Uuid,
+    selection: (Uuid, Uuid),
+) -> serde_json::Value {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let pending = owner
+        .compute_first_result(caller, handle, selection)
+        .unwrap();
+    let released = owner
+        .release_first_result(caller, handle, selection, pending)
+        .unwrap();
+    let InvokeResponseBody::Json(body) = released.body().unwrap() else {
+        panic!("expected a serialized native first result");
+    };
+    serde_json::from_str(&body).unwrap()
+}
+
 async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str, bool)>) {
     use panta_source::{
         ProviderFailure, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
@@ -730,7 +749,7 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
         arrived.send(()).unwrap();
         reply.recv_timeout(Duration::from_secs(3)).unwrap();
         if keep_original_page {
-            let body = br#"{"count":null,"page_count":1,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch"}]}"#;
+            let body = br#"{"count":null,"page_count":2,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch","employment_type":"Internship","job_url":"https://example.invalid/match","source_url":"https://example.invalid/match"},{"id":"native-unresolved","title":"Synthetic lead","source_enabled":true,"location_class":"physical_ch","job_url":"https://example.invalid/unresolved","source_url":"https://example.invalid/unresolved"}]}"#;
             write!(&socket,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()).unwrap();
@@ -743,6 +762,34 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
         .await
         .unwrap()
         .unwrap();
+    let selection = (reviewed.collection, reviewed.consent);
+    let stale = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    let before = released_first_json(&owner, &f.caller, entry, selection);
+    assert_eq!(before["result"]["status"], "unresolvedDebit");
+    let wrong = (selection.0, Uuid::new_v4());
+    assert!(owner.compute_first_result(&f.caller, entry, wrong).is_err());
+    let wrong_caller = Caller {
+        window: "other".into(),
+        profile: f.caller.profile.clone(),
+    };
+    let wrong_reply = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    assert!(
+        owner
+            .release_first_result(&wrong_caller, entry, selection, wrong_reply)
+            .is_err()
+    );
+    let wrong_reply = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    assert!(
+        owner
+            .release_first_result(&f.caller, entry, wrong, wrong_reply)
+            .is_err()
+    );
     if !keep_original_page {
         owner.leave(&f.caller, entry).unwrap();
     }
@@ -752,6 +799,11 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
         panta_source::RetainedDispatchStatus::Settled
     );
     receiver.join().unwrap();
+    assert!(
+        owner
+            .release_first_result(&f.caller, entry, selection, stale)
+            .is_err()
+    );
     if keep_original_page {
         let next = owner
             .review_retained_first(&f.caller, entry, first_fields("surveying", true))
@@ -776,6 +828,57 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
     let cold = Entries::default();
     let handle = open_first_search(&f, &cold, agent);
     assert_eq!(cold.list(&f.caller, handle, || ()).unwrap().rows.len(), 1);
+    let bytes = original_files(&f.caller.profile);
+    let cold_reply = released_first_json(&cold, &f.caller, handle, selection);
+    let independently_opened = Entries::default();
+    let independent_handle = open_first_search(&f, &independently_opened, agent);
+    assert_eq!(
+        cold_reply,
+        released_first_json(
+            &independently_opened,
+            &f.caller,
+            independent_handle,
+            selection
+        )
+    );
+    assert_eq!(cold_reply["header"]["collection"], selection.0.to_string());
+    assert_eq!(
+        cold_reply["header"]["originalRead"],
+        selection.1.to_string()
+    );
+    if keep_original_page {
+        assert_eq!(cold_reply["result"]["status"], "page");
+        assert_eq!(
+            cold_reply["result"]["leads"][0]["listingId"],
+            "native-original"
+        );
+        assert_eq!(
+            cold_reply["result"]["unresolvedLeads"][0]["lead"]["listingId"],
+            "native-unresolved"
+        );
+        assert_eq!(
+            cold_reply["result"]["unresolvedLeads"][0]["reasons"][0],
+            "engagement"
+        );
+        assert_eq!(cold_reply["result"]["snapshotAt"], "2026-12-01T00:00:00Z");
+        assert!(cold_reply["result"]["receivedAt"].is_string());
+        assert!(cold_reply["result"]["observedMs"].is_string());
+        let serialized = cold_reply.to_string();
+        for forbidden in [
+            "jobOpenKey",
+            "openKey",
+            "nextOffset",
+            "nextPageUrl",
+            "requestId",
+        ] {
+            assert!(!serialized.contains(forbidden));
+        }
+    } else {
+        assert_eq!(cold_reply["result"]["status"], "responseFailure");
+        assert_eq!(cold_reply["result"]["reason"], "rateLimited");
+        assert_eq!(cold_reply["result"]["wait"]["kind"], "until");
+    }
+    assert_eq!(original_files(&f.caller.profile), bytes);
     let original = cold.get(&f.caller, handle).unwrap();
     original
         .with_current(
@@ -818,6 +921,29 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
             },
         )
         .unwrap();
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let returned = open_first_search(&f, &cold, agent);
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
+    let stale = cold
+        .compute_first_result(&f.caller, returned, selection)
+        .unwrap();
+    let main = f
+        .caller
+        .profile
+        .join("swiss-listing-access/request-budget-v3.sqlite3");
+    let original_main = f._temp.path().join("original-history.sqlite3");
+    fs::rename(&main, &original_main).unwrap();
+    fs::copy(&original_main, &main).unwrap();
+    assert_eq!(fs::read(&main).unwrap(), fs::read(&original_main).unwrap());
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
 }
 
 #[tokio::test]
