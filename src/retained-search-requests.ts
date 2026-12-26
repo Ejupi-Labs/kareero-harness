@@ -9,9 +9,9 @@ export type RetainedSource = Omit<Posting, 'openKey'> & { active: boolean | null
 export type RetainedLead = Omit<Vacancy, 'countries' | 'jobOpenKey' | 'activeInIndex' | 'sources'> & { sources: RetainedSource[] };
 export type RetainedWait = { kind: 'none' } | { kind: 'indefinite' } | { kind: 'until'; deadlineMs: string };
 
-const responseReasons = ['invalidBrief', 'accessRefused', 'missingDetail', 'rateLimited', 'providerUnavailable',
-  'unsupportedEndpoint', 'unexpectedHttpStatus', 'invalidResponse', 'noNextPage'] as const;
-const transportReasons = ['timeout', 'networkUnreachable', 'transportUnavailable', 'invalidRequest', ...responseReasons] as const;
+const responseReasons = ['invalidBrief', 'accessRefused', 'rateLimited', 'providerUnavailable',
+  'unsupportedEndpoint', 'unexpectedHttpStatus', 'invalidResponse'] as const;
+const transportReasons = ['timeout', 'networkUnreachable', 'transportUnavailable'] as const;
 type Page = {
   status: 'page'; disposition: 'matches' | 'empty' | 'filteredOut' | 'partial'; observedMs: string;
   receivedAt: string; snapshotAt: string | null; echoedQuery: string; interpretedTerms: string[];
@@ -52,7 +52,7 @@ const briefKeys = ['terms', 'canton', 'location', 'internshipOnly'];
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 function validTerms(terms: unknown): terms is string {
   return typeof terms === 'string' && terms === terms.trim() && bytes(terms) <= 200
-    && /\p{L}/u.test(terms) && /^[\p{L}\p{N} '\-’+#./&]+$/u.test(terms)
+    && /\p{Alphabetic}/u.test(terms) && /^[\p{Alphabetic}\p{Number} '\-’+#./&]+$/u.test(terms)
     && !terms.includes('//') && (terms.match(/[0-9]/gu)?.length ?? 0) < 7
     && terms.split(/ +/u).length <= 12 && !terms.split(/ +/u).some(part => /^(?:\/|\.\.?\/|www\.)/iu.test(part));
 }
@@ -66,7 +66,7 @@ function fromNativeBrief(value: unknown): VacancyBrief {
 }
 function toNativeBrief(value: VacancyBrief): RetainedHeader['brief'] {
   if (!record(value) || !keys(value, briefKeys) || typeof value.terms !== 'string'
-    || !(value.location === null || member(value.location, ['physical_ch', 'remote_ch_eligible', 'multi_country']))) return reject();
+    || !(value.location === null || member(value.location, ['physical_ch', 'remote_ch_eligible', 'multi_country_ch']))) return reject();
   const native = { terms: value.terms.replace(/^ +| +$/gu, ''), canton: value.canton,
     location: value.location === null ? null : locations[value.location], internshipOnly: value.internshipOnly };
   fromNativeBrief(native);
@@ -77,8 +77,9 @@ function sameBrief(left: VacancyBrief, right: VacancyBrief) {
     && left.internshipOnly === right.internshipOnly;
 }
 
+const maxMilliseconds = 9_223_372_036_854_775_807n;
 const milliseconds = (value: unknown): value is string => typeof value === 'string' && /^(?:0|[1-9][0-9]{0,18})$/u.test(value)
-  && BigInt(value) <= 9_223_372_036_854_775_807n;
+  && BigInt(value) <= maxMilliseconds;
 function timestamp(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(value)
     || !Number.isFinite(Date.parse(value))) return false;
@@ -86,8 +87,8 @@ function timestamp(value: unknown): value is string {
 }
 const nullableTime = (value: unknown) => value === null || timestamp(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= max && !/[\p{Cc}\p{Cs}]/u.test(value);
-const nullableText = (value: unknown) => value === null || text(value);
+  typeof value === 'string' && /[^\p{White_Space}]/u.test(value) && bytes(value) <= max && !/[\p{Cc}\p{Cs}]/u.test(value);
+const nullableText = (value: unknown, max: number) => value === null || text(value, max);
 const nullableBool = (value: unknown) => value === null || typeof value === 'boolean';
 function passiveUrl(value: unknown) {
   if (value === null) return true;
@@ -103,7 +104,8 @@ function passiveUrl(value: unknown) {
 function validSource(value: unknown): value is RetainedSource {
   return record(value) && keys(value, ['postingId', 'sourceId', 'sourceName', 'sourceKind', 'sourceUrl', 'linkStatus',
     'availability', 'freshness', 'observedOpenAt', 'verifiedOpenAt', 'lastSeenAt', 'publishedAt', 'active', 'sourceEnabled'])
-    && [value.postingId, value.sourceId, value.sourceName, value.sourceKind, value.freshness].every(nullableText)
+    && [value.postingId, value.sourceId, value.sourceName].every(v => nullableText(v, 500))
+    && [value.sourceKind, value.freshness].every(v => nullableText(v, 100))
     && member(value.linkStatus, ['https', 'missing', 'unusable']) && (value.linkStatus === 'https') === (value.sourceUrl !== null)
     && passiveUrl(value.sourceUrl) && member(value.availability, ['open', 'uncertain', 'closed', 'unknown'])
     && [value.observedOpenAt, value.verifiedOpenAt, value.lastSeenAt, value.publishedAt].every(nullableTime)
@@ -111,15 +113,16 @@ function validSource(value: unknown): value is RetainedSource {
 }
 function validLead(value: unknown): value is RetainedLead {
   if (!record(value) || !keys(value, ['listingId', 'title', 'employer', 'locationClass', 'locationText', 'employmentType',
-    'jobUrl', 'sources', 'matchedLocation']) || !text(value.listingId, 512) || !text(value.title)
-    || ![value.employer, value.locationText, value.employmentType].every(nullableText)
+    'jobUrl', 'sources', 'matchedLocation']) || !text(value.listingId, 500) || member(value.listingId, ['.', '..'])
+    || !text(value.title, 500) || !nullableText(value.employer, 500) || !nullableText(value.locationText, 500)
+    || !nullableText(value.employmentType, 200)
     || !member(value.locationClass, ['physical_ch', 'remote_ch_eligible', 'multi_country_ch', 'ambiguous', 'not_ch', 'unknown'])
     || !passiveUrl(value.jobUrl) || !Array.isArray(value.sources) || value.sources.length !== 1
     || !value.sources.every(validSource)) return false;
   const match = value.matchedLocation;
   return match === null || record(match) && keys(match, ['canton', 'basis', 'sourceId', 'sourceJobId', 'sourceUrl', 'locationText'])
     && typeof match.canton === 'string' && /^[A-Z]{2}$/u.test(match.canton) && member(match.basis, ['observation', 'advertised_options', 'legacy_canonical'])
-    && text(match.sourceId) && text(match.sourceJobId) && passiveUrl(match.sourceUrl) && nullableText(match.locationText);
+    && text(match.sourceId, 500) && text(match.sourceJobId, 500) && passiveUrl(match.sourceUrl) && nullableText(match.locationText, 500);
 }
 function unresolvedRow(value: unknown): value is Page['unresolvedLeads'][number] {
   return record(value) && keys(value, ['lead', 'reasons']) && validLead(value.lead)
@@ -128,13 +131,29 @@ function unresolvedRow(value: unknown): value is Page['unresolvedLeads'][number]
     && value.reasons.every(reason => member(reason, ['source_status', 'workplace', 'region', 'engagement']));
 }
 
+function unresolvedReasons(lead: RetainedLead, brief: VacancyBrief): UnresolvedReason[] | null {
+  const enabled = lead.sources[0]!.sourceEnabled;
+  const location = lead.locationClass;
+  if (enabled === false || location === 'not_ch' || (brief.canton && lead.matchedLocation
+    && lead.matchedLocation.canton !== brief.canton)) return null;
+  const knownWorkplace = location !== 'unknown' && location !== 'ambiguous';
+  if (knownWorkplace && brief.location !== null && brief.location !== location) return null;
+  const reasons: UnresolvedReason[] = [];
+  if (enabled === null) reasons.push('source_status');
+  if (!knownWorkplace) reasons.push('workplace');
+  if (brief.canton && !lead.matchedLocation?.sourceUrl) reasons.push('region');
+  if (brief.internshipOnly && !/^[Ii][Nn][Tt][Ee][Rr][Nn][Ss][Hh][Ii][Pp]$/u.test(lead.employmentType ?? ''))
+    reasons.push('engagement');
+  return reasons;
+}
+
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 5;
 }
 function interpretationText(value: unknown): value is string {
   return typeof value === 'string' && bytes(value) <= 200 && !/[\p{Cc}\p{Cs}]/u.test(value);
 }
-function validPage(value: RecordValue, brief: VacancyBrief): value is RecordValue & Page {
+function validPage(value: RecordValue, header: RetainedHeader, observed: string): value is RecordValue & Page {
   if (!keys(value, ['status', 'disposition', 'observedMs', 'receivedAt', 'snapshotAt', 'echoedQuery', 'interpretedTerms',
     'queryTruncated', 'interpretationChanged', 'hasMore', 'loaded', 'matched', 'excluded', 'unresolved', 'duplicates',
     'leads', 'unresolvedLeads']) || !timestamp(value.receivedAt) || !nullableTime(value.snapshotAt)
@@ -144,12 +163,22 @@ function validPage(value: RecordValue, brief: VacancyBrief): value is RecordValu
     || !count(value.unresolved) || !count(value.duplicates) || !Array.isArray(value.leads)
     || value.leads.length !== value.matched || !value.leads.every(validLead) || !Array.isArray(value.unresolvedLeads)
     || value.unresolvedLeads.length > value.unresolved || !value.unresolvedLeads.every(unresolvedRow)
-    || value.matched + value.excluded + value.unresolved + value.duplicates !== value.loaded) return false;
+    || value.matched + value.excluded + value.unresolved + value.duplicates !== value.loaded
+    || (value.duplicates !== 0 && value.matched + value.unresolvedLeads.length === 0)) return false;
+  const received = BigInt(Date.parse(value.receivedAt));
+  if (received < BigInt(header.created) || received > BigInt(observed)) return false;
+  const brief = fromNativeBrief(header.brief);
+  if (!value.leads.every(lead => unresolvedReasons(lead, brief)?.length === 0)
+    || !value.unresolvedLeads.every(row => {
+      const expected = unresolvedReasons(row.lead, brief);
+      return expected !== null && expected.length === row.reasons.length
+        && expected.every((reason, index) => reason === row.reasons[index]);
+    })) return false;
+
   const ids = [...value.leads.map(lead => lead.listingId), ...value.unresolvedLeads.map(row => row.lead.listingId)];
-  const lower = (term: string) => [...term].map(char => char.toLowerCase()).join('');
   const words = brief.terms.split(/ +/u);
   const changed = value.queryTruncated || value.echoedQuery !== brief.terms || words.length !== value.interpretedTerms.length
-    || value.interpretedTerms.some((term, index) => lower(term) !== lower(words[index]!));
+    || value.interpretedTerms.some((term, index) => term.toLowerCase() !== words[index]!.toLowerCase());
   const disposition = value.hasMore || value.unresolved > 0 || value.duplicates > 0 || changed ? 'partial'
     : value.loaded === 0 ? 'empty' : value.matched === 0 ? 'filteredOut' : 'matches';
   return new Set(ids).size === ids.length && value.interpretationChanged === changed && value.disposition === disposition;
@@ -158,18 +187,31 @@ function validWait(value: unknown, observed: string): value is RetainedWait {
   if (!record(value)) return false;
   if (value.kind === 'none' || value.kind === 'indefinite') return keys(value, ['kind']);
   return value.kind === 'until' && keys(value, ['kind', 'deadlineMs']) && milliseconds(value.deadlineMs)
-    && BigInt(value.deadlineMs) > BigInt(observed) && BigInt(value.deadlineMs) < 9_223_372_036_854_775_807n;
+    && BigInt(value.deadlineMs) > BigInt(observed) && BigInt(value.deadlineMs) < maxMilliseconds;
 }
 function parseResult(value: unknown, header: RetainedHeader): RetainedResult {
   if (!record(value)) return reject();
   if (value.status === 'unresolvedDebit' && keys(value, ['status'])) return { status: value.status };
   if (!milliseconds(value.observedMs) || BigInt(value.observedMs) < BigInt(header.created)) return reject();
   if (value.status === 'withdrawn' && keys(value, ['status', 'observedMs'])) return { status: value.status, observedMs: value.observedMs };
-  if (value.status === 'page' && validPage(value, fromNativeBrief(header.brief))) return value;
+  if (value.status === 'page' && validPage(value, header, value.observedMs)) return value;
   if (!keys(value, ['status', 'observedMs', 'reason', 'wait']) || !validWait(value.wait, value.observedMs)) return reject();
   const { status, observedMs, wait, reason } = value;
-  if (status === 'transportFailure' && member(reason, transportReasons)) return { status, observedMs, reason, wait };
-  if (status === 'responseFailure' && member(reason, responseReasons)) return { status, observedMs, reason, wait };
+  if (status === 'transportFailure' && member(reason, transportReasons)) {
+    const expected = BigInt(observedMs) + 10_001n;
+    if (expected >= maxMilliseconds ? wait.kind === 'indefinite'
+      : wait.kind === 'until' && BigInt(wait.deadlineMs) === expected) return { status, observedMs, reason, wait };
+  }
+  if (status === 'responseFailure' && member(reason, responseReasons)) {
+    if (reason !== 'rateLimited' && reason !== 'providerUnavailable')
+      return wait.kind === 'none' ? { status, observedMs, reason, wait } : reject();
+    if (wait.kind === 'indefinite') return { status, observedMs, reason, wait };
+    if (wait.kind === 'until') {
+      const delta = BigInt(wait.deadlineMs) - BigInt(observedMs);
+      if (delta % 1_000n === 1n && (reason !== 'providerUnavailable' || delta >= 10_001n))
+        return { status, observedMs, reason, wait };
+    }
+  }
   return reject();
 }
 
@@ -198,7 +240,8 @@ function parseReview(value: unknown, brief: VacancyBrief): RetainedReview {
 
 export function createRetainedSearchRequests(entry: RetainedSearchEntry, invoke: Invoke): RetainedSearchRequests {
   let pending: RetainedReview | undefined;
-  let reviewed: RetainedReview | undefined;
+  const issued = new Set<string>();
+  const reviewed = new Map<string, RetainedReview>();
   let reviewGeneration = 0;
   let shelf: RetainedHeader[] = [];
   const request = (command: string, extra: RecordValue = {}) => entry.useRetainedSearch(handle =>
@@ -231,6 +274,8 @@ export function createRetainedSearchRequests(entry: RetainedSearchEntry, invoke:
       const reply = await request('review_retained_panta_first', { brief: native });
       if (generation !== reviewGeneration) return reject();
       const review = parseReview(reply, fromNativeBrief(native));
+      if (issued.has(review.consent)) return reject();
+      issued.add(review.consent);
       pending = { ...review, brief: { ...review.brief } };
       return review;
     },
@@ -241,7 +286,7 @@ export function createRetainedSearchRequests(entry: RetainedSearchEntry, invoke:
     async confirm(consent) {
       const accepted = pending;
       consume(consent);
-      reviewed = accepted;
+      if (accepted) reviewed.set(accepted.collection, accepted);
       const result = await request('confirm_retained_panta_first', { consent });
       return member(result, ['settled', 'uncertain'] as const) ? result : reject();
     },
@@ -249,15 +294,16 @@ export function createRetainedSearchRequests(entry: RetainedSearchEntry, invoke:
       if (!record(selection) || !keys(selection, ['collection', 'originalRead'])
         || !isGoalId(selection.collection) || !isGoalId(selection.originalRead)) return reject();
       const { collection, originalRead } = selection;
+      const listed = shelf.find(row => row.collection === collection);
+      const confirmed = reviewed.get(collection);
       const reply = await request('open_retained_panta_first', { collection, originalRead });
       if (!record(reply) || !keys(reply, ['header', 'result'])) return reject();
       const header = parseHeader(reply.header, true);
-      const listed = shelf.find(row => row.collection === collection);
       if (header.collection !== collection || header.originalRead !== originalRead
         || (listed && (listed.originalRead !== originalRead || listed.briefId !== header.briefId || listed.created !== header.created
           || !sameBrief(fromNativeBrief(listed.brief), fromNativeBrief(header.brief))))
-        || (reviewed?.collection === collection && (reviewed.consent !== originalRead
-          || !sameBrief(reviewed.brief, fromNativeBrief(header.brief))))) return reject();
+        || (confirmed && (confirmed.consent !== originalRead
+          || !sameBrief(confirmed.brief, fromNativeBrief(header.brief))))) return reject();
       return { header, result: parseResult(reply.result, header) };
     },
   };
