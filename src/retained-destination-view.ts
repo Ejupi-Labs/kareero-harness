@@ -21,7 +21,18 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   function button(text: string) {
     const control = doc.createElement('button');
     control.type = 'button';
+    control.className = 'button button-secondary';
     control.textContent = text;
+    control.addEventListener('keydown', event => {
+      if ((event.key === 'Enter' || event.key === ' ') && control.getAttribute('aria-disabled') === 'true')
+        event.preventDefault();
+    });
+    control.addEventListener('click', event => {
+      if (control.getAttribute('aria-disabled') === 'true') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    });
     return control;
   }
   const expanded = button('Check saved items');
@@ -65,21 +76,37 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     if (owned && target?.isConnected && active()) target.focus();
   }
 
+  function updateAvailability() {
+    const unavailable = busy || acknowledgement !== undefined;
+    const checks = new Set(checkButtons.values());
+    for (const control of rows.querySelectorAll('button')) {
+      const isCheck = checks.has(control);
+      const disabled = isCheck ? unavailable : busy;
+      // Keep the focused control in place while preventing keyboard and click activation.
+      if (disabled) control.setAttribute('aria-disabled', 'true');
+      else control.removeAttribute('aria-disabled');
+      if (isCheck) control.textContent = disabled ? 'Check unavailable' : 'Check';
+    }
+  }
+
   async function work<T>(trigger: HTMLButtonElement, run: () => Promise<T>,
     update: (result: T, attentionAtStart: number) => void, failed: (attentionAtStart: number) => void) {
-    if (busy || !current(generation) || (trigger !== expanded && !panel.contains(trigger))) return;
+    if (busy || !current(generation) || (trigger !== expanded && !panel.contains(trigger))
+      || trigger.getAttribute('aria-disabled') === 'true') return;
     const started = ++generation;
     const focus = attention;
     busy = true;
-    if (trigger !== expanded) trigger.setAttribute('aria-disabled', 'true');
+    updateAvailability();
     try {
       const result = await run();
       if (current(started)) update(result, focus);
     } catch {
       if (current(started)) failed(focus);
     } finally {
-      if (trigger !== expanded) trigger.removeAttribute('aria-disabled');
-      if (current(started)) busy = false;
+      if (current(started)) {
+        busy = false;
+        updateAvailability();
+      }
     }
   }
 
@@ -138,12 +165,19 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     identity.textContent = `Reference ${reference.operation}`;
     const check = button('Check');
     check.setAttribute('aria-label', `Check ${kind.toLowerCase()} reference ${reference.operation}`);
+    const checked = doc.createElement('p');
+    checked.hidden = true;
+    const reportCheck = (text: string) => {
+      checked.hidden = false;
+      checked.textContent = text;
+      publish(`Reference ${reference.operation}: ${text}`);
+    };
     checkButtons.set(item, check);
     check.addEventListener('click', () => {
       if (busy || !current(generation) || acknowledgement) return;
       clearOffer();
       void work(check, () => api.check(reference.operation), result => {
-        publish(statusText[result]);
+        reportCheck(statusText[result]);
         const review = button('Remove check reference');
         offered = review;
         item.append(review);
@@ -154,9 +188,9 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
               publish('Removal review is unavailable. Check the item again.');
             });
         });
-      }, () => publish('Saved item check unavailable.'));
+      }, () => reportCheck('Saved item check unavailable.'));
     });
-    item.append(title, identity, check);
+    item.append(title, identity, check, checked);
     return item;
   }
 
