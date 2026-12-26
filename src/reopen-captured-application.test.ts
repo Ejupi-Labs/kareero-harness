@@ -960,7 +960,7 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
   };
   const words = 'My newer draft for the entered stream survey.';
 
-  async function visit(origin: Entry, label: 'Cancel' | 'Return to saved documents') {
+  async function visit(origin: Entry, label: 'Cancel' | 'Return to saved documents', manualFacts: Fact[] = facts) {
     const peer = publicApplicationPeer(false, false, label === 'Cancel' && origin === 'Direct' ? 'other' : 'exact');
     const operation = { ...manualScope, operationId: fixtureId(882), digest: 'c'.repeat(64) };
     let receipt: Saved | undefined;
@@ -983,7 +983,7 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
       }
       if (input?.vacancyId === manualScope.vacancyId) {
         expect(input.goalId).toBe(goal.id);
-        if (command === 'get_packet_context') return { postings: [posting], facts, history: [] };
+        if (command === 'get_packet_context') return { postings: [posting], facts: manualFacts, history: [] };
         if (command === 'save_application_packet') {
           expect(input).toEqual(operation);
           return manualSave();
@@ -992,8 +992,9 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
       if (command === 'preview_application_packet' &&
           (args?.input as PacketDraft | undefined)?.selection.vacancyId === manualScope.vacancyId) {
         const draft = args!.input as PacketDraft;
-        const reviewed = { draft, source: posting.source, reviewedAt: entered.enteredAt, facts: [],
-          documents: { cv: [], letter: [{ style: 'body' as const, text: draft.narrative }] } };
+        const reviewed = { draft, source: posting.source, reviewedAt: entered.enteredAt,
+          facts: draft.facts.map(pick => manualFacts.find(fact => fact.id === pick.id && fact.revision === pick.revision)!),
+          documents: { cv: draft.facts.map(pick => ({ style: 'body' as const, text: pick.cv })), letter: [{ style: 'body' as const, text: draft.narrative }] } };
         receipt = { operation, version: 1, savedAt: entered.enteredAt, reviewed };
         return { operation, reviewed, questions: [] };
       }
@@ -1079,7 +1080,7 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
   });
 
   it('keeps the active Career child and returns to the manual application before departure', async () => {
-    const f = await visit('Agent', 'Return to saved documents');
+    const f = await visit('Agent', 'Return to saved documents', []);
     await press(button(f.panel, 'Add a career fact'));
     const child = f.view.root.querySelector<HTMLElement>('.application-fact-visit')!;
     setText(child, 'What did you do?', 'My unsaved field measurements.');
@@ -1097,7 +1098,10 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
   it('holds departure through an unresolved manual Save and allows return after its exact receipt', async () => {
     const f = await visit('Direct', 'Return to saved documents');
     tick(f.panel, 'I approve this motivation for the letter');
+    tick(f.panel, 'Include ' + facts[0].contribution);
+    tick(f.panel, 'I confirm my revised wording matches this fact');
     await press(button(f.panel, review));
+    await vi.waitFor(() => expect(buttons(f.panel, save)).toHaveLength(1));
     await press(button(f.panel, save));
     expect(f.manualSave).toHaveBeenCalledOnce();
     const claim = localStorage.getItem(f.key);

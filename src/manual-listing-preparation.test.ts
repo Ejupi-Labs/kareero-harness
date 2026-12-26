@@ -715,7 +715,7 @@ describe('manual application workspace from the saved Agent listing', () => {
       expect(mounting).toHaveBeenNthCalledWith(1, older.parentElement, scope, expect.any(Function),
         { listing, goalTitle: goal.title }, expect.objectContaining({
           factVisitState: expect.any(Function), openFact: expect.any(Function),
-        }));
+        }), { register: expect.any(Function) });
       button(older, 'Back to listing').click();
       expect(document.activeElement).toBe(prepare);
       prepare.click(); await settle();
