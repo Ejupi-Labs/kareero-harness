@@ -2,16 +2,54 @@
 
 from contextlib import closing, nullcontext
 from pathlib import Path
+import re
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import Mock, patch
 
+import account_bootstrap
 import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
+
+
+class StagedObserverImports(unittest.TestCase):
+    def test_observers_import_reservation_with_only_their_staged_helpers(self):
+        source = Path(__file__).resolve().parent
+        for runner, inventory, entry in (
+            ("qualify.sh", account_bootstrap.ORIGINAL, "observe"),
+            ("qualify_bound.sh", account_bootstrap.BOUND, "bound_reservation"),
+        ):
+            with self.subTest(runner=runner), tempfile.TemporaryDirectory() as directory:
+                script = (source / runner).read_text(encoding="utf-8")
+                loop = re.search(r"^for helper ([^;]+); do$", script, re.MULTILINE)
+                self.assertIsNotNone(loop)
+                names = set(loop.group(1).replace("\\", "").split())
+                staged = Path(directory)
+                self.assertEqual(names, {name for name in inventory if name.endswith(".py")})
+                for name in names:
+                    shutil.copyfile(source / name, staged / name)
+                if "bound-source" in inventory:
+                    (staged / "bound-source").touch()
+                self.assertEqual({path.name for path in staged.iterdir()}, inventory)
+
+                # Both entries can defer importing first_reservation until later in the visit.
+                command = (
+                    "import importlib, sys; sys.path.append(sys.argv[1]); "
+                    "importlib.import_module(sys.argv[2]); import first_reservation"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", "-c", command, directory, entry],
+                    cwd=directory, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReservationProcessDiagnostics(unittest.TestCase):
@@ -475,6 +513,66 @@ class GuardFirstSequenceDiagnostics(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 self.writer_failure(lines, label, teardown=True)
+
+    def test_fixed_vocabulary_at_the_actual_actor_predicates(self):
+        from first_reservation import ReservationActor, WriterActor, guard_sequence
+        from receipt import GUARD_FIRST_SEQUENCE_REFUSALS
+
+        def completing(actor):
+            actor.finish()
+        cases = (
+            ("CHOICE_CONFIRMATION", "choose-passages", None, lambda actor: actor.materials("HELD"), ["unexpected"]),
+            ("CHOICE_CORRECTION", "choose-passages", None, lambda actor: actor.paused("passages-corrected"), ["unexpected"]),
+            ("CHOICE_COMPLETION", "choose-passages", None, completing, ["unexpected"]),
+            ("WINNER_REOPEN", "reserve-recorded", None, lambda actor: actor.paused("passages-reopened"), ["unexpected"]),
+            ("WINNER_PROPOSAL", "reserve-recorded", None,
+             lambda actor: actor.payload("reservation-before-commit", "a" * 64), ["unexpected"]),
+            ("WINNER_COMMITMENT", "reserve-recorded", None,
+             lambda actor: actor.payload("reservation-after-commit", "a" * 64), ["unexpected"]),
+            ("WINNER_REPLY", "reserve-recorded", None, lambda actor: actor.paused("reservation-confirmed"), ["unexpected"]),
+            ("WINNER_COMPLETION", "reserve-recorded", None, completing, ["unexpected"]),
+            ("COMPETITOR_REFUSAL", "race-lose", None, lambda actor: actor.paused("reservation-refused"), ["unexpected"]),
+            ("COMPETITOR_COMPLETION", "race-lose", None, completing, ["unexpected"]),
+            ("WRITER_READY", None, None, lambda actor: actor.accept("unexpected"), []),
+            ("WRITER_COMPLETION", None, None, completing, ["unexpected"]),
+            ("COLD_FIRST_READ", "cold", 1, lambda actor: actor.payload("reservation-cold", "a" * 64), ["unexpected"]),
+            ("COLD_FIRST_COMPLETION", "cold", 1, completing, ["unexpected"]),
+            ("COLD_SECOND_READ", "cold", 2, lambda actor: actor.paused("reservation-cold"), ["unexpected"]),
+            ("COLD_SECOND_COMPLETION", "cold", 2, completing, ["unexpected"]),
+        )
+        store_open = "WRITER BEFORE store-open"
+        store_begin = "WRITER BEFORE store-begin"
+        for outcome, stages in (
+            ("WRITER BLOCKED", (
+                ("WRITER_STORE_OPEN", []), ("WRITER_STORE_BEGIN", [store_open]),
+                ("WRITER_BLOCKED", [store_open, store_begin]),
+            )),
+            ("WRITER HELD store-begin", (
+                ("WRITER_RESUME_STORE_OPEN", []), ("WRITER_RESUME_STORE_BEGIN", [store_open]),
+                (None, [store_open, store_begin]),
+            )),
+        ):
+            cases += tuple((edge, None, None, lambda actor, outcome=outcome: actor.begin(outcome),
+                            [*lines, "unexpected"]) for edge, lines in stages)
+
+        covered = set()
+        for edge, mode, cold_ordinal, fail, lines in cases:
+            label = "RESERVATION_SEQUENCE" if edge is None else f"RESERVATION_SEQUENCE_{edge}"
+            with self.subTest(label=label):
+                actor = object.__new__(WriterActor if mode is None else ReservationActor)
+                actor.mode = mode
+                actor._guard_sequence_read = cold_ordinal
+                actor.reply = Mock()
+                actor.attest = Mock()
+                with patch.object(actor, "nonempty", side_effect=lines):
+                    report = {"schema": "linux-saved-cv-v9", "case": "FIRST_RESERVATION"}
+                    with self.assertRaises(observe.Refusal) as failure:
+                        with guard_sequence(report, "campaign", 2):
+                            fail(actor)
+                    self.assertEqual(failure.exception.args, (label,))
+            if edge is not None:
+                covered.add(label)
+        self.assertEqual(covered, GUARD_FIRST_SEQUENCE_REFUSALS)
 
     def test_wrong_ordinal_route_schema_and_no_line_failure_retain_original_refusal(self):
         for options in ({"ordinal": 1}, {"route": "panta"}, {"schema": "linux-confirmed-passages-v2"}):
