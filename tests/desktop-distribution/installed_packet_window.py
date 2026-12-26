@@ -485,24 +485,31 @@ def manual_reference_term_shape(listing, index, children, reference):
     def decorated(text):
         return compact(text) == compact(label) or re.search(r"(?<!\w)Listing\s+ID(?!\w)", text)
 
+    def text_leaf(row):
+        return row["role"] in MANUAL_TEXT_CHILDREN and not children.get(row["id"]) and readable(row)
+
+    def sole_text_child(row):
+        nested = children.get(row["id"], ())
+        return nested[0] if len(nested) == 1 and text_leaf(nested[0]) else None
+
     def caption(row):
         own = text_values(row)
-        leaves = [node for node in descendants(row) if node["role"] in MANUAL_TEXT_CHILDREN
-                  and not children.get(node["id"])]
-        words = [text_values(node) for node in leaves]
-        exact_child = any(values == {label} for values in words)
-        if exact_child:
+        nested = children.get(row["id"], ())
+        child = sole_text_child(row)
+        child_text = text_values(child) if child is not None else set()
+        if child_text == {label}:
             return "disagreement" if own and own != {label} else "child"
         if label in own:
-            if len(own) > 1 or any(values and values != {label} for values in words):
+            if len(own) > 1 or (child_text and child_text != {label}):
                 return "disagreement"
             return "alternate" if row["parent"] == listing["id"] else "nested"
-        if len(words) > 1 and all(len(values) == 1 for values in words):
-            joined = " ".join(next(iter(values)) for values in words)
-            if compact(joined) == compact(label):
-                return "split"
-        if any(decorated(text) for text in own) or (
-                len(words) == 1 and any(decorated(text) for text in words[0])):
+        if len(nested) > 1 and all(text_leaf(node) for node in nested):
+            words = [text_values(node) for node in nested]
+            if all(len(values) == 1 for values in words):
+                joined = " ".join(next(iter(values)) for values in words)
+                if compact(joined) == compact(label):
+                    return "split"
+        if any(decorated(text) for text in own | child_text):
             return "decorated"
         return None
 
@@ -515,10 +522,9 @@ def manual_reference_term_shape(listing, index, children, reference):
 
     facts = list(descendants(listing))
     captions = [(row, kind) for row in facts if (kind := caption(row)) is not None]
-    # A container's exact text and its own terminal child are one caption.
-    captions = [(row, kind) for row, kind in captions
-                if not any(other["id"] != row["id"] and containing_child(row, other["id"]) is not None
-                           for other, _ in captions)]
+    # Only a single immediate text child can corroborate its caption parent.
+    echoed_captions = {child["id"] for row, _ in captions if (child := sole_text_child(row)) is not None}
+    captions = [(row, kind) for row, kind in captions if row["id"] not in echoed_captions]
     if not captions:
         return None
     if len(captions) != 1:
@@ -527,10 +533,10 @@ def manual_reference_term_shape(listing, index, children, reference):
     values = [(row, text_values(row)) for row in facts
               if row["role"] == "description value" or row["role"] in MANUAL_TEXT_CHILDREN
               if any(re.fullmatch(LISTING_ID, text) for text in text_values(row))]
-    # Count separate value carriers, not the same aggregate echoed on its child.
-    values = [(row, texts) for row, texts in values
-              if not any(other["id"] != row["id"] and texts == other_texts
-                         and containing_child(row, other["id"]) is not None for other, other_texts in values)]
+    # Collapse one immediate value echo without hiding competing children.
+    echoed_values = {child["id"] for row, texts in values
+                     if (child := sole_text_child(row)) is not None and text_values(child) == texts}
+    values = [(row, texts) for row, texts in values if row["id"] not in echoed_values]
     siblings = children[term["parent"]]
     position = siblings.index(term) + 1
     adjacent = siblings[position] if position < len(siblings) else None
