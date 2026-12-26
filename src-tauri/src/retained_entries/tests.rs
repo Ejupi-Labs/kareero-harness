@@ -1,3 +1,5 @@
+mod forget;
+
 use super::*;
 use crate::{goal_store::GoalStore, goals::CreateGoalInput};
 use rusqlite::{Connection, params};
