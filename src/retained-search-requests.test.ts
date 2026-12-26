@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RetainedSearchEntry } from './retained-search-entry';
+import { createRetainedSearchRequests } from './retained-search-requests';
+import { briefFields, type VacancyBrief } from './vacancy-reads';
+
+const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const goal = id(1), direct = id(2), agent = id(3), collection = id(4), consent = id(5), briefId = id(6);
+const brief: VacancyBrief = { terms: 'water engineer', canton: 'ZH', location: 'physical_ch', internshipOnly: false };
+const nativeBrief = { ...brief, location: 'physical' };
+const selection = { collection, originalRead: consent };
+const header = { ...selection, briefId, brief: nativeBrief, createdMs: '123' };
+const unresolved = { header, result: { status: 'unresolvedDebit' } };
+const noEffect = async () => { throw new Error('unexpected command'); };
+
+describe('local retained search request boundary', () => {
+  it('uses the exact Direct generation, verified review and one confirmation', async () => {
+    const nav = vi.fn(async () => [{ ...selection, briefId, brief: nativeBrief, created: 123 }]);
+    const entry = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
+    const native = vi.fn(async (command: string) => {
+      if (command === 'probe_retained_panta_history') return 'fresh';
+      if (command === 'review_retained_panta_first') return { collection, consent, brief: nativeBrief, fields: briefFields(brief) };
+      if (command === 'confirm_retained_panta_first') return 'uncertain';
+      if (command === 'open_retained_panta_first') return unresolved;
+      throw new Error('unexpected command');
+    });
+    const requests = createRetainedSearchRequests(entry, native);
+    expect(await requests.history()).toBe('fresh');
+    expect(await requests.list()).toEqual([{ ...selection, briefId, brief: nativeBrief, created: 123 }]);
+    expect(await requests.review(brief)).toEqual({ collection, consent, brief, fields: briefFields(brief) });
+    expect(await requests.confirm(consent)).toBe('uncertain');
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    expect(await requests.open(selection)).toEqual({
+      header: { ...selection, briefId, brief: nativeBrief, created: 123 }, result: unresolved.result,
+    });
+    expect(nav).toHaveBeenCalledExactlyOnceWith('list_retained_panta_collections', { input: { entry: direct } });
+    expect(native.mock.calls).toEqual([
+      ['probe_retained_panta_history', { input: { entry: direct } }],
+      ['review_retained_panta_first', { input: { entry: direct, brief: nativeBrief } }],
+      ['confirm_retained_panta_first', { input: { entry: direct, consent } }],
+      ['open_retained_panta_first', { input: { entry: direct, ...selection } }],
+    ]);
+  });
+
+  it('rejects duplicate review fields and does not permit a consent from a malformed review', async () => {
+    const native = vi.fn(async () => ({
+      collection, consent, brief: nativeBrief, fields: briefFields(brief).map(() => ({ name: 'q', value: brief.terms })),
+    }));
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    await expect(requests.review(brief)).rejects.toThrow();
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    expect(native).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { ...unresolved, header: { ...header, originalRead: id(7) } },
+    { ...unresolved, header: { ...header, createdMs: '0123' } },
+    { ...unresolved, result: { status: 'unresolvedDebit', observedMs: '123' } },
+    { ...unresolved, result: { status: 'responseFailure', observedMs: '123', reason: 'timeout', wait: { kind: 'none' } } },
+  ])('refuses malformed or mismatched first evidence', async reply => {
+    const entry = new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct));
+    await expect(createRetainedSearchRequests(entry, async () => reply).open(selection)).rejects.toThrow();
+  });
+
+  it('discards late Direct and Agent replies and sends the child generation only', async () => {
+    const nav = vi.fn(async command => command === 'enter_agent_panta_search' ? agent : null);
+    const parent = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
+    const native = vi.fn<(command: string, args: Record<string, unknown>) => Promise<unknown>>();
+    let complete!: (value: unknown) => void;
+    let started!: () => void;
+    const began = new Promise<void>(resolve => { started = resolve; });
+    native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; started(); }));
+    const original = createRetainedSearchRequests(parent, native);
+    const pending = original.history();
+    await began;
+    const child = parent.move('enter_agent_panta_search')!;
+    complete('protected');
+    await expect(pending).rejects.toThrow();
+    await expect(original.history()).rejects.toThrow();
+    const current = createRetainedSearchRequests(child, native);
+    native.mockResolvedValueOnce('protected');
+    expect(await current.history()).toBe('protected');
+    expect(native).toHaveBeenLastCalledWith('probe_retained_panta_history', { input: { entry: agent } });
+
+    let openStarted!: () => void;
+    const opening = new Promise<void>(resolve => { openStarted = resolve; });
+    native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; openStarted(); }));
+    const late = current.open(selection);
+    await opening;
+    child.close();
+    complete(unresolved);
+    await expect(late).rejects.toThrow();
+    await expect(current.open(selection)).rejects.toThrow();
+    expect(native).toHaveBeenCalledTimes(3);
+  });
+});
