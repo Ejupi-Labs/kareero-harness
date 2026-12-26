@@ -270,6 +270,22 @@ def actor_type():
     return BoundActor
 
 
+def confirmations_ready(producer):
+    """Stop after the three real saves, before either refusal or any contender."""
+    producer.reply()
+    for _ in range(3):
+        producer.materials("HELD")
+    producer.paused("confirmations-ready")
+
+
+def prior_choices_refused(producer, latest, unchanged):
+    """A stale reading or a sibling cannot start another Materials transaction."""
+    for stage in ("stale-refused", "sibling-refused", "current"):
+        producer.reply()
+        producer.paused(stage, latest if stage == "current" else None)
+        unchanged()
+
+
 def run_case(run, case, route, order, journey, deadline):
     from contextlib import ExitStack
 
@@ -335,11 +351,7 @@ def run_case(run, case, route, order, journey, deadline):
         producer = stack.enter_context(Actor(run, case, route, "bound-" + order))
         if order == "inspection-first" and peer is None:
             peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
-        producer.reply()
-        for _ in range(3):
-            producer.materials("HELD")
-        producer.marker("RESERVATION MATERIALS BEGIN")
-        producer.paused("stale-materials-begin")
+        confirmations_ready(producer)
         confirmed = case.snapshot()
         first.unchanged_files(initial, confirmed, changed=(first.LEDGER,), added=(first.LOCK,))
         require(first.materials_rows(case) == material)
@@ -352,15 +364,13 @@ def run_case(run, case, route, order, journey, deadline):
             first.ORIGINAL: first.CLOSE, first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR,
             first.LOCK: first.LOCK_CREATION,
         })
-        producer.reply()
-        producer.marker("RESERVATION MATERIALS HELD")
-        for stage in ("stale-refused", "sibling-refused", "current"):
-            producer.paused(stage, producer_current if stage == "current" else None)
+
+        def unchanged_confirmations():
             case.unchanged(confirmed)
             require(snapshot(confirmed, passages) == before and first.materials_rows(case) == material)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
-            if stage != "current":
-                producer.reply()
+
+        prior_choices_refused(producer, producer_current, unchanged_confirmations)
         event("current", producer, requestDigest=producer_current)
         if peer is not None:
             peer.reply()
