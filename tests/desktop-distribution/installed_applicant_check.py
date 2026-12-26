@@ -29,15 +29,25 @@ FACT = "I checked a synthetic shipment."
 FACT_SOURCE = "Practice exercise"
 DIRECTION = "Use short sentences and include one concrete example."
 ROUTES = ("first-launch", "existing-fact")
+DRAFT_ROUTE = "company-draft"
 START = ("ordinary-account", "installed-package", "prelaunch-absent", "first-window")
 FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified")
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
 WRITER = ("writing-window", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
 READER = ("reader-window", "current-discovered", "source-read", "source-focus-returned", "check-confirmed", "reader-closed", "unchanged-after-read")
+WRITING_FORM_REFUSALS = {
+    "writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
+    "writing-italian-binding", "writing-italian-focus", "writing-italian-visibility", "writing-italian-readback",
+}
+WINDOW_CLOSE_REFUSALS = {
+    "window-close-already-closed", "window-close-timeout", "window-close-exit", "window-close-group",
+    "window-close-descendants", "window-close-image", "window-close-unclosed",
+}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
            "native-state", "window-close", "scope-retirement", "unexpected-failure", "carrier-incomplete"}
+REASONS |= WINDOW_CLOSE_REFUSALS
 PIN_LENGTHS = {"sourceRevision": 40, "tree": 40, "archiveSha256": 64, "desktopSha256": 64}
 MAX_OUTPUT = 16384
 RESULT_NAME = "installed-applicant-result.json"
@@ -90,15 +100,33 @@ def confirmation_time(text, expected=None):
 
 
 def required_observations(route):
+    if route == DRAFT_ROUTE:
+        from installed_company_draft_window import READ_STEPS, WRITE_STEPS
+
+        return (START + ENROLLMENT + ("companies-and-files-verified", "writing-window") + WRITE_STEPS
+                + ("writer-closed", "save-verified", "reader-window") + READ_STEPS
+                + ("reader-closed", "unchanged-after-read"))
     return START + (("fact-created",) if route == "existing-fact" else ()) + ENROLLMENT + WRITER + READER
 
 
 def required_evidence(route):
+    if route == DRAFT_ROUTE:
+        return ("enrollment", "genesis", "originals", "saved", "afterRead")
     return ("enrollment", "genesis", "saved", "afterRead") + (("fact",) if route == "existing-fact" else ())
 
 
+def reasons(route):
+    if route == DRAFT_ROUTE:
+        from installed_company_draft_check import ACTOR_REASONS
+        from installed_company_draft_window import REASONS as WINDOW_REASONS, NOTE_REFUSALS, TREE_REFUSALS
+
+        return REASONS | ACTOR_REASONS | WINDOW_REASONS | NOTE_REFUSALS | TREE_REFUSALS.keys()
+    return REASONS | WRITING_FORM_REFUSALS
+
+
 def new_receipt(route, pins):
-    return {"schema": "installed-applicant-route-v1", "route": route, "platform": "linux-x86_64",
+    schema = "installed-company-draft-v1" if route == DRAFT_ROUTE else "installed-applicant-route-v1"
+    return {"schema": schema, "route": route, "platform": "linux-x86_64",
             **pins, "outcome": "INCOMPLETE", "reason": "unexpected-failure", "observations": [],
             "viewports": [], "evidence": {}}
 
@@ -106,9 +134,11 @@ def new_receipt(route, pins):
 def valid_receipt(receipt, route, pins, returncode):
     if returncode or not isinstance(receipt, dict) or set(receipt) != set(new_receipt(route, pins)):
         return None
-    if (receipt["schema"] != "installed-applicant-route-v1" or receipt["route"] != route
+    lengths = PIN_LENGTHS | ({"fixtureSha256": 64} if route == DRAFT_ROUTE else {})
+    if (set(pins) != set(lengths) or receipt["schema"] != new_receipt(route, pins)["schema"]
+            or receipt["route"] != route
             or receipt["platform"] != "linux-x86_64"
-            or any(not exact_hex(receipt[key], size) or receipt[key] != pins[key] for key, size in PIN_LENGTHS.items())):
+            or any(not exact_hex(receipt[key], size) or receipt[key] != pins[key] for key, size in lengths.items())):
         return None
     events, evidence, viewports = receipt["observations"], receipt["evidence"], receipt["viewports"]
     if not isinstance(events, list) or not isinstance(evidence, dict) or not isinstance(viewports, list):
@@ -118,13 +148,40 @@ def valid_receipt(receipt, route, pins, returncode):
             and type(item["width"]) is int and type(item["height"]) is int
             and 600 <= item["width"] <= 1280 and 480 <= item["height"] <= 800 for item in viewports):
         return None
+    if route == DRAFT_ROUTE and any(view != {"width": 960, "height": 700} for view in viewports):
+        return None
     expected = required_observations(route)
-    allowed = set(required_evidence(route)) | {"absence"}
+    allowed = set(required_evidence(route))
+    if route == "first-launch":
+        allowed.add("absence")
     if not all(key in allowed and exact_hex(value, 64) for key, value in evidence.items()):
         return None
     reason, outcome = receipt["reason"], receipt["outcome"]
-    if not isinstance(reason, str) or reason not in REASONS:
+    if not isinstance(reason, str) or reason not in reasons(route):
         return None
+    if reason in WINDOW_CLOSE_REFUSALS and outcome != "FAIL":
+        return None
+    if reason in WRITING_FORM_REFUSALS:
+        at_review = expected[:expected.index("empty-visible") + 1]
+        originals = set(required_evidence(route)) - {"saved", "afterRead"}
+        if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
+            return None
+    if route == DRAFT_ROUTE:
+        from installed_company_draft_window import NOTE_REFUSALS, TREE_REFUSALS
+
+        if reason in NOTE_REFUSALS and (outcome != "FAIL"
+                or tuple(events) != expected[:expected.index("company-identified") + 1]
+                or set(evidence) != {"enrollment", "genesis", "originals"}):
+            return None
+
+        launch = TREE_REFUSALS.get(reason)
+        if launch:
+            original_evidence = {"enrollment", "genesis", "originals"}
+            if launch == "reader-window":
+                original_evidence.add("saved")
+            if (outcome != "FAIL" or tuple(events) != expected[:expected.index(launch) + 1]
+                    or set(evidence) != original_evidence):
+                return None
     if outcome == "PASS":
         if (reason != "complete" or tuple(events) != expected or set(evidence) != set(required_evidence(route))
                 or evidence["afterRead"] != evidence["saved"]):
@@ -155,6 +212,24 @@ def summarize_routes(pins, routes):
     return {"schema": "installed-applicant-check-v1", "platform": "linux-x86_64", **pins,
             "outcome": outcome, "routes": observed,
             "separateQualification": ["painted-visual-review", "speech", "letter-return", "other-platforms"]}
+
+
+def writing_status(summary, blank_status, fact_status, independent):
+    """Use a distinct nonzero status only for a fully retired, pre-Save stop."""
+    if blank_status != 0 or fact_status != 0:
+        return 1
+    if summary["outcome"] == "PASS":
+        return 0
+    if independent and summary["outcome"] == "FAIL":
+        for route in ROUTES:
+            # summarize_routes already validated each observation, package pin
+            # and evidence set. Missing or unusable carrier data is INCOMPLETE.
+            checked = summary["routes"][route]
+            if checked["outcome"] != "PASS" and not (
+                    checked["outcome"] == "FAIL" and checked["reason"] in WRITING_FORM_REFUSALS):
+                return 1
+        return 42
+    return 1
 
 
 def sha(data):
@@ -395,11 +470,13 @@ def direction_state(registry, control, pins, writing_root, head):
 def registered_home(route):
     account = pwd.getpwuid(os.geteuid())
     home = Path(account.pw_dir)
-    expected = "kareero-writing-" + ("blank" if route == "first-launch" else "fact")
+    expected = {ROUTES[0]: "kareero-writing-blank", ROUTES[1]: "kareero-writing-fact",
+                DRAFT_ROUTE: "kareero-company-draft"}[route]
+    prefix = "kareero-draft" if route == DRAFT_ROUTE else "kareero-writing"
     require(os.getuid() == os.geteuid() != 0 and os.getegid() == account.pw_gid and account.pw_name == expected
             and account.pw_shell == "/usr/sbin/nologin" and str(home) == os.environ.get("HOME"), "account-preflight")
     require(home.name == "home" and home.parent.parent == Path("/var/lib")
-            and re.fullmatch(r"kareero-writing\.[a-zA-Z0-9]{10}", home.parent.name), "account-preflight")
+            and re.fullmatch(prefix + r"\.[a-zA-Z0-9]{10}", home.parent.name), "account-preflight")
     require(home.resolve() == home and private_object(home, True), "account-preflight")
     for ancestor in home.parents:
         info = ancestor.lstat()
@@ -514,6 +591,11 @@ def prove_route(args, pins, receipt):
         if route == "existing-fact":
             require(fact_evidence(workspace) == evidence["fact"])
         observe("genesis-verified")
+        if route == DRAFT_ROUTE:
+            from installed_company_draft_check import visit
+
+            visit(desktop, home, pins, receipt, original, control, registry)
+            return
         with desktop.launch() as app:
             receipt["viewports"].append(app.viewport)
             observe("writing-window")
@@ -619,27 +701,44 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PIN_LENGTHS:
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--fixtureSha256")
     sub = parser.add_subparsers(dest="action", required=True)
     run = sub.add_parser("run")
-    run.add_argument("route", choices=ROUTES)
+    run.add_argument("route", choices=(*ROUTES, DRAFT_ROUTE))
     run.add_argument("archive", type=Path)
     run.add_argument("package_receipt", type=Path)
     transfer = sub.add_parser("recover")
-    transfer.add_argument("route", choices=ROUTES)
+    transfer.add_argument("route", choices=(*ROUTES, DRAFT_ROUTE))
+    draft = sub.add_parser("summarize-drafts")
+    draft.add_argument("result", type=Path)
+    draft.add_argument("status", type=int)
     report = sub.add_parser("summarize")
     report.add_argument("blank", type=Path)
     report.add_argument("blank_status", type=int)
     report.add_argument("fact", type=Path)
     report.add_argument("fact_status", type=int)
+    report.add_argument("--independent-company", action="store_true")
     args = parser.parse_args()
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
+    is_draft = args.action == "summarize-drafts" or getattr(args, "route", None) == DRAFT_ROUTE
+    if is_draft != (args.fixtureSha256 is not None) or is_draft and not exact_hex(args.fixtureSha256, 64):
+        return 2
+    if is_draft:
+        pins["fixtureSha256"] = args.fixtureSha256
+    if args.action == "summarize-drafts":
+        result = read_route(args.result, args.status, DRAFT_ROUTE, pins)
+        if result is None:
+            result = new_receipt(DRAFT_ROUTE, pins)
+            result["reason"] = "scope-retirement" if args.status == 97 else "carrier-incomplete"
+        print(json.dumps(result, sort_keys=True))
+        return 0 if not args.status and result["outcome"] == "PASS" else 1
     if args.action == "summarize":
         result = summarize_routes(pins, {"first-launch": read_route(args.blank, args.blank_status, "first-launch", pins),
                                          "existing-fact": read_route(args.fact, args.fact_status, "existing-fact", pins)})
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["outcome"] == "PASS" else 1
+        return writing_status(result, args.blank_status, args.fact_status, args.independent_company)
     if args.action == "recover":
         try:
             data = read_private_result(registered_home(args.route))
@@ -653,7 +752,7 @@ def main():
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        reason = failed.reason if failed.reason in REASONS else "unexpected-failure"
+        reason = failed.reason if failed.reason in reasons(args.route) else "unexpected-failure"
         receipt.update(outcome="FAIL", reason=reason)
     except Exception:
         receipt.update(outcome="INCOMPLETE", reason="unexpected-failure")

@@ -11,6 +11,8 @@ use tauri::{
     webview::InvokeRequest,
 };
 
+mod open_application_visit;
+
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FollowIdentity {
@@ -55,10 +57,12 @@ struct ColdEvidence {
     retired_entry: Uuid,
     retired_original: Value,
     retired_review: Value,
+    draft_history_digest: [u8; 32],
 }
 
 const PERSONAL_EXPERIENCE: &str = "I met the workshop team. Ask about part-time schedules.";
 const PRIVATE_COMMAND: &str = "visit_private_experience";
+const DRAFT_COMMAND: &str = "visit_open_application";
 const COMPANY_NOTE: &str = "visit_company_note";
 const DISTINCT_EXPERIENCE: &str = "Ask the other workshop about evening shifts.";
 
@@ -77,6 +81,7 @@ fn employer_window(
             read_followed_companies_shelf,
             super::super::employer_decisions::visit_employer_decisions,
             super::super::employer_decisions::experience::visit_private_experience,
+            super::open_application::visit_open_application,
             super::super::employer_decisions::experience::visit_company_note
         ])
         .build(employer_context())
@@ -102,6 +107,11 @@ fn native_response(
     command: &str,
     input: Value,
 ) -> Result<InvokeResponseBody, Value> {
+    let envelope = if command == DRAFT_COMMAND {
+        json!({"request":input})
+    } else {
+        json!({"input":input})
+    };
     get_ipc_response(
         main,
         InvokeRequest {
@@ -109,7 +119,7 @@ fn native_response(
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: "tauri://localhost".parse().unwrap(),
-            body: InvokeBody::Json(json!({"input":input})),
+            body: InvokeBody::Json(envelope),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         },
@@ -144,12 +154,14 @@ fn resolve_company(
 }
 
 impl Entries {
-    pub(crate) fn prove_original_employer_choice(
+    pub(crate) fn prove_original_employer_choice<T: Eq>(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
         follows: [FollowReceipt; 2],
         private_reason: &str,
         unchanged: impl Fn(),
+        policy_owner: &std::path::Path,
+        snapshot: impl Fn(bool) -> T,
     ) -> Value {
         let goal = follows[0].goal;
         assert_eq!(follows[1].goal, goal);
@@ -341,6 +353,20 @@ impl Entries {
         assert_ne!(one["review"], one["original"]);
         assert_ne!(confirm(&one["original"], "this-goal")["status"], "excluded");
         unchanged();
+        let draft_history_digest = open_application_visit::record(
+            &main,
+            profile,
+            policy_owner,
+            employer.handle,
+            namesake_subject.handle,
+            &choose,
+            &snapshot,
+        );
+        // The deliberate draft write changed the Company Shelf pair. Issue a
+        // fresh review before continuing the original employer decision journey.
+        let key = choose(employer.handle);
+        let one = review(key.evidence);
+        assert_eq!(one["status"], "ready");
         let result = confirm(&one["review"], "this-goal");
         assert_eq!(result["status"], "excluded");
         assert_eq!(result["decision"]["scope"], "this-goal");
@@ -367,6 +393,8 @@ impl Entries {
             json!(["this-goal", "all-goals"])
         );
         assert!(confirm(&both["review"], "all-goals").is_null());
+        let excluded = choose(employer.handle);
+        open_application_visit::assert_excluded(&main, excluded);
         let other = choose(namesake_subject.handle);
         assert_eq!(review(other.evidence)["applicableCoverage"], json!([]));
         let key = choose(employer.handle);
@@ -517,6 +545,7 @@ impl Entries {
             retired_entry: returned,
             retired_original: original["selector"].clone(),
             retired_review: undo["review"].clone(),
+            draft_history_digest,
         })
         .unwrap()
     }
@@ -673,6 +702,14 @@ impl Entries {
         let withdrawn =
             visit(json!({"entry":company_entry,"action":"identify","evidence":key.evidence}));
         assert_ne!(withdrawn["status"], "verified");
+        open_application_visit::read_cold(
+            &entries,
+            &main,
+            &caller,
+            key,
+            namesake.handle,
+            expected.draft_history_digest,
+        );
 
         // A new process still sees only the note of the other, verified original.
         let other = entries
@@ -723,6 +760,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             "read_followed_companies_shelf",
             "visit_employer_decisions",
             PRIVATE_COMMAND,
+            DRAFT_COMMAND,
             COMPANY_NOTE,
         ]
         .into_iter()
@@ -742,6 +780,12 @@ fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Val
         // Only the two controlled commands have a unit error. A retired
         // ordinary visit and all foreign transport errors must be explicit.
         Err(Value::Null) if matches!(command, "visit_employer_decisions" | PRIVATE_COMMAND) => {
+            Value::Null
+        }
+        Err(Value::String(reason))
+            if command == DRAFT_COMMAND
+                && matches!(reason.as_str(), "unavailable" | "stale_parent") =>
+        {
             Value::Null
         }
         Err(Value::String(reason)) if command == COMPANY_NOTE && reason == "unavailable" => {
@@ -781,6 +825,11 @@ fn assert_production_employer_permissions(context: &mut tauri::Context<MockRunti
             )
             .is_some()
     );
+    assert!(
+        authority
+            .resolve_access(DRAFT_COMMAND, "main", "main", &tauri::ipc::Origin::Local)
+            .is_some()
+    );
 }
 
 #[test]
@@ -799,6 +848,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
         "read_followed_companies_shelf",
         "visit_employer_decisions",
         PRIVATE_COMMAND,
+        DRAFT_COMMAND,
         COMPANY_NOTE,
     ] {
         assert!(

@@ -1,9 +1,12 @@
 import copy
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import installed_applicant_check as check
 
@@ -22,6 +25,258 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_private_note_refusals_only_belong_to_the_unconfirmed_writer_note(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', reason='company-draft-private-note-readback-text',
+                       observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        self.assertEqual(check.valid_receipt(receipt, route, pins, 0), receipt)
+        for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
+            changed = {**receipt, 'observations': list(observations)}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+
+    def test_note_save_result_refusal_is_closed_and_only_before_writer_confirmation(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', reason='company-draft-private-note-save-result-unconfirmed',
+                       observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        for fault in ('unconfirmed', 'passive-tree-inventory', 'passive-tree-read', 'tree-read', 'tree-inventory'):
+            with self.subTest(fault=fault):
+                bounded = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+        for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
+            changed = {**receipt, 'observations': list(observations)}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+        for fault in ('native-address', 'passive-tree-native-address'):
+            changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+
+    def test_passive_native_read_phases_require_the_failed_original_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        phases = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+                  'local-status', 'local-note-body')
+        for phase in phases:
+            with self.subTest(phase=phase):
+                reason = 'company-draft-private-note-save-result-passive-tree-read-' + phase
+                bounded = {**receipt, 'reason': reason}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                for prefix in (expected[:end - 1], expected[:end + 1]):
+                    self.assertIsNone(check.valid_receipt({**bounded, 'observations': list(prefix)}, route, pins, 0))
+                self.assertIsNone(check.valid_receipt({**bounded, 'reason': reason + '-private-value'}, route, pins, 0))
+        self.assertIsNone(check.valid_receipt(
+            {**receipt, 'reason': 'company-draft-private-note-save-result-passive-tree-read-unknown'}, route, pins, 0))
+
+    def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        for step in ('open', 'add', 'editing', 'text-input', 'readback', 'save'):
+            for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):
+                reason = f'company-draft-private-note-{step}-tree-{fault}'
+                with self.subTest(reason=reason):
+                    bounded = {**receipt, 'reason': reason}
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+        for changes in (
+            {'reason': 'company-draft-private-note-discard-tree-read'},
+            {'reason': 'company-draft-private-note-save-tree-native-address'},
+            {'observations': list(expected[:end - 1])},
+            {'observations': list(expected[:end + 1])},
+            {'observations': list(expected[:expected.index('reader-window') + 1])},
+            {'outcome': 'PASS'}, {'outcome': 'INCOMPLETE'}, {'evidence': {}},
+        ):
+            bounded = {**receipt, 'reason': 'company-draft-private-note-save-tree-read', **changes}
+            self.assertIsNone(check.valid_receipt(bounded, route, pins, 0))
+
+    def test_editor_description_refusals_are_closed_to_the_failed_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        prefix = 'company-draft-private-note-editing-description-'
+        reasons = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
+                   'text-mismatch', 'local-mismatch', 'unclassified')
+        for phase in ('first', 'recheck'):
+            for fault in reasons:
+                reason = f'{prefix}{phase}-{fault}'
+                with self.subTest(reason=reason):
+                    bounded = {**receipt, 'reason': reason}
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+        reason = prefix + 'first-absent'
+        for changes in (
+            {'reason': prefix + 'pending-absent'},
+            {'reason': prefix + 'first-unknown'},
+            {'reason': prefix + 'recheck-absent-private-value'},
+            {'observations': list(expected[:end - 1])},
+            {'observations': list(expected[:end + 1])},
+            {'observations': list(expected[:expected.index('reader-window') + 1])},
+            {'evidence': {**receipt['evidence'], 'saved': 'e' * 64}},
+            {'evidence': {key: receipt['evidence'][key] for key in ('enrollment', 'genesis')}},
+            {'outcome': 'PASS'}, {'outcome': 'INCOMPLETE'},
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(check.valid_receipt({**receipt, 'reason': reason, **changes}, route, pins, 0))
+
+    def test_company_tree_refusal_requires_the_matching_launch_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        for visit, launch, evidence in (
+            ('writer', 'writing-window', ('enrollment', 'genesis', 'originals')),
+            ('reader', 'reader-window', ('enrollment', 'genesis', 'originals', 'saved')),
+        ):
+            end = expected.index(launch) + 1
+            receipt = check.new_receipt(route, pins)
+            receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                           viewports=[{'width': 960, 'height': 700}] * (2 if visit == 'writer' else 3),
+                           evidence={key: 'e' * 64 for key in evidence})
+            for surface in ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason'):
+                reason = f'company-draft-tree-{visit}-{surface}-read'
+                bounded = {**receipt, 'reason': reason}
+                with self.subTest(reason=reason):
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                    wrong_visit = 'writer' if visit == 'reader' else 'reader'
+                    for changed in (
+                        {**bounded, 'reason': reason.replace(visit, wrong_visit)},
+                        {**bounded, 'reason': reason + '-private'},
+                        {**bounded, 'observations': list(expected[:end + 1])},
+                        {**bounded, 'outcome': 'INCOMPLETE'},
+                        {**bounded, 'evidence': {}},
+                    ):
+                        self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+            for profile in check.ROUTES:
+                unrelated = {**result(profile), 'reason': reason}
+                self.assertIsNone(check.valid_receipt(unrelated, profile, PINS, 0))
+
+    def test_only_a_retired_verified_pre_save_refusal_allows_the_separate_draft_visit(self):
+        def stopped(route, reason):
+            item = result(route)
+            prefix = item["observations"][:item["observations"].index("empty-visible") + 1]
+            item.update(observations=prefix, outcome="FAIL", reason=reason,
+                        viewports=item["viewports"][:2],
+                        evidence={k: v for k, v in item["evidence"].items() if k not in ("saved", "afterRead")})
+            return item
+
+        def status(blank, fact, blank_code=0, fact_code=0, independent=True):
+            raw = {"first-launch": blank, "existing-fact": fact}
+            summary = check.summarize_routes(PINS, raw)
+            return check.writing_status(summary, blank_code, fact_code, independent)
+
+        blank, fact = result("first-launch"), result("existing-fact")
+        self.assertEqual(status(blank, fact), 0)
+        self.assertEqual(status(blank, fact, 97), 1)
+        for reason in ("writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
+                       "writing-italian-binding", "writing-italian-focus",
+                       "writing-italian-visibility", "writing-italian-readback"):
+            left, right = (stopped(route, reason) for route in check.ROUTES)
+            self.assertEqual(status(left, right), 42)
+            self.assertEqual(status(left, fact), 42)
+            self.assertEqual(status(blank, right), 42)
+            self.assertEqual(status(left, right, independent=False), 1)
+            for code in (1, 42, 96, 97):
+                self.assertEqual(status(left, right, blank_code=code), 1)
+                self.assertEqual(status(left, right, fact_code=code), 1)
+            for bad in (None, {**right, "outcome": "INCOMPLETE"}, {**right, "reason": "control-unavailable"},
+                        {**right, "reason": "window-identity"}, {**right, "evidence": {}},
+                        {**right, "reason": "writing-italian-after-save"},
+                        {**right, "observations": right["observations"][:-1]},
+                        {**right, "observations": [*right["observations"], "direction-reviewed"]},
+                        {**right, "evidence": {**right["evidence"], "saved": "f" * 64}},
+                        *({**right, k: "f" * len(v)} for k, v in PINS.items())):
+                self.assertEqual(status(left, bad), 1)
+            self.assertIsNone(check.valid_receipt({**right, "observations": right["observations"][:-1]},
+                                                  "existing-fact", PINS, 0))
+
+    def test_close_refusals_remain_failures_for_both_applicant_routes(self):
+        reasons = ("already-closed", "timeout", "exit", "group", "descendants", "image", "unclosed")
+        successful = {route: result(route) for route in check.ROUTES}
+        self.assertEqual(check.writing_status(check.summarize_routes(PINS, successful), 0, 0, True), 0)
+        for route in check.ROUTES:
+            for fault in reasons:
+                with self.subTest(route=route, fault=fault):
+                    receipt = check.new_receipt(route, PINS)
+                    reason = "window-close-" + fault
+                    expected = check.required_observations(route)
+                    receipt.update(outcome="FAIL", reason=reason,
+                                   observations=list(expected[:expected.index("first-window-closed")]),
+                                   viewports=[{"width": 960, "height": 700}],
+                                   evidence={"fact": "e" * 64} if route == "existing-fact" else {})
+                    self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+                    summary = check.summarize_routes(PINS, {**successful, route: receipt})
+                    self.assertEqual(summary["routes"][route]["reason"], reason)
+                    self.assertEqual(summary["outcome"], "FAIL")
+                    self.assertEqual(check.writing_status(summary, 0, 0, True), 1)
+                    self.assertIsNone(check.valid_receipt({**receipt, "reason": reason + "-private"},
+                                                         route, PINS, 0))
+
+    def test_enrollment_close_failure_stops_each_route_before_opening_another_window(self):
+        for route in check.ROUTES:
+            with self.subTest(route=route):
+                app = Mock(viewport={"width": 960, "height": 700})
+                app.open_setup.return_value = True
+                app.close.side_effect = check.CheckFailure("window-close-timeout")
+                desktop = MagicMock()
+                desktop.__enter__.return_value = desktop
+                desktop.launch.return_value.__enter__.return_value = app
+                module = SimpleNamespace(Desktop=Mock(return_value=desktop))
+                receipt = check.new_receipt(route, PINS)
+                registry = Mock()
+                with patch.dict(sys.modules, {"installed_applicant_window": module}), \
+                        patch.dict(check.os.environ, {"XDG_CONFIG_HOME": "/synthetic/config",
+                                                      "XDG_DATA_HOME": "/synthetic/data"}), \
+                        patch.multiple(check, account_preflight=Mock(return_value=Path("/synthetic")),
+                                       install_package=Mock(return_value=Path("/synthetic/kareero")),
+                                       absent_enrollment=Mock(), fact_evidence=Mock(return_value="e" * 64),
+                                       original_registry=registry), \
+                        patch.object(check.os.path, "lexists", return_value=False), \
+                        self.assertRaises(check.CheckFailure) as failure:
+                    check.prove_route(SimpleNamespace(route=route), PINS, receipt)
+                registry.assert_not_called()
+                self.assertEqual(failure.exception.reason, "window-close-timeout")
+                self.assertEqual(receipt["observations"][-1], "enrollment-confirmed")
+                desktop.launch.assert_called_once_with()
+                app.confirm_applicant.assert_called_once_with()
+                app.close.assert_called_once_with()
+                self.assertEqual(app.create_fact.call_count, int(route == "existing-fact"))
+
+    def test_company_visit_does_not_convert_a_clean_pre_save_refusal_to_success(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/check.yml").read_text()
+        start = workflow.index("          writing=0")
+        end = workflow.index('          if [ "$writing" -ne 0 ]; then exit 1; fi', start)
+        visit = workflow[start:end]
+        self.assertIn('case "$writing" in 0|42) ;; *) exit "$writing" ;; esac', visit)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]', visit)
+        self.assertIn('test "$GITHUB_SHA" = "$EXPECTED_REVISION"', visit)
+        self.assertEqual(visit.count('bash "$visit"'), 2)
+        self.assertIn('"$tree" "$binary"', visit)
+        self.assertNotIn('exit 0', visit)
+        self.assertNotIn('continue-on-error', visit)
+
     def test_complete_routes_require_every_positive_observation(self):
         for route in check.ROUTES:
             receipt = result(route)

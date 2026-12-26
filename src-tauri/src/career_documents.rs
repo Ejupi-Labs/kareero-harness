@@ -16,6 +16,9 @@ use std::{
 };
 use uuid::{Uuid, Variant};
 
+#[cfg(target_os = "linux")]
+mod open_application;
+
 const APP: i64 = 0x4b444f43;
 pub(crate) const FILE: &str = "career-documents.sqlite3";
 const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
@@ -1329,6 +1332,117 @@ mod tests {
             filename: item.filename.clone(),
             content_digest: item.content_digest.clone(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_application_keeps_the_chosen_import_when_a_namesake_is_added() {
+        let (_home, store) = setup();
+        let first = import(&store, "CV.pdf", b"%PDF-1.7\nFirst applicant CV");
+        let later = import(&store, "CV.pdf", b"%PDF-1.7\nUpdated applicant CV");
+        let text = import(&store, "private.txt", b"Private context only");
+        let original = store.identity().unwrap().unwrap();
+        let accepts = |item: &StoredDocument| {
+            store
+                .with_open_application_cv(
+                    original,
+                    &item.file_version_id,
+                    &item.filename,
+                    &item.format,
+                    &item.content_digest,
+                    |live| live(),
+                )
+                .unwrap_or(false)
+        };
+        assert!(accepts(&first));
+        assert!(accepts(&later));
+        assert!(!accepts(&text));
+        let mut wrong = first;
+        wrong.content_digest = later.content_digest.clone();
+        assert!(!accepts(&wrong));
+        let mut renamed = later;
+        renamed.filename = "draft.pdf".to_owned();
+        assert!(!accepts(&renamed));
+        renamed.filename = "CV.pdf".to_owned();
+        renamed.format = "docx".to_owned();
+        assert!(!accepts(&renamed));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_application_cannot_switch_to_a_copy_of_the_document_store() {
+        let (home, store) = setup();
+        let first = import(&store, "CV.pdf", b"%PDF-1.7\nSaved original");
+        let original = store.identity().unwrap().unwrap();
+        let old = home.path().join("previous-database");
+        std::fs::rename(&store.0, &old).unwrap();
+        std::fs::copy(old, &store.0).unwrap();
+        let reached = std::cell::Cell::new(false);
+        assert!(
+            store
+                .with_open_application_cv(
+                    original,
+                    &first.file_version_id,
+                    &first.filename,
+                    &first.format,
+                    &first.content_digest,
+                    |_| reached.set(true)
+                )
+                .is_err()
+        );
+        assert!(!reached.get());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_application_cannot_accept_changed_bytes_or_generated_material() {
+        use crate::application_packet::{Paragraph, ParagraphStyle};
+        let (_home, store) = setup();
+        let first = import(&store, "CV.pdf", b"%PDF-1.7\nMy document");
+        let bytes = crate::packet_export::doc_bytes(&[Paragraph {
+            style: ParagraphStyle::Body,
+            text: "Generated draft for another role".to_owned(),
+        }])
+        .unwrap();
+        let file = inspect("CV.docx", bytes).unwrap();
+        let generated = store
+            .import_inner(ImportOptions {
+                inspection: &file,
+                token: &file.metadata.token,
+                expected_digest: &file.metadata.content_digest,
+                interpretation: "document",
+                parent_version_id: None,
+                operation: &Uuid::new_v4().to_string(),
+                review_digest: Some(&"b".repeat(64)),
+                interrupt: false,
+            })
+            .unwrap();
+        let original = store.identity().unwrap().unwrap();
+        let refused = |file: &StoredDocument| {
+            store
+                .with_open_application_cv(
+                    original,
+                    &file.file_version_id,
+                    &file.filename,
+                    &file.format,
+                    &file.content_digest,
+                    |_| panic!("Unexpected document admission"),
+                )
+                .is_err()
+        };
+        assert!(refused(&generated));
+        {
+            let db = rusqlite::Connection::open(&store.0).unwrap();
+            assert_eq!(
+                db.execute(
+                    "UPDATE document_versions SET bytes=zeroblob(byte_length) WHERE version_id=?1",
+                    [&first.file_version_id]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        assert!(refused(&first));
     }
     #[test]
     fn generated_origin_and_v1_migration_are_atomic_and_missing_marker_refuses_use() {

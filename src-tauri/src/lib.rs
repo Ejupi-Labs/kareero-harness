@@ -394,6 +394,11 @@ pub fn run() {
                             writable: false,
                             configurable: false
                         }});
+                        Object.defineProperty(window, "__KAREERO_OPEN_APPLICATION__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
                         Object.defineProperty(window, "__KAREERO_COMPANY_WEBSITE__", {{
                             value: 1,
                             writable: false,
@@ -610,6 +615,8 @@ pub fn run() {
             saved_goal_entries::open_company_source_website,
             #[cfg(target_os = "linux")]
             saved_goal_entries::retire_company_evidence,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_open_application,
             #[cfg(target_os = "linux")]
             saved_goal_entries::visit_company_note,
             saved_goal_entries::return_from_followed_companies,

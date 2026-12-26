@@ -22,7 +22,7 @@ use crate::applicant_enrollment_commands::EnrollmentReceipt;
 pub(crate) use allocation::AssessmentWritingOwner;
 #[cfg(test)]
 pub(crate) use allocation::write_company_follow;
-pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
+pub(crate) use allocation::{DraftWrite, HeldWritingOwner, PendingWritingOwner, WritingAccess};
 pub(crate) use allocation::{with_original_company_writer, with_original_source_writer};
 use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;

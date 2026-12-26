@@ -4,7 +4,7 @@ use super::FollowedCompanyShelfError::StaleParent;
 use super::*;
 use tauri::ipc::{InvokeBody, Request};
 
-fn opaque<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Uuid, D::Error> {
+pub(super) fn opaque<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Uuid, D::Error> {
     let raw = String::deserialize(data)?;
     let id = Uuid::parse_str(&raw).map_err(|_| serde::de::Error::custom("invalid handle"))?;
     if id.is_nil() || id.hyphenated().to_string() != raw {

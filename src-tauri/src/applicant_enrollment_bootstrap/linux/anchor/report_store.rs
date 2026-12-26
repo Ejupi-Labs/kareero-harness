@@ -691,7 +691,6 @@ pub(crate) struct ReportCustody<'a> {
 impl ReportCustody<'_> {
     /// Full path checks bracket the visitor. Inside another pager's final cut,
     /// rely on the same already armed object, content and namespace watches.
-    #[cfg(feature = "protected-employer-discovery")]
     fn discovery_current(&self) -> bool {
         let record = self.record;
         let consumption = match &record.consumption {

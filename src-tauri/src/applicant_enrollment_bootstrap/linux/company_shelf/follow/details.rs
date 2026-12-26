@@ -92,6 +92,10 @@ impl CompanyObservation {
     pub(crate) fn observation(&self) -> &ReviewedObservation {
         &self.observation
     }
+
+    pub(in super::super) fn evidence_digest(&self) -> [u8; 32] {
+        self.evidence
+    }
 }
 
 pub(crate) fn saved_companies(
@@ -165,7 +169,7 @@ pub(crate) fn read_company_history(
     history_page(rows, ready, goal, &linked, after)
 }
 
-fn current_row(
+pub(in super::super) fn current_row(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
     goal: Uuid,
@@ -191,7 +195,7 @@ fn current_row(
     Ok(linked)
 }
 
-fn read_observation(
+pub(in super::super) fn read_observation(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
     goal: Uuid,

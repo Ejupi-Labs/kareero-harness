@@ -2,6 +2,8 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountOpenApplication } from './open-application';
+import type { OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
@@ -67,11 +69,11 @@ function currentPage(source: CompanySource, website: { identity: string; status:
 }
 
 function sourceEvidence(source: CompanySource, title: string, preview = false,
-  website?: { identity: string; status: CompanyDetails['checkStatus'] }) {
+  website?: { identity: string; status: CompanyDetails['checkStatus'] }, heading: 'h3' | 'h5' | 'h6' = 'h3') {
   const { channel } = source;
   const observed = new Date(source.observedAt * 1000);
   return `<section class="company-evidence">
-    <h3>${escapeHtml(title)}</h3>
+    <${heading}>${escapeHtml(title)}</${heading}>
     <dl class="company-source-facts">
       <div><dt>Publisher</dt><dd>${escapeHtml(source.publisher)}</dd></div>
       <div><dt>Observed</dt><dd${website ? ' id="company-source-observed"' : ''}><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
@@ -119,6 +121,7 @@ export function mountFollowedCompanies(
   goalTitle: string,
   current: () => boolean,
   exclusionPort?: SavedEmployerExclusionPort,
+  openApplicationPort?: OpenApplicationNative,
   companyNote?: PrivateExperiencePort,
 ) {
   const doc = host.ownerDocument;
@@ -127,9 +130,10 @@ export function mountFollowedCompanies(
   let pane: AbortController | undefined;
   let disposed = false;
   let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
+  let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
 
   function mayLeave() {
-    return privateNote?.mayLeave() ?? true;
+    return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
   }
 
   function begin(markup: string) {
@@ -151,10 +155,10 @@ export function mountFollowedCompanies(
     return host.querySelector<HTMLButtonElement>(`[data-company-action="${action}"]`)!;
   }
 
-  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement) => void) {
+  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement, event: MouseEvent) => void) {
     const button = control(action);
-    button.addEventListener('click', () => {
-      if (button.getAttribute('aria-disabled') !== 'true') run(button);
+    button.addEventListener('click', event => {
+      if (button.getAttribute('aria-disabled') !== 'true') run(button, event);
     }, { signal });
     return button;
   }
@@ -165,20 +169,32 @@ export function mountFollowedCompanies(
   }
 
   function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
-    let activation: { key: string; control: EventTarget } | undefined;
+    let activation: { key: string; control: EventTarget; enter: boolean; editorAction?: boolean } | undefined;
+    let replacement: HTMLTextAreaElement | undefined;
     const blockedKeys = new Set<string>();
     doc.addEventListener('keydown', event => {
       const key = verifiedOpeningActivationKey(event);
-      if (!key || !event.target || !controls.has(event.target)) return;
+      if (!key || !event.target) return;
+      if (replacement && event.repeat && event.key === 'Enter' && key === activation?.key && event.target === replacement
+        && replacement.isConnected && doc.activeElement === replacement) {
+        event.preventDefault();
+        return;
+      }
+      if (!controls.has(event.target)) return;
       if (event.repeat || activation || blockedKeys.has(key)
         || (blockDisabled && (event.target as HTMLButtonElement).getAttribute('aria-disabled') === 'true')) {
         if (activation?.key !== key) blockedKeys.add(key);
         event.preventDefault();
       } else if (!event.defaultPrevented) {
-        activation = { key, control: event.target };
+        activation = { key, control: event.target, enter: event.key === 'Enter' };
       }
     }, { signal, capture: true });
     doc.addEventListener('keyup', event => {
+      if (event.isComposing && activation?.editorAction && event.code === activation.key) {
+        activation = undefined;
+        replacement = undefined;
+        return;
+      }
       const key = verifiedOpeningActivationKey(event);
       if (!key) return;
       if (blockedKeys.delete(key)) event.preventDefault();
@@ -186,11 +202,28 @@ export function mountFollowedCompanies(
         // A release belongs to the control that received the press.
         if (event.target !== activation.control) event.preventDefault();
         activation = undefined;
+        replacement = undefined;
       }
     }, { signal, capture: true });
-    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
+    doc.addEventListener('focusout', event => {
+      if (event.target === replacement) replacement = undefined;
+    }, { signal, capture: true });
+    const releaseKeys = () => {
+      activation = undefined;
+      replacement = undefined;
+      blockedKeys.clear();
+    };
     view.addEventListener('blur', releaseKeys, { signal });
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
+    return (opener: HTMLButtonElement, event: MouseEvent) => {
+      const press = activation;
+      if (event.detail !== 0 || event.defaultPrevented || press?.control !== opener || !press.enter) return;
+      press.editorAction = true;
+      return (field: HTMLTextAreaElement) => {
+        if (signal.aborted || event.defaultPrevented || activation !== press || doc.activeElement !== field) return;
+        replacement = field;
+      };
+    };
   }
 
   function focusLease(
@@ -410,7 +443,7 @@ export function mountFollowedCompanies(
       update();
     }
 
-    async function save(trigger: HTMLButtonElement, action: FollowAction) {
+    async function save(trigger: HTMLButtonElement, action: FollowAction, event?: MouseEvent) {
       if (!active() || !reviewed || busy || committed) return;
       const choice = retryChoice;
       if (action === 'submit') {
@@ -419,6 +452,7 @@ export function mountFollowedCompanies(
           reason.setAttribute('aria-invalid', 'true');
           announce('Enter a reason of up to 4,096 bytes.');
           reason.focus();
+          if (event) captureFollowActivation(trigger, event)?.(reason);
           return;
         }
         frozenReason = reason.value;
@@ -471,7 +505,7 @@ export function mountFollowedCompanies(
     }
 
     const lookup = listen('lookup', signal, lookupSource);
-    const submit = listen('submit', signal, trigger => { void save(trigger, 'submit'); });
+    const submit = listen('submit', signal, (trigger, event) => { void save(trigger, 'submit', event); });
     const check = listen('check', signal, trigger => { void save(trigger, 'check'); });
     const retry = listen('retry', signal, trigger => { void save(trigger, 'retry'); });
     const showSaved = listen('view', signal, () => {
@@ -502,14 +536,14 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    protectActivationKeys(new Set([submit, check, retry]), signal);
+    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry]), signal);
     update();
     url.focus();
   }
 
   function openCompany(company: CompanySummary, outcome?: string) {
     const { active, signal } = begin(`
-      <section class="company-pane" aria-labelledby="company-detail-heading">
+      <section class="company-pane" aria-label="Saved company details" aria-busy="true">
         <h2 id="company-detail-heading" tabindex="-1" aria-label="${escapeHtml(companyIdentity(company))}">${escapeHtml(company.name)}</h2>
         <p class="company-row-identity">${companyLabel(company)}</p>
         ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
@@ -568,7 +602,9 @@ export function mountFollowedCompanies(
       rendered = new AbortController();
       const detailSignal = rendered.signal;
       const stillReading = () => active() && !detailSignal.aborted;
-      const admits = () => stillReading() && activeEvidence === value.evidence;
+      const sameEvidence = () => stillReading() && activeEvidence === value.evidence;
+      let sourceRetired = false, sourceReadPending = false;
+      const admits = () => sameEvidence() && !sourceRetired;
       activeEvidence = value.evidence;
       sourceActions.clear();
       const historicalOriginal = evidenceChanged(value.original, value.current);
@@ -585,6 +621,8 @@ export function mountFollowedCompanies(
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
         </div>
+        ${openApplicationPort ? `<section class="company-open-application" data-open-application aria-labelledby="open-application-heading"></section>
+          <div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
           <summary>Earlier observations</summary>
@@ -616,21 +654,27 @@ export function mountFollowedCompanies(
         detailSignal.addEventListener('abort', retireExclusion, { once: true });
       }
       const notePort = companyNote ?? exclusionPort?.privateExperience;
+      let resetNote: (() => void) | undefined;
       if (notePort && verified) {
         const noteRoot = doc.createElement('div');
         noteRoot.className = 'company-private-note';
         find('reason').closest('.company-reason')!.after(noteRoot);
-        const openedNote = mountPrivateExperience({
-          root: noteRoot, target: { kind: 'company', evidence: value.evidence },
-          employer: identity, port: notePort, current: admits,
-          ordinary: companyNote ? {
-            captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
-            protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
-          } : undefined,
-        });
-        privateNote = openedNote;
+        let openedNote: ReturnType<typeof mountPrivateExperience> | undefined;
+        resetNote = () => {
+          openedNote?.dispose();
+          openedNote = mountPrivateExperience({
+            root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+            employer: identity, port: notePort, current: admits,
+            ordinary: companyNote ? {
+              captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
+              protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
+            } : undefined,
+          });
+          privateNote = openedNote;
+        };
+        resetNote();
         detailSignal.addEventListener('abort', () => {
-          openedNote.dispose();
+          openedNote?.dispose();
           if (privateNote === openedNote) privateNote = undefined;
         }, { once: true });
       }
@@ -663,6 +707,9 @@ export function mountFollowedCompanies(
         keptSource.textContent = result.status === 'unavailable' || result.status === 'wrong_publisher'
           ? 'The dated evidence still shown is the last successful observation.'
           : 'The dated evidence still shown is from before this check.';
+        if (openApplication) {
+          keptSource.textContent += ` Use “${readSaved.textContent}” before preparing a new application.`;
+        }
         if (paging.kind === 'retained' && historyNote) {
           historyNote.textContent = `Use ${readSaved.textContent} to continue loading earlier observations.`;
         }
@@ -709,6 +756,9 @@ export function mountFollowedCompanies(
             }
             offerRead(attempted);
           }
+          if (sourceRetired && button.dataset.companyAction === 'read-after-draft') {
+            disable(button, false);
+          }
           if (canUpdate) button.focus({ preventScroll: true });
           return;
         }
@@ -735,7 +785,9 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits() || !mayLeave()) return;
+        if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayLeave()) return;
+        sourceReadPending = true;
+        openApplication?.refreshAvailability();
         retireExclusion();
         privateNote?.dispose();
         privateNote = undefined;
@@ -770,7 +822,9 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits() || (companyNote && !mayLeave())) return;
+          if (!admits() || openApplication?.busy() || !mayLeave()) return;
+          sourceReadPending = true;
+          openApplication?.refreshAvailability();
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';
@@ -782,12 +836,52 @@ export function mountFollowedCompanies(
               offerWebsiteRead(readWebsite);
               return;
             }
+            sourceReadPending = false;
+            openApplication?.refreshAvailability();
             disable(trigger, false);
             disable(checkOfficial, false);
           });
         });
         sourceActions.add(website);
         sourceActions.add(readWebsite);
+      }
+      if (openApplicationPort) {
+        const refreshAfterSave = listen('read-after-draft', detailSignal, trigger => {
+          if (!sourceRetired || refreshing) return;
+          void reread(focusLease(trigger, detailSignal, true), trigger, { status: 'unconfirmed' }, true);
+        });
+        sourceActions.add(refreshAfterSave);
+        const opened = mountOpenApplication({
+          root: detail.querySelector<HTMLElement>('[data-open-application]')!,
+          goal: goalTitle, identity, evidence: value.evidence, source: value.current, signal: detailSignal,
+          initiallyHeld: lastSuccess ? 'unverified' : value.current.channel === null ? 'no_channel' : undefined,
+          current: sameEvidence, canPrepare: () => admits() && !sourceReadPending, port: openApplicationPort,
+          showSource: (source, historical) => sourceEvidence(source, 'Official application instructions', true,
+            undefined, historical ? 'h6' : 'h5'),
+          focusLease: target => focusLease(target, detailSignal, true),
+          protect: controls => protectActivationKeys(controls, detailSignal, true),
+          onPrepare() {
+            if (privateNote?.mayLeave() === false) return false;
+            resetNote?.();
+            return true;
+          },
+          onSave() {
+            if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
+            sourceRetired = true;
+            retireExclusion();
+            privateNote?.dispose();
+            privateNote = undefined;
+            retainHistory();
+            disable(checkOfficial, true);
+            if (website) disable(website, true);
+            refreshAfterSave.hidden = false;
+            return true;
+          },
+        });
+        openApplication = opened;
+        detailSignal.addEventListener('abort', () => {
+          if (openApplication === opened) openApplication = undefined;
+        }, { once: true });
       }
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
@@ -836,7 +930,8 @@ export function mountFollowedCompanies(
     void readDetail().then(value => {
       if (!active()) return;
       if (value) showDetail(value);
-      else note.textContent = 'The saved company evidence is unavailable.';
+      note.closest('.company-pane')?.removeAttribute('aria-busy');
+      note.textContent = value ? `Saved details for ${identity}.` : 'The saved company evidence is unavailable.';
     });
   }
 

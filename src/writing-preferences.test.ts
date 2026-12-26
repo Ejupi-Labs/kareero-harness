@@ -201,6 +201,39 @@ function activate(control: HTMLButtonElement, input: 'Space' | 'pointer' | 'assi
 }
 
 describe.each(['settings', 'letter'] as const)('general writing direction from %s', origin => {
+  it('names each language by its own visible label and keeps the selected line in view', async () => {
+    const api = service(), view = parent(origin, api);
+    await flush(); view.click('Add a writing preference'); view.enter(text);
+    const italian = view.choice('Italian'), french = view.choice('Swiss French');
+    const label = italian.labels![0], other = french.labels![0];
+    for (const [field, caption] of [[italian, label], [french, other]] as const) {
+      expect(field.labels).toHaveLength(1);
+      expect(field.id).toBeTruthy();
+      expect(caption.htmlFor).toBe(field.id);
+      expect(caption.control).toBe(field);
+      expect(caption.contains(field)).toBe(false);
+      expect(field.parentElement).toBe(caption.parentElement);
+      expect(field.hasAttribute('aria-label')).toBe(false);
+    }
+    expect(italian.id).not.toBe(french.id);
+    const edge = window.innerHeight;
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    vi.spyOn(italian, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, edge - 24, 16, 16));
+    vi.spyOn(italian.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(26, edge - 30, 302, 70));
+    italian.focus();
+    expect(document.activeElement).toBe(italian);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 50, behavior: 'instant' });
+    label.click();
+    expect(italian.checked).toBe(true);
+    expect(french.checked).toBe(false);
+    other.click(); label.click();
+    expect(italian.checked).toBe(false);
+    expect(french.checked).toBe(true);
+    view.click('Review direction');
+    expectScope(view.button('Save direction'), text, ['Swiss French']);
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
   it('reviews exact multiline wording and named languages, returns to editing, saves once and opens immutable source', async () => {
     const api = service(); const view = parent(origin, api);
     await flush();

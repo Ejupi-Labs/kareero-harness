@@ -1,0 +1,2034 @@
+"""Controls for the installed company draft driver's exact visible selection."""
+
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import installed_company_draft_window as driver
+from installed_applicant_check import CheckFailure
+
+
+def row(path, role, name='', text='', *, showing=True):
+    return {'path': path, 'role': role, 'name': name, 'text': text, 'states': {'VISIBLE', 'ENABLED', 'SENSITIVE'}
+            | ({'SHOWING'} if showing else set())}
+
+
+def document(end):
+    return {'filename': 'CV.pdf', 'fileVersionId': f'123e4567-e89b-42d3-a456-{end:012d}', 'contentDigest': str(end) * 64}
+
+
+class CompanyDraftWindowTests(unittest.TestCase):
+    def native_tree(self):
+        def node(*children, owner=7):
+            item = Mock()
+            item.get_process_id.return_value = owner
+            item.childCount = len(children)
+            item.getChildAtIndex.side_effect = children.__getitem__
+            return item
+
+        leaf = node()
+        root = node(leaf)
+        display = node(root)
+        desktop = SimpleNamespace(
+            pyatspi=SimpleNamespace(Registry=SimpleNamespace(getDesktop=Mock(return_value=display))),
+            belongs=lambda observed, expected: observed == expected,
+            describe=Mock(side_effect=lambda item, *, strict=False: row((), 'section')),
+            ACCESS_ERRORS=(RuntimeError,),
+        )
+        app = Mock()
+        app.process.pid = 7
+        app.client.return_value = (0, 0, 960, 700)
+        app._word_draft_company = None
+        return app, desktop, display, root, leaf, node
+
+    def test_private_note_description_targets_are_not_children_of_the_editable_field(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        for arrangement in ('leaf', 'one child', 'unrelated child', 'foreign target', 'inventory change'):
+            with self.subTest(arrangement=arrangement):
+                app, desktop, display, _, _, node = self.native_tree()
+                desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                desktop.pyatspi.STATE_BUSY = 88
+                title, heading, employer, privacy = node(), node(), node(), node()
+                child = node(owner=8 if arrangement == 'unrelated child' else 7)
+                field = node(child) if arrangement in ('one child', 'unrelated child') else node()
+                field.queryText.return_value.characterCount = len(driver.NOTE)
+                note = node(heading, employer, privacy, field)
+                root = node(title, note)
+                root.getState.return_value.contains.return_value = False
+                display.getChildAtIndex.side_effect = [root]
+                names = {
+                    root: ('landmark', driver.COMPANY_REGION), title: ('heading', company),
+                    note: ('landmark', driver.NOTE_REGION), heading: ('heading', 'Private note'),
+                    employer: ('paragraph', company), privacy: ('paragraph', driver.NOTE_PRIVACY),
+                    field: ('entry', 'Your private note'), child: ('section', ''),
+                }
+
+                def describe(item):
+                    record = row((), *names[item])
+                    if item is field:
+                        record['states'].add('EDITABLE')
+                        if arrangement == 'inventory change':
+                            field.childCount = 1
+                    return record
+
+                desktop.describe.side_effect = describe
+                desktop.get_text = lambda item, *, writing: names[item][1]
+                desktop._writing_value = lambda item: driver.NOTE
+                relation = Mock()
+                relation.getRelationType.return_value = desktop.pyatspi.RELATION_DESCRIBED_BY
+                relation.getNTargets.return_value = 2
+                targets = (employer, node(owner=9) if arrangement == 'foreign target' else privacy)
+                relation.getTarget.side_effect = targets.__getitem__
+                field.getRelationSet.return_value = [relation]
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    if arrangement in ('leaf', 'one child'):
+                        tree = driver.snapshot(app)
+                        actual = driver.scoped_control(tree, (company, 'Private note'),
+                                                       'Your private note', driver.ENTRIES)
+                        self.assertIs(actual['identity'], field)
+                        self.assertEqual(actual['note_description_targets'], [employer, privacy])
+                        self.assertEqual(actual['raw_note'], driver.NOTE)
+                        self.assertEqual([item['identity'] for item in tree if item['identity'] is child],
+                                         [child] if arrangement == 'one child' else [])
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-tree$'):
+                            driver.snapshot(app)
+                app.key.assert_not_called()
+
+    def test_editor_description_refuses_each_native_relationship_on_the_first_read_or_recheck(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        for stage in ("first", "recheck"):
+            for fault, reason in (
+                ("exact", None), ("absent", "absent"), ("singleton", "singleton"),
+                ("duplicate", "duplicate"), ("reversed", "reversed"),
+                ("same-text replacement", "foreign-or-replaced"), ("foreign local row", "foreign-or-replaced"),
+                ("different relation text", "text-mismatch"),
+                ("too many targets", "control"), ("unavailable target", "tree-node"),
+                ("foreign process", "tree-owner"),
+                ("changed privacy anchor", "privacy"),
+            ):
+                with self.subTest(stage=stage, fault=fault):
+                    app, desktop, display, _, _, node = self.native_tree()
+                    desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                    desktop.pyatspi.STATE_BUSY = 88
+                    desktop.input_command = Mock(return_value="41")
+                    desktop.normalize = lambda text: " ".join(text.split())
+                    app.window = "0x29"
+                    app._word_draft_note_result = None
+                    app._word_draft_exact_inventory = False
+
+                    title, heading, employer, privacy, add, empty, field, save, cancel = (node() for _ in range(9))
+                    names = {
+                        title: ("heading", company), heading: ("heading", "Private note"),
+                        employer: ("paragraph", company), privacy: ("paragraph", driver.NOTE_PRIVACY),
+                        add: ("push button", "Add note"), empty: ("paragraph", "No private note saved."),
+                        field: ("entry", "Your private note"), save: ("push button", "Save note"),
+                        cancel: ("push button", "Cancel"),
+                    }
+                    replacement, unrelated, outsider = node(), node(), node(owner=8)
+                    names[replacement] = names[privacy]
+                    names[unrelated] = ("paragraph", "Other control")
+                    names[outsider] = names[privacy]
+                    note = node(heading, employer, privacy, empty, add)
+                    root = node(title, note)
+                    names[note] = ("landmark", driver.NOTE_REGION)
+                    names[root] = ("landmark", driver.COMPANY_REGION)
+                    for container in (root, note):
+                        container.getState.return_value.contains.return_value = False
+                    display.getChildAtIndex.side_effect = lambda _: root
+
+                    def describe(item):
+                        projected = row((), *names[item])
+                        if item in (add, field):
+                            projected["states"].update({"FOCUSED", "FOCUSABLE"})
+                        if item is field:
+                            projected["states"].add("EDITABLE")
+                        return projected
+
+                    desktop.describe.side_effect = describe
+                    desktop._writing_value = lambda _: ""
+                    field.queryText.return_value.characterCount = 0
+                    relation = Mock()
+                    relation.getRelationType.return_value = desktop.pyatspi.RELATION_DESCRIBED_BY
+                    read_number = 0
+                    returns = []
+                    capture = driver.snapshot
+
+                    def snapshot(*args, **kwargs):
+                        nonlocal read_number
+                        if returns:
+                            read_number += 1
+                            damaged = read_number == (1 if stage == "first" else 2) and fault != "exact"
+                            targets = {
+                                "absent": (), "singleton": (employer,), "duplicate": (employer, employer),
+                                "reversed": (privacy, employer), "same-text replacement": (employer, replacement),
+                                "foreign local row": (employer, unrelated), "foreign process": (employer, outsider),
+                                "too many targets": (employer, privacy, replacement),
+                                "unavailable target": (employer, None),
+                            }.get(fault, (employer, privacy)) if damaged else (employer, privacy)
+                            shown_privacy = replacement if damaged and fault == "changed privacy anchor" else privacy
+                            children = (heading, employer, shown_privacy, field, save, cancel)
+                            if damaged and fault == "foreign local row":
+                                children += (unrelated,)
+                            note.childCount = len(children)
+                            note.getChildAtIndex.side_effect = children.__getitem__
+                            relation.getNTargets.return_value = len(targets)
+                            relation.getTarget.side_effect = targets.__getitem__
+                            field.getRelationSet.return_value = [relation] if targets else []
+                            desktop.get_text = lambda item, *, writing: (
+                                "Mismatching relation text" if damaged and fault == "different relation text"
+                                and item is privacy else names[item][1])
+                        return capture(*args, **kwargs)
+
+                    app.key.side_effect = lambda key: returns.append(key)
+                    with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                          patch.object(driver, "snapshot", side_effect=snapshot),
+                          patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                          patch.object(driver, "write_note_text") as write,
+                          patch.object(driver, "checked_note_text"),
+                          patch.object(driver, "save_verified_note", return_value=(None, 115)) as save_note,
+                          patch.object(driver, "await_note_save"),
+                          patch.object(driver.time, "monotonic", return_value=100)):
+                        if reason is None:
+                            driver.private_save(app, company)
+                            write.assert_called_once()
+                            save_note.assert_called_once()
+                        else:
+                            suffix = reason if fault in (
+                                "too many targets", "unavailable target", "foreign process", "changed privacy anchor",
+                            ) else (
+                                f"description-{stage}-{reason}")
+                            expected = "company-draft-private-note-editing-" + suffix
+                            with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                                driver.private_save(app, company)
+                            write.assert_not_called()
+                            save_note.assert_not_called()
+                    self.assertEqual(returns, ["Return"])
+                    attempted = 2 if stage == "recheck" or reason is None else 1
+                    self.assertEqual(read_number, attempted)
+                    self.assertEqual(field.getRelationSet.call_count, attempted)
+
+    def test_named_private_form_is_verified_natively_through_save(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        privacy_text = driver.NOTE_PRIVACY
+        context = company + " " + privacy_text
+        cases = {
+            "first": ("exact", "empty authoritative relation", "wrong description", "wrong form name",
+                      "reversed form targets", "missing form relation", "wrong label", "foreign label",
+                      "duplicate form", "outside actions", "replaced privacy", "hidden label"),
+            "recheck": ("exact", "empty authoritative relation", "changed route", "replaced form",
+                        "replaced label", "wrong description", "wrong form name"),
+            "readback": ("changed route", "replaced form", "replaced label", "outside actions",
+                         "rebound privacy anchor"),
+            "edit": ("rebound privacy anchor",),
+            "save": ("changed route", "replaced form", "replaced label", "wrong description",
+                     "wrong form name", "outside actions", "empty authoritative relation", "rebound privacy anchor"),
+        }
+        for stage, faults in cases.items():
+            for fault in faults:
+                with self.subTest(stage=stage, fault=fault):
+                    app, desktop, display, _, _, node = self.native_tree()
+                    desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                    desktop.pyatspi.RELATION_LABELLED_BY = 78
+                    desktop.pyatspi.STATE_BUSY = 88
+                    desktop.input_command = Mock(return_value="41")
+                    desktop.normalize = lambda text: " ".join(text.split())
+                    app.window = "0x29"
+                    app._word_draft_note_result = None
+                    app._word_draft_exact_inventory = False
+                    roles = {}
+
+                    def native(role, name="", text="", owner=7):
+                        item = node(owner=owner)
+                        item.name = name
+                        item.description = ""
+                        item.getRoleName.return_value = role
+                        item.getState.return_value.contains.return_value = False
+                        item.getRelationSet.return_value = []
+                        roles[item] = (role, name, text)
+                        return item
+
+                    def children(parent, *items):
+                        parent.childCount = len(items)
+                        parent.getChildAtIndex.side_effect = items.__getitem__
+
+                    def link(kind, *targets):
+                        rel = Mock()
+                        rel.getRelationType.return_value = kind
+                        rel.getNTargets.return_value = len(targets)
+                        rel.getTarget.side_effect = targets.__getitem__
+                        return rel
+
+                    root, note = native("landmark", driver.COMPANY_REGION), native("landmark", driver.NOTE_REGION)
+                    title, heading = native("heading", company), native("heading", driver.NOTE_REGION)
+                    employer = native("paragraph", company, company)
+                    privacy = native("paragraph", privacy_text, privacy_text)
+                    other_privacy = native("paragraph", privacy_text, privacy_text)
+                    form, other_form = native("form", context), native("form", context)
+                    label = native("label", "", "Your private note")
+                    other_label = native("label", "", "Your private note")
+                    foreign_label = native("label", "", "Your private note", owner=8)
+                    field = native("entry", "Your private note")
+                    save, cancel = native("push button", "Save note"), native("push button", "Cancel")
+                    edit = stage == "edit"
+                    add = native("push button", "Edit note" if edit else "Add note")
+                    empty = native("paragraph", driver.NOTE if edit else "No private note saved.")
+                    children(root, title, note)
+                    children(note, heading, employer, privacy, empty, add)
+                    display.getChildAtIndex.side_effect = lambda _: root
+                    keys = []
+                    app.key.side_effect = keys.append
+                    text = driver.NOTE if edit else ""
+                    focused = add
+                    hidden = None
+                    number = 0
+                    stage_number = {"first": 1, "recheck": 2, "readback": 3, "save": 4, "edit": 3}[stage]
+
+                    def describe(item, **_):
+                        projected = row((), *roles[item], showing=item is not hidden)
+                        if item is hidden:
+                            projected["states"].discard("VISIBLE")
+                        if item is focused:
+                            projected["states"].update({"FOCUSED", "FOCUSABLE"})
+                        if item is field:
+                            projected["states"].add("EDITABLE")
+                            projected["description"] = item.description
+                        if item in (form, other_form):
+                            projected["name"] = item.name
+                        return projected
+
+                    desktop.describe.side_effect = describe
+                    desktop.get_text = lambda item, **_: roles[item][2] or roles[item][1]
+                    desktop._writing_value = lambda _: text
+                    stock_snapshot = driver.snapshot
+
+                    def snapshot(*args, **kwargs):
+                        nonlocal number, focused, hidden
+                        if keys:
+                            number += 1
+                            damage = fault if ("ctrl+a" in keys if edit else number >= stage_number) else ""
+                            focused = field if edit or number <= 3 else save
+                            field.queryText.return_value.characterCount = len(text)
+                            field.description = "Wrong description" if damage == "wrong description" else context
+                            form.name = "Wrong form name" if damage == "wrong form name" else context
+                            active_label = other_label if damage == "replaced label" else label
+                            if damage == "wrong label":
+                                roles[label] = ("label", "", "Introduction")
+                            hidden = label if damage == "hidden label" else None
+                            active_form = other_form if damage == "replaced form" else form
+                            shown_privacy = other_privacy if damage == "rebound privacy anchor" else privacy
+                            targets = (privacy, employer) if damage == "reversed form targets" else (
+                                employer, other_privacy if damage == "replaced privacy" else shown_privacy)
+                            active_form.getRelationSet.return_value = [] if damage == "missing form relation" else [
+                                link(78, *targets)]
+                            field.getRelationSet.return_value = [link(78, foreign_label if damage == "foreign label"
+                                                                       else active_label)]
+                            if damage == "empty authoritative relation":
+                                field.getRelationSet.return_value.insert(0, link(77))
+                            if damage == "changed route":
+                                field.getRelationSet.return_value.insert(0, link(77, employer, privacy))
+                            if damage == "outside actions":
+                                children(active_form, active_label, field)
+                                children(note, heading, employer, shown_privacy, active_form, save, cancel)
+                            else:
+                                children(active_form, active_label, field, save, cancel)
+                                extra = (other_form,) if damage == "duplicate form" else ()
+                                children(note, heading, employer, shown_privacy, active_form, *extra)
+                        return stock_snapshot(*args, **kwargs)
+
+                    def type_note(_, value):
+                        nonlocal text
+                        text = value
+
+                    with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                          patch.object(driver, "snapshot", side_effect=snapshot),
+                          patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                          patch.object(driver, "write_note_text", side_effect=type_note) as write,
+                          patch.object(driver, "await_note_save") as saved,
+                          patch.object(driver.time, "monotonic", return_value=100)):
+                        if fault == "exact":
+                            driver.private_save(app, company)
+                            self.assertEqual(keys, ["Return", "Return"])
+                            write.assert_called_once()
+                            saved.assert_called_once()
+                        else:
+                            expected = {"readback": "private-note-readback-control", "save": "private-note-save-control",
+                                        "edit": "note"}.get(stage) if fault == "rebound privacy anchor" else None
+                            with self.assertRaises(CheckFailure) as refused:
+                                action = driver.discard_private_edit if edit else driver.private_save
+                                action(app, company)
+                            if expected is not None:
+                                self.assertEqual(str(refused.exception), "company-draft-" + expected)
+                            self.assertEqual(keys, ["Return", "ctrl+a"] if edit else ["Return"])
+                            self.assertGreaterEqual(number, stage_number)
+                            self.assertEqual(write.call_count, int(stage in ("readback", "save")))
+                            saved.assert_not_called()
+
+    def test_editor_description_defensively_classifies_captured_local_mismatch_and_unavailable_evidence(self):
+        employer, privacy = object(), object()
+        expected = ("Verified employer", "Existing privacy notice")
+        originals = (employer, privacy)
+        with self.subTest("local mismatch"):
+            self.assertEqual(driver.private_note_description_fault(
+                originals, [{"Other employer"}, {expected[1]}], originals, " ".join(expected), expected,
+            ), "local-mismatch")
+        with self.subTest("missing acquired evidence"):
+            self.assertEqual(driver.private_note_description_fault(
+                None, None, originals, None, expected,
+            ), "unclassified")
+
+    def test_goal_observation_requires_a_complete_owned_tree(self):
+        cases = {
+            'desktop': 'desktop', 'missing root child': 'node', 'multiple owned roots': 'roots',
+            'no owned root': 'roots', 'missing descendant': 'node', 'foreign descendant': 'owner',
+            'over node budget': 'nodes', 'over depth budget': 'depth', 'negative inventory': 'inventory',
+            'changed root count': 'inventory', 'changed child at same count': 'inventory',
+            'changed desktop child at same count': 'inventory',
+            'repeated child': 'inventory', 'read error in child': 'read',
+        }
+        for fault in ('none', *cases):
+            with self.subTest(fault=fault):
+                app, desktop, display, root, leaf, node = self.native_tree()
+                if fault == 'desktop':
+                    desktop.pyatspi.Registry.getDesktop.return_value = None
+                elif fault == 'missing root child':
+                    display.getChildAtIndex.side_effect = [None]
+                elif fault == 'multiple owned roots':
+                    display.childCount = 2
+                    display.getChildAtIndex.side_effect = [root, node()]
+                elif fault == 'no owned root':
+                    root.get_process_id.return_value = 8
+                elif fault == 'missing descendant':
+                    root.getChildAtIndex.side_effect = [None]
+                elif fault == 'foreign descendant':
+                    leaf.get_process_id.return_value = 8
+                elif fault == 'over node budget':
+                    root.childCount = 1600
+                elif fault == 'over depth budget':
+                    branch = leaf
+                    for _ in range(48):
+                        branch = node(branch)
+                    root.getChildAtIndex.side_effect = [branch]
+                elif fault == 'negative inventory':
+                    root.childCount = -1
+                elif fault == 'changed root count':
+                    def change_count():
+                        root.childCount = 0
+                    leaf.clear_cache.side_effect = change_count
+                elif fault == 'changed child at same count':
+                    root.getChildAtIndex.side_effect = [leaf, node()]
+                elif fault == 'changed desktop child at same count':
+                    display.getChildAtIndex.side_effect = [root, node()]
+                elif fault == 'repeated child':
+                    root.childCount = 2
+                    root.getChildAtIndex.side_effect = [leaf, leaf]
+                elif fault == 'read error in child':
+                    leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    if fault == 'none':
+                        tree = driver.snapshot(app, visit='writer', surface='today')
+                        self.assertEqual([item['identity'] for item in tree], [root, leaf])
+                    else:
+                        reason = f'^company-draft-tree-writer-today-{cases[fault]}$'
+                        with self.assertRaisesRegex(CheckFailure, reason):
+                            driver.open_goal(app, visit='writer')
+                        desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
+                app.key.assert_not_called()
+
+    def test_initial_note_reports_only_the_first_tree_failure_and_stops(self):
+        for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):
+            with self.subTest(fault=fault):
+                app, desktop, display, root, leaf, node = self.native_tree()
+                if fault == 'desktop':
+                    desktop.pyatspi.Registry.getDesktop.return_value = None
+                elif fault == 'roots':
+                    display.childCount = 0
+                elif fault == 'node':
+                    root.getChildAtIndex.side_effect = [None]
+                elif fault == 'owner':
+                    leaf.get_process_id.return_value = 8
+                elif fault == 'nodes':
+                    root.childCount = 1600
+                elif fault == 'depth':
+                    branch = leaf
+                    for _ in range(48):
+                        branch = node(branch)
+                    root.getChildAtIndex.side_effect = [branch]
+                elif fault == 'inventory':
+                    leaf.clear_cache.side_effect = lambda: setattr(root, 'childCount', 0)
+                else:
+                    leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-open-tree-{fault}$'):
+                        driver.private_save(app, driver.company_heading(driver.ORIGINAL))
+                app.key.assert_not_called()
+                desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
+
+    def test_note_maps_unscoped_tree_failure_only_for_the_fixed_initial_steps(self):
+        app, desktop, _, _, leaf, _ = self.native_tree()
+        leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+        with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+            for step in ('open', 'add', 'editing', 'text-input', 'readback', 'save'):
+                with self.subTest(step=step):
+                    with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-{step}-tree-read$'):
+                        driver.note_step(step, lambda: driver.snapshot(app))
+            for action in (lambda: driver.snapshot(app), lambda: driver.note_step('discard', lambda: driver.snapshot(app))):
+                with self.assertRaisesRegex(CheckFailure, '^company-draft-tree$'):
+                    action()
+        app.key.assert_not_called()
+
+    def test_successful_initial_note_observes_save_receipt(self):
+        app = Mock()
+        field = {'raw_note': ''}
+        with (patch.object(driver, 'press') as press,
+              patch.object(driver, 'opened_note_evidence') as evidence,
+              patch.object(driver, 'open_empty_note_editor', return_value=field, create=True) as open_editor,
+              patch.object(driver, 'write_note_text') as write,
+              patch.object(driver, 'checked_note_text') as readback,
+              patch.object(driver, 'save_verified_note', return_value=(field, 14.0)) as save,
+              patch.object(driver, 'await_note_save') as result):
+            driver.private_save(app, driver.company_heading(driver.ORIGINAL))
+        write.assert_called_once_with(app, driver.NOTE)
+        readback.assert_called_once()
+        save.assert_called_once()
+        panel = (driver.company_heading(driver.ORIGINAL), 'Private note')
+        press.assert_called_once_with(app, panel, 'Open private note')
+        evidence.assert_called_once_with(app, panel, 'control', 'No private note saved.')
+        open_editor.assert_called_once_with(app, panel)
+        save.assert_called_once_with(app, panel, field, driver.NOTE)
+        result.assert_called_once_with(app, panel, field, 14.0, driver.NOTE)
+
+    def test_reader_goal_failure_is_bound_to_the_surface_being_observed(self):
+        app, desktop, display, _, _, _ = self.native_tree()
+        display.getChildAtIndex.side_effect = [None]
+        with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+            with self.assertRaisesRegex(CheckFailure, '^company-draft-tree-reader-today-node$'):
+                driver.read_drafts(app, [document(1), document(2)], Mock())
+        app.key.assert_not_called()
+
+    def test_goal_action_requires_the_exact_named_scope_in_both_projections(self):
+        for nesting in ((), (0, 0)):
+            for fault in ('none', 'outside', 'wrong region', 'duplicate region', 'duplicate heading'):
+                with self.subTest(nesting=nesting, fault=fault):
+                    tree = [
+                        row((0,), 'landmark', driver.GOAL),
+                        row((0, *nesting, 1), 'heading', driver.GOAL),
+                        row((1,), 'landmark', 'Another goal'),
+                        row((1, 0), 'push button', 'Followed companies'),
+                    ]
+                    if fault != 'outside':
+                        tree.append(row((0, 2), 'push button', 'Followed companies'))
+                    if fault == 'wrong region':
+                        tree[0]['name'] = 'A similar goal'
+                    if fault == 'duplicate region':
+                        tree.append(row((2,), 'landmark', driver.GOAL))
+                    if fault == 'duplicate heading':
+                        tree.append(row((1, 1), 'heading', driver.GOAL))
+                    if fault == 'none':
+                        self.assertEqual(driver.scoped_control(tree, driver.GOAL, 'Followed companies')['path'], (0, 2))
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.scoped_control(tree, driver.GOAL, 'Followed companies')
+
+    def test_shelf_position_can_change_only_after_the_original_verified_opener_retires(self):
+        for fault in ('none', 'new shelf', 'wrong opener', 'unrelated deletion', 'opener remains', 'replaced parent'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                opener = dict(row((0, 0), 'landmark', driver.GOAL), identity='original opener')
+                button = dict(row((0, 0, 0), 'push button', 'Followed companies'), identity='original button')
+                shelf = dict(row((0, 1), 'landmark', driver.SHELF_HEADING), identity='same shelf')
+                parent = dict(row((0,), 'section'), identity='shelf parent')
+                pending = [parent, opener, button, dict(shelf, states=shelf['states'] | {'BUSY'}),
+                           row((0, 1, 0), 'heading', driver.SHELF_HEADING)]
+                if fault == 'wrong opener':
+                    button['identity'] = 'another button'
+                final = [dict(shelf, path=(0, 0)), row((0, 0, 0), 'heading', driver.SHELF_HEADING),
+                         row((0, 0, 1), 'paragraph', driver.GOAL), row((0, 0, 2), 'paragraph', driver.SHELF_READY),
+                         dict(parent, identity='replacement parent') if fault == 'replaced parent' else parent]
+                if fault == 'new shelf':
+                    final[0]['identity'] = 'replacement shelf'
+                if fault == 'unrelated deletion':
+                    pending.append(dict(row((0, 2), 'section'), identity='unrelated sibling'))
+                if fault == 'opener remains':
+                    final.append(dict(opener, path=(0, 2)))
+                with (patch.object(driver, 'destination_tree', side_effect=[pending, final]),
+                      patch.object(driver.time, 'sleep')):
+                    if fault == 'none':
+                        self.assertEqual(driver.await_destination(app, driver.SHELF_HEADING, visit='writer',
+                            surface='followed-companies', opener=('original opener', 'original button')),
+                            ('same shelf', (0, 0)))
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.await_destination(app, driver.SHELF_HEADING, visit='writer',
+                                surface='followed-companies', opener=('original opener', 'original button'))
+                app.key.assert_not_called()
+
+    def test_unscoped_exact_note_and_peer_reads_refuse_same_count_substitution(self):
+        for owner in (7, 8):
+            with self.subTest(replacement_owner=owner):
+                app, desktop, _, root, leaf, node = self.native_tree()
+                replacement = node(owner=owner)
+                root.getChildAtIndex.side_effect = [leaf, replacement]
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      driver.exact_inventory(app),
+                      self.assertRaisesRegex(CheckFailure, '^company-draft-tree$')):
+                    driver.snapshot(app)
+                self.assertIs(app._word_draft_exact_inventory, False)
+                app.key.assert_not_called()
+
+    def test_shelf_readiness_precedes_the_first_full_inventory_and_a_failure_is_terminal(self):
+        for visit in ('writer', 'reader'):
+            with self.subTest(visit=visit):
+                app = Mock()
+                region = row((0,), 'landmark', 'Followed companies')
+                region['identity'] = 'original shelf'
+                anchor = row((0, 0), 'heading', 'Followed companies')
+                goal = row((0, 1), 'paragraph', driver.GOAL)
+                busy = [dict(region, states=region['states'] | {'BUSY'}), anchor, goal]
+                ready = [region, anchor, goal,
+                         row((0, 2), 'paragraph', 'Choose a company to view its saved evidence.')]
+                refusal = CheckFailure(f'company-draft-tree-{visit}-followed-companies-inventory')
+                with (patch.object(driver, 'destination_tree', side_effect=[busy, ready]) as probe,
+                      patch.object(driver, 'snapshot', side_effect=refusal) as full,
+                      patch.object(driver.time, 'sleep'),
+                      self.assertRaisesRegex(CheckFailure, '^' + str(refusal) + '$')):
+                    driver.open_company(app, driver.ORIGINAL, visit=visit)
+                self.assertEqual(probe.call_count, 2)
+                self.assertTrue(all(call.kwargs['surface'] == 'followed-companies' for call in probe.call_args_list))
+                self.assertEqual(probe.call_args_list[0].kwargs['deadline'], probe.call_args_list[1].kwargs['deadline'])
+                full.assert_called_once_with(app, visit=visit, surface='followed-companies')
+                app.key.assert_not_called()
+
+    def test_one_today_press_waits_passively_before_full_goal_capture(self):
+        for visit in ('writer', 'reader'):
+            for fault in ('none', 'wrong region', 'ambiguous', 'lost window', 'changed inventory'):
+                with self.subTest(visit=visit, fault=fault):
+                    app = Mock()
+                    today = [row((0, 0), 'heading', 'Today'),
+                             row((0, 1), 'push button', f'Open goal, {driver.GOAL}, Most recent goal')]
+                    goal = [row((0,), 'landmark', driver.GOAL),
+                            row((0, 0, 0), 'heading', driver.GOAL),
+                            row((0, 1), 'push button', 'Followed companies'),
+                            row((1, 0), 'push button', 'Followed companies')]
+                    pending = [row((0,), 'landmark', 'Opening goal'), row((0, 0), 'heading', 'Opening goal')]
+                    pending[0]['states'].add('BUSY')
+                    today[-1].update(identity='today-action')
+                    today[-1]['states'].add('FOCUSED')
+                    goal[2].update(identity='company-shelf-action')
+                    goal[0]['identity'] = 'original goal'
+                    goal[2]['identity'] = 'original companies action'
+                    goal[2]['states'].add('FOCUSED')
+                    captures = iter((today, today, goal, goal))
+                    destination = [pending, goal]
+                    if fault == 'wrong region':
+                        destination[1] = [row((0,), 'landmark', 'Different goal'), goal[1]]
+                    if fault == 'ambiguous':
+                        destination[1] = [*goal, row((2,), 'landmark', driver.GOAL)]
+                    probes = iter(destination)
+
+                    def probe(*args, **kwargs):
+                        self.assertEqual([call.args for call in app.key.call_args_list], [('Return',)])
+                        sample = next(probes)
+                        if fault == 'lost window' and sample is goal:
+                            raise CheckFailure('company-draft-window')
+                        return sample
+
+                    def capture(app, *, visit, surface):
+                        next_tree = next(captures)
+                        if fault == 'changed inventory' and surface == 'goal-detail':
+                            raise CheckFailure(f'company-draft-tree-{visit}-goal-detail-inventory')
+                        return next_tree
+
+                    with (patch.object(driver, 'destination_tree', side_effect=probe, create=True) as readiness,
+                          patch.object(driver, 'snapshot', side_effect=capture),
+                          patch.object(driver, 'keyboard'),
+                          patch.object(driver, 'open_company', return_value='verified company') as company):
+                        if fault == 'none':
+                            self.assertEqual(driver.open_goal(app, visit=visit), 'verified company')
+                            company.assert_called_once_with(app, driver.ORIGINAL, visit=visit,
+                                                            opener=('original goal', 'original companies action'))
+                        else:
+                            with self.assertRaises(CheckFailure):
+                                driver.open_goal(app, visit=visit)
+                            company.assert_not_called()
+                        self.assertEqual(readiness.call_count, 2)
+                    presses = [('Return',)] * (2 if fault == 'none' else 1)
+                    self.assertEqual([call.args for call in app.key.call_args_list], presses)
+
+    def test_company_wait_keeps_both_same_name_choices_and_the_original_reason(self):
+        for visit in ('writer', 'reader'):
+            for fault in ('none', 'namesake readiness', 'missing reason'):
+                with self.subTest(visit=visit, fault=fault):
+                    app = Mock()
+                    heading = driver.company_heading(driver.ORIGINAL)
+                    peer = driver.company_heading(driver.PEER)
+                    shelf = [row((0, 0), 'heading', 'Followed companies'),
+                             row((0, 1), 'paragraph', driver.GOAL),
+                             row((0, 2), 'push button', heading),
+                             row((0, 3), 'push button', peer),
+                             row((0, 4), 'paragraph', driver.SHELF_READY),
+                             row((0,), 'landmark', driver.SHELF_HEADING)]
+                    shelf[2]['states'].add('FOCUSED')
+                    shelf[2]['identity'] = 'original'
+                    pending = [row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', heading)]
+                    pending[0]['states'].add('BUSY')
+                    ready = [row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', heading),
+                             row((0, 1), 'paragraph', driver.identity_label(driver.ORIGINAL)),
+                             row((0, 2), 'paragraph', 'Original source confirmed.'),
+                             row((0, 3), 'paragraph', driver.REASON)]
+                    if fault == 'namesake readiness':
+                        ready[1]['name'] = peer
+                    probes = iter((pending, ready))
+
+                    def probe(*args, **kwargs):
+                        if kwargs['surface'] == 'followed-companies':
+                            app.key.assert_not_called()
+                            return shelf
+                        self.assertEqual([call.args for call in app.key.call_args_list], [('Return',)])
+                        return next(probes)
+
+                    if fault == 'missing reason':
+                        ready.pop()
+                    captures = iter((shelf, shelf, shelf, ready))
+
+                    def capture(app, *, visit, surface):
+                        candidate = next(captures)
+                        if fault == 'missing reason' and surface == 'company-detail':
+                            self.assertFalse(driver.present(candidate, driver.REASON))
+                        return candidate
+
+                    with (patch.object(driver, 'destination_tree', side_effect=probe, create=True),
+                          patch.object(driver, 'snapshot', side_effect=capture),
+                          patch.object(driver, 'keyboard')):
+                        if fault == 'none':
+                            self.assertEqual(driver.open_company(app, driver.ORIGINAL, visit=visit), heading)
+                        elif fault == 'namesake readiness':
+                            with self.assertRaises(CheckFailure):
+                                driver.open_company(app, driver.ORIGINAL, visit=visit)
+                        else:
+                            self.assertEqual(driver.open_company(app, driver.ORIGINAL, visit=visit), heading)
+                            with patch.object(driver, 'snapshot', return_value=ready), patch.object(
+                                driver.time, 'monotonic', side_effect=(0, 0, 16)
+                            ):
+                                with self.assertRaises(CheckFailure):
+                                    driver.evidence(app, heading, 'company', driver.REASON,
+                                                    visit=visit, surface='private-reason')
+                    app.key.assert_called_once_with('Return')
+
+    def test_note_controls_are_bound_to_the_exact_nested_company_region(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        scope = (company, 'Private note')
+        for fault in ('none', 'foreign', 'duplicate', 'disabled', 'readonly', 'wrong description', 'wrong target', 'detached target'):
+            with self.subTest(fault=fault):
+                tree = [
+                    row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', company),
+                    row((0, 1), 'landmark', driver.NOTE_REGION),
+                    row((0, 1, 0), 'heading', 'Private note'),
+                    row((0, 1, 1), 'entry', 'Your private note'),
+                    row((1, 0), 'push button', 'Save note'),
+                ]
+                tree += [row((0, 1, 2), 'paragraph', company), row((0, 1, 3), 'paragraph', driver.NOTE_PRIVACY)]
+                for index, item in enumerate(tree):
+                    item['identity'] = index
+                field = tree[4]
+                field.update(note_description_targets=[6, 7], raw_note='')
+                field['states'].add('EDITABLE')
+                field['description'] = company + ' Only you see this note. Saving it has no effect on searches.'
+                if fault == 'foreign':
+                    tree[2]['path'] = (1, 1)
+                elif fault == 'duplicate':
+                    tree.append(dict(tree[2], path=(0, 2)))
+                elif fault == 'disabled':
+                    field['states'].remove('ENABLED')
+                elif fault == 'readonly':
+                    field['states'].remove('EDITABLE')
+                elif fault == 'wrong description':
+                    field['description'] = driver.company_heading(driver.PEER)
+                elif fault == 'wrong target':
+                    field['note_description_targets'] = [7, 6]
+                elif fault == 'detached target':
+                    tree[7]['path'] = (1, 4)
+                if fault == 'none':
+                    self.assertIs(driver.scoped_control(tree, scope, 'Your private note', driver.ENTRIES), field)
+                else:
+                    with self.assertRaises(CheckFailure):
+                        driver.scoped_control(tree, scope, 'Your private note', driver.ENTRIES)
+                with self.assertRaises(CheckFailure):
+                    driver.scoped_control(tree, scope, 'Save note')
+
+    def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
+        for fault in ('replaced', 'changed', 'whitespace', 'unreadable'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                original = {'identity': 'field', 'text': driver.NOTE, 'raw_note': driver.NOTE}
+                current = dict(original)
+                if fault == 'replaced':
+                    current['identity'] = 'another field'
+                elif fault == 'changed':
+                    current.update(text='changed', raw_note='changed')
+                else:
+                    current['raw_note'] = driver.NOTE + ' ' if fault == 'whitespace' else None
+                with (patch.object(driver, 'focus', return_value=({}, [])),
+                      patch.object(driver, 'scoped_control', return_value=current)):
+                    with self.assertRaises(CheckFailure):
+                        driver.save_verified_note(app, (driver.company_heading(driver.ORIGINAL), 'Private note'),
+                                                  original, driver.NOTE)
+                app.key.assert_not_called()
+
+    def test_private_note_save_requires_one_positive_bound_observation_and_one_complete_read(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        saved_text = 'Private note saved.'
+        saving_text = 'Saving private note…'
+        for fault in ('immediate', 'delayed', 'changed editor', 'substituted editor', 'replacement company',
+                      'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
+                      'unsettled', 'wrong passive text', 'missing passive Edit', 'disabled passive Edit',
+                      'passive inventory failure', 'full read failure', 'replaced final status',
+                      'replaced final text element', 'replaced final Edit', 'different final text', 'missing Edit'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                app._word_draft_exact_inventory = False
+
+                def tree(state):
+                    records = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'landmark', driver.NOTE_REGION),
+                        row((0, 1, 0), 'heading', driver.NOTE_REGION),
+                        row((0, 1, 1), 'paragraph', company),
+                        row((0, 1, 2), 'paragraph', driver.NOTE_PRIVACY),
+                    ]
+                    if state == 'editing':
+                        field = row((0, 1, 3, 0), 'entry', 'Your private note')
+                        field.update(raw_note=driver.NOTE, description=company + ' ' + driver.NOTE_PRIVACY,
+                                     note_description_targets=((0, 1, 1), (0, 1, 2)))
+                        field['states'].add('EDITABLE')
+                        save = row((0, 1, 3, 1), 'push button', 'Save note')
+                        save['states'].add('FOCUSED')
+                        records.extend((field, save))
+                    elif state == 'busy':
+                        records[2]['states'].add('BUSY')
+                    elif state == 'confirmed':
+                        saved_note = row((0, 1, 3, 0), 'paragraph', text=driver.NOTE)
+                        saved_note['raw_note'] = driver.NOTE
+                        records.extend((saved_note, row((0, 1, 3, 1), 'push button', 'Edit note')))
+                    status = row((0, 1, 4), 'status', text=saved_text if state == 'confirmed' else '')
+                    records.append(status)
+                    records.append(row((0, 2), 'status', text=saving_text if state == 'busy' else ''))
+                    for item in records:
+                        item['identity'] = item['path']
+                    return records
+
+                before, pending, busy, settled, final = (tree(state) for state in
+                                                        ('editing', 'editing', 'busy', 'confirmed', 'confirmed'))
+                pending[-3]['states'].discard('FOCUSED')
+                if fault == 'changed editor':
+                    pending[-4]['raw_note'] += ' changed'
+                elif fault == 'substituted editor':
+                    pending[-4]['identity'] = 'substitute'
+                elif fault == 'replacement company':
+                    settled[0]['identity'] = 'substitute'
+                elif fault == 'moved note':
+                    for item in settled[2:]:
+                        item['path'] = (0, 2, *item['path'][2:])
+                elif fault == 'same-name peer':
+                    settled[1]['name'] = driver.company_heading(driver.PEER)
+                elif fault == 'competing status':
+                    settled.append(dict(settled[-2], text=saving_text, identity='competitor', path=(0, 1, 5)))
+                elif fault == 'lost reply':
+                    settled[-2]['text'] = 'The change is not confirmed. Check the current note.'
+                elif fault == 'misleading note text':
+                    settled[-2]['text'] = ''
+                    settled[-4]['text'] = saved_text
+                elif fault == 'wrong passive text':
+                    settled[-4]['raw_note'] += ' '
+                elif fault == 'missing passive Edit':
+                    settled.pop(-3)
+                elif fault == 'disabled passive Edit':
+                    settled[-3]['states'].discard('ENABLED')
+                elif fault == 'replaced final text element':
+                    final[-4]['identity'] = 'substitute'
+                elif fault == 'replaced final Edit':
+                    final[-3]['identity'] = 'substitute'
+                elif fault == 'replaced final status':
+                    final[-2]['identity'] = 'substitute'
+                elif fault == 'different final text':
+                    final[-4].update(text=driver.NOTE + ' changed', raw_note=driver.NOTE + ' changed')
+                elif fault == 'missing Edit':
+                    final.pop(-3)
+
+                probes = [pending, busy, settled] if fault == 'delayed' else (
+                    [pending] if fault in ('changed editor', 'substituted editor', 'unsettled') else [settled])
+                inspected = iter(probes)
+                current_time = 100
+
+                def passive(_, *, visit, surface, deadline, note_route):
+                    nonlocal current_time
+                    app.key.assert_called_once_with('Return')
+                    self.assertEqual(deadline, 115)
+                    self.assertEqual(note_route.progress, (0, 2))
+                    observed = next(inspected)
+                    if fault == 'passive inventory failure':
+                        raise driver._UnscopedTreeFailure('inventory')
+                    if fault == 'unsettled':
+                        current_time = 115
+                    return observed
+
+                def complete(_):
+                    app.key.assert_called_once_with('Return')
+                    self.assertIs(app._word_draft_exact_inventory, True)
+                    if fault == 'full read failure':
+                        raise driver._UnscopedTreeFailure('read')
+                    return final
+
+                full_faults = {
+                    'full read failure': 'tree-read',
+                    'replaced final status': 'tree-inventory',
+                    'replaced final text element': 'tree-inventory',
+                    'replaced final Edit': 'tree-inventory',
+                    'different final text': 'tree-inventory',
+                    'missing Edit': 'tree-inventory',
+                }
+                with (patch.object(driver, 'press'), patch.object(driver, 'opened_note_evidence') as opened,
+                      patch.object(driver, 'open_empty_note_editor',
+                                   return_value={**before[-4], 'raw_note': ''}) as open_editor,
+                      patch.object(driver, 'focus', return_value=(before[-3], before)) as focus_save,
+                      patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
+                      patch.object(driver, 'destination_tree', side_effect=passive) as observe,
+                      patch.object(driver, 'snapshot', side_effect=complete) as inventory,
+                      patch.object(driver.time, 'monotonic', side_effect=lambda: current_time),
+                      patch.object(driver.time, 'sleep')):
+                    if fault in ('immediate', 'delayed'):
+                        driver.private_save(app, company)
+                    else:
+                        reason = ('passive-tree-inventory' if fault == 'passive inventory failure'
+                                  else full_faults.get(fault, 'unconfirmed'))
+                        with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-save-result-{reason}$'):
+                            driver.private_save(app, company)
+                app.key.assert_called_once_with('Return')
+                opened.assert_called_once()
+                panel = (company, driver.NOTE_REGION)
+                open_editor.assert_called_once_with(app, panel)
+                focus_save.assert_called_once_with(app, panel, 'Save note')
+                self.assertEqual(observe.call_count, len(probes))
+                if fault in ('immediate', 'delayed') or fault in full_faults:
+                    inventory.assert_called_once_with(app)
+                else:
+                    inventory.assert_not_called()
+                self.assertIs(app._word_draft_exact_inventory, False)
+
+    def test_save_reads_only_required_counts_before_one_full_inventory(self):
+        for condition in ('busy count', 'leaf counts', 'settled count', 'first full count'):
+            with self.subTest(condition=condition):
+                app, desktop, display, _, _, new_node = self.native_tree()
+
+                def accessible(role, name='', *children):
+                    item = new_node(*children)
+                    item.getRoleName.return_value = role
+                    item.name = name
+                    item.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'enabled', 'sensitive')
+                    return item
+
+                company_name = driver.company_heading(driver.ORIGINAL)
+                raw_text = 'First line  \n  second line'
+                reading = accessible('static')
+                reading.queryText.return_value.characterCount = len(raw_text)
+                reading.queryText.return_value.getText.return_value = raw_text
+                edit = accessible('push button', 'Edit note')
+                confirmation_text = accessible('static', driver.NOTE_SAVED)
+                confirmation = accessible('status', '', confirmation_text)
+                note_title = accessible('heading', driver.NOTE_REGION)
+                note = accessible('landmark', driver.NOTE_REGION, note_title,
+                                  accessible('paragraph', company_name), accessible('paragraph', driver.NOTE_PRIVACY),
+                                  reading, edit, confirmation)
+                progress = accessible('status')
+                introduction = accessible('section', '', accessible('paragraph', 'Changing text'))
+                introduction.getChildAtIndex.side_effect = RuntimeError('unrelated introduction changed')
+                company = accessible('landmark', driver.COMPANY_REGION, accessible('heading', company_name),
+                                     introduction, note, progress)
+                root = accessible('application', '', company)
+                display.getChildAtIndex.side_effect = lambda _: root
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.pyatspi.STATE_EDITABLE = 'editable'
+                desktop.pyatspi.STATE_ENABLED = 'enabled'
+                desktop.pyatspi.STATE_SENSITIVE = 'sensitive'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = lambda item, **kwargs: desktop.normalize(raw_text if item is reading else item.name)
+                desktop._writing_value = lambda item: item.queryText().getText(0, -1)
+                field = accessible('entry', 'Your private note')
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): company.getChildAtIndex(0),
+                          (0, 0, 2): note, (0, 0, 2, 0): note_title, (0, 0, 3): progress}
+                binding = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)),
+                                               pinned, (0, 0, 3), ((0, 0, 2, 1), (0, 0, 2, 2)), raw_text)
+                def describe(item, *, strict=False):
+                    self.assertTrue(strict)
+                    return row((), item.getRoleName(), item.name, desktop.get_text(item))
+
+                desktop.describe.side_effect = describe
+                settled_children = note.childCount
+                note_child = note.getChildAtIndex.side_effect
+                if condition == 'busy count':
+                    note.childCount = -1
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+
+                    def busy_child(index):
+                        self.assertEqual(index, 0)
+                        return note_title
+
+                    note.getChildAtIndex.side_effect = busy_child
+                elif condition == 'leaf counts':
+                    for leaf in (reading, edit, confirmation_text):
+                        leaf.childCount = -1
+                elif condition == 'settled count':
+                    note.childCount = -1
+
+                def settle(_):
+                    note.childCount = settled_children
+                    note.getChildAtIndex.side_effect = note_child
+                    note.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+
+                snapshot = driver.snapshot
+
+                def complete(app):
+                    introduction.getChildAtIndex.assert_not_called()
+                    for leaf in (reading, edit, confirmation_text):
+                        leaf.childCount = 0
+                    if condition == 'first full count':
+                        reading.childCount = -1
+                    # The full inventory must read even the unrelated introduction.
+                    introduction.getChildAtIndex.side_effect = (accessible('paragraph', 'Stable text'),) * 2
+                    return snapshot(app)
+
+                reason = {'settled count': 'passive-tree-child-count', 'first full count': 'tree-inventory'}.get(condition)
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'snapshot', side_effect=complete) as full,
+                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'sleep', side_effect=settle) as sleep):
+                    app.key('Return')
+
+                    def observe():
+                        driver.note_step('save-result', lambda: driver.await_note_save(
+                            app, (company_name, driver.NOTE_REGION), binding, 115, raw_text))
+
+                    if reason:
+                        with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-save-result-{reason}$'):
+                            observe()
+                    else:
+                        observe()
+                if condition == 'settled count':
+                    full.assert_not_called()
+                    introduction.getChildAtIndex.assert_not_called()
+                else:
+                    full.assert_called_once_with(app)
+                self.assertEqual(sleep.call_count, int(condition == 'busy count'))
+                app.key.assert_called_once_with('Return')
+
+    def test_save_probe_distinguishes_the_first_passive_inventory_refusal_without_input(self):
+        for fault in ('pinned-object', 'child-count', 'busy-heading', 'substituted busy heading', 'pinned-slot'):
+            with self.subTest(fault=fault):
+                app, desktop, display, _, _, new_node = self.native_tree()
+
+                def accessible(role, name='', *children):
+                    item = new_node(*children)
+                    item.getRoleName.return_value = role
+                    item.name = name
+                    item.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+                    return item
+
+                company_name = driver.company_heading(driver.ORIGINAL)
+                title = accessible('heading', company_name)
+                note_title = accessible('heading', driver.NOTE_REGION)
+                note = accessible('landmark', driver.NOTE_REGION, note_title)
+                progress = accessible('status')
+                company = accessible('landmark', driver.COMPANY_REGION, title, note, progress)
+                root = accessible('application', '', company)
+                display.getChildAtIndex.side_effect = [root]
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = lambda item, **kwargs: item.name
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note,
+                          (0, 0, 1, 0): note_title, (0, 0, 2): progress}
+                if fault == 'pinned-object':
+                    company.getChildAtIndex.side_effect = [title, note, accessible('status')]
+                elif fault == 'child-count':
+                    note.childCount = -1
+                elif fault == 'busy-heading':
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+                    note_title.getRoleName.return_value = 'paragraph'
+                elif fault == 'substituted busy heading':
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+                    note.getChildAtIndex.side_effect = [accessible('heading', driver.NOTE_REGION)]
+                elif fault == 'pinned-slot':
+                    company.childCount = 2
+                route = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 1)), ('editor', (0, 0, 1, 1)),
+                                             pinned, (0, 0, 2), (), driver.NOTE)
+                invariant = 'pinned-object' if fault == 'substituted busy heading' else fault
+                reason = 'company-draft-private-note-save-result-passive-tree-' + invariant
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'snapshot') as full,
+                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'sleep') as sleep,
+                      self.assertRaisesRegex(CheckFailure, '^' + reason + '$')):
+                    driver.note_step('save-result', lambda: driver.await_note_save(
+                        app, (company_name, driver.NOTE_REGION), route, 115, driver.NOTE))
+                full.assert_not_called()
+                sleep.assert_not_called()
+                app.key.assert_not_called()
+
+    def test_passive_note_native_exceptions_report_only_the_first_fixed_phase(self):
+        phases = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+                  'local-status', 'local-note-body')
+        for phase in phases:
+            with self.subTest(phase=phase):
+                app, desktop, display, _, _, new_node = self.native_tree()
+
+                def accessible(role, name='', *children):
+                    item = new_node(*children)
+                    item.getRoleName.return_value = role
+                    item.name = name
+                    item.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+                    return item
+
+                company_name = driver.company_heading(driver.ORIGINAL)
+                title = accessible('heading', company_name)
+                note_title = accessible('heading', driver.NOTE_REGION)
+                status = accessible('status', driver.NOTE_SAVED)
+                note = accessible('landmark', driver.NOTE_REGION, note_title, status)
+                progress = accessible('status')
+                company = accessible('landmark', driver.COMPANY_REGION, title, note, progress)
+                root = accessible('application', '', company)
+                display.getChildAtIndex.side_effect = [root]
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = Mock(side_effect=lambda item, **kwargs: item.name)
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note,
+                          (0, 0, 1, 0): note_title}
+                diagnostic = RuntimeError('private exception payload')
+                if phase == 'desktop-root':
+                    desktop.pyatspi.Registry.getDesktop.side_effect = diagnostic
+                elif phase == 'retained-route':
+                    root.clear_cache.side_effect = diagnostic
+                elif phase == 'adjacent-status':
+                    progress.getRoleName.side_effect = diagnostic
+                elif phase == 'retained-busy-heading':
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+                    note.getChildAtIndex.side_effect = diagnostic
+                elif phase == 'local-status':
+                    def get_text(item, **kwargs):
+                        if item is status:
+                            raise diagnostic
+                        return item.name
+                    desktop.get_text.side_effect = get_text
+                elif phase == 'local-note-body':
+                    note.getChildAtIndex.side_effect = diagnostic
+                route = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 1)), ('editor', (0, 0, 1, 1)),
+                                             pinned, (0, 0, 2), (), driver.NOTE)
+                expected = 'company-draft-private-note-save-result-passive-tree-read-' + phase
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'destination_tree', wraps=driver.destination_tree) as passive,
+                      patch.object(driver, 'snapshot') as full,
+                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'sleep') as sleep,
+                      self.assertRaisesRegex(CheckFailure, '^' + expected + '$')):
+                    driver.note_step('save-result', lambda: driver.await_note_save(
+                        app, (company_name, driver.NOTE_REGION), route, 115, driver.NOTE))
+                passive.assert_called_once()
+                full.assert_not_called()
+                sleep.assert_not_called()
+                app.key.assert_not_called()
+
+    def test_add_note_requires_the_original_owned_edit_inventory_before_typing(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        panel = (company, driver.NOTE_REGION)
+
+        def inventory(state):
+            tree = [
+                row((0,), "landmark", driver.COMPANY_REGION),
+                row((0, 0), "heading", company),
+                row((0, 1), "landmark", driver.NOTE_REGION),
+                row((0, 1, 0), "heading", driver.NOTE_REGION),
+                row((0, 1, 1), "paragraph", company),
+                row((0, 1, 2), "paragraph", driver.NOTE_PRIVACY),
+            ]
+            if state == "reading":
+                tree += [row((0, 1, 3), "paragraph", "No private note saved."),
+                         row((0, 1, 4), "push button", "Add note"),
+                         row((0, 1, 5), "push button", "Close private note")]
+                tree[-2]["states"].update({"FOCUSED", "FOCUSABLE"})
+            elif state == "busy":
+                tree[2]["states"].add("BUSY")
+            else:
+                field = row((0, 1, 3, 0), "entry", "Your private note")
+                field.update(raw_note="", description=company + " " + driver.NOTE_PRIVACY,
+                             note_description_targets=((0, 1, 1), (0, 1, 2)))
+                field["states"].update({"EDITABLE", "FOCUSED", "FOCUSABLE"})
+                tree += [field, row((0, 1, 3, 1), "push button", "Save note"),
+                         row((0, 1, 3, 2), "push button", "Cancel")]
+            tree.append(row((0, 1, 6), "status"))
+            for entry in tree:
+                entry.update(identity=entry["path"], rect=(20, 40, 100, 30))
+            return tree
+
+        self.assertIn("company-draft-private-note-add-focus-identity", driver.NOTE_REFUSALS)
+        self.assertNotIn("company-draft-private-note-editing-focus-identity", driver.NOTE_REFUSALS)
+
+        for stage, fault, expected in (
+            ("add", "stable", None), ("add", "moved", None),
+            ("add", "replaced", "focus-identity"), ("add", "window", "focus-keyboard-window"),
+            ("add", "expired", "focus-deadline"), ("add", "hidden", "focus-target"),
+            ("add", "ancestor", "focus-ancestor"), ("add", "mixed", "focus-rival"),
+            ("add", "unrelated", "focus-rival"), ("add", "traversal-rivals", "focus-rival"),
+            ("pending", "missing", None),
+            ("pending", "rival", "focus-rival"), ("first", "missing", "focus-target"),
+            ("first", "ancestor", "focus-ancestor"), ("last", "unrelated", "focus-rival"),
+            ("last", "window", "focus-keyboard-window"),
+        ):
+            with self.subTest(stage=stage, fault=fault):
+                app = Mock(window="0x29", _word_draft_exact_inventory=False)
+                initial, add = inventory("reading"), inventory("reading")
+                pending, first, last = inventory("reading"), inventory("editing"), inventory("editing")
+                target, sample = {"add": (add[7], add), "pending": (pending[7], pending),
+                                  "first": (first[6], first), "last": (last[6], last)}[stage]
+                later = []
+                if fault == "moved":
+                    later = [inventory("reading")]
+                    target["states"].remove("FOCUSED")
+                elif fault == "replaced":
+                    target["identity"] = "replacement"
+                elif fault == "hidden":
+                    target["states"].remove("SHOWING")
+                elif fault == "missing":
+                    target["states"].remove("FOCUSED")
+                    if stage == "pending":
+                        pending[2]["states"].add("BUSY")
+                if fault in ("ancestor", "mixed"):
+                    sample.append(row((0, 1, 3) if stage == "first" else (), "document"))
+                    sample[-1].update(identity="structural-ancestor")
+                    sample[-1]["states"].add("FOCUSED")
+                if fault in ("unrelated", "mixed", "rival"):
+                    sample.append(row((2,), "frame" if fault == "unrelated" else "push button"))
+                    sample[-1].update(identity="outside-company")
+                    sample[-1]["states"].add("FOCUSED")
+                    if stage == "pending":
+                        pending[2]["states"].add("BUSY")
+                if fault == "traversal-rivals":
+                    target["states"].remove("FOCUSED")
+                    sample[-2]["states"].add("FOCUSED")
+                    outside = row((2,), "entry", "Outside company")
+                    outside.update(identity="outside-company")
+                    outside["states"].add("FOCUSED")
+                    sample.append(outside)
+                samples = [initial, add, *later]
+                if stage == "pending":
+                    samples.append(pending)
+                samples.extend((first, last))
+                windows = 0
+
+                def input_command(*args, **kwargs):
+                    nonlocal windows
+                    self.assertEqual(args, ("xdotool", "getwindowfocus"))
+                    windows += 1
+                    return "42" if fault == "window" and windows == (1 if stage == "add" else 4) else "41"
+
+                desktop = SimpleNamespace(input_command=input_command)
+                clock = [100, 100, 100, 100, 124] if fault == "expired" else None
+                with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                      patch.object(driver, "snapshot", side_effect=samples),
+                      patch.object(driver.time, "monotonic", side_effect=clock,
+                                   return_value=100),
+                      patch.object(driver.time, "sleep")):
+                    if expected is None:
+                        self.assertIs(driver.open_empty_note_editor(app, panel), last[6])
+                    else:
+                        step = "add" if stage == "add" else "editing"
+                        with self.assertRaisesRegex(CheckFailure, f"^company-draft-private-note-{step}-{expected}$"):
+                            driver.open_empty_note_editor(app, panel)
+                keys = [("Tab",)] if fault == "moved" else []
+                if expected is None or stage != "add":
+                    keys.append(("Return",))
+                self.assertEqual([call.args for call in app.key.call_args_list], keys)
+
+        structural_roles = ("application", "frame", "document", "document frame", "document web", "scroll pane")
+        base = (0,) * len(structural_roles)
+
+        def rooted_inventory(state):
+            ancestors = [dict(row(base[:index + 1], role), identity=("container", index))
+                         for index, role in enumerate(structural_roles)]
+            content = inventory("editing" if state == "editing" else "reading")
+            for item in content:
+                item["path"] = base + item["path"]
+            if state == "pending":
+                content[2]["states"].add("BUSY")
+            if state == "editing":
+                parent = content[6]["path"][:-1]
+                content.insert(6, dict(row(parent, "section"), identity=("form parent", parent)))
+            control = next(item for item in content if item["name"] in ("Add note", "Your private note"))
+            return ancestors + content, control
+
+        cases = [(stage, role, None) for stage in ("add", "pending", "first", "last")
+                 for role in (*structural_roles, "all structural roles")]
+        cases += [
+            ("add", "solitary structural owner", "focus-rival"),
+            ("add", "multiple owners without target", "focus-rival"),
+            ("add", "offscreen target", "control-unavailable"),
+            ("first", "offscreen target", "control-unavailable"),
+            ("add", "focusable competing input", "focus-rival"),
+            ("pending", "nonfocusable competing input", "focus-rival"),
+            ("first", "editable ancestor", "focus-rival"),
+            ("last", "unrelated container", "focus-rival"),
+            ("last", "missing parent", "focus-ancestor"),
+            ("first", "ancestor path duplicated", "focus-ancestor"),
+            ("first", "ancestor identity aliased", "focus-ancestor"),
+            ("add", "root identity missing", "focus-ancestor"),
+            ("add", "landmark root", "focus-ancestor"),
+            ("pending", "empty path", "focus-ancestor"),
+        ]
+        for stage, fault, expected in cases:
+            with self.subTest(rooted_stage=stage, focus_shape=fault):
+                app = Mock(window="0x29", _word_draft_exact_inventory=False)
+                initial, _ = rooted_inventory("reading")
+                add, add_target = rooted_inventory("reading")
+                pending, pending_target = rooted_inventory("pending")
+                first, first_target = rooted_inventory("editing")
+                last, last_target = rooted_inventory("editing")
+                sample, target = {"add": (add, add_target), "pending": (pending, pending_target),
+                                  "first": (first, first_target), "last": (last, last_target)}[stage]
+                if fault in structural_roles:
+                    sample[structural_roles.index(fault)]["states"].add("FOCUSED")
+                elif fault == "all structural roles":
+                    for ancestor in sample[:len(structural_roles)]:
+                        ancestor["states"].add("FOCUSED")
+                else:
+                    root = sample[0]
+                    root["states"].add("FOCUSED")
+                    if fault in ("solitary structural owner", "multiple owners without target"):
+                        target["states"].remove("FOCUSED")
+                        if fault == "multiple owners without target":
+                            sample[1]["states"].add("FOCUSED")
+                    if fault == "offscreen target":
+                        target["rect"] = (20, 900, 100, 30)
+                    if fault.endswith("competing input"):
+                        outside = row((0, 9), "entry", "Outside employer")
+                        outside.update(identity="other input", rect=(20, 900, 100, 30))
+                        outside["states"].update({"FOCUSED", "EDITABLE"})
+                        if fault == "focusable competing input":
+                            outside["states"].add("FOCUSABLE")
+                        sample.append(outside)
+                    if fault == "editable ancestor":
+                        root["states"].add("EDITABLE")
+                    if fault == "unrelated container":
+                        sample.append(dict(row((0, 9), "frame"), identity="unrelated frame"))
+                        sample[-1]["states"].add("FOCUSED")
+                    if fault == "missing parent":
+                        del sample[2]
+                    if fault == "ancestor path duplicated":
+                        sample.append(dict(sample[1], identity="other native row at same path"))
+                    if fault == "ancestor identity aliased":
+                        sample.append(dict(sample[1], path=(0, 9)))
+                    if fault == "root identity missing":
+                        root["identity"] = None
+                    if fault == "landmark root":
+                        root["role"] = "landmark"
+                    if fault == "empty path":
+                        root["path"] = ()
+
+                def visible(candidate):
+                    if candidate["rect"][1] >= 700:
+                        raise CheckFailure("control-unavailable")
+
+                app.visible.side_effect = visible
+                desktop = SimpleNamespace(input_command=Mock(return_value="41"))
+                with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                      patch.object(driver, "snapshot", side_effect=[initial, add, pending, first, last]) as reads,
+                      patch.object(driver.time, "monotonic", return_value=100),
+                      patch.object(driver.time, "sleep")):
+                    if expected is None:
+                        self.assertIs(driver.open_empty_note_editor(app, panel), last_target)
+                    else:
+                        step = "add" if stage == "add" else "editing"
+                        reason = expected if expected == "control-unavailable" else f"company-draft-private-note-{step}-{expected}"
+                        with self.assertRaisesRegex(CheckFailure, f"^{reason}$"):
+                            driver.open_empty_note_editor(app, panel)
+                keys = [] if expected and stage == "add" else [("Return",)]
+                self.assertEqual([call.args for call in app.key.call_args_list], keys)
+                self.assertEqual(reads.call_count, 5 if expected is None else ("add", "pending", "first", "last").index(stage) + 2)
+                for call in desktop.input_command.call_args_list:
+                    self.assertEqual(call.args, ("xdotool", "getwindowfocus"))
+
+        for fault in ("immediate", "pending", "expired", "changed waiting view", "tree failure",
+                      "foreign company", "replaced company heading", "moved note", "replaced note heading",
+                      "missing target", "duplicated target", "foreign target", "replaced target",
+                      "reordered targets", "wrong privacy text", "disabled target", "wrong target role",
+                      "competing focus", "not focused", "offscreen", "readonly", "disabled Save",
+                      "missing Cancel", "duplicate Save", "stale Add", "duplicate editor", "unavailable raw",
+                      "nonempty raw", "replaced final field"):
+            with self.subTest(fault=fault):
+                app = Mock()
+                app.client.return_value = (0, 0, 960, 700)
+                app._word_draft_exact_inventory = False
+                before, ready, final = inventory("reading"), inventory("editing"), inventory("editing")
+                field = ready[6]
+                if fault == "foreign company":
+                    ready[1]["name"] = driver.company_heading(driver.PEER)
+                elif fault == "replaced company heading":
+                    ready[1]["identity"] = "replacement company heading"
+                elif fault == "moved note":
+                    ready[2]["identity"] = "replacement region"
+                elif fault == "replaced note heading":
+                    ready[3]["identity"] = "replacement note heading"
+                elif fault == "missing target":
+                    ready.remove(ready[5])
+                elif fault == "duplicated target":
+                    ready.append(dict(ready[5], path=(0, 1, 9)))
+                elif fault == "foreign target":
+                    ready[5]["path"] = (1, 2)
+                elif fault == "replaced target":
+                    ready[5]["identity"] = "same-text replacement"
+                    field["note_description_targets"] = (ready[4]["identity"], ready[5]["identity"])
+                elif fault == "reordered targets":
+                    field["note_description_targets"] = tuple(reversed(field["note_description_targets"]))
+                elif fault == "wrong privacy text":
+                    ready[5]["name"] = "Private value outside the closed vocabulary."
+                elif fault == "disabled target":
+                    ready[5]["states"].remove("ENABLED")
+                elif fault == "wrong target role":
+                    ready[5]["role"] = "heading"
+                elif fault == "competing focus":
+                    ready[7]["states"].add("FOCUSED")
+                elif fault == "not focused":
+                    field["states"].remove("FOCUSED")
+                elif fault == "offscreen":
+                    field["rect"] = (20, 900, 100, 30)
+                    def visible(candidate):
+                        _, top, _, height = candidate["rect"]
+                        driver.need(top + height <= app.client.return_value[3], "focus")
+
+                    app.visible.side_effect = visible
+                elif fault == "readonly":
+                    field["states"].remove("EDITABLE")
+                elif fault == "disabled Save":
+                    ready[7]["states"].remove("ENABLED")
+                elif fault == "missing Cancel":
+                    ready.remove(ready[8])
+                elif fault == "duplicate Save":
+                    ready.append(dict(ready[7], path=(0, 1, 7), identity="other Save"))
+                elif fault == "stale Add":
+                    ready.append(dict(before[7], states=before[7]["states"] - {"FOCUSED"}))
+                elif fault == "duplicate editor":
+                    ready.append(dict(field, path=(0, 1, 7), identity="other editor"))
+                elif fault in ("unavailable raw", "nonempty raw"):
+                    field["raw_note"] = None if fault == "unavailable raw" else " "
+                elif fault == "replaced final field":
+                    final[6]["identity"] = "replacement editor"
+
+                elapsed = 100
+                def sleep(duration):
+                    nonlocal elapsed
+                    elapsed += 15 if fault == "expired" else duration
+
+                if fault == "pending":
+                    samples = [inventory("reading"), inventory("busy"), ready, final]
+                elif fault == "expired":
+                    samples = [inventory("reading")]
+                elif fault == "tree failure":
+                    samples = [CheckFailure("company-draft-private-note-editing-tree-read")]
+                elif fault == "changed waiting view":
+                    altered = inventory("reading")
+                    altered[7]["identity"] = "replacement Add"
+                    samples = [altered]
+                else:
+                    samples = [ready, final]
+
+                with (patch.object(driver, "press") as press,
+                      patch.object(driver, "opened_note_evidence"),
+                      patch.object(driver, "focus", return_value=(before[7], before)) as focus,
+                      patch.object(driver, "snapshot", side_effect=samples) as observe,
+                      patch.object(driver, "keyboard"),
+                      patch.object(driver.time, "monotonic", side_effect=lambda: elapsed),
+                      patch.object(driver.time, "sleep", side_effect=sleep) as wait,
+                      patch.object(driver, "write_note_text") as write,
+                      patch.object(driver, "checked_note_text"),
+                      patch.object(driver, "save_verified_note", return_value=(None, 115)) as save,
+                      patch.object(driver, "await_note_save")):
+                    if fault in ("immediate", "pending"):
+                        driver.private_save(app, company)
+                        write.assert_called_once_with(app, driver.NOTE)
+                        save.assert_called_once()
+                        self.assertEqual(observe.call_count, len(samples))
+                        self.assertEqual(wait.call_count, 2 if fault == "pending" else 0)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, r"^company-draft-private-note-(?:add|editing)-[a-z-]+$"):
+                            driver.private_save(app, company)
+                        self.assertEqual(observe.call_count, 2 if fault == "replaced final field" else 1)
+                        self.assertEqual(wait.call_count, 1 if fault == "expired" else 0)
+                        write.assert_not_called()
+                        save.assert_not_called()
+                press.assert_called_once_with(app, panel, "Open private note")
+                focus.assert_called_once_with(app, panel, "Add note")
+                app.key.assert_called_once_with("Return")
+                self.assertFalse(app._word_draft_exact_inventory)
+
+        def company_caption():
+            return dict(row((0, 1), "paragraph", text=driver.identity_label(driver.ORIGINAL)),
+                        identity="company-caption")
+
+        def pane(state, projection):
+            tree = inventory(state)
+            heading = tree[1]
+            heading["identity"] = "company-title"
+            if projection == "split":
+                heading["text"] = driver.COMPANY
+            elif projection.startswith("combined"):
+                heading["text"] = company
+            for node in tree:
+                if node["path"][:2] == (0, 1):
+                    node["path"] = node["identity"] = (0, 2, *node["path"][2:])
+                if "note_description_targets" in node:
+                    node["note_description_targets"] = ((0, 2, 1), (0, 2, 2))
+            if projection == "split" or projection.endswith("caption"):
+                tree.append(company_caption())
+            else:
+                tree.append(dict(row((0, 1), "status", text="Original source confirmed."), identity="company-status"))
+            return sorted(tree, key=lambda node: node["path"])
+
+        cases = (
+            ("add", "wrong accessible name", "company-heading"),
+            ("add", "wrong name and qualifier", "company-heading"),
+            ("add", "wrong short heading", "company-heading"),
+            ("add", "short name alone", "company-heading"),
+            ("add", "wrong qualifier", "company-caption"),
+            ("add", "namesake caption", "company-caption"),
+            ("add", "missing caption", "company-caption"),
+            ("add", "duplicate caption", "company-caption"),
+            ("add", "moved caption", "company-caption"),
+            ("add", "wrong note heading", "note-heading"),
+            ("add", "wrong employer", "employer"),
+            ("add", "wrong privacy", "privacy"),
+            ("editing", "wrong accessible name", "company-heading"),
+            ("editing", "wrong qualifier", "company-caption"),
+            ("editing", "replaced caption", "company-caption"),
+            ("editing", "changed note owner", "control"),
+            ("editing", "crossed descriptions", "description-first-reversed"),
+            ("editing", "wrong description text", "description-first-text-mismatch"),
+            ("final", "replaced caption", "company-caption"),
+        )
+        combined_cases = tuple(
+            (stage, fault, code, projection)
+            for projection in ("combined caption", "name only caption")
+            for stage, fault, code in (
+                (None, "exact caption", None),
+                ("add", "wrong qualifier", "company-caption"),
+                ("add", "namesake caption", "company-caption"),
+                ("add", "nested caption", "company-caption"),
+                ("add", "nested heading", "company-heading"),
+                ("add", "wrong employer", "employer"),
+                ("editing", "namesake caption", "company-caption"),
+                ("editing", "missing caption", "company-caption"),
+                ("editing", "replaced caption", "company-caption"),
+                ("final", "replaced caption", "company-caption"),
+            )
+        )
+        projections = (
+            *(case + ("split",) for case in cases),
+            *((None, "exact heading", None, value) for value in ("split", "combined", "name only")),
+            *combined_cases,
+            ("editing", "appearing caption", "company-caption", "combined"),
+            ("final", "appearing caption", "company-caption", "name only"),
+        )
+        for stage, fault, code, projection in projections:
+            with self.subTest(stage=stage, fault=fault, projection=projection):
+                app = Mock()
+                app._word_draft_exact_inventory = False
+                before, ready, final = (pane(state, projection) for state in ("reading", "editing", "editing"))
+                damaged = {"add": before, "editing": ready, "final": final}.get(stage)
+                if damaged is not None:
+                    heading = next(node for node in damaged if node["identity"] == "company-title")
+                    caption = next((node for node in damaged if node["identity"] == "company-caption"), None)
+                    if fault == "wrong accessible name":
+                        heading["name"] = driver.company_heading(driver.PEER)
+                    elif fault == "wrong name and qualifier":
+                        heading["name"] = driver.company_heading(driver.PEER)
+                        caption["text"] = driver.ORIGINAL + " · /different"
+                    elif fault == "wrong short heading":
+                        heading["text"] = "Other company name"
+                    elif fault == "short name alone":
+                        heading["name"] = driver.COMPANY
+                    elif fault == "wrong qualifier":
+                        caption["text"] = driver.ORIGINAL + " · /different"
+                    elif fault == "namesake caption":
+                        caption["text"] = driver.identity_label(driver.PEER)
+                    elif fault == "missing caption":
+                        damaged.remove(caption)
+                    elif fault == "duplicate caption":
+                        damaged.append(dict(caption, path=(0, 3), identity="second caption"))
+                    elif fault == "moved caption":
+                        caption["path"] = (0, 3)
+                    elif fault == "nested caption":
+                        caption["path"] = (0, 1, 0)
+                        damaged.append(dict(row((0, 1), "section"), identity="caption-wrapper"))
+                    elif fault == "nested heading":
+                        heading["path"] = (0, 0, 0)
+                        damaged.append(dict(row((0, 0), "section"), identity="heading-wrapper"))
+                    elif fault == "appearing caption":
+                        damaged.remove(next(node for node in damaged if node["identity"] == "company-status"))
+                        damaged.append(company_caption())
+                    elif fault == "replaced caption":
+                        caption["identity"] = "same-text caption replacement"
+                    elif fault == "wrong note heading":
+                        next(node for node in damaged if node["path"] == (0, 2, 0))["name"] = "Other note"
+                    elif fault == "wrong employer":
+                        next(node for node in damaged if node["path"] == (0, 2, 1))["name"] = driver.company_heading(driver.PEER)
+                    elif fault == "wrong privacy":
+                        next(node for node in damaged if node["path"] == (0, 2, 2))["name"] = "Other privacy"
+                    elif fault == "changed note owner":
+                        next(node for node in damaged if node["path"] == (0, 2))["identity"] = "replacement note region"
+                    else:
+                        field = next(node for node in damaged if node["name"] == "Your private note")
+                        if fault == "crossed descriptions":
+                            field["note_description_targets"] = tuple(reversed(field["note_description_targets"]))
+                        else:
+                            field["description"] = driver.company_heading(driver.PEER) + " " + driver.NOTE_PRIVACY
+
+                add = next(node for node in before if node["name"] == "Add note")
+                with (patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                      patch.object(driver, "focus", return_value=(add, before)),
+                      patch.object(driver, "snapshot", side_effect=[ready, final]) as observe,
+                      patch.object(driver, "keyboard"),
+                      patch.object(driver.time, "monotonic", return_value=100),
+                      patch.object(driver.time, "sleep") as pause,
+                      patch.object(driver, "write_note_text") as write,
+                      patch.object(driver, "checked_note_text"),
+                      patch.object(driver, "save_verified_note", return_value=(None, 115)) as save,
+                      patch.object(driver, "await_note_save")):
+                    if code is None:
+                        driver.private_save(app, company)
+                        write.assert_called_once_with(app, driver.NOTE)
+                        save.assert_called_once()
+                    else:
+                        phase = "add" if stage == "add" else "editing"
+                        with self.assertRaisesRegex(CheckFailure, f"^company-draft-private-note-{phase}-{code}$"):
+                            driver.private_save(app, company)
+                        write.assert_not_called()
+                        save.assert_not_called()
+                    pause.assert_not_called()
+                    self.assertEqual(observe.call_count, 0 if stage == "add" else 1 if stage == "editing" else 2)
+                if stage == "add":
+                    app.key.assert_not_called()
+                else:
+                    app.key.assert_called_once_with("Return")
+
+    def test_both_company_cues_include_the_verified_path(self):
+        for domain in ("alder.example", "other-alder.example"):
+            self.assertEqual(driver.identity_label(domain), domain + " · /works")
+            self.assertEqual(driver.company_heading(domain), "Alder Works · " + domain + " · /works")
+
+    def test_selects_an_exact_version_from_namesakes_and_refuses_substitutes(self):
+        target, peer = document(1), document(2)
+        options = [row((0, 0), 'menu item', 'Choose a CV version'),
+                   row((0, 1), 'menu item', driver.document_label(peer)),
+                   row((0, 2), 'menu item', driver.document_label(target))]
+        self.assertEqual(driver.option_distance(options, target, 'Choose a CV version'), 2)
+        with self.assertRaises(CheckFailure):
+            driver.option_distance(options[:2], target, 'Choose a CV version')
+        with self.assertRaises(CheckFailure):
+            driver.option_distance(options + [options[-1]], target, 'Choose a CV version')
+
+    def test_scope_holds_duplicate_or_wrong_company_buttons(self):
+        base = [row((0,), 'section'),
+                row((0, 0), 'heading', 'Alder Works · alder.example'),
+                row((0, 1), 'push button', 'Open private note')]
+        peer = [row((1,), 'section'),
+                row((1, 0), 'heading', 'Alder Works · other-alder.example'),
+                row((1, 1), 'push button', 'Open private note')]
+        self.assertEqual(driver.scoped_control(base + peer, 'Alder Works · alder.example',
+                                               'Open private note')['path'], (0, 1))
+        for tree in (peer, base[:2] + peer, base + [row((0, 2), 'push button', 'Open private note')]):
+            with self.assertRaises(CheckFailure):
+                driver.scoped_control(tree, 'Alder Works · alder.example', 'Open private note')
+
+    def test_open_application_stage_stays_inside_the_exact_company_and_excludes_private_reason(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        peer = driver.company_heading(driver.PEER)
+        for stage in ('Write your introduction', 'Review your draft', 'Draft result', 'Saved drafts'):
+            for fault in (None, 'wrong company', 'unnamed stage', 'duplicate stage', 'duplicate company'):
+                with self.subTest(stage=stage, fault=fault):
+                    path = (1, 1) if fault == 'wrong company' else (0, 2)
+                    tree = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'paragraph', driver.REASON),
+                        row(path, 'section' if fault == 'unnamed stage' else 'landmark',
+                            '' if fault == 'unnamed stage' else stage),
+                        row((*path, 0), 'heading', stage),
+                        row((*path, 1), 'paragraph', driver.DESTINATION),
+                    ]
+                    if fault in ('wrong company', 'duplicate company'):
+                        label = driver.COMPANY_REGION if fault == 'duplicate company' else 'Other company'
+                        tree[3:3] = [row((1,), 'landmark', label), row((1, 0), 'heading', peer)]
+                    if fault == 'duplicate stage':
+                        tree.extend((row((0, 3), 'landmark', stage), row((0, 3, 0), 'heading', stage)))
+                    if fault:
+                        with self.assertRaises(CheckFailure):
+                            driver.scope(tree, (company, stage), 'prepare')
+                    else:
+                        self.assertEqual(driver.scope(tree, (company, stage), 'prepare'), tree[-3:])
+
+    def test_prepare_proves_the_complete_editor_before_navigating(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        stage = 'Write your introduction'
+        status = 'Checking the official invitation and your CVs…'
+        docs = document(1), document(2)
+        labels = ['Choose a CV version', *(driver.document_label(doc) for doc in docs)]
+        competing_stages = ('Review your draft', 'Draft result', 'Saved drafts')
+        contradictions = tuple(f'{inventory} {name}' for inventory in ('passive', 'complete')
+                               for name in competing_stages)
+        for fault in (None, 'immediate', 'foreign status', 'lost heading', 'contradictory',
+                      'broken full read', 'substituted editor', 'missing raw text',
+                      'private raw text', 'wrong selection', 'foreign option',
+                      'complete Prepare', 'complete Leave this draft?', 'adjacent note', 'duplicate local',
+                      'substituted application', 'substituted status', 'namesake application',
+                      'relocated sibling status', 'nested status', 'wrong slot',
+                      'initial omission', 'settled omission', 'complete injected status',
+                      'complete missing status', *contradictions):
+            with self.subTest(fault=fault):
+                app = Mock()
+                retained = [
+                    row((0,), 'landmark', driver.COMPANY_REGION),
+                    row((0, 0), 'heading', company),
+                    row((0, 1), 'landmark', 'Open application'),
+                    row((0, 1, 0), 'heading', 'Open application'),
+                    row((0, 1, 1), 'status bar'),
+                    row((0, 1, 2, 0), 'paragraph', f'{driver.GOAL} · {company}'),
+                    row((0, 1, 2, 1), 'push button', 'Prepare an open application'),
+                ]
+                retained[-1]['states'].add('FOCUSED')
+                status_slot = (0, 1, 1)
+                progress = row(status_slot, 'status bar', text=status)
+                binding = retained[:4]
+                pending = binding + [progress] + retained[5:]
+                ready = binding + [
+                    row(status_slot, 'status bar'),
+                    row((0, 1, 2), 'landmark', stage),
+                    row((0, 1, 2, 0), 'heading', stage),
+                    row((0, 1, 2, 1), 'paragraph', f'{driver.GOAL} · {company}'),
+                ]
+                panel = (0, 1, 2)
+                source = (*panel, 2)
+                chooser = row((*panel, 3), 'list box', 'Your CV')
+                chooser['selected'] = {labels[1] if fault == 'wrong selection' else labels[0]}
+                field = row((*panel, 4), 'text', 'Your introduction')
+                field['states'].add('EDITABLE')
+                if fault != 'missing raw text':
+                    field['raw_introduction'] = driver.NOTE if fault == 'private raw text' else ''
+                options = [row((*chooser['path'], index), 'list item', label)
+                           for index, label in enumerate(labels)]
+                if fault == 'foreign option':
+                    options[-1]['name'] = driver.document_label(document(3))
+                full = ready + [
+                    row(source, 'landmark', 'Official application instructions'),
+                    row((*source, 0), 'heading', 'Official application instructions'),
+                    *(row((*source, i), 'paragraph', text=word) for i, word in enumerate(
+                        ('Observed', 'Nov 14, 2023', driver.INSTRUCTIONS, driver.DESTINATION), 1)),
+                    chooser, *options, field,
+                ]
+                for node in retained + pending + full:
+                    node['identity'] = node['path']
+                if fault == 'initial omission':
+                    retained = [node for node in retained if node['path'] != status_slot]
+                if fault in ('settled omission', 'complete injected status'):
+                    ready = [node for node in ready if node['path'] != status_slot]
+                if fault in ('settled omission', 'complete missing status'):
+                    full = [node for node in full if node['path'] != status_slot]
+                if fault in ('nested status', 'wrong slot'):
+                    wrong_path = (0, 1, 2, 2) if fault == 'nested status' else (0, 1, 4)
+                    pending = [dict(node, path=wrong_path) if node is progress else node
+                               for node in pending]
+                if fault in ('adjacent note', 'relocated sibling status'):
+                    note_path = (0, 2)
+                    note_status = row((*note_path, 1), 'status bar', text=status)
+                    note_status['identity'] = 'note-announcement'
+                    note_rows = [row(note_path, 'landmark', driver.NOTE_REGION), note_status]
+                    retained[1:1] = note_rows
+                    pending += note_rows
+                    ready += note_rows
+                    full += note_rows
+                    if fault == 'relocated sibling status':
+                        full = [dict(node, identity=note_status['identity']) if node['path'] == status_slot
+                                else node for node in full if node is not note_status]
+                if fault == 'duplicate local':
+                    pending += [dict(progress, path=(0, 1, 1, 3), identity='extra application status')]
+                if fault == 'substituted application':
+                    pending = [dict(node, identity='wrong application') if node is binding[2] else node
+                               for node in pending]
+                if fault == 'substituted status':
+                    ready = [dict(node, identity='substitute-status') if node['path'] == status_slot
+                             else node for node in ready]
+                    full = [dict(node, identity='substitute-status') if node['path'] == status_slot
+                            else node for node in full]
+                if fault == 'namesake application':
+                    peer = driver.company_heading(driver.PEER)
+                    ready = binding + [row((1,), 'landmark', driver.COMPANY_REGION),
+                                       row((1, 0), 'heading', peer),
+                                       row((1, 1), 'landmark', 'Open application'),
+                                       row((1, 1, 0), 'heading', 'Open application'),
+                                       row((1, 1, 1), 'landmark', stage),
+                                       row((1, 1, 1, 0), 'heading', stage)]
+                    for node in ready:
+                        node.setdefault('identity', node['path'])
+                if fault == 'foreign status':
+                    pending = [dict(node, path=(1, 2)) if node is progress else node for node in pending]
+                if fault == 'lost heading':
+                    pending = [node for node in pending if node is not binding[-1]]
+                if fault == 'contradictory':
+                    ready = ready + [progress]
+                for name in (*competing_stages, 'Leave this draft?'):
+                    other = (0, 1, 3)
+                    competing = [row(other, 'landmark', name), row((*other, 0), 'heading', name)]
+                    if fault == f'passive {name}':
+                        # Keep the hypothetical complete read healthy so it cannot hide a bad passive read.
+                        ready = ready + competing
+                    if fault == f'complete {name}':
+                        full = sorted(full + competing, key=lambda node: node['path'])
+                if fault == 'complete Prepare':
+                    full = sorted(full + retained[-2:], key=lambda node: node['path'])
+                if fault == 'substituted editor':
+                    full = [dict(node, identity='replacement') if node['path'] == panel else node
+                            for node in full]
+
+                probes = [ready] if fault == 'immediate' else [pending, ready]
+                deadlines = []
+                reads = []
+
+                def passive(_, *, deadline, **kwargs):
+                    deadlines.append(deadline)
+                    return probes.pop(0)
+
+                def complete(*args, **kwargs):
+                    if not app.key.called:
+                        return retained
+                    reads.append(len(deadlines))
+                    if fault == 'broken full read':
+                        raise CheckFailure('broken first full read')
+                    return full
+
+                def navigate(_, heading, label, *args, **kwargs):
+                    if label == 'Prepare an open application':
+                        return retained[-1], retained
+                    app.key('Tab')
+                    raise CheckFailure('first editing Tab')
+
+                with (patch.object(driver, 'destination_tree', side_effect=passive),
+                      patch.object(driver, 'snapshot', side_effect=complete),
+                      patch.object(driver, 'focus', side_effect=navigate),
+                      patch.object(driver.time, 'sleep')):
+                    with self.assertRaises(CheckFailure):
+                        driver.save_introduction(app, company, docs, docs[1], 'Synthetic words', 1)
+
+                good = fault in (None, 'immediate', 'adjacent note', 'initial omission', 'settled omission')
+                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory', 'duplicate local',
+                                            'substituted application', 'substituted status', 'namesake application',
+                                            'nested status', 'wrong slot', *(f'passive {name}' for name in competing_stages))
+                self.assertEqual([call.args for call in app.key.call_args_list],
+                                 [('Return',), ('Tab',)] if good else [('Return',)])
+                self.assertEqual(reads, [] if passive_refusal else [1 if fault == 'immediate' else 2])
+                self.assertEqual(len(set(deadlines)), 1)
+
+    def test_save_joins_the_original_status_and_exact_revision_in_one_inventory(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        docs = document(1), document(2)
+        words = 'Synthetic introduction'
+        application = (0, 1)
+        status_slot = (*application, 1)
+        result = (*application, 2)
+        note = (0, 2)
+        confirmation = 'Saved on this device. Nothing sent.'
+        for revision, fault in (
+            (1, None), (2, None), (2, 'initial status omitted'), (2, 'adjacent note matches'),
+            (2, 'note only'), (2, 'wrong revision'), (2, 'missing revision'), (2, 'invalid UTC time'),
+            (2, 'nested status'), (2, 'wrong status slot'), (2, 'duplicate status'),
+            (2, 'substituted status'), (2, 'substituted application'), (2, 'foreign result'),
+            (2, 'split confirmation'), (2, 'full read refusal'),
+            (2, 'substituted status before Save'), (2, 'before Save omitted then original'),
+            (2, 'before Save omitted then substitute'), (2, 'substituted application before Save'),
+        ):
+            with self.subTest(revision=revision, fault=fault):
+                app = Mock()
+                retained = [
+                    row((0,), 'landmark', driver.COMPANY_REGION),
+                    row((0, 0), 'heading', company),
+                    row(application, 'landmark', 'Open application'),
+                    row((*application, 0), 'heading', 'Open application'),
+                ]
+                initial_status = row(status_slot, 'status bar')
+                before = retained + ([] if fault in ('initial status omitted', 'before Save omitted then original',
+                                             'before Save omitted then substitute') else [initial_status]) + [
+                    row(result, 'landmark', 'Review your draft'),
+                    row((*result, 0), 'heading', 'Review your draft'),
+                    row((*result, 1), 'push button', 'Save draft'),
+                ]
+                before[-1]['states'].add('FOCUSED')
+                confirmed = row(status_slot, 'status bar', text=confirmation)
+                visible_revision = revision - 1 if fault == 'wrong revision' else revision
+                stamp = 'Nov 14, 2023, 10:30 AM UTC' if fault != 'invalid UTC time' else 'unknown UTC'
+                full = retained + [
+                    confirmed, row(result, 'landmark', 'Draft result'),
+                    row((*result, 0), 'heading', 'Draft result'),
+                    row((*result, 1), 'paragraph', text=f'Revision {visible_revision} · {stamp}'),
+                    row((*result, 2), 'push button', 'Back to company'),
+                    row(note, 'landmark', driver.NOTE_REGION),
+                    row((*note, 0), 'heading', 'Private note'),
+                    row((*note, 1), 'paragraph', text=driver.NOTE),
+                ]
+                if fault in ('note only', 'adjacent note matches'):
+                    full += [row((*note, 2), 'status bar', text=confirmation)]
+                if fault == 'note only':
+                    confirmed['text'] = ''
+                if fault in ('missing revision', 'split confirmation'):
+                    full = [item for item in full if item['path'] != (*result, 1)]
+                if fault == 'duplicate status':
+                    full += [row((*application, 3), 'status bar', text=confirmation)]
+                if fault == 'foreign result':
+                    full = [item for item in full if not driver.inside(item, result)] + [
+                        row((1,), 'landmark', 'Draft result'),
+                        row((1, 0), 'heading', 'Draft result'),
+                        row((1, 1), 'paragraph', text=f'Revision {revision} · {stamp}'),
+                    ]
+                for node in before + full:
+                    node['identity'] = node['path']
+                prepare_binding = (
+                    tuple((node['identity'], node['path']) for node in retained),
+                    None if fault == 'initial status omitted' else (status_slot, status_slot),
+                )
+                if fault in ('substituted status', 'before Save omitted then substitute'):
+                    confirmed['identity'] = 'another status'
+                if fault == 'substituted status before Save':
+                    initial_status['identity'] = confirmed['identity'] = 'another status'
+                if fault == 'substituted application before Save':
+                    before = [dict(node, identity='another application') if node['path'] == application else node
+                              for node in before]
+                    full = [dict(node, identity='another application') if node['path'] == application else node
+                            for node in full]
+                if fault in ('nested status', 'wrong status slot'):
+                    confirmed['path'] = (*result, 3) if fault == 'nested status' else (*application, 4)
+                if fault == 'substituted application':
+                    full = [dict(node, identity='another application') if node['path'] == application else node
+                            for node in full]
+                reads = []
+                activations = []
+                focused = None
+
+                def focus(_, heading, label, *args, **kwargs):
+                    nonlocal focused
+                    focused = label
+                    return (before[-1], before) if label == 'Save draft' else ({'raw_introduction': words}, before)
+
+                def key(keypress):
+                    activations.append((focused, keypress))
+
+                def snapshot(*args, **kwargs):
+                    self.assertIn(('Save draft', 'Return'), activations)
+                    reads.append(None)
+                    if fault == 'split confirmation' and len(reads) == 2:
+                        return [dict(item, text='') if item is confirmed else item for item in full] + [
+                            dict(row((*result, 1), 'paragraph', text=f'Revision {revision} · {stamp}'),
+                                 identity=(*result, 1)),
+                        ]
+                    if fault == 'full read refusal' or len(reads) > 1:
+                        raise CheckFailure('company-draft-save')
+                    return full
+
+                app.key.side_effect = key
+                with (patch.object(driver, 'prepare_introduction', return_value=prepare_binding),
+                      patch.object(driver, 'choose_cv'),
+                      patch.object(driver, 'type_into'), patch.object(driver, 'focus', side_effect=focus),
+                      patch.object(driver, 'evidence', return_value=[]),
+                      patch.object(driver, 'snapshot', side_effect=snapshot)):
+                    if fault in (None, 'initial status omitted', 'adjacent note matches',
+                                 'before Save omitted then original'):
+                        driver.save_introduction(app, company, docs, docs[1], words, revision)
+                        self.assertIn(('Back to company', 'Return'), activations)
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.save_introduction(app, company, docs, docs[1], words, revision)
+                        self.assertNotIn(('Back to company', 'Return'), activations)
+                refused_before_save = fault in ('substituted status before Save',
+                                                'substituted application before Save')
+                self.assertEqual(activations.count(('Save draft', 'Return')), 0 if refused_before_save else 1)
+                self.assertEqual(len(reads), 0 if refused_before_save else 1)
+
+    def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
+        one, two = document(1), document(2)
+        placeholder = 'Choose a CV version'
+        options = [placeholder, driver.document_label(one), driver.document_label(two)]
+        for fault in (None, 'hidden option', 'wrong initial choice', 'foreign file', 'replaced after key'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                selection = 1 if fault == 'wrong initial choice' else 0
+                company = driver.company_heading(driver.ORIGINAL)
+
+                def current_tree():
+                    scope = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'landmark', 'Write your introduction'),
+                        row((0, 1, 0), 'heading', 'Write your introduction'),
+                        row((0, 1, 1), 'list box', 'Your CV'),
+                    ]
+                    control = scope[-1]
+                    control['states'].update(('FOCUSED', 'FOCUSABLE'))
+                    control['selected'] = {options[selection]}
+                    items = [row((0, 1, 1, index), 'list item', label) for index, label in enumerate(options)]
+                    for item in scope + items:
+                        item['identity'] = item['path']
+                    if fault == 'hidden option':
+                        items[-1]['states'].clear()
+                    elif fault == 'foreign file':
+                        items[-1]['name'] = driver.document_label(document(3))
+                    elif fault == 'replaced after key' and selection:
+                        items[-1]['identity'] = 'substitute'
+                    return control, scope + items
+
+                def press(key):
+                    nonlocal selection
+                    self.assertEqual(key, 'Down')
+                    selection += 1
+
+                app.key.side_effect = press
+                with (patch.object(driver, 'focus', side_effect=lambda *args: current_tree()) as focus,
+                      patch.object(driver, 'snapshot', side_effect=lambda _, *, visit, surface: current_tree()[1]),
+                      patch.object(driver.time, 'sleep')):
+                    if fault:
+                        with self.assertRaises(CheckFailure):
+                            driver.choose_cv(app, (one, two), two, initial=placeholder)
+                    else:
+                        driver.choose_cv(app, (one, two), two, initial=placeholder)
+                        self.assertEqual(selection, 2)
+                        self.assertIn('list box', focus.call_args.args[3])
+                self.assertEqual([entry.args for entry in app.key.call_args_list],
+                                 [('Down',)] * (1 if fault == 'replaced after key' else 0 if fault else 2))
+
+    def test_history_binds_exact_id_digest_and_literal_words_within_each_revision(self):
+        one, two = document(1), document(2)
+        tree = [row((0,), 'section'), row((0, 0), 'heading', 'Saved drafts')]
+        for offset, revision, doc, words in ((1, 2, two, driver.INTRODUCTIONS[1]), (2, 1, one, driver.INTRODUCTIONS[0])):
+            branch = (0, offset)
+            tree.extend([row(branch, 'list item'), row((*branch, 0), 'heading', f'Revision {revision} · 7 UTC'),
+                         row((*branch, 1), 'paragraph', driver.history_label(doc)),
+                         row((*branch, 2), 'paragraph', words),
+                         row((*branch, 3), 'paragraph', driver.DESTINATION)])
+        self.assertTrue(driver.history_matches(tree, (one, two)))
+        for index, value in ((3, 'Revision 1 · 7 UTC'), (4, driver.history_label(one)), (5, driver.INTRODUCTIONS[0])):
+            changed = [dict(node) for node in tree]
+            changed[index]['name'] = value
+            with self.assertRaises(CheckFailure):
+                driver.history_matches(changed, (one, two))
+
+    def test_refuses_a_repeated_document_before_opening_a_window_control(self):
+        app = Mock()
+        item = document(1)
+        with self.assertRaises(CheckFailure):
+            driver.write_drafts(app, [item, item], Mock())
+        self.assertEqual(app.mock_calls, [])

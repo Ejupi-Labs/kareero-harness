@@ -15,7 +15,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function mount(overrides: Partial<PrivateExperiencePort> = {}, current = () => true) {
+function mount(
+  overrides: Partial<PrivateExperiencePort> = {},
+  current = () => true,
+  ordinary?: Parameters<typeof mountPrivateExperience>[0]['ordinary'],
+) {
   const root = document.createElement('div');
   document.body.append(root);
   const port = {
@@ -26,7 +30,7 @@ function mount(overrides: Partial<PrivateExperiencePort> = {}, current = () => t
     ...overrides,
   };
   const editor = mountPrivateExperience({
-    root, target: { kind: 'company', evidence: 'opaque' }, employer: 'Synthetic Rail', port, current,
+    root, target: { kind: 'company', evidence: 'opaque' }, employer: 'Synthetic Rail', port, current, ordinary,
   });
   cleanup = editor.dispose;
   return { root, port, editor };
@@ -91,6 +95,39 @@ test('requires a current owner before releasing a late reply', async () => {
   expect(root.querySelector('textarea,b')).toBeNull();
 });
 
+test('retires ordinary note progress and ignores a pending save when the owner leaves', async () => {
+  let resolve!: (note: NoteResult) => void;
+  const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(done => { resolve = done; }));
+  const { root, editor } = mount({ save }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('Private text from the original owner');
+  const saveButton = find('Save note');
+  saveButton.focus();
+  saveButton.click();
+  const status = [...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .find(node => node.textContent === 'Saving private note…');
+  expect(status).toBeTruthy();
+  expect(editor.mayLeave()).toBe(false);
+  editor.dispose();
+  expect(status?.isConnected).toBe(false);
+  expect(status?.textContent).toBe('');
+  const successor = document.createElement('button');
+  successor.textContent = 'New company action';
+  root.append(successor);
+  successor.focus();
+  resolve(ready('second', 'Private text from the original owner'));
+  await settle();
+  expect(root.children).toHaveLength(1);
+  expect(root.textContent).toBe('New company action');
+  expect(document.activeElement).toBe(successor);
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
 test('a later editor can read the winning note without giving up or resending its draft', async () => {
   const open = vi.fn<PrivateExperiencePort['open']>()
     .mockResolvedValueOnce(ready('first', null))
@@ -113,4 +150,91 @@ test('a later editor can read the winning note without giving up or resending it
   expect(editor.mayLeave()).toBe(false);
   find('Discard changes').click();
   expect(editor.mayLeave()).toBe(true);
+});
+
+test('ignores a prior form and stale decisions after returning to a later edit', async () => {
+  const { editor, root, port } = mount();
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  const oldInput = typeNote('An earlier private draft');
+  const oldForm = oldInput.form!;
+  expect(editor.mayLeave()).toBe(false);
+  const oldKeep = find('Keep editing');
+  const oldDiscard = find('Discard changes');
+  oldKeep.click();
+  const current = typeNote('A later private draft');
+  expect(current).not.toBe(oldInput);
+  expect(editor.mayLeave()).toBe(false);
+  const currentKeep = find('Keep editing');
+  oldKeep.click();
+  oldDiscard.click();
+  expect(find('Keep editing')).toBe(currentKeep);
+  expect(root.querySelector('textarea')).toBeNull();
+  currentKeep.click();
+  oldInput.value = 'A detached draft that must not be used';
+  oldInput.dispatchEvent(new Event('input'));
+  oldForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  expect(port.save).not.toHaveBeenCalled();
+  expect(root.querySelector('textarea')?.value).toBe('A later private draft');
+  find('Save note').click();
+  await settle();
+  expect(port.save).toHaveBeenCalledWith('first', 'A later private draft', expect.any(AbortSignal));
+  expect(port.save).toHaveBeenCalledTimes(1);
+});
+
+test('settles a held note in one busy replacement without taking later textarea selection as a focus lease', async () => {
+  let reply!: (result: NoteResult) => void;
+  const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(resolve => { reply = resolve; }));
+  const { root } = mount({ save }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  const input = typeNote('A private note with a phrase to mark.');
+  const form = input.form!;
+  const panel = form.parentElement!;
+  const section = panel.closest('.private-experience')!;
+  const status = section.querySelector('.private-experience-status')!;
+  const progress = root.querySelector('.private-experience-progress')!;
+  input.focus();
+  input.setSelectionRange(2, 2);
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  expect(panel.getAttribute('aria-busy')).toBe('true');
+  expect(form.parentElement).toBe(panel);
+  expect(progress.textContent).toBe('Saving private note…');
+
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  input.setSelectionRange(4, 12, 'backward');
+  expect(selection.toString()).toBe('');
+  const mutations: MutationRecord[] = [];
+  const observer = new MutationObserver(records => mutations.push(...records));
+  observer.observe(section, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
+    attributeFilter: ['aria-busy'] });
+  try {
+    reply(ready('second', input.value));
+    await settle();
+    mutations.push(...observer.takeRecords());
+  } finally {
+    observer.disconnect();
+  }
+  const replacements = mutations.filter(record => record.target === panel && record.type === 'childList');
+  expect(replacements).toHaveLength(1);
+  expect([...replacements[0].removedNodes]).toEqual([form]);
+  expect([...replacements[0].addedNodes]).toEqual([...panel.childNodes]);
+  const publish = mutations.indexOf(replacements[0]);
+  const outcome = mutations.findIndex(record => record.target === status);
+  const release = mutations.findIndex(record => record.target === panel && record.attributeName === 'aria-busy');
+  expect(outcome).toBeGreaterThan(publish);
+  expect(release).toBeGreaterThan(outcome);
+  expect(section.querySelector('.private-experience-status')).toBe(status);
+  expect(root.querySelector('.private-experience-progress')).toBe(progress);
+  expect(status.textContent).toBe('Private note saved.');
+  expect(panel.getAttribute('aria-busy')).not.toBe('true');
+  expect(document.activeElement).not.toBe(find('Edit note'));
+  expect(save).toHaveBeenCalledTimes(1);
 });

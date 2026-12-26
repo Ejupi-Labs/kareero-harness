@@ -105,17 +105,18 @@ pub(super) struct DetailWitness {
 }
 
 impl DetailWitness {
-    fn owners_current(&self) -> bool {
+    pub(super) fn owners_current(&self) -> bool {
         self.prior.as_ref().is_some_and(|owner| owner.current())
             && self.fresh.as_ref().is_some_and(|owner| owner.current())
     }
 
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         self.owners_current() && self.files.current()
     }
 }
 
 pub(super) struct SourceDetail {
+    pub(super) draft: super::open_application::Session,
     pub(super) expected: SourceEvidence,
     pub(super) witness: DetailWitness,
 }

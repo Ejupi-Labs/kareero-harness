@@ -564,7 +564,6 @@ impl<'a> Requests<'a> {
         self.state.position.tip
     }
 
-    #[cfg(feature = "protected-employer-discovery")]
     pub(super) fn discovery_current(&self) -> bool {
         !self.disputed
             && self.objects.current()

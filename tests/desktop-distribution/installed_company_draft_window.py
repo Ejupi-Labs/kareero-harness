@@ -1,0 +1,1640 @@
+"""Drive the ordinary installed company note and open-application panels."""
+
+from contextlib import contextmanager
+from datetime import datetime
+import re
+import time
+from typing import NamedTuple
+
+from installed_applicant_check import CheckFailure, require
+
+
+GOAL = 'Synthetic company writer goal'
+COMPANY = 'Alder Works'
+ORIGINAL = 'alder.example'
+PEER = 'other-alder.example'
+REASON = 'Vorrei conoscere l’officina.'
+NOTE = 'I spoke with the workshop team.'
+UNSAVED = 'My private change is only for this note.'
+INTRODUCTIONS = ('I can help with shipment tracking.', 'I can coordinate a warehouse team.')
+DESTINATION = 'jobs@alder.example'
+INSTRUCTIONS = 'Send your CV to jobs@alder.example.'
+WRITE_STEPS = ('company-identified', 'private-note-saved', 'dirty-note-discarded',
+               'first-draft-saved', 'second-draft-saved', 'written-drafts-verified')
+READ_STEPS = ('original-company-reopened', 'original-drafts-verified', 'original-note-verified', 'namesake-empty')
+REASONS = frozenset('company-draft-' + stage for stage in (
+    'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
+    'prepare', 'choice', 'review', 'save', 'history', 'peer',
+))
+NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
+NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
+NOTE_SAVING = 'Saving private note…'
+NOTE_SAVED = 'Private note saved.'
+NOTE_STATUSES = ('status', 'status bar')
+NOTE_OUTCOMES = frozenset((
+    NOTE_SAVED, 'Private note removed.',
+    'The private note changed. Read the current note before making another change.',
+    'The note could not be saved. Check its length and use plain text.',
+    'The change is not confirmed. Check the current note.',
+    'The private note is unavailable.',
+))
+TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason')
+TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
+NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
+NOTE_TREE_FAULTS = tuple(f'tree-{invariant}' for invariant in TREE_INVARIANTS)
+PASSIVE_NOTE_READ_PHASES = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+                            'local-status', 'local-note-body')
+PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot',
+                           *(f'read-{phase}' for phase in PASSIVE_NOTE_READ_PHASES))
+PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE_NOTE_INVARIANTS)
+NOTE_DESCRIPTION_READS = ('first', 'recheck')
+NOTE_DESCRIPTION_FAULTS = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
+                           'text-mismatch', 'local-mismatch', 'unclassified')
+NOTE_REFUSALS = (
+    frozenset(f'company-draft-private-note-{step}-{fault}'
+              for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
+    | frozenset(f'company-draft-private-note-{step}-{fault}' for step in ('add', 'editing')
+                for fault in ('company-heading', 'company-caption', 'note-heading', 'employer', 'privacy'))
+    | frozenset(f'company-draft-private-note-{step}-focus-{fault}'
+                for step in ('add', 'editing') for fault in (
+                    'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
+    | {'company-draft-private-note-add-focus-identity'}
+    | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
+    | frozenset(f'company-draft-private-note-editing-description-{read}-{fault}'
+                for read in NOTE_DESCRIPTION_READS for fault in NOTE_DESCRIPTION_FAULTS)
+    | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
+    | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
+)
+TREE_REFUSALS = {
+    f'company-draft-tree-{visit}-{surface}-{invariant}': launch
+    for visit, launch in (('writer', 'writing-window'), ('reader', 'reader-window'))
+    for surface in TREE_SURFACES
+    for invariant in TREE_INVARIANTS
+}
+NAMED_REGIONS = ('landmark', 'region', 'section')
+TEXT_CUES = ('paragraph', 'text', 'static', 'status', 'status bar', 'section-text')
+OPENING_GOAL = 'Opening goal'
+SHELF_HEADING = 'Followed companies'
+SHELF_READY = 'Choose a company to view its saved evidence.'
+COMPANY_REGION = 'Saved company details'
+NOTE_REGION = 'Private note'
+APPLICATION_HEADING = 'Open application'
+INTRODUCTION_HEADING = 'Write your introduction'
+PREPARING = 'Checking the official invitation and your CVs…'
+ORIGINAL_SOURCE_CONFIRMED = 'Original source confirmed.'
+COMPANY_DETAIL_UNAVAILABLE = 'The saved company evidence is unavailable.'
+BUTTONS = ('push button', 'button')
+ENTRIES = ('entry', 'text', 'paragraph')
+SELECTS = ('combo box', 'list box')
+OPTIONS = ('menu item', 'list item', 'option', 'radio menu item', 'check menu item')
+VISIBLE = {'VISIBLE', 'SHOWING'}
+ENABLED = {'VISIBLE', 'ENABLED', 'SENSITIVE'}
+UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+
+
+class _UnscopedTreeFailure(CheckFailure):
+    def __init__(self, invariant):
+        super().__init__('company-draft-tree')
+        self.invariant = invariant
+
+
+def need(condition, stage):
+    require(condition, 'company-draft-' + stage)
+
+
+def only(items, stage):
+    items = list(items)
+    need(len(items) == 1, stage)
+    return items[0]
+
+
+def validate_documents(documents):
+    need(len(documents) == 2 and all(type(doc) is dict and set(doc) == {'filename', 'fileVersionId', 'contentDigest'}
+         and doc['filename'] == 'CV.pdf' and UUID.fullmatch(doc['fileVersionId'])
+         and re.fullmatch(r'[0-9a-f]{64}', doc['contentDigest']) for doc in documents)
+         and all(documents[0][key] != documents[1][key] for key in ('fileVersionId', 'contentDigest')), 'documents')
+
+
+def document_label(document):
+    return f"{document['filename']} · Version {document['fileVersionId']}"
+
+
+def history_label(document):
+    return document_label(document) + f" · PDF · SHA-256 {document['contentDigest']}"
+
+
+def values(row):
+    return {value for value in (row['name'], row['text']) if value}
+
+
+def inside(row, path):
+    return row['path'][:len(path)] == path
+
+
+def named_region(tree, heading, stage, *, label=None):
+    region = only((row for row in tree if row['role'] in NAMED_REGIONS and row['name'] == (label or heading)
+                   and 'VISIBLE' in row['states']), stage)
+    anchor = only((row for row in tree if row['role'] == 'heading' and heading in values(row)
+                   and 'VISIBLE' in row['states']), stage)
+    need(region['path'] != anchor['path'] and inside(anchor, region['path']), stage)
+    return region
+
+
+def scope(tree, heading, stage):
+    if isinstance(heading, tuple):
+        company, name = heading
+        company_branch = scope(tree, company, stage)
+        region = named_region(tree, name, stage)
+        need(region in company_branch, stage)
+        branch = [row for row in company_branch if inside(row, region['path'])]
+        if name == NOTE_REGION:
+            need(present(branch, company), stage)
+        return branch
+    if heading in (GOAL, SHELF_HEADING, company_heading(ORIGINAL), company_heading(PEER)):
+        label = COMPANY_REGION if heading in (company_heading(ORIGINAL), company_heading(PEER)) else heading
+        region = named_region(tree, heading, stage, label=label)
+        need('BUSY' not in region['states'], stage)
+        return [row for row in tree if inside(row, region['path'])]
+    anchor = only((row for row in tree if row['role'] == 'heading' and heading in values(row)
+                   and 'VISIBLE' in row['states']), stage)
+    return [row for row in tree if inside(row, anchor['path'][:-1])]
+
+
+def present(tree, value):
+    return any(value in values(row) and 'VISIBLE' in row['states'] for row in tree)
+
+
+def private_note_description_fault(targets, local_values, originals, description, expected_values):
+    if targets is None:
+        return 'unclassified'
+    if len(targets) == 0:
+        return 'absent'
+    if len(targets) == 1:
+        return 'singleton'
+    if len(targets) != 2:
+        return 'unclassified'
+    if targets[0] == targets[1]:
+        return 'duplicate'
+    pair = tuple(targets)
+    if pair == originals[::-1]:
+        return 'reversed'
+    if pair != originals:
+        return 'foreign-or-replaced'
+    if description is None:
+        return 'unclassified'
+    if description != ' '.join(expected_values):
+        return 'text-mismatch'
+    if local_values is not None and local_values != [{text} for text in expected_values]:
+        return 'local-mismatch'
+    return 'unclassified'
+
+
+def note_description_values(branch, targets):
+    return [values(row) for target in targets for row in branch
+            if row['identity'] == target and 'VISIBLE' in row['states']]
+
+
+def refuse_note_description(field, branch, expected_values, context):
+    if context is None:
+        raise CheckFailure('company-draft-control')
+    read, originals = context
+    targets = field.get('note_description_targets')
+    local_values = note_description_values(branch, targets) if targets is not None else None
+    fault = private_note_description_fault(targets, local_values, originals, field.get('description'), expected_values)
+    raise CheckFailure(f'company-draft-description-{read}-{fault}')
+
+
+def native_note_form(tree, panel, field, branch, expected_values):
+    _, _, anchors = private_note_editor_anchors(tree, panel)
+    ordered = tuple(identity for identity, _ in anchors[-2:])
+    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']), 'control')
+    need(VISIBLE <= form['states'] and form['path'] != field['path'] and inside(field, form['path'])
+         and form.get('note_form_name') == ' '.join(expected_values)
+         and form.get('note_form_targets') == ordered
+         and field.get('note_native_description') == ' '.join(expected_values)
+         and field.get('note_native_name') == 'Your private note' and VISIBLE <= field['states'], 'control')
+    targets = [row for target in ordered for row in branch if row['identity'] == target]
+    need(len(targets) == 2 and all(VISIBLE <= row['states'] for row in targets)
+         and [values(row) for row in targets] == [{text} for text in expected_values], 'control')
+    label = only((row for row in branch if row['role'] == 'label' and 'VISIBLE' in row['states']
+                  and inside(row, form['path'])), 'control')
+    need(VISIBLE <= label['states'] and label.get('note_label_text') == 'Your private note'
+         and field.get('note_label_targets') == (label['identity'],), 'control')
+    actions = [scoped_control(tree, panel, title) for title in ('Save note', 'Cancel')]
+    need(all(VISIBLE <= action['states'] and inside(action, form['path']) for action in actions), 'control')
+    bindings = tuple(native_binding(row, 'control') for row in (form, label, field, *actions))
+    identities = [identity for identity, _ in (*bindings, *anchors[-2:])]
+    need(len(set(identities)) == len(identities)
+         and all(sum(row.get('identity') == identity for row in tree) == 1 for identity in identities), 'control')
+    field['note_form_proof'] = bindings
+    field['note_form_targets'] = ordered
+
+
+def scoped_control(tree, heading, label, roles=BUTTONS, *, description_context=None):
+    branch = scope(tree, heading, 'control') if heading else tree
+    selected = only((row for row in branch if row['role'] in roles and row['name'] == label
+                     and 'VISIBLE' in row['states']), 'control')
+    need(ENABLED <= selected['states'], 'control')
+    if isinstance(heading, tuple) and heading[1] == NOTE_REGION and roles == ENTRIES:
+        company, _ = heading
+        expected_values = (company, NOTE_PRIVACY)
+        need('EDITABLE' in selected['states'], 'control')
+        if selected.get('note_description_present') is False and 'note_native_description' in selected:
+            try:
+                native_note_form(tree, heading, selected, branch, expected_values)
+            except CheckFailure:
+                refuse_note_description(selected, branch, expected_values, description_context)
+            return selected
+        if selected.get('description') != ' '.join(expected_values):
+            refuse_note_description(selected, branch, expected_values, description_context)
+        if 'identity' in selected:
+            targets = selected.get('note_description_targets', ())
+            local_values = note_description_values(branch, targets)
+            if not (len(targets) == len(local_values) == 2 and local_values == [{company}, {NOTE_PRIVACY}]):
+                refuse_note_description(selected, branch, expected_values, description_context)
+    return selected
+
+
+def option_distance(options, document, current):
+    labels = [row['name'] for row in options]
+    target = document_label(document)
+    need(len(labels) == len(set(labels)) == 3 and labels[0] == 'Choose a CV version'
+         and target in labels and current in labels, 'choice')
+    return labels.index(target) - labels.index(current)
+
+
+def history_matches(tree, documents, company=None):
+    heading = (company, 'Saved drafts') if company else 'Saved drafts'
+    branch = scope(tree, heading, 'history')
+    items = [row for row in branch if row['role'] == 'list item' and 'VISIBLE' in row['states']]
+    need(len(items) == 2 and not any(inside(row, items[0]['path']) for row in items[1:]), 'history')
+    for item, rev, doc, words in zip(items, (2, 1), reversed(documents), reversed(INTRODUCTIONS)):
+        section = [row for row in branch if inside(row, item['path'])]
+        revision = only((row for row in section if row['role'] == 'heading' and row['name'].startswith('Revision ')), 'history')
+        need(revision['name'].startswith(f'Revision {rev} · ') and revision['name'].endswith(' UTC')
+             and present(section, history_label(doc)) and present(section, words)
+             and present(section, DESTINATION) and not present(section, NOTE)
+             and not present(section, REASON), 'history')
+    return True
+
+
+def snapshot(app, *, visit=None, surface=None):
+    return capture_tree(app, visit=visit, surface=surface)
+
+
+def destination_tree(app, *, visit, surface, deadline, note_route=None, prepare_route=None):
+    if prepare_route is not None:
+        return prepare_cues(app, prepare_route, deadline)
+    return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline, note_route=note_route)
+
+
+def prepare_cues(app, pinned, deadline):
+    import installed_applicant_window as desktop
+
+    app.active()
+    need(app.client()[2:] == (960, 700), 'window')
+    records = []
+    pid = app.process.pid
+    stage = 'prepare'
+    application = next(path for path, row in pinned.items() if APPLICATION_HEADING in values(row))
+    parent = only((path for path, row in pinned.items() if row['role'] in NAMED_REGIONS
+                   and row['name'] == APPLICATION_HEADING and application[:len(path)] == path), stage)
+
+    def count(node, limit):
+        size = node.childCount
+        need(type(size) is int and 0 <= size <= limit, stage)
+        return size
+
+    def walk(node, path, status_depth=0):
+        need(node is not None and time.monotonic() < deadline and len(records) < 160, stage)
+        node.clear_cache()
+        need(desktop.belongs(node.get_process_id(), pid), stage)
+        original = pinned.get(path)
+        if original is not None:
+            need(node == original['identity'], stage)
+        role = node.getRoleName()
+        name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading', *NOTE_STATUSES) else ''
+        visible = node.getState().contains(desktop.pyatspi.STATE_VISIBLE)
+        text = desktop.get_text(node, writing=True) if visible and (role in ('heading', *NOTE_STATUSES) or status_depth and role in TEXT_CUES) else ''
+        records.append(dict(path=path, identity=node, role=role, name=name, text=text,
+                            states={'VISIBLE'} if visible else set()))
+        route = {target[len(path)] for target in pinned if len(target) > len(path) and target[:len(path)] == path}
+        # Read the application children and the ready editor's first heading.
+        stage_container = len(path) == len(parent) + 1 and path[:-1] == parent
+        if visible and path == parent:
+            route.update(range(count(node, 64)))
+        elif visible and stage_container and role in NAMED_REGIONS and name == INTRODUCTION_HEADING:
+            need(count(node, 64) > 0, stage)
+            route.add(0)
+        in_status = visible and (role in NOTE_STATUSES or status_depth)
+        if in_status and not (name or text) and status_depth < 2:
+            route.update(range(count(node, 8)))
+        for index in sorted(route):
+            walk(node.getChildAtIndex(index), (*path, index), status_depth + 1 if in_status else 0)
+
+    try:
+        display = desktop.pyatspi.Registry.getDesktop(0)
+        need(display is not None, stage)
+        roots = [display.getChildAtIndex(index) for index in range(count(display, 64))]
+        need(all(root is not None for root in roots), stage)
+        root = only((root for root in roots if desktop.belongs(root.get_process_id(), pid)), stage)
+        walk(root, (0,))
+    except desktop.ACCESS_ERRORS:
+        raise CheckFailure('company-draft-prepare') from None
+    app.active()
+    need(time.monotonic() < deadline, stage)
+    return records
+
+
+def raw_note_value(desktop, node):
+    try:
+        count = node.queryText().characterCount
+        if type(count) is not int or not 0 <= count <= 14000:
+            return None
+        value = desktop._writing_value(node)
+        if isinstance(value, str) and len(value) == count and node.queryText().characterCount == count:
+            return value
+    except desktop.ACCESS_ERRORS:
+        pass
+    return None
+
+
+@contextmanager
+def exact_inventory(app):
+    previous = getattr(app, '_word_draft_exact_inventory', False) is True
+    app._word_draft_exact_inventory = True
+    try:
+        yield
+    finally:
+        app._word_draft_exact_inventory = previous
+
+
+def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=None):
+    import installed_applicant_window as desktop
+
+    readiness = readiness_deadline is not None
+    save_observation = note_route is not None
+    saved_text = getattr(app, '_word_draft_note_result', None)
+    save_inventory = not readiness and isinstance(saved_text, str)
+    scoped_tree = visit is not None or surface is not None and not readiness
+    strict_inventory = scoped_tree or not readiness and getattr(app, '_word_draft_exact_inventory', False) is True
+    need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
+
+    def check_tree(condition, invariant):
+        if condition:
+            return
+        if scoped_tree:
+            raise CheckFailure(f'company-draft-tree-{visit}-{surface}-{invariant}')
+        raise _UnscopedTreeFailure(invariant) from None
+
+    app.active()
+    need(app.client()[2:] == (960, 700), 'window')
+    records = []
+    pid = app.process.pid
+
+    visited = set()
+
+    def inventory(node, count):
+        children = [node.getChildAtIndex(index) for index in range(count)]
+        if strict_inventory:
+            check_tree(all(child is not None for child in children), 'node')
+            check_tree(len(set(children)) == count, 'inventory')
+        return children
+
+    def inventory_unchanged(node, children):
+        check_tree(node.childCount == len(children), 'inventory')
+        if strict_inventory:
+            check_tree(inventory(node, len(children)) == children, 'inventory')
+
+    def required_child_count(node, remaining):
+        count = node.childCount
+        check_tree(type(count) is int and count >= 0, 'child-count' if save_observation else 'inventory')
+        check_tree(count < remaining, 'nodes')
+        return count
+
+    def native_string(value):
+        return desktop.normalize(value) if isinstance(value, str) else ''
+
+    def relation_targets(relations, kind, limit, *, single=False):
+        matching = [relation for relation, observed in relations if observed == kind]
+        if single and len(matching) != 1:
+            return None
+        targets = []
+        for relation in matching:
+            count = relation.getNTargets()
+            need(type(count) is int and 0 <= count <= limit and len(targets) + count <= limit, 'control')
+            targets.extend(relation.getTarget(index) for index in range(count))
+        for target in targets:
+            check_tree(target is not None, 'node')
+            check_tree(desktop.belongs(target.get_process_id(), pid), 'owner')
+        return tuple(targets)
+
+    def relations_of(node):
+        return [(relation, relation.getRelationType()) for relation in node.getRelationSet()]
+
+    def read_note_forms():
+        labelled = getattr(desktop.pyatspi, 'RELATION_LABELLED_BY', None)
+        if labelled is None:
+            return
+        for field in records:
+            if field.get('note_description_present') is not False or not field.get('note_native_description'):
+                continue
+            notes = [row for row in records if row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION
+                     and inside(field, row['path'])]
+            if len(notes) != 1:
+                continue
+            forms = [row for row in records if row['role'] == 'form' and 'VISIBLE' in row['states']
+                     and inside(row, notes[0]['path'])]
+            if len(forms) != 1 or not inside(field, forms[0]['path']):
+                continue
+            form = forms[0]
+            node = form['identity']
+            form['note_form_name'] = native_string(node.name)
+            form['note_form_targets'] = relation_targets(relations_of(node), labelled, 2, single=True)
+            for label in records:
+                if label['role'] == 'label' and VISIBLE <= label['states'] and inside(label, form['path']):
+                    label['note_label_text'] = desktop.get_text(label['identity'], writing=True)
+
+    read_phase = 'desktop-root'
+
+    def walk(node, path, reading_region=False, in_note=False, *, busy_heading=False, status_content=False):
+        nonlocal read_phase
+        local_phase = 'retained-route'
+        if save_observation:
+            if busy_heading:
+                local_phase = 'retained-busy-heading'
+            elif status_content or reading_region and not in_note:
+                local_phase = 'local-status'
+            elif in_note and path not in note_route.pinned:
+                local_phase = 'local-note-body'
+        read_phase = local_phase
+        check_tree(node is not None, 'node')
+        remaining = 1600 - len(records)
+        check_tree(remaining > 0, 'nodes')
+        check_tree(len(path) <= 48, 'depth')
+        if strict_inventory:
+            check_tree(node not in visited, 'inventory')
+            visited.add(node)
+        node.clear_cache()
+        check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+        if save_observation and path in note_route.pinned:
+            check_tree(node == note_route.pinned[path], 'pinned-object')
+        if not save_observation:
+            count = required_child_count(node, remaining)
+        if readiness:
+            stage = 'unconfirmed' if save_observation else 'goal' if surface == 'goal-detail' else 'company'
+            need(time.monotonic() < readiness_deadline, stage)
+            role = node.getRoleName()
+            if save_observation and role in NOTE_STATUSES and (reading_region or path == note_route.progress):
+                local_phase = read_phase = 'local-status'
+            state = node.getState()
+            name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading') or reading_region else ''
+            destination = role in NAMED_REGIONS and name in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
+            busy = destination and state.contains(desktop.pyatspi.STATE_BUSY)
+            reading_region = (path == note_route.note[1] or reading_region) if save_observation else (
+                reading_region or destination and not busy)
+            text = desktop.get_text(node, writing=True) if role == 'heading' or (reading_region and role in TEXT_CUES) else ''
+            row = {
+                'role': role, 'name': name, 'text': text,
+                'states': {'VISIBLE'} if state.contains(desktop.pyatspi.STATE_VISIBLE) else set(),
+            }
+            if busy:
+                row['states'].add('BUSY')
+            if save_observation and role in BUTTONS:
+                row['states'].update(flag for flag in ('ENABLED', 'SENSITIVE')
+                                     if state.contains(getattr(desktop.pyatspi, 'STATE_' + flag)))
+        else:
+            row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
+            if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
+                if node.getState().contains(desktop.pyatspi.STATE_BUSY):
+                    row['states'].add('BUSY')
+        row.update(path=path, identity=node)
+        if save_observation:
+            in_note = inside(row, note_route.note[1])
+        elif not readiness and row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION:
+            in_note = True
+        if save_observation and in_note and role in ENTRIES and name == 'Your private note':
+            if state.contains(desktop.pyatspi.STATE_EDITABLE):
+                row['states'].add('EDITABLE')
+                row['raw_note'] = raw_note_value(desktop, node)
+        expected_note = note_route.text if save_observation else saved_text
+        if ((save_observation or save_inventory) and in_note and row['role'] in TEXT_CUES
+                and row['role'] not in NOTE_STATUSES and desktop.normalize(expected_note) in values(row)):
+            row['raw_note'] = raw_note_value(desktop, node)
+        if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
+            if 'EDITABLE' in row['states']:
+                row['raw_note'] = raw_note_value(desktop, node)
+            relations = relations_of(node)
+            described = desktop.pyatspi.RELATION_DESCRIBED_BY
+            targets = relation_targets(relations, described, 2)
+            present = any(kind == described for _, kind in relations)
+            row['note_description_present'] = present
+            row['note_description_targets'] = list(targets)
+            if in_note and not save_inventory:
+                row['note_native_description'] = native_string(node.description)
+                if not present:
+                    labelled = getattr(desktop.pyatspi, 'RELATION_LABELLED_BY', None)
+                    row['note_native_name'] = native_string(node.name)
+                    row['note_label_targets'] = (
+                        relation_targets(relations, labelled, 1, single=True) if labelled is not None else None
+                    )
+            row['description'] = ' '.join(
+                desktop.get_text(target, writing=True) or desktop.normalize(target.name or '') for target in targets
+            )
+        if (not readiness and row['role'] in ENTRIES and row['name'] == 'Your introduction'
+                and 'EDITABLE' in row['states']):
+            row['raw_introduction'] = raw_note_value(desktop, node)
+        if not readiness and row['role'] in SELECTS:
+            label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
+            if label:
+                row['name'] = label
+            row['selected'] = set()
+            try:
+                selection = node.querySelection()
+                size = selection.nSelectedChildren
+                need(0 <= size <= 1, 'choice')
+                for index in range(size):
+                    child = selection.getSelectedChild(index)
+                    row['selected'].add(desktop.normalize(child.name or desktop.get_text(child)))
+            except NotImplementedError:
+                pass
+            except desktop.ACCESS_ERRORS:
+                if scoped_tree or row['role'] == 'list box':
+                    raise
+        if not readiness and row['role'] in OPTIONS:
+            if not row['name']:
+                row['name'] = row['text']
+            if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
+                row['states'].add('SELECTED')
+        records.append(row)
+        if readiness and busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
+            # All three surfaces keep their heading as the first child.
+            # The changing body is deliberately outside this passive read.
+            heading_path = (*path, 0)
+            if save_observation and path == note_route.note[1]:
+                check_tree(heading_path in note_route.pinned, 'pinned-slot')
+            else:
+                if save_observation:
+                    count = required_child_count(node, remaining)
+                check_tree(count > 0, 'node')
+            if save_observation:
+                read_phase = 'retained-busy-heading'
+            child = node.getChildAtIndex(0)
+            check_tree(child is not None, 'node')
+            check_tree(desktop.belongs(child.get_process_id(), pid), 'owner')
+            check_tree(child.getRoleName() == 'heading', 'busy-heading' if save_observation else 'inventory')
+            walk(child, heading_path, True, in_note, busy_heading=True)
+            return
+        if save_observation and role in (*BUTTONS, *ENTRIES, *OPTIONS, *SELECTS, 'heading', 'static'):
+            return
+        if save_observation:
+            if reading_region and path == note_route.note[1]:
+                local_phase = read_phase = 'local-note-body'
+            count = required_child_count(node, remaining)
+        if save_observation and not reading_region:
+            positions = {target[len(path)] for target in note_route.pinned
+                         if len(target) > len(path) and target[:len(path)] == path}
+            check_tree(all(index < count for index in positions), 'pinned-slot')
+            # Only note-related live regions are relevant beside the pinned route.
+            status_parent = path in (note_route.company[1], note_route.progress[:-1])
+            for index in range(count) if status_parent else sorted(positions):
+                read_phase = 'retained-route' if index in positions else 'adjacent-status'
+                child = node.getChildAtIndex(index)
+                check_tree(child is not None, 'node')
+                if index in positions or child.getRoleName() in NOTE_STATUSES:
+                    walk(child, (*path, index), index not in positions or (*path, index) == note_route.progress)
+            return
+        if readiness and role in (*BUTTONS, *ENTRIES, *OPTIONS, *SELECTS, 'heading', 'static'):
+            return
+        children = inventory(node, count)
+        start = len(records)
+        for index, child in enumerate(children):
+            walk(child, (*path, index), reading_region, in_note, status_content=local_phase == 'local-status')
+        if not readiness and row['role'] in SELECTS:
+            row['selected'].update(option['name'] for option in records[start:]
+                                   if option['role'] in OPTIONS and 'SELECTED' in option['states'])
+        if not readiness:
+            if strict_inventory:
+                node.clear_cache()
+                check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+            inventory_unchanged(node, children)
+
+    try:
+        display = desktop.pyatspi.Registry.getDesktop(0)
+        check_tree(display is not None, 'desktop')
+        count = display.childCount
+        check_tree(type(count) is int and 0 <= count <= 64, 'desktop')
+        children = inventory(display, count)
+        roots = [child for child in children if child is not None and desktop.belongs(child.get_process_id(), pid)]
+        check_tree(len(roots) == 1, 'roots')
+        walk(roots[0], (0,))
+        if not readiness and not save_inventory:
+            read_note_forms()
+        if not save_observation:
+            if readiness:
+                display.clear_cache()
+            inventory_unchanged(display, children)
+    except desktop.ACCESS_ERRORS:
+        check_tree(False, f'read-{read_phase}' if save_observation else 'read')
+    app.active()
+    bound = getattr(app, '_word_draft_company', None)
+    if not readiness and not save_inventory and bound is not None:
+        scope(records, bound, 'company')
+    return records
+
+
+def wait(app, inspect, stage, *, visit=None, surface=None):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        tree = snapshot(app, visit=visit, surface=surface)
+        result = inspect(tree)
+        need(time.monotonic() < deadline, stage)
+        if result is not None:
+            return result
+        time.sleep(.10)
+    raise CheckFailure('company-draft-' + stage)
+
+
+def evidence(app, heading, stage, *words, visit=None, surface=None):
+    def inspect(tree):
+        if not isinstance(heading, tuple) and not any(row['role'] == 'heading' and heading in values(row) and 'VISIBLE' in row['states'] for row in tree):
+            return None
+        branch = scope(tree, heading, stage)
+        return branch if all(present(branch, word) for word in words) else None
+
+    return wait(app, inspect, stage, visit=visit, surface=surface)
+
+
+def keyboard(app, *, stage='focus'):
+    import installed_applicant_window as desktop
+
+    app.active()
+    focused = desktop.input_command('xdotool', 'getwindowfocus', reason='company-draft-' + stage).strip()
+    need(focused.isdecimal() and int(focused) == int(app.window, 16), stage)
+
+
+NOTE_FOCUS_CONTAINERS = ('application', 'frame', 'document', 'document frame', 'document web', 'scroll pane')
+
+
+def require_note_focus(tree, control):
+    owners = [row for row in tree if 'FOCUSED' in row['states']]
+    target_focused = control is not None and any(row is control for row in owners)
+    rivals = [row for row in owners if row is not control]
+    if rivals:
+        path = control.get('path') if target_focused and VISIBLE <= control['states'] else None
+        need(type(path) is tuple and all(
+            row['role'] not in BUTTONS + ENTRIES + SELECTS and 'EDITABLE' not in row['states']
+            and type(row.get('path')) is tuple and len(row['path']) < len(path)
+            and path[:len(row['path'])] == row['path']
+            for row in rivals
+        ), 'focus-rival')
+        need(path[:1] == (0,) and ENABLED <= control['states']
+             and all(row['path'] and row['role'] in NOTE_FOCUS_CONTAINERS for row in rivals),
+             'focus-ancestor')
+        # All rows, including unfocused ones, must give one native identity
+        # and one inventory slot at each prefix from the application to the control.
+        for depth in range(1, len(path) + 1):
+            component = only((row for row in tree if row.get('path') == path[:depth]), 'focus-ancestor')
+            identity = component.get('identity')
+            need(identity is not None and sum(row.get('identity') == identity for row in tree) == 1,
+                 'focus-ancestor')
+            if depth == 1:
+                need(component['role'] == 'application', 'focus-ancestor')
+    if control is not None:
+        need(target_focused and 'SHOWING' in control['states'], 'focus-target')
+
+
+def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None, inspect_tree=None):
+    note_add = label == 'Add note' and isinstance(heading, tuple) and heading[1] == NOTE_REGION
+
+    def lookup(tree):
+        if inspect_tree is not None:
+            inspect_tree(tree)
+        if note_add:
+            private_note_editor_anchors(tree, heading)
+        if heading and not isinstance(heading, tuple) and not any(row['role'] == 'heading' and heading in values(row)
+                               and 'VISIBLE' in row['states'] for row in tree):
+            return None
+        branch = scope(tree, heading, 'control') if heading else tree
+        if not any(row['role'] in roles and row['name'] == label and 'VISIBLE' in row['states'] for row in branch):
+            return None
+        return scoped_control(tree, heading, label, roles)
+
+    before = wait(app, lookup, 'control', visit=visit, surface=surface)
+    deadline_fault = 'focus-deadline' if note_add else 'focus'
+    identity_fault = 'focus-identity' if note_add else 'focus'
+    window_fault = 'focus-keyboard-window' if note_add else 'focus'
+    deadline = time.monotonic() + 24
+    for _ in range(60):
+        need(time.monotonic() < deadline, deadline_fault)
+        tree = snapshot(app, visit=visit, surface=surface)
+        if inspect_tree is not None:
+            inspect_tree(tree)
+        if note_add:
+            private_note_editor_anchors(tree, heading)
+        current = scoped_control(tree, heading, label, roles)
+        need(current['identity'] == before['identity'], identity_fault)
+        if 'FOCUSED' in current['states']:
+            if note_add:
+                require_note_focus(tree, current)
+            elif isinstance(heading, tuple):
+                need(all(row is current or row['role'] not in BUTTONS + ENTRIES
+                         or 'FOCUSED' not in row['states'] for row in tree), 'focus')
+            app.visible(current)
+            keyboard(app, stage=window_fault)
+            return current, tree
+        if note_add:
+            owners = [row for row in tree if 'FOCUSED' in row['states']]
+            need(len(owners) <= 1 and all(row['role'] not in NOTE_FOCUS_CONTAINERS for row in owners),
+                 'focus-rival')
+        keyboard(app, stage=window_fault)
+        app.key('Tab')
+        time.sleep(.06)
+    raise CheckFailure('company-draft-' + deadline_fault)
+
+
+def press(app, heading, label, *, visit=None, surface=None):
+    focus(app, heading, label, visit=visit, surface=surface)
+    app.key('Return')
+
+
+def type_into(app, heading, label, text, *, replace=False):
+    import installed_applicant_window as desktop
+
+    focus(app, heading, label, ENTRIES)
+    if replace:
+        app.key('ctrl+a')
+    field, _ = focus(app, heading, label, ENTRIES)
+    need('EDITABLE' in field['states'], 'control')
+    desktop.input_command('xdotool', 'type', '--clearmodifiers', '--delay', '12', text, reason='company-draft-control')
+    wait(app, lambda tree: True if scoped_control(tree, heading, label, ENTRIES)['text'] == text else None, 'control')
+
+
+def identity_label(domain):
+    return f'{domain} · /works'
+
+
+def company_heading(domain):
+    return f'{COMPANY} · {identity_label(domain)}'
+
+
+def shelf_siblings(tree, region):
+    path = region['path']
+    siblings = sorted((row for row in tree if row['path'][:-1] == path[:-1]), key=lambda row: row['path'])
+    return tuple((row.get('identity'), row['path'][-1]) for row in siblings)
+
+
+def await_destination(app, heading, *, visit, surface, deadline=None, opener=None):
+    stage = 'goal' if surface == 'goal-detail' else 'control' if surface == 'private-note' else 'company'
+    if deadline is None:
+        deadline = time.monotonic() + 15
+    ready_path = None
+    prior_siblings = None
+    prior_parent = None
+    while time.monotonic() < deadline:
+        tree = destination_tree(app, visit=visit, surface=surface, deadline=deadline)
+        need(time.monotonic() < deadline, stage)
+        pending_goal = stage == 'goal' and any(
+            row['role'] in NAMED_REGIONS and row['name'] == OPENING_GOAL and 'VISIBLE' in row['states']
+            for row in tree
+        )
+        expected = OPENING_GOAL if pending_goal else heading
+        if surface == 'private-note':
+            company = named_region(tree, heading[0], stage, label=COMPANY_REGION)
+            need('BUSY' not in company['states'], stage)
+            local = [row for row in tree if inside(row, company['path'])]
+            region = named_region(local, NOTE_REGION, stage)
+        else:
+            label = COMPANY_REGION if surface == 'company-detail' else None
+            region = named_region(tree, expected, stage, label=label)
+        if stage != 'goal':
+            identity = (region.get('identity'), region['path'])
+            if surface == 'followed-companies':
+                siblings = shelf_siblings(tree, region)
+                parent = next((row.get('identity') for row in tree if row['path'] == region['path'][:-1]), None)
+                if ready_path is not None and identity != ready_path:
+                    old_path = ready_path[1]
+                    previous_index = old_path[-1] - 1
+                    need(opener is not None and 'BUSY' not in region['states']
+                         and identity[0] is not None and identity[0] == ready_path[0]
+                         and identity[1] == (*old_path[:-1], previous_index)
+                         and parent is not None and parent == prior_parent
+                         and prior_siblings is not None and (opener[0], previous_index) in prior_siblings
+                         and all(row.get('identity') not in opener for row in tree), stage)
+                    expected = tuple((obj, index - (index > previous_index))
+                                     for obj, index in prior_siblings if index != previous_index)
+                    need(expected == siblings, stage)
+                elif prior_siblings is not None:
+                    need(prior_siblings == siblings, stage)
+                if (ready_path is None and opener is not None and 'BUSY' in region['states']
+                        and any(obj == opener[0] for obj, _ in siblings)):
+                    previous = (*identity[1][:-1], identity[1][-1] - 1)
+                    need((opener[0], previous[-1]) in siblings and any(
+                        row.get('identity') == opener[1] and inside(row, previous) for row in tree
+                    ), stage)
+                prior_siblings, prior_parent = siblings, parent
+            else:
+                need(ready_path is None or ready_path == identity, stage)
+            ready_path = identity
+        local = [row for row in tree if inside(row, region['path'])]
+        if surface == 'followed-companies':
+            need(not any(present(local, text) for text in (
+                'Saved company records are unavailable.', 'Followed companies are unavailable for this goal.',
+                'You can follow a company for this goal.', 'No followed companies for this goal.',
+            )), stage)
+            if 'BUSY' not in region['states']:
+                need(present(local, GOAL) and present(local, SHELF_READY)
+                     and (opener is None or all(row.get('identity') not in opener for row in tree)), stage)
+                return ready_path
+        elif surface == 'company-detail':
+            need(not present(local, COMPANY_DETAIL_UNAVAILABLE), stage)
+            if 'BUSY' not in region['states']:
+                need(present(local, ORIGINAL_SOURCE_CONFIRMED), stage)
+                return ready_path
+        elif surface == 'private-note':
+            need(not present(local, 'The private note is unavailable.'), stage)
+            if 'BUSY' not in region['states']:
+                return ready_path
+        elif pending_goal:
+            need('BUSY' in region['states'] and not any(
+                row['role'] in (*NAMED_REGIONS, 'heading') and heading in values(row)
+                and 'VISIBLE' in row['states'] for row in tree
+            ), stage)
+        elif 'BUSY' not in region['states']:
+            return
+        time.sleep(.10)
+    raise CheckFailure('company-draft-' + stage)
+
+
+def open_company(app, domain, *, visit=None, opener=None):
+    heading = company_heading(domain)
+    def selected_label(tree):
+        shelf = scope(tree, 'Followed companies', 'company')
+        if not present(shelf, GOAL):
+            return None
+        found = {}
+        for candidate in (ORIGINAL, PEER):
+            rows = [row for row in shelf if row['role'] in BUTTONS and 'VISIBLE' in row['states']
+                    and row['name'] in (f'{COMPANY} {identity_label(candidate)}', company_heading(candidate))]
+            need(len(rows) <= 1, 'company')
+            if rows:
+                found[candidate] = rows[0]['name']
+        return found.get(domain) if len(found) == 2 else None
+
+    shelf_surface = 'followed-companies' if visit else None
+    deadline = time.monotonic() + 15
+    shelf_anchor = await_destination(app, SHELF_HEADING, visit=visit, surface='followed-companies',
+                                     deadline=deadline, opener=opener)
+    tree = snapshot(app, visit=visit, surface=shelf_surface)
+    shelf = named_region(tree, SHELF_HEADING, 'company')
+    need((shelf.get('identity'), shelf['path']) == shelf_anchor
+         and present(scope(tree, SHELF_HEADING, 'company'), SHELF_READY), 'company')
+    label = selected_label(tree)
+    need(label is not None and time.monotonic() < deadline, 'company')
+    press(app, 'Followed companies', label, visit=visit, surface=shelf_surface)
+    deadline = time.monotonic() + 15
+    anchor = await_destination(app, heading, visit=visit, surface='company-detail', deadline=deadline)
+    tree = snapshot(app, visit=visit, surface='company-detail' if visit else None)
+    region = named_region(tree, heading, 'company', label=COMPANY_REGION)
+    branch = scope(tree, heading, 'company')
+    need(time.monotonic() < deadline and (region.get('identity'), region['path']) == anchor
+         and present(branch, identity_label(domain)) and present(branch, ORIGINAL_SOURCE_CONFIRMED), 'company')
+    app._word_draft_company = heading
+    return heading
+
+
+def open_goal(app, *, visit):
+    press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
+    await_destination(app, GOAL, visit=visit, surface='goal-detail')
+    control, tree = focus(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
+    original = named_region(tree, GOAL, 'goal')
+    opener = (original.get('identity'), control.get('identity'))
+    need(all(item is not None for item in opener) and opener[0] != opener[1], 'goal')
+    app.key('Return')
+    return open_company(app, ORIGINAL, visit=visit, opener=opener)
+
+
+def note_step(step, action):
+    try:
+        return action()
+    except CheckFailure as error:
+        fault = str(error).removeprefix('company-draft-')
+        if isinstance(error, _UnscopedTreeFailure) and error.invariant in TREE_INVARIANTS:
+            fault = f'tree-{error.invariant}'
+        reason = f'company-draft-private-note-{step}-{fault}'
+        if reason not in NOTE_REFUSALS:
+            raise
+        raise CheckFailure(reason) from None
+
+
+def write_note_text(app, text):
+    import installed_applicant_window as desktop
+
+    keyboard(app)
+    desktop.input_command('xdotool', 'type', '--clearmodifiers', '--delay', '12', text,
+                          reason='company-draft-text')
+
+
+def checked_note_text(app, panel, field, text):
+    with exact_inventory(app):
+        tree = snapshot(app)
+    current = scoped_control(tree, panel, 'Your private note', ENTRIES)
+    need(current['identity'] == field['identity'] and 'FOCUSED' in current['states'], 'focus')
+    verify_editor_proof(tree, panel, current, field)
+    if 'note_editor_proof' in field:
+        require_bound_note_focus(tree, current)
+    app.visible(current)
+    keyboard(app)
+    need(current.get('raw_note') == text, 'text')
+
+
+def native_binding(row, stage):
+    need(row.get('identity') is not None, stage)
+    return row['identity'], row['path']
+
+
+def note_binding(tree, panel, stage):
+    company = named_region(tree, panel[0], stage, label=COMPANY_REGION)
+    need('BUSY' not in company['states'], stage)
+    company_rows = [row for row in tree if inside(row, company['path'])]
+    note = named_region(company_rows, NOTE_REGION, stage)
+    need(sum(row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION and 'VISIBLE' in row['states']
+             for row in tree) == 1, stage)
+    return company, note
+
+
+class NoteSaveRoute(NamedTuple):
+    company: tuple
+    note: tuple
+    editor: tuple
+    pinned: dict
+    progress: tuple
+    description_paths: tuple
+    text: str
+
+
+def note_save_route(tree, panel, current, text):
+    stage = 'control'
+    company, note = note_binding(tree, panel, stage)
+    need('BUSY' not in note['states'], stage)
+    heading = only((row for row in tree if row['role'] == 'heading' and panel[0] in values(row)
+                    and 'VISIBLE' in row['states']), stage)
+    note_heading_path = (*note['path'], 0)
+    note_heading = only((row for row in tree if row['path'] == note_heading_path and row['role'] == 'heading'
+                         and NOTE_REGION in values(row) and 'VISIBLE' in row['states']), stage)
+    progress = (*note['path'][:-1], note['path'][-1] + 1)
+    pinned = {row['path']: native_binding(row, stage)[0] for row in tree
+              if inside(note_heading, row['path']) or inside(heading, row['path'])
+              or row['path'] == progress and row['role'] in NOTE_STATUSES}
+    targets = note_editor_targets(current)
+    description_paths = tuple(row['path'] for row in tree if row['identity'] in targets)
+    return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
+                         native_binding(current, stage), pinned, progress, description_paths, text)
+
+
+def save_verified_note(app, panel, field, text):
+    def verify(tree):
+        current = scoped_control(tree, panel, 'Your private note', ENTRIES)
+        need(current['identity'] == field['identity'] and current.get('raw_note') == text, 'text')
+        verify_editor_proof(tree, panel, current, field)
+        return current
+
+    with exact_inventory(app):
+        if 'note_editor_proof' in field:
+            save, tree = focus(app, panel, 'Save note', inspect_tree=verify)
+        else:
+            save, tree = focus(app, panel, 'Save note')
+    current = verify(tree)
+    if 'note_editor_proof' in field:
+        require_bound_note_focus(tree, save)
+    binding = note_save_route(tree, panel, current, text)
+    deadline = time.monotonic() + 15
+    app.key('Return')
+    return binding, deadline
+
+
+def observed_note_status(tree, statuses):
+    result = []
+    for status in statuses:
+        wording = set().union(*(values(row) for row in tree if inside(row, status['path'])
+                                 and row['role'] in TEXT_CUES and 'VISIBLE' in row['states']))
+        if wording:
+            result.append((status, wording))
+    return result
+
+
+def note_save_observation(tree, panel, binding, text):
+    stage = 'unconfirmed'
+    company, note = note_binding(tree, panel, stage)
+    need((native_binding(company, stage), native_binding(note, stage)) == (binding.company, binding.note), stage)
+    observed = {row['path']: row.get('identity') for row in tree}
+    need(all(path in observed and observed[path] == identity for path, identity in binding.pinned.items()), stage)
+    local = [row for row in tree if inside(row, note['path'])]
+    statuses = [row for row in tree if row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']
+                and inside(row, company['path'])]
+    announcements = observed_note_status(tree, statuses)
+    own = [(row, words) for row, words in announcements if row in local]
+    outside = [(row, words) for row, words in announcements if row not in local]
+    need(not any(NOTE_OUTCOMES & words for _, words in outside), stage)
+    progress = [(row, words) for row, words in outside if row['path'] == binding.progress or NOTE_SAVING in words]
+    if 'BUSY' in note['states']:
+        need(not own and len(progress) <= 1 and
+             all(row['path'] == binding.progress and words == {NOTE_SAVING} for row, words in progress), stage)
+        return None
+
+    need(not progress and present(local, panel[0]) and present(local, NOTE_PRIVACY), stage)
+    editors = [row for row in local if row['role'] in ENTRIES and row['name'] == 'Your private note']
+    edits = [row for row in local if row['role'] in BUTTONS and row['name'] == 'Edit note'
+             and 'VISIBLE' in row['states']]
+    if editors:
+        editor = only(editors, stage)
+        need(not own and not edits and native_binding(editor, stage) == binding.editor
+             and {'VISIBLE', 'EDITABLE'} <= editor['states'] and editor.get('raw_note') == text, stage)
+        return None
+    status, words = only(own, stage)
+    need(words == {NOTE_SAVED}, stage)
+    reading = only((row for row in local if row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
+                    and 'VISIBLE' in row['states'] and row.get('raw_note') == text
+                    and not any(inside(row, path) for path in binding.description_paths)
+                    and not any(inside(row, item['path']) for item in statuses)), stage)
+    edit = only(edits, stage)
+    need(ENABLED <= edit['states'], stage)
+    return tuple(native_binding(row, stage) for row in (status, reading, edit))
+
+
+@contextmanager
+def exact_note_result(app, text):
+    previous = getattr(app, '_word_draft_note_result', None)
+    app._word_draft_note_result = text
+    try:
+        with exact_inventory(app):
+            yield
+    finally:
+        app._word_draft_note_result = previous
+
+
+def await_note_save(app, panel, binding, deadline, text):
+    stage = 'unconfirmed'
+    result = None
+    while time.monotonic() < deadline:
+        try:
+            tree = destination_tree(app, visit=None, surface='private-note-save', deadline=deadline, note_route=binding)
+        except _UnscopedTreeFailure as failure:
+            if failure.invariant not in PASSIVE_NOTE_INVARIANTS:
+                raise
+            raise CheckFailure(f'company-draft-passive-tree-{failure.invariant}') from None
+        need(time.monotonic() < deadline, stage)
+        result = note_save_observation(tree, panel, binding, text)
+        if result is not None:
+            break
+        time.sleep(.10)
+    need(result is not None and time.monotonic() < deadline, stage)
+
+    with exact_note_result(app, text):
+        tree = snapshot(app)
+    try:
+        confirmed = note_save_observation(tree, panel, binding, text)
+    except CheckFailure as failure:
+        if str(failure) != 'company-draft-unconfirmed':
+            raise
+        raise _UnscopedTreeFailure('inventory') from None
+    if confirmed != result or time.monotonic() >= deadline:
+        raise _UnscopedTreeFailure('inventory')
+
+
+def opened_note_evidence(app, panel, stage, *words):
+    deadline = time.monotonic() + 15
+    anchor = await_destination(app, panel, visit=None, surface='private-note', deadline=deadline)
+    with exact_inventory(app):
+        branch = scope(snapshot(app), panel, stage)
+    region = named_region(branch, NOTE_REGION, stage)
+    need(time.monotonic() < deadline and (region.get('identity'), region['path']) == anchor
+         and 'BUSY' not in region['states'] and all(present(branch, word) for word in words), stage)
+
+
+def private_note_editor_anchors(tree, panel, previous=None):
+    company_name, _ = panel
+    bound = []
+
+    def hold(row, stage):
+        identity = native_binding(row, stage) if row is not None else None
+        if previous is not None:
+            need(identity == previous[len(bound)], stage)
+        bound.append(identity)
+
+    def region(label, branch):
+        return only((row for row in branch if row['role'] in NAMED_REGIONS and row['name'] == label
+                     and 'VISIBLE' in row['states']), 'control')
+
+    company = region(COMPANY_REGION, tree)
+    need('BUSY' not in company['states'], 'control')
+    company_rows = [row for row in tree if inside(row, company['path'])]
+    note = region(NOTE_REGION, tree)
+    need(note in company_rows, 'control')
+    branch = [row for row in company_rows if inside(row, note['path'])]
+    hold(company, 'control')
+    hold(note, 'control')
+
+    heading = only((row for row in tree if row['role'] == 'heading'
+                    and company_name in values(row) and 'VISIBLE' in row['states']), 'company-heading')
+    name, separator, label = company_name.partition(' · ')
+    need(separator and heading['path'][:-1] == company['path'] and heading['name'] == company_name
+         and heading['text'] in ('', company_name, name), 'company-heading')
+    hold(heading, 'company-heading')
+    slot = (*company['path'], heading['path'][-1] + 1)
+    captions = [row for row in company_rows if label in values(row)
+                or (row['role'] == 'paragraph' and inside(row, slot) and not inside(row, note['path']))]
+    caption = None
+    if captions or heading['text'] == name:
+        caption = only(iter(captions), 'company-caption')
+        need(caption['path'] == slot and caption['role'] == 'paragraph'
+             and 'VISIBLE' in caption['states'] and values(caption) == {label}, 'company-caption')
+    hold(caption, 'company-caption')
+
+    note_title = only((row for row in branch if row['path'] == (*note['path'], 0)
+                       and row['role'] == 'heading' and values(row) == {NOTE_REGION}
+                       and 'VISIBLE' in row['states']), 'note-heading')
+    hold(note_title, 'note-heading')
+    for text, stage in ((company_name, 'employer'), (NOTE_PRIVACY, 'privacy')):
+        description = only((row for row in branch if row['role'] == 'paragraph'
+                            and values(row) == {text} and ENABLED <= row['states']
+                            and row['path'][:-1] == note['path']), stage)
+        hold(description, stage)
+    identities = [item[0] for item in bound if item is not None]
+    need(len(set(identities)) == len(identities), 'control')
+    return note, branch, tuple(bound)
+
+
+def note_editor_targets(field):
+    return tuple(field.get('note_form_targets', field.get('note_description_targets', ())))
+
+
+def editor_proof(tree, panel, field, anchors):
+    actions = [scoped_control(tree, panel, name) for name in ('Save note', 'Cancel')]
+    bindings = tuple(native_binding(row, 'control') for row in (field, *actions))
+    identities = [item[0] for item in (*anchors, *bindings) if item is not None]
+    need(len(set(identities)) == len(identities), 'control')
+    need(note_editor_targets(field) == tuple(identity for identity, _ in anchors[-2:]), 'control')
+    return anchors, bindings, field.get('note_form_proof')
+
+
+def require_bound_note_focus(tree, control):
+    try:
+        require_note_focus(tree, control)
+    except CheckFailure as error:
+        if str(error) not in ('company-draft-focus-rival', 'company-draft-focus-target',
+                              'company-draft-focus-ancestor'):
+            raise
+        raise CheckFailure('company-draft-focus') from None
+
+
+def later_note_editor_anchors(tree, panel, previous=None, *, reason='control'):
+    try:
+        return private_note_editor_anchors(tree, panel, previous)
+    except CheckFailure as error:
+        if str(error) not in (
+                'company-draft-control', 'company-draft-company-heading', 'company-draft-company-caption',
+                'company-draft-note-heading', 'company-draft-employer', 'company-draft-privacy'):
+            raise
+        raise CheckFailure('company-draft-' + reason) from None
+
+
+def verify_editor_proof(tree, panel, current, original):
+    previous = original.get('note_editor_proof')
+    if previous is not None:
+        _, _, anchors = later_note_editor_anchors(tree, panel, previous[0])
+        need(editor_proof(tree, panel, current, anchors) == previous, 'control')
+
+
+def open_empty_note_editor(app, panel):
+    def focused(tree, control):
+        require_note_focus(tree, control)
+        app.visible(control)
+        keyboard(app, stage='focus-keyboard-window')
+
+    def start():
+        add, tree = focus(app, panel, 'Add note')
+        note, branch, bound = private_note_editor_anchors(tree, panel)
+        need('BUSY' not in note['states'] and add is scoped_control(tree, panel, 'Add note')
+             and present(branch, 'No private note saved.'), 'control')
+        native_binding(add, 'control')
+        need(not any(row['name'] in ('Your private note', 'Save note', 'Cancel') for row in branch), 'control')
+        focused(tree, add)
+        deadline = time.monotonic() + 15
+        app.key('Return')
+        return branch, bound, deadline
+
+    def observe(before, bound, deadline):
+        original_buttons = {(native_binding(row, 'control'), row['name'])
+                            for row in before if row['role'] in BUTTONS}
+        original_add = next(binding for binding, name in original_buttons if name == 'Add note')
+
+        def read(*, allow_pending):
+            need(time.monotonic() < deadline, 'focus-deadline')
+            tree = snapshot(app)
+            need(time.monotonic() < deadline, 'focus-deadline')
+            note, branch, _ = private_note_editor_anchors(tree, panel, bound)
+            if allow_pending and (branch == before or 'BUSY' in note['states']):
+                waiting = [(native_binding(row, 'control'), row['name'])
+                           for row in branch if row['role'] in BUTTONS]
+                need(len(waiting) == len(set(waiting)) and set(waiting) <= original_buttons
+                     and not any(row['name'] == 'Your private note' for row in branch), 'control')
+                active_add = next((row for row in branch
+                                   if row['name'] == 'Add note' and row['role'] in BUTTONS
+                                   and 'FOCUSED' in row['states']
+                                   and native_binding(row, 'focus-rival') == original_add), None)
+                require_note_focus(tree, active_add)
+                return None
+            need('BUSY' not in note['states'], 'control')
+            need(not any(row['name'] == 'Add note' for row in branch), 'control')
+            originals = tuple(identity for identity, _ in bound[-2:])
+            context = ('first' if allow_pending else 'recheck', originals)
+            field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_context=context)
+            if note_editor_targets(field) != originals:
+                refuse_note_description(field, branch, (panel[0], NOTE_PRIVACY), context)
+            need(field.get('raw_note') == '', 'text')
+            save = scoped_control(tree, panel, 'Save note')
+            cancel = scoped_control(tree, panel, 'Cancel')
+            need([row for row in branch if row['role'] in BUTTONS] == [save, cancel], 'control')
+            focused(tree, field)
+            field['note_editor_proof'] = editor_proof(tree, panel, field, bound)
+            need(time.monotonic() < deadline, 'focus-deadline')
+            return field
+
+        while True:
+            result = read(allow_pending=True)
+            if result is not None:
+                break
+            remaining = deadline - time.monotonic()
+            need(remaining > 0, 'focus-deadline')
+            time.sleep(min(.06, remaining))
+        field = read(allow_pending=False)
+        need(field['note_editor_proof'] == result['note_editor_proof'], 'control')
+        return field
+
+    with exact_inventory(app):
+        before, bound, deadline = note_step('add', start)
+        return note_step('editing', lambda: observe(before, bound, deadline))
+
+
+def private_save(app, company):
+    panel = (company, 'Private note')
+    note_step('open', lambda: press(app, panel, 'Open private note'))
+    note_step('open', lambda: opened_note_evidence(app, panel, 'control', 'No private note saved.'))
+    field = open_empty_note_editor(app, panel)
+    note_step('text-input', lambda: write_note_text(app, NOTE))
+    note_step('readback', lambda: checked_note_text(app, panel, field, NOTE))
+    binding, deadline = note_step('save', lambda: save_verified_note(app, panel, field, NOTE))
+    note_step('save-result', lambda: await_note_save(app, panel, binding, deadline, NOTE))
+
+
+def discard_private_edit(app, company):
+    try:
+        edit_and_discard_note(app, company)
+    except CheckFailure as error:
+        if str(error) in ('company-draft-control', 'company-draft-focus', 'company-draft-text'):
+            raise CheckFailure('company-draft-note') from None
+        raise
+
+
+def edit_and_discard_note(app, company):
+    panel = (company, 'Private note')
+    with exact_inventory(app):
+        _, tree = focus(app, panel, 'Edit note')
+        _, _, anchors = later_note_editor_anchors(tree, panel, reason='note')
+        app.key('Return')
+
+    def editing(expected, original=None):
+        def bind(tree):
+            nonlocal original
+            _, _, current_anchors = later_note_editor_anchors(tree, panel, anchors, reason='note')
+            current = scoped_control(tree, panel, 'Your private note', ENTRIES)
+            need(current.get('raw_note') == expected, 'note')
+            if original is None:
+                current['note_editor_proof'] = editor_proof(tree, panel, current, current_anchors)
+                original = current
+            else:
+                verify_editor_proof(tree, panel, current, original)
+            return current
+
+        with exact_inventory(app):
+            _, tree = focus(app, panel, 'Your private note', ENTRIES, inspect_tree=bind)
+        current = bind(tree)
+        require_bound_note_focus(tree, current)
+        return original
+
+    def verify_unsaved(tree):
+        current = scoped_control(tree, panel, 'Your private note', ENTRIES)
+        verify_editor_proof(tree, panel, current, field)
+        need(current.get('raw_note') == UNSAVED, 'note')
+
+    field = editing(NOTE)
+    app.key('ctrl+a')
+    editing(NOTE, field)
+    write_note_text(app, UNSAVED)
+    checked_note_text(app, panel, field, UNSAVED)
+    with exact_inventory(app):
+        focus(app, company, 'Prepare an open application', inspect_tree=verify_unsaved)
+        app.key('Return')
+    evidence(app, panel, 'note', 'Discard your unsaved note changes?')
+    press(app, panel, 'Keep editing')
+    field = editing(UNSAVED)
+    with exact_inventory(app):
+        focus(app, panel, 'Cancel', inspect_tree=verify_unsaved)
+        app.key('Return')
+    press(app, panel, 'Discard changes')
+    opened_note_evidence(app, panel, 'note', NOTE)
+
+
+def cv_options(tree, heading, documents, expected):
+    chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+    need(chooser['role'] == 'list box', 'choice')
+    options = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
+    labels = [row['name'] for row in options]
+    need(len(labels) == len(set(labels)) == 3 and labels[0] == 'Choose a CV version'
+         and set(labels[1:]) == {document_label(item) for item in documents}
+         and all('VISIBLE' in row['states'] and row.get('identity') is not None for row in options)
+         and chooser['selected'] == {expected}, 'choice')
+    return options
+
+
+def choose_cv(app, documents, target, *, initial, company=None):
+    heading = (company or company_heading(ORIGINAL), 'Write your introduction')
+    control, tree = focus(app, heading, 'Your CV', SELECTS)
+
+    def verify(tree, expected):
+        chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+        need(chooser['identity'] == control['identity'] and chooser['path'] == control['path']
+             and chooser['role'] == 'list box' and 'FOCUSED' in chooser['states'], 'choice')
+        return cv_options(tree, heading, documents, expected)
+
+    options = verify(tree, initial)
+    identities = [(row['path'], row['identity'], row['name']) for row in options]
+    distance = option_distance(options, target, initial)
+    labels = [row['name'] for row in options]
+    direction = 1 if distance > 0 else -1
+    for step in range(abs(distance)):
+        app.key('Down' if distance > 0 else 'Up')
+        expected = labels[labels.index(initial) + direction * (step + 1)]
+
+        def selected(tree):
+            chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+            need(chooser['identity'] == control['identity'] and chooser['path'] == control['path']
+                 and 'FOCUSED' in chooser['states'], 'choice')
+            current = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
+            need([(row['path'], row.get('identity'), row['name']) for row in current] == identities
+                 and all('VISIBLE' in row['states'] for row in current), 'choice')
+            return True if chooser['selected'] == {expected} else None
+
+        wait(app, selected, 'choice')
+        _, tree = focus(app, heading, 'Your CV', SELECTS)
+        need([(row['path'], row['identity'], row['name']) for row in verify(tree, expected)] == identities,
+             'choice')
+
+
+def has_private_material(branch):
+    return any(private in value for row in branch if 'VISIBLE' in row['states']
+               for value in (*values(row), row.get('raw_introduction') or '')
+               for private in (NOTE, UNSAVED, REASON))
+
+
+def application_anchors(tree, company, stage):
+    company_region = named_region(tree, company, stage, label=COMPANY_REGION)
+    company_rows = scope(tree, company, stage)
+    company_heading = only((row for row in company_rows if row['role'] == 'heading'
+                            and company in values(row) and 'VISIBLE' in row['states']), stage)
+    application = named_region(company_rows, APPLICATION_HEADING, stage)
+    heading = only((row for row in company_rows if row['role'] == 'heading'
+                    and APPLICATION_HEADING in values(row) and 'VISIBLE' in row['states']), stage)
+    need(heading['path'][:-1] == application['path'], stage)
+    return company_region, company_heading, application, heading
+
+
+def anchor_bindings(anchors, stage):
+    return tuple(native_binding(row, stage) for row in anchors)
+
+
+def application_status(tree, application, heading, stage):
+    statuses = [row for row in tree if inside(row, application['path'])
+                and row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']]
+    if not statuses:
+        return None, set()
+    status = only(statuses, stage)
+    need(status['path'] == (*application['path'], heading['path'][-1] + 1), stage)
+    words = {word for row in tree if inside(row, status['path']) and 'VISIBLE' in row['states']
+             and row['role'] in TEXT_CUES for word in values(row)}
+    return native_binding(status, stage), words
+
+
+def prepare_introduction(app, company, documents):
+    stage = 'prepare'
+    with exact_inventory(app):
+        action, before = focus(app, company, 'Prepare an open application')
+    anchors = application_anchors(before, company, stage)
+    _, company_anchor, application, heading = anchors
+    parent = application['path']
+    need(inside(action, parent), stage)
+    pinned = {row['path']: row for row in before if any(inside(anchor, row['path'])
+                                                       for anchor in (company_anchor, heading))}
+    original_anchors = anchor_bindings(anchors, stage)
+
+    def reject_competing_stages(tree):
+        need(not any(inside(row, parent) and 'VISIBLE' in row['states']
+                     and row['role'] in NAMED_REGIONS
+                     and row['name'] in ('Review your draft', 'Draft result', 'Saved drafts', 'Leave this draft?')
+                     for row in tree), stage)
+
+    def status(tree):
+        current = application_anchors(tree, company, stage)
+        need(anchor_bindings(current, stage) == original_anchors, stage)
+        return application_status(tree, *current[-2:], stage)
+
+    original_status, words = status(before)
+    need(not words, stage)
+    deadline = time.monotonic() + 15
+    app.key('Return')
+    while time.monotonic() < deadline:
+        cues = destination_tree(app, visit=None, surface='prepare', deadline=deadline, prepare_route=pinned)
+        observed, words = status(cues)
+        reject_competing_stages(cues)
+        need(original_status is None or observed is None or observed == original_status, stage)
+        need(time.monotonic() < deadline, stage)
+        if present(cues, INTRODUCTION_HEADING):
+            ready = named_region(cues, INTRODUCTION_HEADING, stage)
+            ready_heading = only((row for row in cues if inside(row, ready['path'])
+                                  and row['role'] == 'heading' and INTRODUCTION_HEADING in values(row)
+                                  and 'VISIBLE' in row['states']), stage)
+            need(inside(ready, parent) and not words, stage)
+            ready_status = observed
+            break
+        need(observed is not None and words == {PREPARING}, stage)
+        original_status = observed
+        time.sleep(.10)
+    else:
+        raise CheckFailure('company-draft-prepare')
+
+    with exact_inventory(app):
+        tree = snapshot(app)
+    need(time.monotonic() < deadline, stage)
+    settled_status, words = status(tree)
+    need(settled_status == ready_status and not words, stage)
+    current = named_region(tree, INTRODUCTION_HEADING, stage)
+    need(native_binding(current, stage) == native_binding(ready, stage), stage)
+    branch = scope(tree, (company, INTRODUCTION_HEADING), stage)
+    heading = only((row for row in branch if row['role'] == 'heading'
+                    and INTRODUCTION_HEADING in values(row) and 'VISIBLE' in row['states']), stage)
+    need(native_binding(heading, stage) == native_binding(ready_heading, stage), stage)
+    reject_competing_stages(tree)
+    need(not any(inside(row, parent) and 'VISIBLE' in row['states'] and row['role'] in BUTTONS
+                 and 'Prepare an open application' in values(row) for row in tree), stage)
+    source = named_region(branch, 'Official application instructions', stage)
+    source_rows = [row for row in branch if inside(row, source['path'])]
+    need(all(present(source_rows, word) for word in ('Observed', 'Nov 14, 2023', INSTRUCTIONS, DESTINATION))
+         and present(branch, f'{GOAL} · {company}') and not has_private_material(branch), stage)
+    editor = (company, INTRODUCTION_HEADING)
+    field = scoped_control(tree, editor, 'Your introduction', ENTRIES)
+    need('EDITABLE' in field['states'] and field.get('raw_introduction') == '', stage)
+    cv_options(tree, editor, documents, 'Choose a CV version')
+    need(time.monotonic() < deadline, stage)
+    return original_anchors, settled_status or original_status
+
+
+def draft_revision_time(text, revision):
+    prefix = f'Revision {revision} · '
+    if not text.startswith(prefix) or not text.endswith(' UTC'):
+        return False
+    value = text[len(prefix):-4]
+    for pattern in ('%b %d, %Y, %I:%M %p', '%b %d, %Y, %H:%M'):
+        try:
+            datetime.strptime(value, pattern)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def save_verified_draft(app, company, review, revision, prepared):
+    stage = 'save'
+    with exact_inventory(app):
+        action, before = focus(app, review, 'Save draft')
+    anchors = application_anchors(before, company, stage)
+    _, _, application, heading = anchors
+    review_region = named_region(before, review[1], stage)
+    need(inside(review_region, application['path']) and inside(action, review_region['path']), stage)
+    original_anchors, original_status = prepared
+    observed_status, words = application_status(before, application, heading, stage)
+    need(anchor_bindings(anchors, stage) == original_anchors and not words, stage)
+    need(original_status is None or observed_status is None or observed_status == original_status, stage)
+    original_status = observed_status or original_status
+
+    pending = 'Saving this private draft…'
+    confirmation = 'Saved on this device. Nothing sent.'
+    result_name = 'Draft result'
+    deadline = time.monotonic() + 15
+    app.key('Return')
+    while time.monotonic() < deadline:
+        with exact_inventory(app):
+            tree = snapshot(app)
+        current = application_anchors(tree, company, stage)
+        need(anchor_bindings(current, stage) == original_anchors and time.monotonic() < deadline, stage)
+        status, words = application_status(tree, *current[-2:], stage)
+        need(status is not None and (original_status is None or status == original_status), stage)
+        original_status = status
+        if words == {pending}:
+            active_review = named_region(tree, review[1], stage)
+            need(native_binding(active_review, stage) == native_binding(review_region, stage)
+                 and not present(tree, result_name), stage)
+            time.sleep(.10)
+            continue
+
+        need(words == {confirmation}, stage)
+        result = named_region(tree, result_name, stage)
+        need(inside(result, application['path']) and not present(tree, review[1]), stage)
+        local = [row for row in tree if inside(row, result['path']) and 'VISIBLE' in row['states']]
+        revisions = {word for row in local if row['role'] in TEXT_CUES
+                     for word in values(row) if word.startswith('Revision ')}
+        need(len(revisions) == 1 and draft_revision_time(next(iter(revisions)), revision)
+             and not has_private_material(local), stage)
+        need(time.monotonic() < deadline, stage)
+        return
+    raise CheckFailure('company-draft-save')
+
+
+def save_introduction(app, company, documents, target, words, revision):
+    editor, review = (company, 'Write your introduction'), (company, 'Review your draft')
+    prepared = prepare_introduction(app, company, documents)
+    choose_cv(app, documents, target, initial='Choose a CV version', company=company)
+    type_into(app, editor, 'Your introduction', words)
+    press(app, editor, 'Review draft')
+
+    def reviewed():
+        branch = evidence(app, review, 'review', words, document_label(target), DESTINATION)
+        need(not has_private_material(branch), 'review')
+
+    reviewed()
+    if revision == 1:
+        press(app, review, 'Back to editing')
+        field, _ = focus(app, editor, 'Your introduction', ENTRIES)
+        need(field.get('raw_introduction') == words, 'review')
+        choose_cv(app, documents, target, initial=document_label(target), company=company)
+        press(app, editor, 'Review draft')
+        reviewed()
+    save_verified_draft(app, company, review, revision, prepared)
+    press(app, (company, 'Draft result'), 'Back to company')
+
+
+def inspect_history(app, company, documents):
+    press(app, company, 'Saved drafts')
+    history = (company, 'Saved drafts')
+    branch = evidence(app, history, 'history', *INTRODUCTIONS)
+    need(not has_private_material(branch), 'history')
+    history_matches(snapshot(app), documents, company)
+    press(app, history, 'Back to company')
+
+
+def write_drafts(app, documents, observe):
+    validate_documents(documents)
+    company = open_goal(app, visit='writer')
+    evidence(app, company, 'company', REASON, visit='writer', surface='private-reason')
+    observe(WRITE_STEPS[0])
+    with exact_inventory(app):
+        private_save(app, company)
+        observe(WRITE_STEPS[1])
+        discard_private_edit(app, company)
+        observe(WRITE_STEPS[2])
+    save_introduction(app, company, documents, documents[0], INTRODUCTIONS[0], 1)
+    observe(WRITE_STEPS[3])
+    press(app, company, 'Read saved company evidence')
+    evidence(app, company, 'company', REASON, 'Original source confirmed.')
+    save_introduction(app, company, documents, documents[1], INTRODUCTIONS[1], 2)
+    observe(WRITE_STEPS[4])
+    inspect_history(app, company, documents)
+    observe(WRITE_STEPS[5])
+
+
+def read_drafts(app, documents, observe):
+    validate_documents(documents)
+    company = open_goal(app, visit='reader')
+    evidence(app, company, 'company', REASON, visit='reader', surface='private-reason')
+    observe(READ_STEPS[0])
+    inspect_history(app, company, documents)
+    observe(READ_STEPS[1])
+    with exact_inventory(app):
+        panel = (company, 'Private note')
+        press(app, panel, 'Open private note')
+        opened_note_evidence(app, panel, 'note', NOTE)
+        observe(READ_STEPS[2])
+        press(app, panel, 'Close private note')
+        press(app, company, 'Go back to the list')
+        app._word_draft_company = None
+        peer = open_company(app, PEER)
+        evidence(app, peer, 'peer', 'Application channel unknown')
+        press(app, peer, 'Saved drafts')
+        history = (peer, 'Saved drafts')
+        branch = evidence(app, history, 'peer', 'No drafts saved for this company and goal.')
+        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
+        press(app, history, 'Back to company')
+        peer_note = (peer, 'Private note')
+        press(app, peer_note, 'Open private note')
+        opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
+        observe(READ_STEPS[3])

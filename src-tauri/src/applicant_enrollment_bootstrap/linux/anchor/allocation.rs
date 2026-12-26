@@ -15,6 +15,7 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
+pub(crate) use company_writer::DraftWrite;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
@@ -611,6 +612,7 @@ pub(super) enum DirectoryAccess {
     CompanyShelf,
     CompanyReview,
     CompanyFollowCheck,
+    OpenApplication,
     SavedEmployerDecision,
     EmployerDecisionHistory,
     #[cfg(feature = "protected-employer-discovery")]
@@ -629,6 +631,10 @@ impl DirectoryAccess {
         )
     }
 
+    pub(super) fn exclusive_company(self) -> bool {
+        self.exclusion() || self == Self::OpenApplication
+    }
+
     fn reads_company(self) -> bool {
         #[cfg(feature = "protected-employer-discovery")]
         if matches!(self, Self::EmployerDiscovery | Self::CampaignApplication) {
@@ -639,6 +645,7 @@ impl DirectoryAccess {
             Self::CompanyShelf
                 | Self::CompanyReview
                 | Self::CompanyFollowCheck
+                | Self::OpenApplication
                 | Self::SavedEmployerDecision
         )
     }
@@ -698,7 +705,7 @@ fn with_verified_first_active<T>(
 ) -> Result<T, Unconfirmed> {
     // Close the registry snapshot before lending the selected goal. Retain the
     // cooperating account, settlement and registry locks through the decision.
-    let exclusive = access.exclusion();
+    let exclusive = access.exclusive_company();
     let _settlement_lock = exclusive.then(|| settlement.lock_exclusive()).transpose()?;
     #[cfg(feature = "protected-employer-discovery")]
     let _discovery_settlement_lock = matches!(
@@ -882,6 +889,7 @@ pub(super) fn with_first_active(
         assessment_root: Option<&'a File>,
         report_context: Option<WritingContext<'a>>,
         exclusion_context: Option<WritingContext<'a>>,
+        draft_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
         discovery_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
@@ -946,6 +954,17 @@ pub(super) fn with_first_active(
             })
             .map_err(|_| Unavailable)
         }
+        fn with_open_application_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.draft_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
         fn with_exclusion_owner(
             &self,
             access: WritingAccess,
@@ -998,6 +1017,8 @@ pub(super) fn with_first_active(
             let held = FirstSelection {
                 assessment_root: personal_directory.then_some(first.root),
                 report_context: (access == DirectoryAccess::PersonalReport)
+                    .then(|| WritingContext::new(outer, settlement)),
+                draft_context: (access == DirectoryAccess::OpenApplication)
                     .then(|| WritingContext::new(outer, settlement)),
                 exclusion_context: access
                     .exclusion()
@@ -1121,7 +1142,6 @@ impl HeldWritingOwner<'_> {
     }
 
     /// Recheck the already held objects without rejoining their directories or pager.
-    #[cfg(feature = "protected-employer-discovery")]
     pub(crate) fn discovery_current(&self) -> bool {
         self.continuity.current()
             && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
@@ -1129,7 +1149,6 @@ impl HeldWritingOwner<'_> {
             && self.continuity.current()
     }
 
-    #[cfg(feature = "protected-employer-discovery")]
     pub(crate) fn discovery_reader(&self) -> Self {
         Self {
             profile: self.profile,

@@ -30,7 +30,7 @@ const RESPONSE_COMMANDS: [&str; 4] = [
 ];
 
 const COMPANY_CAPABILITY: &str = "followed-companies-linux";
-const COMPANY_PERMISSIONS: [(&str, &[&str]); 7] = [
+const COMPANY_PERMISSIONS: [(&str, &[&str]); 8] = [
     (
         "allow-open-saved-company",
         &[
@@ -57,6 +57,7 @@ const COMPANY_PERMISSIONS: [(&str, &[&str]); 7] = [
         "allow-retire-company-evidence",
         &["retire_company_evidence"],
     ),
+    ("allow-visit-open-application", &["visit_open_application"]),
     ("allow-visit-company-note", &["visit_company_note"]),
 ];
 fn direct_company_commands() -> impl Iterator<Item = &'static str> {
@@ -158,6 +159,7 @@ fn the_shared_company_shelf_is_passive_and_direct_actions_are_separate() {
             || command.contains("follow_company")
             || command.contains("company_")
             || command.ends_with("_company")
+            || *command == "visit_open_application"
     };
     let expected = BTreeSet::from([
         "enter_followed_companies",

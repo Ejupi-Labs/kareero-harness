@@ -54,6 +54,10 @@
   margin: 0;
 }
 
+.private-experience-progress {
+  margin-block: 0;
+}
+
 .private-experience-actions button[aria-disabled='true'] {
   color: var(--muted);
   cursor: wait;

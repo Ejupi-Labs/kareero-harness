@@ -34,6 +34,11 @@ description = "Withdraw the selected saved page when leaving or changing company
 commands.allow = ["retire_company_evidence"]
 
 [[permission]]
+identifier = "allow-visit-open-application"
+description = "Prepare, save and read a private draft for the selected followed company on this device."
+commands.allow = ["visit_open_application"]
+
+[[permission]]
 identifier = "allow-visit-company-note"
 description = "Read or change a private note only for the verified company selected in Direct."
 commands.allow = ["visit_company_note"]

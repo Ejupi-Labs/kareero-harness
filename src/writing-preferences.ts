@@ -1,4 +1,5 @@
 import './writing-preferences.css';
+import { revealWorkspaceControl } from './workspace-focus';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import type {
   DirectionChange, DirectionOutcome, DirectionReference, DirectionRevision, DirectionSnapshot,
@@ -302,9 +303,17 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     field.setAttribute('aria-describedby', hint.id);
     const choices = make('fieldset'); choices.append(make('legend', 'Languages for this direction'));
     for (const [code, label] of languages) {
-      const item = make('label', undefined, 'writing-preferences-language');
+      const item = make('div', undefined, 'writing-preferences-language');
       const check = make('input'); check.type = 'checkbox'; check.value = code; check.checked = draft.languages.includes(code);
-      check.addEventListener('change', update); item.append(check, doc.createTextNode(label)); choices.append(item);
+      check.id = prefix + '-language-' + code;
+      const caption = make('label', label); caption.htmlFor = check.id;
+      check.addEventListener('focus', () => {
+        if (alive && doc.activeElement === check && doc.getSelection()?.isCollapsed !== false) {
+          revealWorkspaceControl(check, item);
+        }
+      });
+      check.addEventListener('change', update);
+      item.append(check, caption); choices.append(item);
     }
     const validation = make('p', '', 'writing-preferences-validation'); validation.id = prefix + '-validation';
     field.setAttribute('aria-describedby', hint.id + ' ' + validation.id);

@@ -266,6 +266,49 @@ pub(crate) fn opening_coverage(
     })
 }
 
+/// Keep the current decision snapshot and its physical witnesses through
+/// one local draft visit. A writer's exclusive directory lock is retained,
+/// while its view of the decision files is explicitly read-only.
+pub(crate) fn with_draft_coverage<T>(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    company: &crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::VerifiedEmployerEvidence,
+    visit: impl FnOnce(prepared::ReviewCoverage, &dyn Fn() -> bool) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    if company.goal != entry.goal || !live() {
+        return Err(Unconfirmed);
+    }
+    let reader = owner.discovery_reader();
+    with_policy(&reader, entry, live, |rows, held| {
+        let account = held.current().ok_or(Unconfirmed)?;
+        let facts = VerifiedEmployerEvidence {
+            account,
+            company: company.company,
+            association: company.association,
+            observation: company.observation,
+            observed_at: OffsetDateTime::from_unix_timestamp(company.observed_at)
+                .map_err(|_| Unconfirmed)?,
+            cue: company.cue.clone(),
+        };
+        let coverage = prepared::review_coverage(rows, held, &facts).map_err(|_| Unconfirmed)?;
+        let current = || {
+            held.custody.inner.discovery_current()
+                && held
+                    .requests
+                    .is_none_or(|requests| requests.discovery_current())
+        };
+        if !current() {
+            return Err(Unconfirmed);
+        }
+        let result = visit(coverage, &current)?;
+        if !current() || held.current() != Some(account) {
+            return Err(Unconfirmed);
+        }
+        Ok(result)
+    })
+}
+
 fn with_policy<T>(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,

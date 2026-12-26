@@ -311,7 +311,12 @@ describe('writing preferences from the actual cover letter preparation', () => {
     activateWritingControl(next, 'Edit direction');
     expect([...next.querySelectorAll('fieldset label')].map(label => label.textContent?.trim())).toEqual(['Italian', 'Swiss French']);
     const proposal = next.querySelector('textarea')!; proposal.value = revisedDirection; proposal.dispatchEvent(new Event('input', { bubbles: true }));
-    [...next.querySelectorAll('fieldset label')].find(label => label.textContent?.trim() === 'Italian')!.querySelector('input')!.click();
+    const italian = [...next.querySelectorAll<HTMLLabelElement>('fieldset label')].find(label => label.textContent?.trim() === 'Italian')!;
+    const choice = italian.control;
+    expect(choice).toBeInstanceOf(HTMLInputElement);
+    expect(choice).toMatchObject({ type: 'checkbox', checked: true });
+    italian.click();
+    expect(choice).toMatchObject({ checked: false });
     activateWritingControl(next, 'Review direction'); activateWritingControl(next, 'Save direction'); await flush();
     expect(api.commit).toHaveBeenCalledExactlyOnceWith('visit-2', { operation: expect.any(String), action: 'revise', base: initialDirection.id,
       text: revisedDirection, languages: ['fr-CH'] });
