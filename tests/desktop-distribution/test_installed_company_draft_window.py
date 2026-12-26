@@ -142,7 +142,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       'incomplete question', 'lost unsaved words', 'changed decision', 'status question',
                       'status note', 'changed whitespace', 'contradictory body', 'status child', 'absent raw',
                       'replaced prepare', 'hidden editor', 'wrong application branch', 'wrong decision focus',
-                      'pending original', 'changed pending'):
+                      'pending original', 'changed pending', 'structural', 'structural showing loss',
+                      'busy application', 'application started', 'disabled prepare at decision',
+                      'rebound idle status'):
             with self.subTest(fault=fault):
                 self.exercise_discard(fault)
 
@@ -229,7 +231,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 if phase == 8 and fault == 'changed decision':
                     result[4]['identity'] = 'other employer'
             else:
-                field = item((*note, 3), 'entry', 'Your private note', 'field' if phase < 4 else 'return')
+                structural = fault in ('structural', 'structural showing loss')
+                path = (*note, 3, 1) if structural else (*note, 3)
+                field = item(path, 'entry', 'Your private note', 'field' if phase < 4 else 'return')
                 value = driver.UNSAVED if written else driver.NOTE
                 if (phase == 6 and fault == 'lost unsaved words'
                         or step == 8 and phase == 3 and fault == 'changed pending'):
@@ -239,9 +243,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 field['states'].add('EDITABLE')
                 if step == 5 and fault == 'hidden editor':
                     field['states'].discard('VISIBLE')
-                result.append(field)
+                if structural:
+                    context = company + ' ' + driver.NOTE_PRIVACY
+                    field.update(note_description_present=False, note_native_description=context,
+                                 note_native_name='Your private note', note_label_targets=('label',))
+                    form = item((*note, 3), 'form', context, 'form')
+                    form.update(note_form_name=context, note_form_relation_count=0)
+                    label_row = item((*note, 3, 0), 'label', '', 'label')
+                    label_row['note_label_text'] = 'Your private note'
+                    if step == 5 and fault == 'structural showing loss':
+                        label_row['states'].discard('SHOWING')
+                    result.extend([form, label_row, field])
+                else:
+                    result.append(field)
                 names = ('Save note', 'Cancel')
-            result.extend(item((*note, i + 4), 'push button', name, name) for i, name in enumerate(names))
+            form_actions = names == ('Save note', 'Cancel') and fault in ('structural', 'structural showing loss')
+            result.extend(item((*note, 3, i + 2) if form_actions else (*note, i + 4), 'push button', name, name)
+                          for i, name in enumerate(names))
             application = (0, 3)
             result.extend([
                 item((0, 2), 'landmark', 'Original source', 'source'),
@@ -250,9 +268,17 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 item(application, 'landmark', driver.APPLICATION_HEADING, 'application'),
                 item((*application, 0), 'heading', driver.APPLICATION_HEADING, 'application-title'),
             ])
-            path = (0, 2, 2) if step == 5 and fault == 'wrong application branch' else (*application, 1)
+            status = driver.PREPARING if step == 8 and fault == 'application started' else ''
+            status_identity = 'different-status' if step == 5 and fault == 'rebound idle status' else 'application-status'
+            result.append(item((*application, 1), 'status', status, status_identity))
+            if step == 5 and fault == 'busy application':
+                result[-3]['states'].add('BUSY')
+            path = (0, 2, 2) if step == 5 and fault == 'wrong application branch' else (*application, 2)
             identity = 'replacement' if step == 5 and fault == 'replaced prepare' else 'prepare'
-            result.append(item(path, 'push button', 'Prepare an open application', identity))
+            prepare = item(path, 'push button', 'Prepare an open application', identity)
+            if step == 8 and fault == 'disabled prepare at decision':
+                prepare['states'].discard('ENABLED')
+            result.append(prepare)
             return result
 
         with (patch.object(driver, 'snapshot', side_effect=snapshot), patch.object(driver, 'keyboard'),
@@ -260,18 +286,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
               patch.object(driver, 'await_destination', return_value=('note', note)),
               patch.object(driver.time, 'sleep')):
             with driver.exact_inventory(app):
-                if fault in ('none', 'pending original'):
+                if fault in ('none', 'pending original', 'structural'):
                     driver.discard_private_edit(app, company)
                 else:
                     stage = {'replaced prepare': 'leave-traversal-identity', 'hidden editor': 'leave-traversal-visibility',
                              'wrong application branch': 'leave-traversal-identity', 'wrong decision focus': 'leave-decision-focus', 'changed pending': 'leave-decision-ownership',
+                             'structural showing loss': 'leave-traversal-visibility', 'busy application': 'leave-traversal-control',
+                             'application started': 'leave-decision-ownership', 'disabled prepare at decision': 'leave-decision-ownership',
+                             'rebound idle status': 'leave-traversal-identity',
                              'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
                              'changed decision': 'discard', 'incomplete question': 'discard', 'status question': 'discard'}.get(fault, 'original')
                     with self.assertRaisesRegex(CheckFailure, '^company-draft-private-edit-' + stage + '$'):
                         driver.discard_private_edit(app, company)
         self.assertTrue(written)
         length = {'replaced prepare': 5, 'hidden editor': 5, 'wrong application branch': 5,
-                  'wrong decision focus': 8, 'changed pending': 8, 'lost unsaved words': 10, 'changed decision': 12,
+                  'wrong decision focus': 8, 'changed pending': 8, 'lost unsaved words': 10,
+                  'structural showing loss': 5, 'busy application': 5, 'application started': 8,
+                  'disabled prepare at decision': 8, 'rebound idle status': 5, 'changed decision': 12,
                   'ambiguous decision': 12, 'incomplete question': 12, 'status question': 12}.get(fault, len(actions))
         self.assertEqual(keys, list(actions[:length]))
 
