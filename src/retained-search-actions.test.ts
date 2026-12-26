@@ -69,6 +69,40 @@ describe('deliberate retained display adapter', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects crossed or late review replies and leaves only the replacement display current', async () => {
+    const replacement = { ...first, display: id(12),
+      actions: [{ ...matched, operation: id(13) }, { ...pending, operation: id(14) }] };
+    const invoke = vi.fn<Invoke>().mockResolvedValueOnce(first);
+    let resolveReview!: (value: unknown) => void;
+    let reviewStarted!: () => void;
+    const began = new Promise<void>(resolve => { reviewStarted = resolve; });
+    invoke.mockImplementationOnce(() => new Promise(resolve => { resolveReview = resolve; reviewStarted(); }));
+    invoke.mockResolvedValueOnce(replacement).mockResolvedValueOnce({
+      ...removal, scope: { ...removal.scope, originalRead: id(15) },
+    });
+    const { actions } = fixture(invoke);
+    await actions.display(selection);
+    const late = actions.reviewForget(display);
+    await began;
+    await actions.display(selection);
+    resolveReview(removal);
+    await expect(late).rejects.toThrow();
+    await expect(actions.dismiss(display)).rejects.toThrow();
+    await expect(actions.keep(replacement.display, matched)).rejects.toThrow();
+    await expect(actions.reviewForget(replacement.display)).rejects.toThrow();
+    await expect(actions.confirmForget(replacement.display, removal.operation)).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects a wrong-kind write acknowledgement and keeps the submitted action spent', async () => {
+    const invoke = vi.fn<Invoke>().mockResolvedValueOnce(first).mockResolvedValueOnce('sourceKept');
+    const { actions } = fixture(invoke);
+    await actions.display(selection);
+    await expect(actions.keep(display, matched)).rejects.toThrow();
+    await expect(actions.keep(display, matched)).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('does not request unindexed Forget and discards a replacement display that arrives after leaving the child', async () => {
     const invoke = vi.fn<Invoke>().mockResolvedValueOnce({ ...first, canForget: false }).mockResolvedValueOnce(null);
     const { parent } = fixture(invoke);
