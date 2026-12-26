@@ -12,7 +12,7 @@ use serde::{
 use serde_json::Value;
 use tauri::ipc::Response;
 
-struct Object<T>(T);
+pub(super) struct Object<T>(pub(super) T);
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -113,7 +113,7 @@ impl ReviewReply {
     }
 }
 
-fn request_id(raw: &str) -> Result<Uuid, Unavailable> {
+pub(super) fn request_id(raw: &str) -> Result<Uuid, Unavailable> {
     let id = Uuid::parse_str(raw).map_err(|_| Unavailable)?;
     if id.get_version_num() == 4
         && id.get_variant() == uuid::Variant::RFC4122

@@ -1,5 +1,6 @@
 //! Deliberate row actions on a released first page. The operations retained here
 //! identify rows, never their descriptions, links or application content.
+use super::row_recovery::{Binding, Recovery, Target};
 use super::{Caller, Entries, Entry, Unavailable, eligible};
 use crate::{
     pending_source_store::{self, Existing},
@@ -160,25 +161,55 @@ impl RetainedRowReference {
         }
     }
 
+    fn recovery_binding(&self) -> Binding {
+        let goal = self.goal.to_string();
+        let target = match self.kind {
+            RetainedRowKind::SaveMatch => Target::Match(VacancyStore::id(&goal, &self.listing)),
+            RetainedRowKind::KeepSource => {
+                let (row, tuple) = pending_source_store::recovery_source_ids(
+                    &goal,
+                    &self.read_id(),
+                    &self.listing,
+                    &self.operation.to_string(),
+                );
+                Target::Source {
+                    collection: self.collection,
+                    consent: self.consent,
+                    row,
+                    tuple,
+                }
+            }
+        };
+        Binding {
+            profile: self.original_profile,
+            goal: self.goal,
+            operation: self.operation,
+            target,
+        }
+    }
+
     fn keep(
         &self,
         root: &Path,
         page: &SearchPage,
         row: Row,
+        #[cfg(test)] after_commit: impl FnOnce(),
     ) -> Result<RetainedRowStatus, VacancyError> {
         let goal = self.goal.to_string();
         match row.kind {
             RetainedRowKind::SaveMatch => {
-                VacancyStore::new(root).save_retained_match(
+                VacancyStore::new(root).save_retained_match_with_commit(
                     self.original_profile,
                     &goal,
                     &row.lead,
                     page.received_at,
+                    #[cfg(test)]
+                    after_commit,
                 )?;
                 Ok(RetainedRowStatus::Saved)
             }
             RetainedRowKind::KeepSource => {
-                match pending_source_store::keep_retained_source(
+                match pending_source_store::keep_retained_source_with_commit(
                     RetainedProfile {
                         root,
                         original: self.original_profile,
@@ -186,9 +217,9 @@ impl RetainedRowReference {
                     &goal,
                     &self.read_id(),
                     &self.operation.to_string(),
-                    row.lead,
-                    row.reasons,
-                    stamp(page.received_at)?,
+                    (row.lead, row.reasons, stamp(page.received_at)?),
+                    #[cfg(test)]
+                    after_commit,
                 ) {
                     Ok(()) => Ok(RetainedRowStatus::SourceKept),
                     Err(error) => match error.code {
@@ -201,6 +232,14 @@ impl RetainedRowReference {
             }
         }
     }
+}
+
+#[cfg(test)]
+struct WriteBarriers<B, P, C> {
+    before_destination: B,
+    after_publication: P,
+    after_commit: C,
+    lose_reply: bool,
 }
 
 impl Entries {
@@ -241,9 +280,12 @@ impl Entries {
             display,
             reference,
             #[cfg(test)]
-            || (),
-            #[cfg(test)]
-            false,
+            WriteBarriers {
+                before_destination: || (),
+                after_publication: || (),
+                after_commit: || (),
+                lose_reply: false,
+            },
         )
     }
 
@@ -261,8 +303,12 @@ impl Entries {
             handle,
             display,
             reference,
-            before_destination,
-            false,
+            WriteBarriers {
+                before_destination,
+                after_publication: || (),
+                after_commit: || (),
+                lose_reply: false,
+            },
         )
     }
 
@@ -274,7 +320,42 @@ impl Entries {
         display: Uuid,
         reference: &RetainedRowReference,
     ) -> Result<RetainedRowStatus, Unavailable> {
-        self.keep_while_displayed(caller, handle, display, reference, || (), true)
+        self.keep_while_displayed(
+            caller,
+            handle,
+            display,
+            reference,
+            WriteBarriers {
+                before_destination: || (),
+                after_publication: || (),
+                after_commit: || (),
+                lose_reply: true,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_retained_row_with_recovery_barriers(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        reference: &RetainedRowReference,
+        after_publication: impl FnOnce(),
+        after_destination_commit: impl FnOnce(),
+    ) -> Result<RetainedRowStatus, Unavailable> {
+        self.keep_while_displayed(
+            caller,
+            handle,
+            display,
+            reference,
+            WriteBarriers {
+                before_destination: || (),
+                after_publication,
+                after_commit: after_destination_commit,
+                lose_reply: false,
+            },
+        )
     }
 
     fn keep_while_displayed(
@@ -283,8 +364,7 @@ impl Entries {
         handle: Uuid,
         display: Uuid,
         reference: &RetainedRowReference,
-        #[cfg(test)] before_destination: impl FnOnce(),
-        #[cfg(test)] lose_reply: bool,
+        #[cfg(test)] barriers: WriteBarriers<impl FnOnce(), impl FnOnce(), impl FnOnce()>,
     ) -> Result<RetainedRowStatus, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
@@ -308,9 +388,9 @@ impl Entries {
         // still holding the reference may check the destination after reopening.
         let selected = shown.actions.remove(index);
         let mut started = false;
-        let result = entry.with_original_retained(
+        let result = entry.with_checked_original_retained(
             || true,
-            |active| {
+            |active, check_goal| {
                 let outcome = active.with_original_first_selection(
                     &shown.origin,
                     selected.collection,
@@ -334,16 +414,42 @@ impl Entries {
                         // readback. A competing Forget needs the exclusive guard.
                         active.verify_shelf_origin(&shown.origin)?;
                         #[cfg(test)]
-                        before_destination();
+                        (barriers.before_destination)();
+                        check_goal()?;
+                        let recovery = Recovery::open(entry.goal.profile_descriptor(), true)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?
+                            .ok_or(AccessError::LocalStateUnavailable)?;
+                        let binding = selected.recovery_binding();
+                        recovery
+                            .publish(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        #[cfg(test)]
+                        (barriers.after_publication)();
+                        active.verify_shelf_origin(&shown.origin)?;
+                        check_goal()?;
+                        recovery
+                            .verify(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
                         started = true;
-                        selected
-                            .keep(&caller.profile, page, row)
-                            .map_err(|_| AccessError::LocalStateUnavailable)
+                        let effect = selected
+                            .keep(
+                                &caller.profile,
+                                page,
+                                row,
+                                #[cfg(test)]
+                                barriers.after_commit,
+                            )
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        recovery
+                            .verify(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        check_goal()?;
+                        Ok(effect)
                     },
                 )?;
                 active.verify_shelf_origin(&shown.origin)?;
                 #[cfg(test)]
-                if lose_reply {
+                if barriers.lose_reply {
                     // Both real transactions and the original read have completed.
                     // Discard only the acknowledgment, never the independent effect.
                     return Err(AccessError::LocalStateUnavailable);

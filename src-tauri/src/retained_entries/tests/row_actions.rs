@@ -1,6 +1,8 @@
 mod competing_removal;
 mod lost_reply;
 mod original_profile;
+mod recovery_final_decisions;
+mod recovery_process;
 
 use super::*;
 use crate::{
@@ -654,4 +656,235 @@ async fn older_protected_first_page_grants_no_forget_affordance() {
     .unwrap();
     assert!(review_forget(&page.owner, caller, current_caller, input).is_err());
     no_more_reads(&page).await;
+}
+
+#[tokio::test]
+async fn durable_destination_check_reopens_by_operation_after_forget_without_a_row_reference() {
+    use RetainedRowStatus::*;
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let view = released(&page.owner, caller, page.entry, page.selection);
+        let saved = view.saved.operation;
+        let pending = view.pending.operation;
+        assert!(
+            page.owner
+                .list_retained_recovery(caller, page.entry)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            page.owner
+                .check_retained_recovery(caller, page.entry, saved)
+                .is_err()
+        );
+        assert_eq!(
+            page.owner
+                .keep_retained_row_losing_fixture_reply(
+                    caller,
+                    page.entry,
+                    view.display,
+                    &view.saved,
+                )
+                .unwrap(),
+            Uncertain
+        );
+        assert_eq!(
+            page.owner
+                .keep_retained_row_losing_fixture_reply(
+                    caller,
+                    page.entry,
+                    view.display,
+                    &view.pending,
+                )
+                .unwrap(),
+            Uncertain
+        );
+        let removal = page
+            .owner
+            .review_retained_forget(caller, page.entry, view.display)
+            .unwrap();
+        assert_eq!(
+            page.owner
+                .confirm_retained_forget(caller, page.entry, view.display, removal.reference)
+                .unwrap(),
+            RetainedForgetStatus::Confirmed
+        );
+        drop(view);
+        page.owner.teardown("main");
+        let cold = Entries::default();
+        let other = f.open(&cold, f.other);
+        assert!(
+            cold.list_retained_recovery(caller, other)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(cold.check_retained_recovery(caller, other, saved).is_err());
+        let entry = open_first_search(&f, &cold, !agent);
+        let records = cold.list_retained_recovery(caller, entry).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&(saved, RetainedRowKind::SaveMatch)));
+        assert!(records.contains(&(pending, RetainedRowKind::KeepSource)));
+        let before = original_files(&caller.profile);
+        for _ in 0..2 {
+            assert_eq!(
+                cold.check_retained_recovery(caller, entry, saved).unwrap(),
+                Saved
+            );
+            assert_eq!(
+                cold.check_retained_recovery(caller, entry, pending)
+                    .unwrap(),
+                SourceKept
+            );
+            assert!(
+                cold.check_retained_recovery(caller, entry, Uuid::new_v4())
+                    .is_err()
+            );
+        }
+        assert_eq!(original_files(&caller.profile), before);
+        no_more_reads(&page).await;
+    }
+}
+
+#[tokio::test]
+async fn acknowledgement_rechecks_the_destination_and_retires_only_the_original_reference() {
+    use RetainedRowStatus::*;
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let view = released(&page.owner, caller, page.entry, page.selection);
+        let owner = &page.owner;
+        let entry = page.entry;
+        let first = view.pending.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, view.display, &view.pending)
+                .unwrap(),
+            SourceKept
+        );
+        let second_view = released(owner, caller, entry, page.selection);
+        let second = second_view.pending.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, second_view.display, &second_view.pending)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(
+            owner.check_retained_recovery(caller, entry, first).unwrap(),
+            SourceKept
+        );
+        let (stale, status) = owner
+            .review_retained_recovery_ack(caller, entry, first)
+            .unwrap();
+        assert_eq!(status, SourceKept);
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, second, stale)
+                .is_err()
+        );
+        let goal = f.first.to_string();
+        let sources = pending_source_store::list(&caller.profile, &goal).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(pending_source_store::remove(&caller.profile, &goal, &sources[0].id).unwrap());
+        assert_eq!(
+            owner.check_retained_recovery(caller, entry, first).unwrap(),
+            SourceRemoved
+        );
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, first, stale)
+                .is_err()
+        );
+        let (current, status) = owner
+            .review_retained_recovery_ack(caller, entry, first)
+            .unwrap();
+        assert_eq!(status, SourceRemoved);
+        let provider = caller.profile.join("swiss-listing-access");
+        let before = original_files(&provider);
+        let destination = caller.profile.join("pending-panta-sources-v2.sqlite3");
+        let destination_before = fs::read(&destination).unwrap();
+        owner
+            .ack_retained_recovery(caller, entry, first, current)
+            .unwrap();
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, first, current)
+                .is_err()
+        );
+        assert!(owner.check_retained_recovery(caller, entry, first).is_err());
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(original_files(&provider), before);
+        assert_eq!(fs::read(destination).unwrap(), destination_before);
+        let vacancy = second_view.saved.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, second_view.display, &second_view.saved)
+                .unwrap(),
+            Saved
+        );
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .unwrap(),
+            Saved
+        );
+        let db = Connection::open(caller.profile.join("goal-vacancies.sqlite3")).unwrap();
+        let vacancy_id = VacancyStore::id(&goal, &second_view.saved.listing);
+        db.execute(
+            "UPDATE vacancies SET vacancy_id=?1 WHERE vacancy_id=?2",
+            params!["x".repeat(64), vacancy_id],
+        )
+        .unwrap();
+        drop(db);
+        assert!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .is_err()
+        );
+        let db = Connection::open(caller.profile.join("goal-vacancies.sqlite3")).unwrap();
+        db.execute("DELETE FROM vacancies WHERE goal_id=?1", [&goal])
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .unwrap(),
+            Missing
+        );
+
+        let source_db =
+            Connection::open(caller.profile.join("pending-panta-sources-v2.sqlite3")).unwrap();
+        source_db
+            .execute(
+                "UPDATE pending_sources SET operation_id=?1 WHERE operation_id=?2",
+                params![Uuid::new_v4().to_string(), second.to_string()],
+            )
+            .unwrap();
+        drop(source_db);
+        assert!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .is_err()
+        );
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), page.listener.accept())
+                .await
+                .is_err()
+        );
+    }
 }

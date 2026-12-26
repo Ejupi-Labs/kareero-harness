@@ -44,6 +44,9 @@ mod supported {
                 directory_name,
             })
         }
+        pub(super) fn profile_descriptor(&self) -> &File {
+            &self.directory
+        }
         pub(super) fn profile_identity(&self) -> Result<(u64, u64), Unavailable> {
             use std::os::unix::fs::MetadataExt;
             let file = self.directory.metadata().map_err(|_| Unavailable)?;
@@ -128,6 +131,10 @@ impl OriginalGoal {
             let _ = (profile, id);
             Err(Unavailable)
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn profile_descriptor(&self) -> &std::fs::File {
+        self.source.profile_descriptor()
     }
     #[cfg(target_os = "linux")]
     pub(super) fn profile_identity(&self) -> Result<(u64, u64), Unavailable> {
