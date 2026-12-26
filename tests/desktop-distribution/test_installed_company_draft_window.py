@@ -371,6 +371,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     members.remove(field)
                     children(label, field)
                 outside = []
+                if has("disconnected sibling label"):
+                    children(panel_slot, label)
+                    members[members.index(label)] = panel_slot
                 if has("two labels"):
                     members.insert(1, alternate_label)
                 if has("missing save"):
@@ -384,7 +387,21 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     outside.append(alternate_form)
                 if has("native alias"):
                     outside.append(save)
-                children(note, heading, employer, privacy, form, *outside)
+                anchors = [heading, employer, privacy]
+                if has("shifted original employer"):
+                    anchors.insert(1, extra)
+                if has("reordered original anchors"):
+                    anchors[1], anchors[2] = anchors[2], anchors[1]
+                if has("form in later slot"):
+                    anchors.append(extra)
+                if has("form outside note"):
+                    children(root, title, note, form)
+                    children(note, *anchors)
+                elif has("competing form in slot"):
+                    children(panel_slot, form, alternate_form)
+                    children(note, *anchors, panel_slot)
+                else:
+                    children(note, *anchors, form, *outside)
 
             captured = stock_snapshot(*args, **kwargs)
             if has("captured alias"):
