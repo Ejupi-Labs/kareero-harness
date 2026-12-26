@@ -45,6 +45,7 @@ class TrialControls(unittest.TestCase):
             self.assertEqual(len(output.getvalue().splitlines()), 1)
 
     def test_closed_diagnostic_survives_the_installed_failure_receipt_only_in_phase(self):
+        from controlled_build import TrialFailure, read_result
         from installed_session import _step
         from journey_protocol import JourneyFailure
 
@@ -64,6 +65,14 @@ class TrialControls(unittest.TestCase):
                             raise JourneyFailure(reason)
                     output = io.StringIO()
                     self.assertEqual(trial.main([origin, *PIN_ARGS[1:]], trial=fail, output=output), 1)
+                    with self.assertRaises(TrialFailure) as outer:
+                        read_result(output.getvalue().encode("ascii"), origin, 1)
+                    self.assertEqual(outer.exception.args, (phase, reason if accepted else "driver"))
+                    crossed = {"origin": origin, "outcome": "INCOMPLETE", "phase": phase, "reason": reason}
+                    if not accepted:
+                        with self.assertRaises(TrialFailure) as rejected:
+                            read_result(json.dumps(crossed).encode("ascii"), origin, 1)
+                        self.assertEqual(rejected.exception.args, ("unconfirmed",))
                     self.assertEqual(json.loads(output.getvalue()), {
                         "origin": origin, "outcome": "INCOMPLETE", "phase": phase,
                         "reason": reason if accepted else "driver",

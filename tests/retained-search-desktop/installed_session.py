@@ -18,7 +18,7 @@ from controlled_receiver import ControlledReceiver, Counts
 from first_poll import FirstPoll
 from installed_journey import run_visit
 from installed_window import InstalledWindow, WindowFailure, _installed_image
-from journey_protocol import JourneyFailure
+from journey_protocol import JourneyFailure, accepts_diagnostic
 from keyboard_window import KeyboardWindow
 
 
@@ -34,7 +34,7 @@ _REASONS = frozenset({
 class SessionFailure(JourneyFailure):
     def __init__(self, phase: str, reason: str):
         self.phase = phase if phase in _PHASE_TAGS else "setup"
-        self.reason = reason if reason in _REASONS else "driver"
+        self.reason = reason if reason in _REASONS or accepts_diagnostic(self.phase, reason) else "driver"
         RuntimeError.__init__(self, self.phase, self.reason)
 
 

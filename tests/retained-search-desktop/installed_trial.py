@@ -63,9 +63,10 @@ def accepts_failure(phase, reason):
         return PHASE_REASONS[phase] == reason
     try:
         from installed_session import _PHASE_TAGS, _REASONS
+        from journey_protocol import accepts_diagnostic
     except Exception:
         return False
-    return phase in _PHASE_TAGS and reason in _REASONS
+    return phase in _PHASE_TAGS and (reason in _REASONS or accepts_diagnostic(phase, reason))
 
 
 def _need(condition, phase):

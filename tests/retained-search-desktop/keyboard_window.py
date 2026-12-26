@@ -4,7 +4,7 @@ from collections.abc import Callable
 from time import monotonic, sleep
 from typing import Protocol, TypedDict
 
-from journey_protocol import JourneyFailure, Target
+from journey_protocol import JourneyFailure, KeyboardFailure, Target
 
 
 class AccessibleRow(TypedDict):
@@ -70,16 +70,16 @@ def _role(row: AccessibleRow, expected: str) -> bool:
     )
 
 
-class _OwnerUnavailable(JourneyFailure):
+class _OwnerUnavailable(KeyboardFailure):
     def __init__(self):
-        super().__init__("scope")
+        super().__init__("scope", "no-match")
 
 
 class _Frame:
     def __init__(self, rows: list[AccessibleRow]):
         self.rows = {row["path"]: row for row in rows}
         if len(self.rows) != len(rows):
-            raise JourneyFailure("observation")
+            raise KeyboardFailure("observation", "inventory")
         self.children: dict[tuple[int, ...], list[AccessibleRow]] = {}
         for path, row in self.rows.items():
             self.children.setdefault(path[:-1], []).append(row)
@@ -141,7 +141,7 @@ class _Frame:
             return None
         return label or name
 
-    def _definition(self, row: AccessibleRow, target: Target) -> bool:
+    def _definition(self, row: AccessibleRow, target: Target, unavailable: Callable[[], None] | None) -> bool:
         if target.anchor is None:
             return False
         parent_path = row["path"][:-1]
@@ -153,35 +153,42 @@ class _Frame:
         if index == 0:
             return False
         term = group[index - 1]
-        if not self._match(term, target.anchor):
+        if not self._match(term, target.anchor, unavailable):
             return False
         if index + 1 < len(group) and not _role(group[index + 1], "term"):
             return False
         return sum(self._match(node, target.anchor) for node in group) == 1
 
-    def _match(self, row: AccessibleRow, target: Target) -> bool:
+    def _match(self, row: AccessibleRow, target: Target, unavailable: Callable[[], None] | None = None) -> bool:
         if not _role(row, target.role) or not self.visible(row):
             return False
         name = self._value(row, target)
-        if name is None or not _matches(target, name):
+        if name is None:
+            if unavailable is not None:
+                unavailable()
+            return False
+        if not _matches(target, name):
             return False
         if target.role == "definition":
-            return self._definition(row, target)
+            return self._definition(row, target, unavailable)
         if target.anchor is not None:
             return len(self.find(target.anchor, row["path"])) == 1
         return True
 
-    def find(self, target: Target, scope: tuple[int, ...] | None = None) -> list[AccessibleRow]:
+    def find(
+        self, target: Target, scope: tuple[int, ...] | None = None, *,
+        unavailable: Callable[[], None] | None = None,
+    ) -> list[AccessibleRow]:
         for owner in target.within:
             owners = self.find(owner, scope)
             if not owners:
                 raise _OwnerUnavailable()
             if len(owners) != 1:
-                raise JourneyFailure("scope")
+                raise KeyboardFailure("scope", "ambiguous")
             scope = owners[0]["path"]
         candidates = [
             row for path, row in self.rows.items()
-            if (scope is None or _descends(path, scope)) and self._match(row, target)
+            if (scope is None or _descends(path, scope)) and self._match(row, target, unavailable)
         ]
         if target.role == "text":
             # A native paragraph and its single immediate leaf can echo one
@@ -197,7 +204,7 @@ class _Frame:
     def value(self, row: AccessibleRow, target: Target) -> str:
         value = self._value(row, target)
         if value is None:
-            raise JourneyFailure("observation")
+            raise KeyboardFailure("observation", "unavailable")
         return value
 
 
@@ -217,16 +224,26 @@ class KeyboardWindow:
 
     def _observed(self, target: Target) -> tuple[_Frame, AccessibleRow]:
         deadline = monotonic() + self._observation_timeout
+        value_unavailable = False
+
+        def mark_unavailable():
+            nonlocal value_unavailable
+            value_unavailable = True
+
         while True:
             frame = self._frame()
+            value_unavailable = False
             try:
-                matches = frame.find(target)
+                matches = frame.find(target, unavailable=mark_unavailable)
             except _OwnerUnavailable:
                 matches = []
             if len(matches) == 1:
                 return frame, matches[0]
-            if len(matches) > 1 or monotonic() >= deadline:
-                raise JourneyFailure("observation")
+            if len(matches) > 1:
+                raise KeyboardFailure("observation", "ambiguous")
+            if monotonic() >= deadline:
+                detail = "unavailable" if value_unavailable else "no-match"
+                raise KeyboardFailure("observation", detail)
             sleep(_POLL_INTERVAL)
 
     def _inside(self, row: AccessibleRow) -> bool:
@@ -251,12 +268,12 @@ class KeyboardWindow:
     def observe(self, target: Target, *, require_focus: bool = False) -> str:
         frame, row = self._observed(target)
         if require_focus and not self._ready(frame, row):
-            raise JourneyFailure("control")
+            raise KeyboardFailure("control", "recheck")
         return frame.value(row, target)
 
     def assert_absent(self, target: Target) -> None:
         if self._frame().find(target):
-            raise JourneyFailure("observation")
+            raise KeyboardFailure("observation", "present")
 
     def _reach(self, target: Target) -> AccessibleRow:
         frame, row = self._observed(target)
@@ -275,20 +292,26 @@ class KeyboardWindow:
             self._driver.key("Tab")
             sleep(_POLL_INTERVAL)
             frame = self._frame()
-            matches = frame.find(target)
+            try:
+                matches = frame.find(target)
+            except KeyboardFailure as error:
+                raise KeyboardFailure(error.reason, "reach") from None
             if len(matches) != 1 or matches[0]["identity"] != row["identity"]:
                 break
             row = matches[0]
-        raise JourneyFailure("control")
+        raise KeyboardFailure("control", "reach")
 
     def _recheck(self, target: Target, original: AccessibleRow) -> AccessibleRow:
         frame = self._frame()
-        matches = frame.find(target)
+        try:
+            matches = frame.find(target)
+        except KeyboardFailure as error:
+            raise KeyboardFailure(error.reason, "recheck") from None
         if len(matches) != 1:
-            raise JourneyFailure("control")
+            raise KeyboardFailure("control", "recheck")
         row = matches[0]
         if row["path"] != original["path"] or row["identity"] != original["identity"] or not self._ready(frame, row):
-            raise JourneyFailure("control")
+            raise KeyboardFailure("control", "recheck")
         return row
 
     def activate(
@@ -312,7 +335,7 @@ class KeyboardWindow:
         self._recheck(target, row)
         self._driver.type_text(value)
         if self._recheck(target, row)["text"] != value:
-            raise JourneyFailure("control")
+            raise KeyboardFailure("control", "changed")
 
     def toggle(self, target: Target, checked: bool) -> None:
         if target.role != "checkbox":
@@ -322,7 +345,7 @@ class KeyboardWindow:
             return
         self._driver.key("space")
         if ("CHECKED" in self._recheck(target, row)["states"]) != checked:
-            raise JourneyFailure("control")
+            raise KeyboardFailure("control", "changed")
 
     def select(self, target: Target, label: str) -> None:
         # The installed journey keeps the native default selects. Review checks

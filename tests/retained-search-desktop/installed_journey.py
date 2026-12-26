@@ -3,7 +3,7 @@
 import re
 from typing import Literal
 
-from journey_protocol import JourneyFailure, PreviousCut, Target, Window
+from journey_protocol import JourneyFailure, PreviousCut, Target, Window, checked_task
 
 Origin = Literal["opportunities", "agent"]
 Phase = Literal["preview", "kept", "forgotten", "acknowledged"]
@@ -33,51 +33,52 @@ def _fact(window: Window, label: str, value: str) -> None:
     window.observe(Target("definition", value, anchor=Target("term", label)))
 
 
-def _create_goal(window: Window, aim: str) -> None:
-    window.activate(_button("Create a goal"))
-    _observe(window, "heading", "Create a goal")
-    window.enter(Target("entry", "Goal title"), _TITLE)
-    window.enter(Target("entry", "Aim (optional)"), aim)
-    window.activate(_button("Save goal"))
-    _observe(window, "heading", _TITLE)
-    _observe(window, "heading", "Aim")
-    _observe(window, "text", aim)
-    window.activate(_button("Back to Today"))
+def _create_goal(window: Window, aim: str, task: str) -> None:
+    checked_task(f"{task}-start", window.activate, _button("Create a goal"))
+    checked_task(f"{task}-form", _observe, window, "heading", "Create a goal")
+    checked_task(f"{task}-title", window.enter, Target("entry", "Goal title"), _TITLE)
+    checked_task(f"{task}-write-aim", window.enter, Target("entry", "Aim (optional)"), aim)
+    checked_task(f"{task}-save", window.activate, _button("Save goal"))
+    checked_task(f"{task}-heading", _observe, window, "heading", _TITLE)
+    checked_task(f"{task}-aim-heading", _observe, window, "heading", "Aim")
+    checked_task(f"{task}-aim", _observe, window, "text", aim)
+    checked_task(f"{task}-back", window.activate, _button("Back to Today"))
 
 
 def _open_original(window: Window, origin: Origin) -> None:
-    window.activate(_button(f"Open goal, {_TITLE}, Most recent goal"))
-    _observe(window, "heading", _TITLE)
-    _observe(window, "text", _AIM)
-    window.assert_absent(Target("text", "Other workshop"))
+    checked_task("goal-open", window.activate, _button(f"Open goal, {_TITLE}, Most recent goal"))
+    checked_task("goal-heading", _observe, window, "heading", _TITLE)
+    checked_task("goal-aim", _observe, window, "text", _AIM)
+    checked_task("goal-other-aim", window.assert_absent, Target("text", "Other workshop"))
     if origin == "agent":
-        window.activate(_button("Open agent session"))
-        _observe(window, "heading", "Agent session")
-        window.activate(_button("Choose a source"))
-        window.activate(_button("Open Panta search"))
+        checked_task("agent-open", window.activate, _button("Open agent session"))
+        checked_task("agent-heading", _observe, window, "heading", "Agent session")
+        checked_task("agent-source", window.activate, _button("Choose a source"))
+        checked_task("agent-panta", window.activate, _button("Open Panta search"))
 
 
 def _review_scope(window: Window, internship: bool) -> None:
-    _observe(window, "heading", "Review your Panta request")
-    _observe(window, "text", f"{_TITLE} · Panta")
-    _fact(window, "Role terms", _TERMS)
-    _fact(window, "Results per page", "5")
+    checked_task("review-heading", _observe, window, "heading", "Review your Panta request")
+    checked_task("review-goal", _observe, window, "text", f"{_TITLE} · Panta")
+    checked_task("review-terms", _fact, window, "Role terms", _TERMS)
+    checked_task("review-size", _fact, window, "Results per page", "5")
     if internship:
-        _fact(window, "Engagement", "internship")
+        checked_task("review-engagement", _fact, window, "Engagement", "internship")
     else:
-        window.assert_absent(Target("term", "Engagement"))
-    window.assert_absent(Target("term", "Canton"))
-    _observe(window, "text", "Work location · Any Swiss location. Kareero applies this filter locally.")
+        checked_task("review-no-engagement", window.assert_absent, Target("term", "Engagement"))
+    checked_task("review-no-canton", window.assert_absent, Target("term", "Canton"))
+    checked_task("review-location", _observe, window, "text",
+                 "Work location · Any Swiss location. Kareero applies this filter locally.")
 
 
 def _review(window: Window, origin: Origin, internship: bool) -> None:
     if origin == "opportunities":
-        window.activate(_button("Open Panta search"))
-    _observe(window, "heading", "Find Swiss vacancies")
-    window.enter(Target("entry", "Role terms"), _TERMS)
-    window.toggle(Target("checkbox", "Internships only"), internship)
-    window.toggle(Target("checkbox", "Keep this search on this device"), True)
-    window.activate(_button("Review search"))
+        checked_task("direct-panta", window.activate, _button("Open Panta search"))
+    checked_task("search-heading", _observe, window, "heading", "Find Swiss vacancies")
+    checked_task("search-terms", window.enter, Target("entry", "Role terms"), _TERMS)
+    checked_task("search-internship", window.toggle, Target("checkbox", "Internships only"), internship)
+    checked_task("search-keep", window.toggle, Target("checkbox", "Keep this search on this device"), True)
+    checked_task("review-open", window.activate, _button("Review search"))
     _review_scope(window, internship)
 
 
@@ -102,9 +103,9 @@ def _keep(window: Window) -> tuple[str, str]:
 
     def verify_confirmation_scope() -> None:
         _review_scope(window, True)
-        window.observe(confirm, require_focus=True)
+        checked_task("confirm-focus", window.observe, confirm, require_focus=True)
 
-    window.activate(confirm, scope_guard=verify_confirmation_scope, confirm=True)
+    checked_task("confirm-send", window.activate, confirm, scope_guard=verify_confirmation_scope, confirm=True)
     _page(window)
     window.activate(_button("Open retained search"))
     _page(window)
@@ -207,20 +208,20 @@ def run_visit(
     try:
         operations = _operations(phase, origin, previous)
         collection = _original_collection(previous) if phase == "forgotten" else None
-        _observe(window, "heading", "Today")
+        checked_task("today", _observe, window, "heading", "Today")
         if phase == "preview":
-            _create_goal(window, "Other workshop")
-            _observe(window, "heading", "Today")
-            _create_goal(window, _AIM)
-            _observe(window, "heading", "Today")
+            _create_goal(window, "Other workshop", "goal-old")
+            checked_task("goal-old-today", _observe, window, "heading", "Today")
+            _create_goal(window, _AIM, "goal-new")
+            checked_task("goal-new-today", _observe, window, "heading", "Today")
 
         if phase in ("preview", "kept"):
             _open_original(window, origin)
             _review(window, origin, internship=phase == "kept")
             if phase == "preview":
-                window.activate(_button("Edit search"))
-                _observe(window, "heading", "Find Swiss vacancies")
-                window.assert_absent(_button("Search with Panta"))
+                checked_task("edit-open", window.activate, _button("Edit search"))
+                checked_task("edit-heading", _observe, window, "heading", "Find Swiss vacancies")
+                checked_task("edit-no-confirm", window.assert_absent, _button("Search with Panta"))
                 return None
             return _keep(window)
 

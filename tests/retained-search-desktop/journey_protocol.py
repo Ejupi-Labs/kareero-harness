@@ -11,12 +11,70 @@ _FAILURES = frozenset({
 })
 
 
+# Fixed task names describe the script, never a native accessible name or value.
+_READ = frozenset(("inventory", "unavailable", "no-match", "ambiguous"))
+_ABSENCE = frozenset(("inventory", "no-match", "ambiguous", "present"))
+_ACTION = _READ | {"reach", "recheck"}
+_VALUE = _ACTION | {"changed"}
+_PREVIEW = frozenset(("preview",))
+_KEPT = frozenset(("kept",))
+_REVIEW = _PREVIEW | _KEPT
+_VISIT = _REVIEW | {"forgotten", "acknowledged"}
+
+_TASKS = (
+    (_VISIT, _READ, ("today", "goal-heading", "goal-aim", "agent-heading")),
+    (_VISIT, _ACTION, ("goal-open", "agent-open", "agent-source", "agent-panta")),
+    (_VISIT, _ABSENCE, ("goal-other-aim",)),
+    (_PREVIEW, _READ, tuple(f"goal-{visit}-{check}" for visit in ("old", "new")
+                           for check in ("form", "heading", "aim-heading", "aim", "today"))),
+    (_PREVIEW, _ACTION, tuple(f"goal-{visit}-{check}" for visit in ("old", "new")
+                             for check in ("start", "save", "back"))),
+    (_PREVIEW, _VALUE, tuple(f"goal-{visit}-{check}" for visit in ("old", "new")
+                            for check in ("title", "write-aim"))),
+    (_REVIEW, _READ, ("search-heading", "review-heading", "review-goal", "review-terms", "review-size", "review-location")),
+    (_REVIEW, _ACTION, ("direct-panta", "review-open")),
+    (_REVIEW, _VALUE, ("search-terms", "search-internship", "search-keep")),
+    (_REVIEW, _ABSENCE, ("review-no-canton",)),
+    (_PREVIEW, _ABSENCE, ("review-no-engagement", "edit-no-confirm")),
+    (_PREVIEW, _ACTION, ("edit-open",)),
+    (_PREVIEW, _READ, ("edit-heading",)),
+    (_KEPT, _READ, ("review-engagement",)),
+    (_KEPT, _ACTION, ("confirm-send",)),
+    (_KEPT, _READ | {"recheck"}, ("confirm-focus",)),
+)
+_DIAGNOSTICS = {f"{task}-{detail}": phases for phases, details, tasks in _TASKS
+                for task in tasks for detail in details}
+_DETAILS = _VALUE | _ABSENCE
+
+
+def accepts_diagnostic(phase: str, reason: str) -> bool:
+    return phase in _DIAGNOSTICS.get(reason, ())
+
+
+def checked_task(task, check, *args, **kwargs):
+    try:
+        return check(*args, **kwargs)
+    except KeyboardFailure as error:
+        reason = f"{task}-{error.detail}"
+        if reason not in _DIAGNOSTICS:
+            raise
+        raise JourneyFailure(reason) from None
+
+
 class JourneyFailure(RuntimeError):
     """Only these closed reasons can leave the keyboard sequence."""
 
     def __init__(self, reason: str):
-        self.reason = reason if reason in _FAILURES else "driver"
+        self.reason = reason if reason in _FAILURES or reason in _DIAGNOSTICS else "driver"
         super().__init__(self.reason)
+
+
+class KeyboardFailure(JourneyFailure):
+    """Private detail from a decision already made on a native frame."""
+
+    def __init__(self, reason: str, detail: str):
+        self.detail = detail if detail in _DETAILS else None
+        super().__init__(reason)
 
 
 @dataclass(frozen=True)
