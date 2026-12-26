@@ -72,7 +72,7 @@ pub(crate) enum PassageAppend {
     Uncertain,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StoredPassage {
     generation: Uuid,

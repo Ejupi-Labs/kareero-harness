@@ -5,7 +5,7 @@ pub(crate) mod passages;
 use super::*;
 use crate::campaign_materials::draft_order::saved_binding::{Lookup, OriginalObservation};
 use crate::saved_cv_inspection::{
-    contract::{SavedBinding, sha256},
+    contract::{AdmissionContinuation, AdmissionReservation, SavedBinding, sha256},
     native_custody::{
         ChildWitnesses, SettledInspection, create_reserved_child, read_settled_child,
     },
@@ -50,6 +50,16 @@ pub(crate) struct Record {
     pub binding: SavedBinding,
     pub seal: ParentSeal,
     pub state: Status,
+}
+
+impl Record {
+    pub(crate) fn unpublished_reservation(&self) -> Option<AdmissionReservation> {
+        let released = self.seal.released.lock().ok()?;
+        let CheckEvidence::Settled(SettledInspection::Reserved(proof)) = &released.evidence else {
+            return None;
+        };
+        Some(proof.reservation().clone())
+    }
 }
 
 pub(crate) trait Consent {
@@ -625,7 +635,7 @@ impl Released {
         let current = verify_child(
             &workspace,
             &self.verified.lifecycle,
-            self.source.version(),
+            (&self.source, &self.verified.binding),
             owner.workspace(),
             &|| self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok(),
             &|lock| self.account.parents.continuity.observe(lock, true).is_ok(),
@@ -677,7 +687,7 @@ fn child_witnesses(value: &Inspection) -> ChildWitnesses {
 fn verify_child(
     workspace: &File,
     lifecycle: &Lifecycle,
-    saved: &crate::saved_cv_inspection::contract::VerifiedSavedVersion,
+    (source, owner): (&OriginalObservation, &MaterialsWorkspace),
     path: &Path,
     current: &dyn Fn() -> bool,
     observe_lock: &dyn Fn(&File) -> bool,
@@ -690,12 +700,13 @@ fn verify_child(
             Ok(CheckEvidence::SetupAvailable)
         }
         Lifecycle::SetupSettled(setup, inspection) => {
+            let matched = passages::compare(owner, source, setup.generation).ok();
             let proof = read_settled_child(
                 workspace,
                 path,
                 setup.generation,
                 &child_witnesses(inspection),
-                saved,
+                (source.version(), matched.as_ref()),
                 current,
                 observe_lock,
             )
@@ -767,7 +778,7 @@ pub(crate) fn check(
     let evidence = verify_child(
         &held.records.workspace,
         &held.verified.lifecycle,
-        source.version(),
+        (&source, &held.verified.binding),
         root,
         &|| live() && held.source_physical(&source).is_ok(),
         &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),
@@ -781,6 +792,30 @@ pub(crate) fn check(
     let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);
+    }
+    Ok(record)
+}
+
+/// Rejoin an exact passive claim with its original unpublished reservation.
+pub(crate) fn check_bound_reservation(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &AdmissionContinuation,
+    live: &dyn Fn() -> bool,
+) -> Result<Record, Failure> {
+    let record = check(root, lookup, live)?;
+    let reservation = record
+        .unpublished_reservation()
+        .ok_or(Failure::Inspection)?;
+    if reservation.passage_commitment.is_none()
+        || reservation
+            .continuation()
+            .map_err(|_| Failure::Inspection)?
+            != *expected
+        || !record.seal.current()
+        || !live()
+    {
+        return Err(Failure::Inspection);
     }
     Ok(record)
 }
@@ -879,7 +914,7 @@ pub(crate) fn setup(
     let evidence = verify_child(
         &held.records.workspace,
         &held.verified.lifecycle,
-        source.version(),
+        (&source, &held.verified.binding),
         root,
         &|| consent.current() && held.source_physical(&source).is_ok(),
         &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),

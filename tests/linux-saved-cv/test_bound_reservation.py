@@ -1,0 +1,296 @@
+"""Independent evidence and contention controls for a confirmed first reservation."""
+
+from copy import deepcopy
+import unittest
+
+import first_reservation
+import observe
+from ordinary_publication_records import canonical
+
+
+def identity(number):
+    return f"00000000-0000-4000-8000-{number:012d}"
+
+
+GENERATION = identity(1)
+LOCK = {"file": [[41, 501], [41, 502]], "nonce": identity(2)}
+OWNER = "c" * 64
+REVIEW = {"operationId": identity(3), "reviewDigest": "d" * 64}
+ORIGINAL = {"fileVersionId": identity(4), "contentDigest": "e" * 64, "review": REVIEW}
+SIBLING = {**ORIGINAL, "fileVersionId": identity(5)}
+POSITIONS = {"name": 2, "contact": [2], "essential": [2]}
+MOMENT = 1800000000123
+
+
+def digest(value):
+    return observe.digest(canonical(value))
+
+
+def claim(binding):
+    provenance = {"kind": "fact", "id": identity(6), "revision": identity(7)}
+    groups = [[{"kind": "opportunity"}, [["title", "Rail operator"]]],
+              [provenance, [["body", "Checked 12 deliveries."]]]]
+    compared = [{"style": style, "text": words, "source": source, "equivalent": False}
+                for source, paragraphs in groups for style, words in paragraphs]
+    return {"fileVersionId": binding["fileVersionId"],
+            "bindingDigest": digest(["required-passages-binding-v1", binding]),
+            "comparisonDigest": digest(["required-passages-content-v1", REVIEW, groups, compared]),
+            "ownerDigest": OWNER}
+
+
+CLAIMS = (claim(ORIGINAL), claim(SIBLING))
+
+
+def passage_rows(*, change=None):
+    rows = []
+    for index, (saved, revision, predecessor) in enumerate(
+            ((CLAIMS[1], 1, None), (CLAIMS[0], 1, None), (CLAIMS[0], 2, identity(12))), 1):
+        operation = identity(10 + index)
+        payload = {"generation": GENERATION, "ordinal": index,
+                   "previousDigest": rows[-1][-1] if rows else None, "lock": LOCK, "claim": saved,
+                   "confirmation": {"operation": operation, "predecessor": predecessor,
+                                    "revision": revision, "positions": POSITIONS, "confirmedAtMs": MOMENT}}
+        if change:
+            payload = change(index, deepcopy(payload))
+        rows.append((index, operation, saved["fileVersionId"], canonical(payload).decode(), digest(payload)))
+    return tuple(rows)
+
+
+def expected_commitment():
+    occurrence = {"Occurrences": {"start": 1, "end": 2}}
+    evidence = {"claim": CLAIMS[0], "page_binding_digest": digest(ORIGINAL), "generation": GENERATION,
+                "operation": identity(13), "revision": 2, "confirmed_at_ms": MOMENT,
+                "roles": {"review": REVIEW, "authority": {"ExplicitConfirmation": {
+                    "name": OWNER, "time": "2027-01-15T08:00:00.123Z"}},
+                    "roles": [{"role": role, "span": occurrence} for role in (
+                        "ApprovedName", "ApprovedContact", {"EssentialSection": "saved-passage-2"})]}}
+    return {"operation": identity(13), "revision": 2,
+            "evidence_digest": digest(["inspection-passage-commitment-v1", evidence])}
+
+
+def update_at(ordinal, field, value, *, member=None):
+    def change(index, payload):
+        if index == ordinal:
+            (payload if member is None else payload[member])[field] = value
+        return payload
+    return change
+
+
+class BoundLedgerControls(unittest.TestCase):
+    def decode(self, rows, *, prior=(), head=None):
+        from bound_reservation import verify_passages
+
+        return verify_passages(
+            head if head is not None else [(1, GENERATION, len(rows), rows[-1][-1])],
+            rows, GENERATION, ORIGINAL, CLAIMS, LOCK, POSITIONS, prior=prior,
+        )
+
+    def test_exact_linked_confirmations_reconstruct_ordered_evidence_without_reusing_a_peer(self):
+        rows = passage_rows()
+        self.assertEqual(self.decode(rows, prior=rows[:2]), expected_commitment())
+        self.assertEqual(self.decode(rows)["operation"], rows[-1][1])
+        self.assertNotEqual(self.decode(rows)["evidence_digest"], rows[-1][-1])
+
+    def test_coherently_rehashed_substitutions_do_not_become_verified_originals(self):
+        original = passage_rows()
+        for change in (
+                update_at(1, "claim", CLAIMS[0]),
+                update_at(3, "claim", CLAIMS[1]),
+                update_at(3, "claim", {**CLAIMS[0], "ownerDigest": "0" * 64}),
+                update_at(3, "claim", {**CLAIMS[0], "comparisonDigest": "0" * 64}),
+                update_at(3, "generation", identity(123)),
+                update_at(3, "lock", {**LOCK, "nonce": identity(90)}),
+                update_at(3, "positions", {**POSITIONS, "name": 1}, member="confirmation"),
+                update_at(3, "confirmedAtMs", True, member="confirmation"),
+                update_at(3, "predecessor", identity(11), member="confirmation"),
+                update_at(3, "revision", 3, member="confirmation"),
+                update_at(3, "ordinal", 2),
+                update_at(3, "previousDigest", original[0][-1]),
+                update_at(3, "unknown", True)):
+            with self.subTest(change=change), self.assertRaises(observe.Refusal):
+                self.decode(passage_rows(change=change))
+        for rows, head, prior in (
+                (original[1:], None, ()),
+                ((original[1], original[0], original[2]), None, ()),
+                (original, [(1, GENERATION, 3, original[1][-1])], ()),
+                (passage_rows(change=update_at(1, "confirmedAtMs", MOMENT + 1, member="confirmation")),
+                 None, original[:2])):
+            with self.assertRaises(observe.Refusal):
+                self.decode(rows, head=head, prior=prior)
+
+    def test_canonical_bound_winner_and_proof_cannot_be_adopted_by_legacy_reader(self):
+        from bound_reservation import verify_winner
+
+        operation, attempt = "campaign-confirmed-first", "campaign-confirmed-attempt"
+        configuration = "a" * 64
+        commitment = expected_commitment()
+        reservation = {"request": {"operationId": operation, "binding": ORIGINAL, "intent": {"action": "start"}},
+                       "attempt_id": attempt, "requested_configuration": configuration,
+                       "store_witness": identity(9), "first_snapshot": True, "lock": LOCK,
+                       "passage_commitment": commitment}
+
+        def row(value, *, phase=0, generation=GENERATION, legacy=None):
+            payload = {"generation": generation, "reservation": value, "legacy": legacy}
+            return (1, operation, ORIGINAL["fileVersionId"], attempt, canonical(payload).decode(),
+                    digest(payload), phase)
+
+        proofs = (digest(reservation),) * 3
+
+        def verify(rows, *, observations=proofs, head=None):
+            return verify_winner(
+                [(1, GENERATION, 1, operation)] if head is None else head, rows,
+                generation=GENERATION, binding=ORIGINAL, lock=LOCK, operation=operation,
+                attempt=attempt, configuration=configuration, commitment=commitment, proofs=observations,
+            )
+
+        self.assertEqual(verify((row(reservation),)), reservation)
+        for changed in (
+                {key: value for key, value in reservation.items() if key != "passage_commitment"},
+                {**reservation, "passage_commitment": None},
+                {**reservation, "passage_commitment": {**commitment, "operation": identity(12)}},
+                {**reservation, "passage_commitment": {**commitment, "evidence_digest": "0" * 64}},
+                {**reservation, "requested_configuration": "0" * 64},
+                {**reservation, "store_witness": LOCK["nonce"]},
+                {**reservation, "first_snapshot": 1},
+                {**reservation, "request": {**reservation["request"], "binding": SIBLING}}):
+            with self.assertRaises(observe.Refusal):
+                verify((row(changed),), observations=(digest(changed),) * 3)
+        for changed in (row(reservation, phase=1), row(reservation, generation=identity(95)),
+                        row(reservation, legacy={}), (*row(reservation)[:5], "0" * 64, 0)):
+            with self.assertRaises(observe.Refusal):
+                verify((changed,))
+        for observations in (proofs[:2], (*proofs[:2], "0" * 64), (*proofs, proofs[0])):
+            with self.assertRaises(observe.Refusal):
+                verify((row(reservation),), observations=observations)
+        with self.assertRaises(observe.Refusal):
+            verify((row(reservation), row(reservation)))
+        with self.assertRaises(observe.Refusal):
+            verify((row(reservation),), head=[(1, GENERATION, 1, "another-start")])
+        legacy = {key: value for key, value in reservation.items() if key != "passage_commitment"}
+        legacy.update(request={**legacy["request"], "operationId": first_reservation.OPERATION},
+                      attempt_id=first_reservation.ATTEMPT,
+                      requested_configuration=first_reservation.CONFIGURATION)
+
+        def legacy_row(value):
+            payload = {"generation": GENERATION, "reservation": value, "legacy": None}
+            return (1, first_reservation.OPERATION, ORIGINAL["fileVersionId"], first_reservation.ATTEMPT,
+                    canonical(payload).decode(), digest(payload), 0)
+
+        self.assertEqual(first_reservation.verify_row(
+            legacy_row(legacy), GENERATION, ORIGINAL, LOCK["file"], LOCK["nonce"], digest(legacy),
+        ), legacy)
+        crossed_legacy = {**legacy, "passage_commitment": commitment}
+        with self.assertRaises(observe.Refusal):
+            first_reservation.verify_row(legacy_row(crossed_legacy), GENERATION, ORIGINAL,
+                                         LOCK["file"], LOCK["nonce"], digest(crossed_legacy))
+
+    def test_writer_and_inspection_first_require_real_exclusion_and_ordered_release(self):
+        from bound_reservation import verify_contention
+
+        producer, contender, writer = (602, 6093), (603, 6094), (604, 6095)
+        proven = ("campaign-confirmed-first", "campaign-confirmed-attempt")
+        competing = ("campaign-other-first", "campaign-other-attempt")
+        actors = {"producer": producer, "contender": contender, "writer": writer}
+        configuration = "a" * 64
+
+        def current(intent, binding=ORIGINAL, config=configuration):
+            return digest(["bound-current-request-v1", *intent, config, binding])
+
+        producer_digest = current(proven)
+        contender_digest = current(competing)
+
+        def event(step, process, **proof):
+            return {"step": step, "process": process, **proof}
+
+        retained = {"parents": (producer, producer), "child": producer,
+                    "materials": producer, "custody": producer, "nonce": LOCK["nonce"], "journal": True}
+        committed = {**retained, "custody": None, "journal": False}
+        first = (
+            event("current", producer, requestDigest=producer_digest),
+            event("current", contender, requestDigest=contender_digest),
+            event("before-commit", producer, **retained),
+            event("competing-refused", contender),
+            event("writer-blocked", writer, holder=producer),
+            event("after-commit", producer, **committed),
+            event("before-reply", producer, **dict.fromkeys(("child", "materials", "custody")), journal=False),
+            event("writer-appended", writer, additions=1),
+        )
+        busy = (
+            event("current", producer, requestDigest=producer_digest),
+            event("writer-held", writer, materials=writer),
+            event("materials-begin", producer),
+            event("materials-refused", producer, materials=writer, reservations=0),
+            event("writer-appended", writer, additions=1),
+        )
+
+        def verify(order, events, *, inventory=actors):
+            return verify_contention(order, inventory, tuple(
+                {**value, "observed_ns": index + 10} for index, value in enumerate(events)
+            ), route="campaign", binding=ORIGINAL, configuration=configuration,
+                                     lock_nonce=LOCK["nonce"], deadline_ns=30)
+
+        self.assertIsNone(verify("inspection-first", first))
+        self.assertIsNone(verify("writer-first", busy, inventory={"producer": producer, "writer": writer}))
+        for index, changes in (
+                (0, {"requestDigest": contender_digest}),
+                (0, {"requestDigest": current(proven, SIBLING)}),
+                (0, {"requestDigest": current(proven, config="b" * 64)}),
+                (1, {"requestDigest": producer_digest}),
+                (1, {"requestDigest": current((competing[0], proven[1]))}),
+                (1, {"requestDigest": current((proven[0], competing[1]))}),
+                (1, {"process": producer}),
+                (2, {"child": contender}), (2, {"materials": writer}), (2, {"custody": None}),
+                (2, {"parents": (producer, contender)}), (2, {"journal": False}),
+                (2, {"nonce": identity(99)}), (3, {"process": (603, 6600)}),
+                (4, {"holder": None}), (5, {"child": None}), (5, {"journal": True}),
+                (6, {"materials": producer}), (7, {"additions": 2})):
+            changed = list(first)
+            changed[index] = {**changed[index], **changes}
+            with self.subTest(index=index, changes=changes), self.assertRaises(observe.Refusal):
+                verify("inspection-first", changed)
+        for events in (first[1:], first[:3] + first[4:], first[:5] + (first[6], first[5]) + first[7:],
+                       first + (first[-1],)):
+            with self.assertRaises(observe.Refusal):
+                verify("inspection-first", events)
+        with self.assertRaises(observe.Refusal):
+            verify("inspection-first", first, inventory={**actors, "unowned": (605, 6096)})
+        with self.assertRaises(observe.Refusal):
+            verify_contention("inspection-first", actors, tuple(
+                {**value, "observed_ns": index + 24} for index, value in enumerate(first)
+            ), route="campaign", binding=ORIGINAL, configuration=configuration,
+                                     lock_nonce=LOCK["nonce"], deadline_ns=30)
+        for changed in ({**busy[3], "materials": producer}, {**busy[3], "reservations": 1},
+                        {**busy[3], "step": "after-commit"}):
+            with self.assertRaises(observe.Refusal):
+                verify("writer-first", busy[:3] + (changed,) + busy[4:],
+                       inventory={"producer": producer, "writer": writer})
+        with self.assertRaises(observe.Refusal):
+            verify("writer-first", ({**busy[0], "requestDigest": contender_digest}, *busy[1:]),
+                   inventory={"producer": producer, "writer": writer})
+
+    def test_interruption_requires_the_attested_panta_group_at_the_checked_pre_reply_pause(self):
+        from bound_reservation import verify_producer_exit
+
+        producer = (622, 6151)
+        pause = {"step": "before-reply", "process": producer, "released": True, "bindingDigest": digest(ORIGINAL)}
+        exit_observation = {"process": producer, "group": producer[0], "status": -9,
+                            "retired": True, "answer": None, "producerRecovery": False}
+        self.assertIsNone(verify_producer_exit("panta", producer, pause, exit_observation))
+        answer = {"step": "answered", "process": producer, "bindingDigest": digest(ORIGINAL)}
+        campaign = {**exit_observation, "status": 0, "answer": answer, "producerRecovery": True}
+        self.assertIsNone(verify_producer_exit("campaign", producer, pause, campaign))
+        for changed in (
+                {"answer": None}, {"answer": {**answer, "process": (622, 6111)}},
+                {"answer": {**answer, "bindingDigest": digest(SIBLING)}}, {"producerRecovery": False}):
+            with self.assertRaises(observe.Refusal):
+                verify_producer_exit("campaign", producer, pause, {**campaign, **changed})
+        for changed in (
+                {"process": (622, 6211)}, {"group": 623}, {"status": 0}, {"status": -15},
+                {"retired": False}, {"answer": answer}, {"producerRecovery": True}):
+            with self.assertRaises(observe.Refusal):
+                verify_producer_exit("panta", producer, pause, {**exit_observation, **changed})
+        for changed in ({"step": "after-commit"}, {"released": False}, {"process": (625, 6151)}):
+            with self.assertRaises(observe.Refusal):
+                verify_producer_exit("panta", producer, {**pause, **changed}, exit_observation)
+        with self.assertRaises(observe.Refusal):
+            verify_producer_exit("campaign", producer, pause, exit_observation)

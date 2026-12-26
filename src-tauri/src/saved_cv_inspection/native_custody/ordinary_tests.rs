@@ -195,7 +195,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
             &path,
             generation,
             &witnesses,
-            file,
+            (file, None),
             &|| true,
             &|_| true,
         )
@@ -226,6 +226,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
         requested_configuration: CONFIGURATION.into(),
         store_witness: Uuid::new_v4(),
         first_snapshot: true,
+        passage_commitment: None,
         lock: AdmissionLockWitness {
             file: StoreFile::bind(&child, INSPECTION_LOCK_FILE, true)
                 .unwrap()
@@ -364,7 +365,12 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
     let mut legacy = Connection::open_in_memory().unwrap();
     initialize(&mut legacy, generation);
     assert!(read_ledger(&legacy, generation).is_err());
-    let mut db = confirmation_ledger(generation);
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("inspection.sqlite3");
+    let mut db = Connection::open(&database).unwrap();
+    let setup = db.transaction().unwrap();
+    initialize_passage_ledger(&setup, generation).unwrap();
+    setup.commit().unwrap();
     assert!(read_ledger(&db, generation).unwrap().is_empty());
     assert!(read_ledger(&db, Uuid::new_v4()).is_err());
     let lock = AdmissionLockWitness {
@@ -460,7 +466,11 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
     .unwrap();
     exact(&separate, sibling_first, None, 1);
     tx.commit().unwrap();
+    drop(db);
 
+    let original_bytes = std::fs::read(&database).unwrap();
+    let db =
+        Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let records = read_ledger(&db, generation).unwrap();
     assert_eq!(records.len(), 3);
     assert_eq!(
@@ -471,6 +481,7 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
         exact_record(&records, &original, None),
         Ok(Some(&original_second))
     );
+    assert_eq!(exact_record(&records, &sibling, None), Ok(Some(&separate)));
     assert!(exact_record(&records, &sibling, Some(first)).is_err());
     assert_eq!(
         exact_record(&records, &passage_claim("different-file"), None),
@@ -482,6 +493,9 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
         })
         .unwrap();
     assert_eq!(starts, 0);
+    drop(db);
+    assert_eq!(std::fs::read(&database).unwrap(), original_bytes);
+    let db = Connection::open(&database).unwrap();
     db.execute(
         "UPDATE inspection_passages SET digest=?1 WHERE ordinal=1",
         ["0".repeat(64)],
@@ -561,7 +575,7 @@ fn primed_passage_ledger_is_read_only_without_an_inspection_start() {
             &path,
             generation,
             &witnesses,
-            &saved,
+            (&saved, None),
             &|| true,
             &|_| true,
         )

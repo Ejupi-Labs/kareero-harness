@@ -12,6 +12,7 @@ use crate::{
             MaterialsDirectoryCreation, ordinary::inspection::ReservedInspectionChild,
         },
     },
+    campaign_materials::draft_order::saved_binding::required_passages::MatchedPassages,
     career_document_db,
     saved_cv_inspection::contract::{
         AdmissionCheck, AdmissionCustody, AdmissionHistory, AdmissionProvenance, AdmissionReadback,
@@ -751,7 +752,9 @@ pub(crate) fn check_settled_child(
 
 #[path = "ordinary_reservation.rs"]
 pub(super) mod reservation;
-pub(crate) use reservation::{append_required_passages, read_required_passages};
+pub(crate) use reservation::{
+    append_required_passages, read_required_passages, reserve_bound_first_child,
+};
 
 #[derive(Eq, PartialEq)]
 #[cfg_attr(test, derive(Clone, Debug))]
@@ -767,7 +770,7 @@ pub(crate) fn read_settled_child(
     path: &Path,
     generation: Uuid,
     expected: &ChildWitnesses,
-    saved: &VerifiedSavedVersion,
+    original: (&VerifiedSavedVersion, Option<&MatchedPassages>),
     current: &dyn Fn() -> bool,
     observe_lock: &dyn Fn(&File) -> bool,
 ) -> Result<SettledInspection> {
@@ -775,7 +778,7 @@ pub(crate) fn read_settled_child(
         &path.join(CHILD),
         crate::saved_cv_inspection::contract::INSPECTION_LOCK_FILE,
     ) {
-        check_settled_child(workspace, path, generation, expected, saved, current)?;
+        check_settled_child(workspace, path, generation, expected, original.0, current)?;
         Ok(SettledInspection::Uninspected)
     } else {
         reservation::read_unpublished_child(
@@ -783,7 +786,7 @@ pub(crate) fn read_settled_child(
             path,
             generation,
             expected,
-            saved,
+            original,
             current,
             observe_lock,
         )

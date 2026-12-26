@@ -11,10 +11,12 @@ use crate::{
     },
     store_file::Witness,
 };
-#[cfg(test)]
 use crate::{
-    campaign_materials::draft_order::original_export::reservation_guard::FirstReservationProof,
-    saved_cv_inspection::contract::ReservationResult,
+    campaign_materials::draft_order::{
+        original_export::reservation_guard::FirstReservationProof,
+        saved_binding::required_passages::MatchedPassages,
+    },
+    saved_cv_inspection::contract::{AdmissionReservation, PassageCommitment, ReservationResult},
 };
 use std::os::unix::fs::FileExt;
 
@@ -284,14 +286,22 @@ pub(crate) struct UnpublishedReservation {
     entry: ReservedAdmission,
 }
 
+impl UnpublishedReservation {
+    pub(crate) fn reservation(&self) -> &AdmissionReservation {
+        &self.entry.reservation
+    }
+}
+
 fn read_unpublished_ledger(
     child: &Child<'_>,
     saved: &VerifiedSavedVersion,
-    lock: AdmissionLockWitness,
+    locked: (AdmissionLockWitness, Option<&MatchedPassages>),
+    retained: Option<&[passages::StoredPassage]>,
     intact: &dyn Fn() -> bool,
 ) -> Result<SettledInspection> {
     let root = child.profile.root();
     let provision = &child.profile.record;
+    let (lock, matched) = locked;
     let mut bound = career_document_db::open_inspection_custody_read(root, LEAF)
         .checked()?
         .ok_or(CustodyUnavailable)?;
@@ -305,6 +315,7 @@ fn read_unpublished_ledger(
         } else {
             Vec::new()
         };
+        require(retained.is_none_or(|rows| rows == passages.as_slice()))?;
         if provision.version == passages::VERSION && count == 0 && !passages.is_empty() {
             require(first.is_none() && career_document_db::original_handle(&tx) && intact())?;
             tx.commit().checked()?;
@@ -319,6 +330,12 @@ fn read_unpublished_ledger(
         let entry = read_stored_entry::<()>(&tx, "ordinal=1 AND operation=?1", &first, provision)?
             .ok_or(CustodyUnavailable)?;
         require(entry.proof.is_none())?;
+        if let Some(expected) = &entry.value.reservation.passage_commitment {
+            let matched = matched
+                .filter(|matched| matched.binds_saved(saved))
+                .ok_or(CustodyUnavailable)?;
+            require(current_commitment(matched, provision.generation, &passages)? == *expected)?;
+        }
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .checked()?;
@@ -349,7 +366,7 @@ pub(super) fn read_unpublished_child(
     path: &Path,
     generation: Uuid,
     expected: &ChildWitnesses,
-    saved: &VerifiedSavedVersion,
+    (saved, matched): (&VerifiedSavedVersion, Option<&MatchedPassages>),
     current: &dyn Fn() -> bool,
     observe_lock: &dyn Fn(&File) -> bool,
 ) -> Result<SettledInspection> {
@@ -371,7 +388,7 @@ pub(super) fn read_unpublished_child(
                 };
                 let result = (|| {
                     require(observe_lock(lock) && intact())?;
-                    read_unpublished_ledger(child, saved, witness, &intact)
+                    read_unpublished_ledger(child, saved, (witness, matched), None, &intact)
                 })();
                 let held = intact();
                 let released = lock.unlock().checked();
@@ -455,6 +472,7 @@ fn exact_custody(
             .ok_or(CustodyUnavailable)?;
             require(
                 first.proof.is_none()
+                    && first.value.reservation.passage_commitment.is_none()
                     && first.value.phase == ReservationPhase::Unpublished
                     && first.value.reservation.first_snapshot
                     && Some(reservation_store(&first.value.reservation)) == state.store,
@@ -646,7 +664,10 @@ pub(crate) fn reserve_first_child(
                     })?;
                 }
                 let reservation = proposal(saved.binding(), lock);
-                if reservation.lock != lock || reservation.request.binding != *saved.binding() {
+                if reservation.lock != lock
+                    || reservation.request.binding != *saved.binding()
+                    || reservation.passage_commitment.is_some()
+                {
                     return Ok(Refused);
                 }
                 Ok(proof.reserve(owner, &reservation, live, |intact| {
@@ -689,6 +710,125 @@ fn passage_state(
         .checked()?;
     require(integrity == "ok")?;
     Ok((attempts, records))
+}
+
+fn current_commitment(
+    matched: &MatchedPassages,
+    generation: Uuid,
+    rows: &[passages::StoredPassage],
+) -> Result<PassageCommitment> {
+    let confirmation = passages::exact_record(rows, &matched.claim, None)?;
+    matched
+        .current_inspection_evidence(generation, None, confirmation)
+        .checked()?
+        .ok_or(CustodyUnavailable)?
+        .commitment()
+        .checked()
+}
+
+fn commit_bound_first(
+    child: &Child<'_>,
+    saved: &VerifiedSavedVersion,
+    matched: &MatchedPassages,
+    proposed: &AdmissionReservation,
+    intact: &dyn Fn() -> bool,
+) -> ReservationResult {
+    use ReservationResult::*;
+    let profile = &child.profile.record;
+    let Some(expected) = &proposed.passage_commitment else {
+        return Refused;
+    };
+    let lock = proposed.lock;
+    let store = InspectionStore::new(child.profile.root(), None);
+    let entry = ReservedAdmission {
+        reservation: proposed.clone(),
+        phase: ReservationPhase::Unpublished,
+    };
+    if !super::super::valid_reservation(proposed, profile)
+        || store.check_unpublished_first(saved, &entry, lock).is_err()
+    {
+        return Refused;
+    }
+    let written = write_passage_ledger(child, intact, |tx, reserved| {
+        require(reserved())?;
+        let (attempts, before) = passage_state(tx, child, Some(lock), false)?;
+        require(
+            attempts == 0 && current_commitment(matched, profile.generation, &before)? == *expected,
+        )?;
+        require(super::super::insert_reservation::<()>(
+            tx, profile, 0, proposed, None,
+        )?)?;
+        let (attempts, after) = passage_state(tx, child, Some(lock), false)?;
+        let stored = read_stored_entry::<()>(
+            tx,
+            "ordinal=1 AND operation=?1",
+            &proposed.request.operation_id,
+            profile,
+        )?
+        .ok_or(CustodyUnavailable)?;
+        require(
+            attempts == 1
+                && before == after
+                && stored.proof.is_none()
+                && stored.value == entry
+                && current_commitment(matched, profile.generation, &after)? == *expected
+                && store.check_unpublished_first(saved, &entry, lock).is_ok()
+                && reserved(),
+        )?;
+        #[cfg(test)]
+        super::super::bound_reservation_actor::observe("before-commit", Some(proposed));
+        Ok(before)
+    });
+    let retained = match written {
+        Ok(rows) => rows,
+        Err(outcome) => return outcome,
+    };
+    #[cfg(test)]
+    super::super::bound_reservation_actor::observe("after-commit", Some(proposed));
+    match read_unpublished_ledger(child, saved, (lock, Some(matched)), Some(&retained), intact) {
+        Ok(SettledInspection::Reserved(proof)) if proof.entry == entry && intact() => Confirmed,
+        _ => Uncertain,
+    }
+}
+
+/// A distinct internal admission seam. It cannot prime a new lock or publish a result.
+pub(crate) fn reserve_bound_first_child(
+    owner: &MaterialsOwner<'_>,
+    (expected, generation): (&ChildWitnesses, Uuid),
+    (saved, matched): (&VerifiedSavedVersion, &MatchedPassages),
+    proof: &FirstReservationProof,
+    current: &dyn Fn() -> bool,
+    proposal: impl FnOnce(AdmissionLockWitness) -> AdmissionReservation,
+) -> ReservationResult {
+    use ReservationResult::*;
+    if !matched.binds_saved(saved) {
+        return Refused;
+    }
+    let entered = Cell::new(false);
+    let result = with_child(
+        owner.directory(),
+        owner.workspace(),
+        generation,
+        expected,
+        current,
+        |child| {
+            require(child.profile.record.version == passages::VERSION)?;
+            with_lock_mode(child, false, |lock, live, _| {
+                let reservation = proposal(lock);
+                if reservation.lock != lock
+                    || reservation.request.binding != *saved.binding()
+                    || reservation.passage_commitment.is_none()
+                {
+                    return Ok(Refused);
+                }
+                Ok(proof.reserve(owner, &reservation, live, |intact| {
+                    entered.set(true);
+                    commit_bound_first(child, saved, matched, &reservation, intact)
+                }))
+            })
+        },
+    );
+    result.unwrap_or_else(|_| if entered.get() { Uncertain } else { Refused })
 }
 
 fn read_passage_state<T>(
@@ -763,6 +903,101 @@ pub(in super::super) fn read_passages_child(
     })
 }
 
+fn write_passage_ledger<T>(
+    child: &Child<'_>,
+    intact: &dyn Fn() -> bool,
+    prepare: impl FnOnce(&Transaction<'_>, &dyn Fn() -> bool) -> Result<T>,
+) -> std::result::Result<T, ReservationResult> {
+    use ReservationResult::{Refused, Uncertain};
+    let root = child.profile.root();
+    let profile = &child.profile.record;
+    if !intact()
+        || require_absent(
+            child.directory,
+            c"saved-cv-inspection-custody.sqlite3-journal",
+        )
+        .is_err()
+    {
+        return Err(Refused);
+    }
+    child.ledger_changes.set(true);
+    let result = (|| {
+        let Some(mut bound) = career_document_db::open_inspection_custody_write(root, LEAF)
+            .ok()
+            .flatten()
+        else {
+            return Err(Refused);
+        };
+        let observed = (|| {
+            if !intact()
+                || bound.witness.witness().ok() != Some(profile.ledger)
+                || career_document_db::check_read_snapshot(&bound.witness, root, LEAF).is_err()
+                || !career_document_db::original_handle(&bound.db)
+            {
+                return Err(Refused);
+            }
+            let Ok(page_size) = bound
+                .db
+                .query_row("PRAGMA page_size", [], |row| row.get::<_, u32>(0))
+            else {
+                return Err(Refused);
+            };
+            let Some(limit) = LEDGER_LIMIT.checked_div(u64::from(page_size)) else {
+                return Err(Refused);
+            };
+            let Ok(actual_limit) = bound.db.query_row(
+                format!("PRAGMA max_page_count={limit}").as_str(),
+                [],
+                |row| row.get::<_, u32>(0),
+            ) else {
+                return Err(Refused);
+            };
+            if u64::from(actual_limit) != limit || !intact() {
+                return Err(Refused);
+            }
+            let Ok(tx) = bound
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+            else {
+                return Err(Refused);
+            };
+            let reserved = || {
+                intact()
+                    && career_document_db::check_binding(&bound.witness, root, LEAF).is_ok()
+                    && career_document_db::original_handle(&tx)
+                    && career_document_db::reserved_byte_held(profile.ledger.1)
+                    && !tx.is_autocommit()
+            };
+            let prepared = prepare(&tx, &reserved);
+            let Ok(record) = prepared else {
+                return if tx.rollback().is_ok() {
+                    Err(Refused)
+                } else {
+                    Err(Uncertain)
+                };
+            };
+            if tx.commit().is_err()
+                || !intact()
+                || bound.recheck().is_err()
+                || !career_document_db::original_handle(&bound.db)
+            {
+                return Err(Uncertain);
+            }
+            Ok(record)
+        })();
+        if bound.db.close().is_err() || !intact() {
+            Err(Uncertain)
+        } else {
+            observed
+        }
+    })();
+    child.ledger_changes.set(false);
+    if !intact() {
+        return Err(Uncertain);
+    }
+    result
+}
+
 fn commit_passages(
     child: &Child<'_>,
     claim: &PassageClaim,
@@ -772,7 +1007,6 @@ fn commit_passages(
     intact: &dyn Fn() -> bool,
 ) -> PassageAppend {
     use PassageAppend::*;
-    let root = child.profile.root();
     let profile = &child.profile.record;
     let operation = request.0;
     let admitted = read_passage_state(child, Some(lock), priming, intact, |attempts, rows| {
@@ -788,102 +1022,24 @@ fn commit_passages(
                 .any(|entry| entry.confirmation.operation == operation),
         )
     });
-    if admitted.is_err()
-        || !intact()
-        || require_absent(
-            child.directory,
-            c"saved-cv-inspection-custody.sqlite3-journal",
-        )
-        .is_err()
-    {
+    if admitted.is_err() {
         return Refused;
     }
-    child.ledger_changes.set(true);
-    let result = (|| {
-        let Some(mut bound) = career_document_db::open_inspection_custody_write(root, LEAF)
-            .ok()
-            .flatten()
-        else {
-            return Refused;
-        };
-        let observed = (|| {
-            if !intact()
-                || bound.witness.witness().ok() != Some(profile.ledger)
-                || career_document_db::check_read_snapshot(&bound.witness, root, LEAF).is_err()
-                || !career_document_db::original_handle(&bound.db)
-            {
-                return Refused;
-            }
-            let Ok(page_size) = bound
-                .db
-                .query_row("PRAGMA page_size", [], |row| row.get::<_, u32>(0))
-            else {
-                return Refused;
-            };
-            let Some(limit) = LEDGER_LIMIT.checked_div(u64::from(page_size)) else {
-                return Refused;
-            };
-            let Ok(actual_limit) = bound.db.query_row(
-                format!("PRAGMA max_page_count={limit}").as_str(),
-                [],
-                |row| row.get::<_, u32>(0),
-            ) else {
-                return Refused;
-            };
-            if u64::from(actual_limit) != limit || !intact() {
-                return Refused;
-            }
-            let Ok(tx) = bound
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-            else {
-                return Refused;
-            };
-            let reserved = || {
-                intact()
-                    && career_document_db::check_binding(&bound.witness, root, LEAF).is_ok()
-                    && career_document_db::original_handle(&tx)
-                    && career_document_db::reserved_byte_held(profile.ledger.1)
-                    && !tx.is_autocommit()
-            };
-            let prepared: Result<PassageConfirmation> = (|| {
-                require(reserved() && passage_state(&tx, child, Some(lock), priming)?.0 == 0)?;
-                let record =
-                    passages::append_record(&tx, profile.generation, claim, request, lock)?;
-                let (attempts, rows) = passage_state(&tx, child, Some(lock), false)?;
-                require(
-                    attempts == 0
-                        && passages::exact_record(&rows, claim, Some(operation))? == Some(&record)
-                        && reserved(),
-                )?;
-                Ok(record)
-            })();
-            let Ok(record) = prepared else {
-                return if tx.rollback().is_ok() {
-                    Refused
-                } else {
-                    Uncertain
-                };
-            };
-            if tx.commit().is_err()
-                || !intact()
-                || bound.recheck().is_err()
-                || !career_document_db::original_handle(&bound.db)
-            {
-                return Uncertain;
-            }
-            Confirmed(record)
-        })();
-        if bound.db.close().is_err() || !intact() {
-            Uncertain
-        } else {
-            observed
-        }
-    })();
-    child.ledger_changes.set(false);
-    if !intact() {
-        return Uncertain;
-    }
+    let result = match write_passage_ledger(child, intact, |tx, reserved| {
+        require(reserved() && passage_state(tx, child, Some(lock), priming)?.0 == 0)?;
+        let record = passages::append_record(tx, profile.generation, claim, request, lock)?;
+        let (attempts, rows) = passage_state(tx, child, Some(lock), false)?;
+        require(
+            attempts == 0
+                && passages::exact_record(&rows, claim, Some(operation))? == Some(&record)
+                && reserved(),
+        )?;
+        Ok(record)
+    }) {
+        Ok(record) => Confirmed(record),
+        Err(ReservationResult::Refused) => Refused,
+        Err(_) => Uncertain,
+    };
     if let Confirmed(record) = &result {
         let recaptured = read_passage_state(child, Some(lock), false, intact, |attempts, rows| {
             require(

@@ -12,9 +12,11 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile},
 };
-use rusqlite::{Connection, OptionalExtension};
 #[cfg(test)]
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, OptionalExtension};
+#[cfg(any(test, target_os = "linux"))]
+use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 #[cfg(all(test, unix))]
 use std::sync::Arc;
@@ -29,6 +31,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod bound_reservation_actor;
 
 const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
 const PROVISION: &str = "saved-cv-inspection-provision.json";
@@ -563,17 +568,69 @@ fn v4(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }
 
+fn passage_provision(profile: &ProvisionRecord) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        profile.version == passages::VERSION
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = profile;
+        false
+    }
+}
+
 fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> bool {
     r.request.valid()
         && valid_id(&r.attempt_id)
         && valid_hash(&r.requested_configuration)
         && v4(r.lock.nonce)
         && v4(r.store_witness)
+        && (r.passage_commitment.is_none()
+            || (passage_provision(profile)
+                && r.first_snapshot
+                && r.request.intent.predecessor().is_none()))
         && r.lock.file.0 == profile.ledger.0
         && r.request
             .intent
             .predecessor()
             .is_none_or(|id| id != &r.attempt_id && !r.first_snapshot)
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn insert_reservation<L: Serialize>(
+    tx: &Transaction<'_>,
+    profile: &ProvisionRecord,
+    count: i64,
+    reservation: &AdmissionReservation,
+    legacy: Option<L>,
+) -> Result<bool> {
+    let payload = serde_json::to_string(&DurableReservation {
+        generation: profile.generation,
+        reservation: reservation.clone(),
+        legacy,
+    })
+    .checked()?;
+    if payload.len() > MAX_RECORD_BYTES {
+        return Err(CustodyUnavailable);
+    }
+    tx.execute(
+        "INSERT INTO inspection_reservations VALUES(?1,?2,?3,?4,?5,?6,0)",
+        params![
+            count + 1,
+            reservation.request.operation_id,
+            reservation.request.binding.file_version_id,
+            reservation.attempt_id,
+            payload,
+            sha256(payload.as_bytes())
+        ],
+    )
+    .checked()?;
+    let changed = tx.execute(
+        "UPDATE inspection_profile SET reservations=?1,first_operation=coalesce(first_operation,?2) WHERE singleton=1 AND reservations=?3",
+        params![count + 1, reservation.request.operation_id, count],
+    ).checked()?;
+    Ok(changed == 1)
 }
 
 #[cfg(test)]
@@ -777,36 +834,20 @@ impl NativeInspectionCustody {
         if !eligible {
             return Ok(false);
         }
-        let payload = serde_json::to_string(&DurableReservation {
-            generation: self.profile.generation(),
-            reservation: r.clone(),
-            legacy: self.legacy.clone(),
-        })
-        .checked()?;
-        if payload.len() > MAX_RECORD_BYTES {
-            return Err(CustodyUnavailable);
-        }
-        tx.execute(
-            "INSERT INTO inspection_reservations VALUES(?1,?2,?3,?4,?5,?6,0)",
-            params![
-                state.count + 1,
-                r.request.operation_id,
-                self.binding.file_version_id,
-                r.attempt_id,
-                payload,
-                sha256(payload.as_bytes())
-            ],
+        insert_reservation(
+            tx,
+            &self.profile.record,
+            state.count,
+            r,
+            self.legacy.clone(),
         )
-        .checked()?;
-        let changed = tx.execute(
-            "UPDATE inspection_profile SET reservations=?1,first_operation=coalesce(first_operation,?2) WHERE singleton=1 AND reservations=?3",
-            params![state.count + 1, r.request.operation_id, state.count],
-        ).checked()?;
-        Ok(changed == 1)
     }
 
     fn advance(&self, r: &AdmissionReservation, old: ReservationPhase) -> Result<bool> {
-        if r.request.binding != self.binding || !self.current_lock(r.lock) {
+        if r.request.binding != self.binding
+            || !self.current_lock(r.lock)
+            || r.passage_commitment.is_some()
+        {
             return Ok(false);
         }
         let mut bound = self.profile.connect(true)?;
@@ -905,9 +946,11 @@ impl AdmissionProvenance for NativeInspectionCustody {
                 let latest =
                     latest_for_file(db, &binding.file_version_id, &self.profile.record, state)?;
                 if operation.as_ref().is_some_and(|entry| {
-                    Some(reservation_store(&entry.value.reservation)) != state.store
+                    entry.value.reservation.passage_commitment.is_some()
+                        || Some(reservation_store(&entry.value.reservation)) != state.store
                 }) || latest.as_ref().is_some_and(|entry| {
-                    &entry.value.reservation.request.binding != binding
+                    entry.value.reservation.passage_commitment.is_some()
+                        || &entry.value.reservation.request.binding != binding
                         || entry.proof != self.legacy
                 }) {
                     return Err(CustodyUnavailable);
@@ -924,6 +967,7 @@ impl AdmissionProvenance for NativeInspectionCustody {
     fn reserve(&self, reservation: &AdmissionReservation) -> ReservationResult {
         use ReservationResult::*;
         if reservation.request.binding != self.binding
+            || reservation.passage_commitment.is_some()
             || !valid_reservation(reservation, &self.profile.record)
             || !proof_matches(&self.binding, self.legacy.as_ref(), &self.profile.record)
         {
@@ -1064,6 +1108,7 @@ mod tests {
             requested_configuration: "f".repeat(64),
             store_witness: witness,
             first_snapshot: true,
+            passage_commitment: None,
             lock,
         }
     }
@@ -1232,7 +1277,7 @@ mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
     ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
-    read_required_passages, read_settled_child,
+    read_required_passages, read_settled_child, reserve_bound_first_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

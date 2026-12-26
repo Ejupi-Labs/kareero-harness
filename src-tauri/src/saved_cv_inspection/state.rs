@@ -850,7 +850,10 @@ impl InspectionStore {
         lock: Option<AdmissionLockWitness>,
     ) -> bool {
         let reservation = &entry.reservation;
-        if entry.phase != ReservationPhase::Unpublished || lock != Some(reservation.lock) {
+        if entry.phase != ReservationPhase::Unpublished
+            || lock != Some(reservation.lock)
+            || reservation.passage_commitment.is_some()
+        {
             return false;
         }
         let request = &reservation.request;
@@ -1385,6 +1388,7 @@ impl InspectionStore {
                     requested_configuration: attempt.requested_configuration.clone(),
                     store_witness: snapshot.admission_witness,
                     first_snapshot: first_admission,
+                    passage_commitment: None,
                     lock: lock.initialize()?,
                 };
                 self.sync_directory()?;
@@ -1434,7 +1438,10 @@ impl InspectionStore {
             return Err(Failure::BindingUnconfirmed);
         }
         if !matches!(self.read_snapshot()?, SnapshotReadback::Absent)
-            || !self.can_continue(entry, None, Some(lock))
+            || entry.phase != ReservationPhase::Unpublished
+            || reservation.lock != lock
+            || !reservation.first_snapshot
+            || reservation.request.intent.predecessor().is_some()
             || !reservation.request.valid()
             || !valid_id(&reservation.attempt_id)
             || !valid_hash(&reservation.requested_configuration)
@@ -2554,6 +2561,7 @@ mod tests {
                 requested_configuration: CONFIGURATION.into(),
                 store_witness: Uuid::new_v4(),
                 first_snapshot: true,
+                passage_commitment: None,
                 lock,
             },
             phase: ReservationPhase::Unpublished,
@@ -2914,6 +2922,63 @@ mod tests {
     #[test]
     fn continuing_retry_after_reservation_withdrawal_cannot_allocate_or_publish() {
         assert_withdrawn_reservation_cannot_publish(true);
+    }
+
+    #[test]
+    fn a_legacy_reservation_cannot_continue_with_claimed_passage_authority() {
+        let (profile, saved, execution, request, _) = interrupted_reservation(false);
+        let cold = profile.store();
+        let original = cold
+            .custody(saved.binding(), Some(&request.operation_id))
+            .unwrap()
+            .operation
+            .unwrap();
+        let proof = original.reservation.continuation().unwrap();
+        let mut claimed = serde_json::to_value(original.reservation).unwrap();
+        assert_eq!(claimed.as_object().unwrap().len(), 6);
+        claimed["passage_commitment"] = serde_json::json!({
+            "operation": Uuid::new_v4(),
+            "revision": 1,
+            "evidence_digest": "a".repeat(64),
+        });
+        let claimed: AdmissionReservation = serde_json::from_value(claimed).unwrap();
+        let claimed_proof = claimed.continuation().unwrap();
+        assert_ne!(proof, claimed_proof);
+        let files = snapshot(profile.path());
+        let effects = counts(&cold, saved.binding(), &execution);
+        let reservations = profile.reservation_counts();
+
+        assert_eq!(
+            cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: claimed_proof.clone(),
+                },
+                &ARTIFACTS,
+            ),
+            AdmissionReadback::Unconfirmed {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            cold.continue_admission(&saved, &claimed_proof, &ARTIFACTS),
+            AdmissionResult::Refused {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            *checked_continuation(cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: proof.clone()
+                },
+                &ARTIFACTS,
+            )),
+            proof
+        );
+        assert_eq!(snapshot(profile.path()), files);
+        assert_eq!(counts(&cold, saved.binding(), &execution), effects);
+        assert_eq!(profile.reservation_counts(), reservations);
     }
 
     fn assert_check_retains_original_after_replacement(retrying: bool) {
@@ -6306,6 +6371,7 @@ mod tests {
                     requested_configuration: CONFIGURATION.into(),
                     store_witness,
                     first_snapshot: true,
+                    passage_commitment: None,
                     lock: AdmissionLockWitness { file, nonce },
                 },
             );
@@ -6672,6 +6738,7 @@ mod tests {
                     lock: AdmissionLockWitness { file, nonce },
                     first_snapshot: true,
                     requested_configuration: CONFIGURATION.into(),
+                    passage_commitment: None,
                 },
             );
             if role == "read" {
