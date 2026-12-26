@@ -221,3 +221,23 @@ The first-page person journey uses the current saved goal entry and the existing
 - Validate the native result at the boundary, including the exact header and brief, timestamps, closed dispositions, counts and duplicate identities. Separate the passive projection from the one-use display and row actions. Review Forget only against a currently released display and keep recovery for existing destinations after removal. No public activation until the row, removal, controlled transport, cold return and independent installed checks pass.
 
 Exercise both mounts at ordinary and doubled text and both themes, including 600 × 480 and 960 × 700. Test fresh, ordinary, protected, disputed and revoked eligibility, same-title collections in two goals, late reads, dismissed consent, repeated Confirm, all charged outcomes, an empty observation, partial pages, wrong identities, eventual Check and deliberate return. Count actual provider arrivals separately from mounted calls.
+
+## Keep checking a page separate from using a listing
+
+Use two internal Linux boundaries on the same current Direct or person Agent search entry. Reject malformed or extra input. Derive the caller from the current main window and verify it again before release.
+
+### Review one page and check the original result
+
+- Accept the entry for eligibility, the entry and reviewed brief for explicit retention, only the entry and exact pending consent for dismissal or confirmation, and the entry, collection and first read for a passive Check. Show the native canonical outbound fields and local filter. Issue no result to a superseded review.
+- Confirm once, release locks before waiting, and return only settled or uncertain under current authority. Losing the reply cannot cancel or repeat the worker. Passive Check revalidates and encodes the exact original selection under the final protected read. It never begins or replaces a display, issues actions or retires a review.
+
+### Act on an original listing
+
+- Only deliberate Open can release a fresh display, the same validated projection and eligible one-use action references. Resolve the exact display, operation and kind against the native row before Save or Keep. Accept no row contents or URL. Scope Back, review, cancel and confirm to that display and the exact operation where applicable.
+- A pending removal bars writes. Offer Forget only for a supported indexed collection. Return only the original goal title, brief and removal scope for review, plus its opaque operation. On confirmation retire the displayed authority before mutation and invalidate matching views on positive removal. Check removal with the original content-free operation only. No fallback from a refused action to a passive result.
+
+### Check the independent destination after a restart
+
+Before a possible effect, provide a bounded independent Check reference that survives a lost acknowledgement. Bind the original profile, goal, destination kind and listing. Keep the original tagged collection, first read and operation for an unresolved source. Under fresh authorization, Check only that destination, even after Forget and a true process restart. A saved match proves current presence only. Distinguish missing, active, removed and duplicate source receipts. Reject substitutions and replayed writes. No paths, physical identifiers, terms, row content or links in the Check reference on the wire. No destination creation or repair, retained lookup or new provider arrival. An in-memory object carried across a simulated teardown cannot establish recovery after restart.
+
+Exercise both routes with the same serialized requests and replies, including stale, forged, extra-field and crossed-operation controls. Verify zero arrivals before confirmation, exactly one original controlled request after confirmation and zero additional arrivals through repeated checks, display changes, saves, removal and cold recovery. Keep shipped registration, capabilities, real transport activation and cold receipt persistence outside the first two internal boundaries.
