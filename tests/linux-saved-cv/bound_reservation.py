@@ -405,7 +405,7 @@ class BoundReadDeadline:
             self.deadline_phase = phase
         self._bound_time_left("command", phase=phase)
 
-    def retire(self):
+    def retire(self, *, expected=0):
         self.deadline_phase = "retirement"
         ordinary_limit = super()._retirement_timeout()
         try:
@@ -414,6 +414,8 @@ class BoundReadDeadline:
             self._bound_time_left("wait")
             raise
         observe.require(status in (0, -signal.SIGKILL), "ORDINARY_RETIREMENT")
+        refusal = self._process_refusal("HARNESS") if expected == 0 else "ORDINARY_RETIREMENT"
+        observe.require(status == expected, refusal)
         self._bound_time_left("wait")
         observe.require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
         self._bound_time_left("verify")
@@ -476,7 +478,7 @@ def actor_type():
             self.attest()
             self._bound_time_left("command")
             os.killpg(self.process.pid, signal.SIGKILL)
-            retired = self.retire()
+            retired = self.retire(expected=-signal.SIGKILL)
             observe.require(self.process.returncode == -signal.SIGKILL, "ORDINARY_RETIREMENT")
             while (line := self.line()) is not None:
                 observe.require(line == "", "ORDINARY_ACTOR")
@@ -507,6 +509,12 @@ def prior_choices_refused(producer, latest, unchanged):
             producer.reply(phase=phase)
             producer.paused(stage, latest if stage == "current" else None)
         unchanged()
+
+
+def interrupt_producer(producer, writer):
+    producer.deadline_phase = "interruption"
+    only_processes(producer, writer)
+    producer.interrupt()
 
 
 def run_case(run, case, route, order, journey, deadline):
@@ -723,8 +731,7 @@ def run_case(run, case, route, order, journey, deadline):
             group = os.getpgid(producer.process.pid)
             require(group == producer.process.pid)
             if route == "panta":
-                only_processes(producer, writer)
-                producer.interrupt()
+                interrupt_producer(producer, writer)
                 observed["plannedInterruptions"] += 1
             else:
                 producer.reply(phase="answer")
