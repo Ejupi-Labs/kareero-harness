@@ -30,6 +30,10 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 
 - [ ] T008k First reproduce [the clipped heading](quickstart.md#find-the-keyboard-destination-after-a-drop) across both routes. Add the passing ownership and selection controls. Reveal only an eligible clipped destination in `src/campaign-cv-draft-editor.ts`. Check the installed outline, quiet interval, spoken result, next keyboard action, one Undo and closed originals.
 
+- [ ] T008l Reproduce the [visible movement of a later keyboard action](quickstart.md#keep-a-later-keyboard-action-in-place) before refining ordinary order settlement. Add mounted checks for both axes, feasible and impossible placement, truthful availability, later activation, keyboard travel, subsequent reading, window loss, re-entry and disposal. Apply the [later action placement contract](contracts/section-drag.md#keep-the-later-action-in-place) without delaying the outcome or changing native decisions. Independently qualify actual painted position, timing, speech, keyboard travel and closed custody on both installed routes. [FR-09, SC-04–SC-06]
+  - [ ] Reproduce the compact [one-pixel movement](quickstart.md#keep-a-later-keyboard-action-in-place) with fractional positions before adjusting the existing wording action. Keep one update, full containment and later input priority. Check the actual lettering and full outline at rest on both installed routes.
+  - [ ] Cover the [stationary frame with moving lettering](quickstart.md#keep-a-later-keyboard-action-in-place). Verify the actual painted label independently of the outline and preserve current focus, later input and truthful actions on both routes at normal and doubled text.
+
 ## End progress when a Check settles
 
 - [ ] Reproduce stale Check progress and cover a newer identical publication before changing the [shared read lifetime](contracts/section-drag.md#retire-the-matching-check). Verify both routes, waiting and later readers, the usual movement feedback and native request counts.
@@ -39,3 +43,33 @@ These tasks follow the [plan](plan.md) and [verification scenarios](quickstart.m
 - [ ] Reproduce first, renewed and neighboring pending comparisons across the installed layouts. Add failing focus, outcome and later-reader controls for both entries. Align the existing quiet keyboard assertions with the approved progress retirement contract, including a positive in-flight check.
 - [ ] Carry exact focus ownership and the ordinary outcome through changing comparison geometry while preserving real later input.
 - [ ] Repeat the [installed Check and Keep journey](quickstart.md#repeat-check-after-a-failed-keep) with recorded sound and cold custody.
+
+## Retain the keyboard starting point
+
+- [ ] T008m Reproduce the disconnected ordinary Save in mounted controls before changing rendering. Cover both routes, the exact binding, guarded repeat input, loss of ownership, and subsequent activation.
+- [ ] Retain the [focused Save](contracts/section-drag.md#keep-the-focused-save-when-an-ordinary-reorder-starts) only on the matching transition and preserve settlement and recovery behavior.
+- [ ] Verify [rapid Tab and deliberate reading](quickstart.md#tab-as-the-order-save-starts) against actual installed sound, focus, paint, write count and cold recovery.
+
+## Preserve the first visible focus on the wording check
+
+- [ ] Demonstrate the earlier measurement error and distinguish a later user scroll that preserves the integer readback.
+- [ ] Carry one still-owned reading position through progress cleanup and ordinary order settlement. Check both entry routes, actual text geometry, interruption and fallback without increasing the allowed local correction.
+- [ ] Review the exact integrated source and repeat the installed matrix against the original wider and compact failures. Require the complete label, focus indicator, keyboard and custody evidence before acceptance.
+
+## Check the fractional page position of the focused wording action
+
+- [ ] Reproduce the single-row movement after an apparently matching viewport fit. Include physical display scale, actual visual page readback and the line positions.
+- [ ] Preserve the measured fractional position when possible in the existing synchronous fit. Verify opposite signs, rounding, fallback, clipping and later reading on both entry paths.
+- [ ] Independently compare absolute outline and lettering through settlement on the fresh installed build. Keep the ordering, navigation, hearing and closed-receipt checks for the full matrix.
+
+## Keep the current row through an ordinary saved reply
+
+- [ ] Preserve the installed first-return failure and add an ordinary pending-to-saved layout comparison with real wrapping, several section counts and a newly available Restore.
+- [ ] Implement [bounded spacing among real sections](contracts/section-drag.md#let-existing-facts-absorb-a-smaller-saved-layout) for the matching eligible reader. Check retirement, the natural fallback and later selection, scrolling and keyboard ownership.
+- [ ] Verify [the actual painted controls and their actions](quickstart.md#compare-the-order-actions-through-a-successful-return), the saved revision, speech and recovery on the exact candidate. Keep the earlier fractional-position acceptance bar.
+
+## Visible order feedback and availability
+
+- [ ] Reproduce hidden progress and revision feedback, early unconfirmed-save guidance and indistinguishable unavailable actions. Cover current and prior receipts separately.
+- [ ] Present only the active order state near the controls and distinguish unavailable controls. Preserve original disabled behavior, result destinations, reader ownership and announcement delivery.
+- [ ] Check the actual editor and installed routes with independent before and after review of paint, keyboard, copy, motion, reopening and hearing. Keep earlier movement and recovery failures open until each passes on the exact build.
