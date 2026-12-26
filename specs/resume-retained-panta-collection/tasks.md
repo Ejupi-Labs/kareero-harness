@@ -18,6 +18,7 @@ T001 establishes the baseline for T002. T003 precedes cold command adoption. T00
 - [ ] **T002b** Join one eligible reviewed consent to the guarded first charge. Exercise contention, withdrawal and changed storage before admitting transport.
 - [ ] **T003a** Reuse that reservation for one controlled first-page read and atomic settlement. Reopen the exact receipt without another request. Cover missing, disputed and completed outcomes.
 - [ ] **T004a** Revalidate both authorized entries and confirmed removal through every delayed reply. Keep the first-page controls unavailable until these checks pass.
+- [ ] **T004b** Keep the [original read through the first network poll](contracts/retained-search.md#keep-the-original-read-through-the-first-network-poll). Join both writer orders with independent arrival counts. Demonstrate release before the network wait and continued ownership after a post-poll failure. Rejoin confirmed removal before activation.
 - [ ] **T005a** Compare the common retained view on synthetic examples, then exercise the registered controls in both entries through the [first-page walkthrough](quickstart.md#first-page-storage-and-reopen-checks). Retain the full second-page, row and recovery obligations above.
 
 ## Separate the remaining provider upgrade work
