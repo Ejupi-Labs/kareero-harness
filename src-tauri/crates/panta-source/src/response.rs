@@ -110,9 +110,9 @@ pub enum PageDisposition {
 /// Quantities describe this page only. The provider does not return a total vacancy count.
 #[derive(Clone, Debug)]
 pub struct SearchPage {
-    brief: ReviewedBrief,
-    offset: u16,
-    next_offset: Option<u16>,
+    pub(crate) brief: ReviewedBrief,
+    pub(crate) offset: u16,
+    pub(crate) next_offset: Option<u16>,
     pub snapshot_at: Option<String>,
     pub received_at: OffsetDateTime,
     pub interpreted_terms: Vec<String>,

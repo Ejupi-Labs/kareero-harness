@@ -203,12 +203,24 @@ pub(crate) struct Posting {
     verified_open_at: Option<String>,
 }
 
+fn valid_text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn valid_timestamp(value: &str) -> bool {
+    value.len() <= 64 && OffsetDateTime::parse(value, &Rfc3339).is_ok()
+}
+
+fn valid_job_id(value: &str) -> bool {
+    valid_text(value, 500) && !matches!(value, "." | "..")
+}
+
 pub(crate) fn text(value: Option<String>, max: usize) -> Option<String> {
-    value.filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+    value.filter(|s| valid_text(s, max))
 }
 
 pub(crate) fn timestamp(value: Option<String>) -> Option<String> {
-    value.filter(|s| s.len() <= 64 && OffsetDateTime::parse(s, &Rfc3339).is_ok())
+    value.filter(|s| valid_timestamp(s))
 }
 
 impl Posting {
@@ -288,10 +300,7 @@ pub(crate) struct SearchJob {
 }
 impl SearchJob {
     pub(crate) fn project(self) -> Option<JobLead> {
-        let id = text(self.id, 500)?;
-        if id == "." || id == ".." {
-            return None;
-        }
+        let id = self.id.filter(|value| valid_job_id(value))?;
         let mut source = self.posting.project();
         source.posting_id = text(self.matched_posting_id, 500);
         Some(JobLead {
@@ -370,3 +379,7 @@ impl DetailBody {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "retained_evidence.rs"]
+pub(crate) mod retained_evidence;

@@ -1,30 +1,62 @@
 use super::retained_outcome::*;
 use super::{Header, operation_key, start_origin};
-use crate::{PageDisposition, ProviderFailure, ReadFailure, Response, ReviewedBrief, RetryDelay, SourceLink, SwissLocation};
+use crate::{
+    PageDisposition, ProviderFailure, ReadFailure, Response, RetryDelay, ReviewedBrief, SourceLink,
+    SwissLocation, UnresolvedReason,
+};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
 fn context<'a>(brief: &'a ReviewedBrief, header: &'a [u8]) -> Binding<'a> {
-    let (goal, collection, brief_id, consent) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    Binding { store: [1; 32], goal, collection, brief_id, consent, brief, header,
-        operation: operation_key(brief), origin: start_origin(collection, goal, brief_id, consent, 1000, header),
-        started: 1000, observed: 2000, ordinal: 1, format: 1 }
+    let (goal, collection, brief_id, consent) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    Binding {
+        store: [1; 32],
+        goal,
+        collection,
+        brief_id,
+        consent,
+        brief,
+        header,
+        operation: operation_key(brief),
+        origin: start_origin(collection, goal, brief_id, consent, 1000, header),
+        started: 1000,
+        observed: 2000,
+        ordinal: 1,
+        format: 1,
+    }
 }
 
 fn projection() -> ReviewedBrief {
     ReviewedBrief::new("synthetic role", None, Some(SwissLocation::Physical), false).unwrap()
 }
 
-fn page(brief: &ReviewedBrief, jobs: Vec<Value>, echo: &str, next: Option<u16>) -> crate::SearchPage {
+fn page(
+    brief: &ReviewedBrief,
+    jobs: Vec<Value>,
+    echo: &str,
+    next: Option<u16>,
+) -> crate::SearchPage {
     let body = serde_json::to_vec(&json!({
         "count": null, "page_count": jobs.len(), "limit": 5, "offset": 0,
         "has_more": next.is_some(), "next_offset": next, "snapshot_at": "2026-12-01T00:00:00Z",
         "query": echo, "interpreted_terms": ["synthetic", "role"], "query_truncated": false, "jobs": jobs,
     })).unwrap();
-    brief.read_first_page(&Response { status: 200, content_type: Some("application/json"),
-        retry_after: None, received_at: OffsetDateTime::from_unix_timestamp(2).unwrap(), body: &body }).unwrap()
+    brief
+        .read_first_page(&Response {
+            status: 200,
+            content_type: Some("application/json"),
+            retry_after: None,
+            received_at: OffsetDateTime::from_unix_timestamp(2).unwrap(),
+            body: &body,
+        })
+        .unwrap()
 }
 
 fn job(id: &str, location: &str) -> Value {
@@ -37,24 +69,70 @@ fn original_first_page_round_trips_with_typed_rows_and_local_workplace() {
     let brief = projection();
     let header = serde_json::to_vec(&Header::from_brief(&brief)).unwrap();
     let binding = context(&brief, &header);
-    let source = page(&brief, vec![job("matched", "physical_ch"), job("unknown", "unknown"), json!({})],
-                      "synthetic role", Some(41));
-    let outcome = Outcome::Page { page: source, request_id: Some("ID._:-9".into()) };
+    let source = page(
+        &brief,
+        vec![
+            job("matched", "physical_ch"),
+            job("unknown", "unknown"),
+            json!({}),
+        ],
+        "synthetic role",
+        Some(41),
+    );
+    let outcome = Outcome::Page {
+        page: source,
+        request_id: Some("ID._:-9".into()),
+    };
     let encoded = encode(&binding, &outcome).unwrap();
-    let Outcome::Page { page, request_id } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap() else {
+    let Outcome::Page { page, request_id } =
+        decode(&binding, &encoded.bytes, &encoded.digest).unwrap()
+    else {
         panic!("expected page");
     };
     assert_eq!(request_id.as_deref(), Some("ID._:-9"));
     assert_eq!((page.loaded, page.unresolved, page.leads.len()), (3, 2, 1));
     assert_eq!(page.unresolved_leads[0].lead.id(), "unknown");
-    assert_eq!(page.leads[0].source.source_url, SourceLink::Https(Url::parse("https://jobs.example.org/posting").unwrap()));
-    assert_eq!(page.next_page_url().unwrap().query_pairs().find(|(k, _)| k == "offset").unwrap().1, "41");
-    assert_eq!(encoded.bytes, encode(&binding, &Outcome::Page { page, request_id }).unwrap().bytes);
+    assert_eq!(
+        page.leads[0].source.source_url,
+        SourceLink::Https(Url::parse("https://jobs.example.org/posting").unwrap())
+    );
+    assert_eq!(
+        page.next_page_url()
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "offset")
+            .unwrap()
+            .1,
+        "41"
+    );
+    assert_eq!(
+        encoded.bytes,
+        encode(&binding, &Outcome::Page { page, request_id })
+            .unwrap()
+            .bytes
+    );
 
-    let other = ReviewedBrief::new("synthetic role", None, Some(SwissLocation::RemoteEligible), false).unwrap();
+    let other = ReviewedBrief::new(
+        "synthetic role",
+        None,
+        Some(SwissLocation::RemoteEligible),
+        false,
+    )
+    .unwrap();
     assert_eq!(brief.first_page_url(), other.first_page_url());
     let other_header = serde_json::to_vec(&Header::from_brief(&other)).unwrap();
-    assert!(decode(&Binding { brief: &other, header: &other_header, ..binding }, &encoded.bytes, &encoded.digest).is_err());
+    assert!(
+        decode(
+            &Binding {
+                brief: &other,
+                header: &other_header,
+                ..binding
+            },
+            &encoded.bytes,
+            &encoded.digest
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -65,31 +143,130 @@ fn counts_grouping_links_and_context_fail_closed() {
     let mut bad = page(&brief, vec![json!({})], "synthetic role", None);
     bad.unresolved = 0;
     bad.duplicates = 1;
-    assert!(encode(&binding, &Outcome::Page { page: bad, request_id: None }).is_err());
+    assert!(
+        encode(
+            &binding,
+            &Outcome::Page {
+                page: bad,
+                request_id: None
+            }
+        )
+        .is_err()
+    );
 
-    let mut bad = page(&brief, vec![job("same", "physical_ch"), job("other", "unknown")], "synthetic role", None);
+    let mut bad = page(
+        &brief,
+        vec![job("same", "physical_ch"), job("other", "unknown")],
+        "synthetic role",
+        None,
+    );
     bad.unresolved_leads[0].lead = bad.leads[0].clone();
-    assert!(encode(&binding, &Outcome::Page { page: bad, request_id: None }).is_err());
+    bad.unresolved_leads[0].lead.source.source_enabled = None;
+    bad.unresolved_leads[0].reasons = vec![UnresolvedReason::SourceStatus];
+    assert!(
+        encode(
+            &binding,
+            &Outcome::Page {
+                page: bad,
+                request_id: None
+            }
+        )
+        .is_err()
+    );
 
-    let mut bad = page(&brief, vec![job("matched", "physical_ch")], "synthetic role", None);
-    bad.leads[0].source.source_url = SourceLink::Https(Url::parse("https://user@jobs.example.org/").unwrap());
-    assert!(encode(&binding, &Outcome::Page { page: bad, request_id: None }).is_err());
+    let mut bad = page(
+        &brief,
+        vec![job("matched", "physical_ch")],
+        "synthetic role",
+        None,
+    );
+    bad.leads[0].source.source_url =
+        SourceLink::Https(Url::parse("https://user@jobs.example.org/").unwrap());
+    assert!(
+        encode(
+            &binding,
+            &Outcome::Page {
+                page: bad,
+                request_id: None
+            }
+        )
+        .is_err()
+    );
 
-    let source = page(&brief, vec![job("..", "physical_ch")], "different echo", None);
-    let encoded = encode(&binding, &Outcome::Page { page: source, request_id: None }).unwrap();
-    let Outcome::Page { page, .. } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap() else {
+    let source = page(
+        &brief,
+        vec![job("..", "physical_ch")],
+        "different echo",
+        None,
+    );
+    let encoded = encode(
+        &binding,
+        &Outcome::Page {
+            page: source,
+            request_id: None,
+        },
+    )
+    .unwrap();
+    let Outcome::Page { page, .. } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap()
+    else {
         panic!("expected page");
     };
-    assert_eq!((page.unresolved, page.unresolved_leads.len(), page.disposition(), page.has_more()),
-               (1, 0, PageDisposition::Partial, false));
-    for crossed in [Binding { goal: Uuid::new_v4(), ..binding }, Binding { format: 2, ..binding },
-                    Binding { observed: 2001, ..binding }, Binding { operation: [9; 32], ..binding }] {
+    assert_eq!(
+        (
+            page.unresolved,
+            page.unresolved_leads.len(),
+            page.disposition(),
+            page.has_more()
+        ),
+        (1, 0, PageDisposition::Partial, false)
+    );
+    for crossed in [
+        Binding {
+            goal: Uuid::new_v4(),
+            ..binding
+        },
+        Binding {
+            format: 2,
+            ..binding
+        },
+        Binding {
+            observed: 2001,
+            ..binding
+        },
+        Binding {
+            operation: [9; 32],
+            ..binding
+        },
+    ] {
         assert!(decode(&crossed, &encoded.bytes, &encoded.digest).is_err());
     }
     assert!(decode(&binding, &encoded.bytes, &[0; 32]).is_err());
     let mut trailing = encoded.bytes.clone();
     trailing.push(0);
-    assert!(decode(&binding, &trailing, &encoded.digest).is_err());
+    assert!(decode(&binding, &trailing, &digest_test(&binding, &trailing)).is_err());
+
+    let source = page(
+        &brief,
+        vec![job("id", "physical_ch")],
+        "synthetic role",
+        None,
+    );
+    let mut invalid_id = encode(
+        &binding,
+        &Outcome::Page {
+            page: source,
+            request_id: None,
+        },
+    )
+    .unwrap()
+    .bytes;
+    let field = br#""id":"id""#;
+    let start = invalid_id
+        .windows(field.len())
+        .position(|candidate| candidate == field)
+        .unwrap();
+    invalid_id[start..start + field.len()].copy_from_slice(br#""id":"..""#);
+    assert!(decode(&binding, &invalid_id, &digest_test(&binding, &invalid_id)).is_err());
 }
 
 #[test]
@@ -100,6 +277,14 @@ fn format_one_frames_bound_rows_before_decoding() {
     assert!(frame_test(1, &metadata, &[&vec![0; 24 * 1024 + 1]]).is_err());
     assert!(frame_test(1, &metadata, &[&[0]; 6]).is_err());
     assert!(frame_test(1, &metadata, &[&row; 3]).is_err());
+    let last = vec![0; 64 * 1024 - 12 - 2 * row.len()];
+    assert_eq!(
+        frame_test(1, &metadata, &[&row, &row, &last])
+            .unwrap()
+            .len(),
+        64 * 1024
+    );
+    assert!(frame_test(1, &[0, 0], &[&row, &row, &last]).is_err());
     assert!(frame_test(2, &metadata, &[&row]).is_err());
     assert!(frame_test(0, &metadata, &[]).is_err());
 }
@@ -111,20 +296,70 @@ fn failure_outcomes_preserve_closed_retry_and_validate_request_ids() {
     let binding = context(&brief, &header);
     for failure in [
         Failure::Withdrawn,
-        Failure::Dispatched { failure: ReadFailure::Timeout, retry_at: Some(12_001) },
-        Failure::Response { failure: ProviderFailure::RateLimited(RetryDelay::Indefinite), retry_at: Some(i64::MAX) },
-        Failure::Response { failure: ProviderFailure::AccessRefused, retry_at: None },
+        Failure::Dispatched {
+            failure: ReadFailure::Timeout,
+            retry_at: Some(12_001),
+        },
+        Failure::Response {
+            failure: ProviderFailure::RateLimited(RetryDelay::Indefinite),
+            retry_at: Some(i64::MAX),
+        },
+        Failure::Response {
+            failure: ProviderFailure::AccessRefused,
+            retry_at: None,
+        },
     ] {
-        let encoded = encode(&binding, &Outcome::Failure { failure, request_id: None }).unwrap();
-        let Outcome::Failure { failure: decoded, request_id } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap() else {
+        let encoded = encode(
+            &binding,
+            &Outcome::Failure {
+                failure,
+                request_id: None,
+            },
+        )
+        .unwrap();
+        let Outcome::Failure {
+            failure: decoded,
+            request_id,
+        } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap()
+        else {
             panic!("expected failure");
         };
         assert_eq!((decoded, request_id), (failure, None));
     }
-    let failure = Failure::Response { failure: ProviderFailure::AccessRefused, retry_at: None };
+    let failure = Failure::Response {
+        failure: ProviderFailure::AccessRefused,
+        retry_at: None,
+    };
     for bad in ["".into(), "has space".into(), "é".into(), "x".repeat(129)] {
-        assert!(encode(&binding, &Outcome::Failure { failure, request_id: Some(bad) }).is_err());
+        assert!(
+            encode(
+                &binding,
+                &Outcome::Failure {
+                    failure,
+                    request_id: Some(bad)
+                }
+            )
+            .is_err()
+        );
     }
-    assert!(encode(&binding, &Outcome::Failure { failure, request_id: Some("x".repeat(128)) }).is_ok());
-    assert!(encode(&binding, &Outcome::Failure { failure: Failure::Withdrawn, request_id: Some("id".into()) }).is_err());
+    assert!(
+        encode(
+            &binding,
+            &Outcome::Failure {
+                failure,
+                request_id: Some("x".repeat(128))
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        encode(
+            &binding,
+            &Outcome::Failure {
+                failure: Failure::Withdrawn,
+                request_id: Some("id".into())
+            }
+        )
+        .is_err()
+    );
 }
