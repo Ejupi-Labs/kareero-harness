@@ -251,7 +251,14 @@ async function enter(view: View, entry: Surface, item: Entered) {
     control.getAttribute('aria-label') === name && !control.closest('[hidden]'))!;
   expect(origin).toBeDefined();
   await activate(origin);
-  assertLocalOnly(packet(view));
+  const editor = packet(view);
+  const mount = editor.parentElement!;
+  expect(mount.matches('div.vacancy-search')).toBe(true);
+  expect(mount.matches('[role], [aria-label], [aria-labelledby], [tabindex]')).toBe(false);
+  expect(mount.querySelectorAll(':scope > section.packet-editor')).toHaveLength(1);
+  expect(editor.querySelector(':scope > h2')?.textContent).toBe('Application packet');
+  expect(editor.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+  assertLocalOnly(editor);
   return async () => {
     await activate(button(packet(view), 'Back to listing'));
     expect(document.activeElement).toBe(origin);
