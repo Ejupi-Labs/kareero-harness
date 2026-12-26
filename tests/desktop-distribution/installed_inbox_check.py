@@ -128,10 +128,23 @@ FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for deta
 FIREFOX_PAIRED_OFFER_DISPUTES = frozenset("firefox-permission-offer-paired-" + detail for detail in (
     "inventory", "count", "baseline", "topology", "question", "departure",
 ))
+
+
+class FirefoxPermissionInterruption(Enum):
+    PENDING_AFTER_COMPLETE = "firefox-permission-request-pending-after-complete"
+    PENDING_CONFLICT = "firefox-permission-request-pending-conflict"
+    FIRST_COMPLETION_CONFLICT = "firefox-permission-request-first-completion-conflict"
+    COMPLETE_MISMATCH = "firefox-permission-request-complete-mismatch"
+    DISAPPEARED = "firefox-permission-request-offer-disappeared"
+    CLASSIFIED_CHANGED = "firefox-permission-request-offer-classified-changed"
+
+
 FIREFOX_PERMISSION_REQUEST_REFUSALS = frozenset(
     "firefox-permission-pre-request-" + detail
     for detail in ("context", "popup", "notification", "focus", "focus-timeout", "acquisition")
-) | {"firefox-permission-request-offer-changed"}
+) | {"firefox-permission-request-offer-changed"} | {
+    interruption.value for interruption in FirefoxPermissionInterruption
+}
 FIREFOX_PERMISSION_CHOICE_PREFIX = "firefox-permission-offer-choice-"
 FIREFOX_PERMISSION_CHOICE_REFUSALS = frozenset(FIREFOX_PERMISSION_CHOICE_PREFIX + detail for detail in (
     "witness", "unrelated-action", "focus",

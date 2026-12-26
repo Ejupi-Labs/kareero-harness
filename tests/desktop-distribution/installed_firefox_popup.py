@@ -25,7 +25,8 @@ from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, F
                                    FIREFOX_PERMISSION_MENU_REFUSALS,
                                    FIREFOX_POPUP_GEOMETRY_DETAILS,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
-                                   LateQuitNoticeEvidence, firefox_late_quit_notice_refusal,
+                                   FirefoxPermissionInterruption, LateQuitNoticeEvidence,
+                                   firefox_late_quit_notice_refusal,
                                    QuitChoiceReason, QuitChoiceStage, firefox_quit_choice_refusal,
                                    QuitPermissionReason, QuitPermissionStage, firefox_quit_permission_refusal,
                                    QuitNoticeScope, QuitNoticeEvidence, firefox_quit_notice_refusal,
@@ -2023,6 +2024,12 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
     if any(not name for _, name, _ in choices):
         return PERMISSION_NAMES_PENDING, PendingPermissionNames(context, notification, evidence, pair, choices)
     return "live", PermissionOffer(context, notification, evidence, observed[-1], pair, choices)
+
+
+class _PermissionOfferInterruption(CheckFailure):
+    def __init__(self, detail: FirefoxPermissionInterruption):
+        super().__init__(PERMISSION_OFFER_CHANGED)
+        self.detail = detail
 
 
 def advances_permission_names(previous, current):
@@ -4658,33 +4665,38 @@ class FirefoxSession:
             if state == PERMISSION_NAMES_PENDING or state == "live" and offer.choices:
                 self.preopen_focus(FIREFOX_PERMISSION_CHOICE_PREFIX + "focus")
             if state == PERMISSION_NAMES_PENDING:
-                require(initial is None, PERMISSION_OFFER_CHANGED)
-                if waiting_names is not None:
-                    require(advances_permission_names(waiting_names, offer), PERMISSION_OFFER_CHANGED)
+                if initial is not None:
+                    raise _PermissionOfferInterruption(FirefoxPermissionInterruption.PENDING_AFTER_COMPLETE)
+                if waiting_names is not None and not advances_permission_names(waiting_names, offer):
+                    raise _PermissionOfferInterruption(FirefoxPermissionInterruption.PENDING_CONFLICT)
                 waiting_names = offer
                 reason = FIREFOX_PERMISSION_CHOICE_TIMEOUT
             elif state == "live":
                 if initial is None:
-                    if waiting_names is not None:
-                        require(advances_permission_names(waiting_names, offer), PERMISSION_OFFER_CHANGED)
+                    if waiting_names is not None and not advances_permission_names(waiting_names, offer):
+                        raise _PermissionOfferInterruption(FirefoxPermissionInterruption.FIRST_COMPLETION_CONFLICT)
                     initial = offer
                 else:
-                    require(offer == initial, PERMISSION_OFFER_CHANGED)
+                    if offer != initial:
+                        raise _PermissionOfferInterruption(FirefoxPermissionInterruption.COMPLETE_MISMATCH)
                     if consecutive:
                         return offer
                 reason = "firefox-permission-offer-unconfirmed"
                 consecutive = True
             else:
+                if state == PERMISSION_OFFER_CHANGED:
+                    raise _PermissionOfferInterruption(FirefoxPermissionInterruption.CLASSIFIED_CHANGED)
                 require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES
                         and state not in FIREFOX_PERMISSION_MENU_REFUSALS
                         and state not in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS
                         and state not in FIREFOX_PERMISSION_CHOICE_REFUSALS
-                        and not paired_diagnostic_reason(state) and
-                        state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
-                # Once the paired menu is proved, a lost observation ends this offer.
+                        and not paired_diagnostic_reason(state) and state != PERMISSION_OFFER_AMBIGUOUS, state)
+                # Pending names or the proved paired menu prevent restarting the observation.
                 if waiting_names is not None or (
                         initial is not None and initial.pair is not None and initial.pair.menu is not None):
-                    raise CheckFailure(PERMISSION_OFFER_CHANGED if state == "absent" else state)
+                    if state == "absent":
+                        raise _PermissionOfferInterruption(FirefoxPermissionInterruption.DISAPPEARED)
+                    raise CheckFailure(state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"
             time.sleep(0.12)
@@ -4827,7 +4839,12 @@ class FirefoxSession:
         except CheckFailure as failed:
             if failed.reason != PERMISSION_OFFER_CHANGED:
                 raise
-            raise CheckFailure("firefox-permission-request-offer-changed") from None
+            reason = "firefox-permission-request-offer-changed"
+            # This handler is reached only after the physical Return succeeds.
+            pregrant = FIREFOX_STEPS.index("firefox-native-grant-observed")
+            if isinstance(failed, _PermissionOfferInterruption) and self.observations == list(FIREFOX_STEPS[:pregrant]):
+                reason = failed.detail.value
+            raise CheckFailure(reason) from None
         self.mark("firefox-native-grant-observed")
         self.permission_prior = offer
         self.click_permission_offer(offer, deadline)
