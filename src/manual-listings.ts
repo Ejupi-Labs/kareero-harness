@@ -1,6 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountEnteredApplication, type ApplicationProfile } from './application-packet';
+import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile } from './application-packet';
 import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
@@ -172,6 +172,7 @@ export function mountManualListings(
       ? 'The original save is confirmed. This listing is already linked to a saved goal.' + reference
       : source === 'check' ? 'Check confirmed. ' + linked : linked;
     finish(source === 'save' ? 'Listing saved' : 'Listing linked', message, {
+      verifiedAssignment: true,
       item: observation(item, item.enteredAt), controls: returns ? heldDraft() : [done, ...heldDraft()],
       exit: returns ? { label: 'Return to this goal', primary: true } : undefined,
     }, done);
@@ -311,6 +312,7 @@ export function mountManualListings(
     if (item.goalId !== null) { showLinked(item, 'save', finish); return; }
     const choose = screen.action('Choose a saved goal', () => goalPicker(item), true);
     finish('Listing saved', 'This listing is saved without a goal.', {
+      verifiedAssignment: true,
       item: observation(item, item.enteredAt), controls: [choose, ...heldDraft()], exit: { label: 'Review later' },
     }, choose);
   }
@@ -582,6 +584,7 @@ export function mountGoalManualListings(
       ['Assess for this goal', 'assessment'], ['Prepare application packet', 'packet'],
     ] as const) {
       const action = button(doc, label, () => prepare(item, action, kind));
+      if (kind === 'packet') action.addEventListener('keydown', preventRepeatedPacketOpen);
       action.setAttribute('aria-label', label + ' for ' + item.title + ', entered manually, listing ' + item.listingId);
       actions.append(action);
     }
