@@ -584,8 +584,8 @@ export function mountGoalManualListings(
     const row = node(doc, 'div');
     const article = evidence(doc, item, item.enteredAt);
     const details = article.querySelector('dl')!;
-    details.append(node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'),
-      node(doc, 'dt', 'Listing ID'), node(doc, 'dd', item.listingId));
+    details.prepend(node(doc, 'dt', 'Listing ID'), node(doc, 'dd', item.listingId));
+    details.append(node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'));
     const actions = node(doc, 'div');
     actions.className = 'actions saved-actions';
     for (const [label, kind] of [
