@@ -645,7 +645,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                                          getattr(desktop.pyatspi, 'STATE_' + flag))))
         else:
             if in_note:
-                row = desktop.describe(node, strict=scoped_tree or save_inventory,
+                row = desktop.describe(node, strict=strict_inventory or save_inventory,
                                        defer_relations_for=private_note_owns_relations)
             else:
                 row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
