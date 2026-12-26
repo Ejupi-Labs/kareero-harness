@@ -141,7 +141,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for fault in ('none', 'other text', 'another employer', 'new privacy', 'ambiguous decision', 'missing body',
                       'incomplete question', 'lost unsaved words', 'changed decision', 'status question',
                       'status note', 'changed whitespace', 'contradictory body', 'status child', 'absent raw',
-                      'replaced prepare', 'hidden editor', 'wrong application branch', 'wrong decision focus'):
+                      'replaced prepare', 'hidden editor', 'wrong application branch', 'wrong decision focus',
+                      'pending original', 'changed pending'):
             with self.subTest(fault=fault):
                 self.exercise_discard(fault)
 
@@ -151,6 +152,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         step, written = 0, False
         keys = []
+        decision_reads = 0
         stages = (0, 1, 2, 2, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9)
         focus = ('Edit note', 'Your private note', 'Your private note', 'Save note', 'Cancel',
                  'Original invitation', 'Read saved source', 'Prepare an open application',
@@ -175,13 +177,22 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         def item(path, role, name, identity):
             result = {**row(path, role, name), 'identity': identity}
-            target = 'Discard changes' if step == 8 and fault == 'wrong decision focus' else focus[step]
+            target = focus[step]
+            if step == 8 and fault == 'wrong decision focus':
+                target = 'Discard changes'
+            if step == 8 and decision_reads == 1 and fault in ('pending original', 'changed pending'):
+                target = 'Prepare an open application'
             if name == target:
                 result['states'].add('FOCUSED')
             return result
 
         def snapshot(*_args, **_kwargs):
+            nonlocal decision_reads
             phase = stages[step]
+            if step == 8:
+                decision_reads += 1
+                if decision_reads == 1 and fault in ('pending original', 'changed pending'):
+                    phase = 3
             result = [item((0,), 'landmark', driver.COMPANY_REGION, 'company'),
                       item((0, 0), 'heading', company, 'title'),
                       item(note, 'landmark', driver.NOTE_REGION, 'note'),
@@ -220,7 +231,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
             else:
                 field = item((*note, 3), 'entry', 'Your private note', 'field' if phase < 4 else 'return')
                 value = driver.UNSAVED if written else driver.NOTE
-                if phase == 6 and fault == 'lost unsaved words':
+                if (phase == 6 and fault == 'lost unsaved words'
+                        or step == 8 and phase == 3 and fault == 'changed pending'):
                     value = driver.NOTE
                 field.update(raw_note=value, description=company + ' ' + driver.NOTE_PRIVACY,
                              note_description_targets=('employer', 'privacy'))
@@ -248,18 +260,18 @@ class CompanyDraftWindowTests(unittest.TestCase):
               patch.object(driver, 'await_destination', return_value=('note', note)),
               patch.object(driver.time, 'sleep')):
             with driver.exact_inventory(app):
-                if fault == 'none':
+                if fault in ('none', 'pending original'):
                     driver.discard_private_edit(app, company)
                 else:
                     stage = {'replaced prepare': 'leave-traversal-identity', 'hidden editor': 'leave-traversal-visibility',
-                             'wrong application branch': 'leave-traversal-identity', 'wrong decision focus': 'leave-decision-focus',
+                             'wrong application branch': 'leave-traversal-identity', 'wrong decision focus': 'leave-decision-focus', 'changed pending': 'leave-decision-ownership',
                              'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
                              'changed decision': 'discard', 'incomplete question': 'discard', 'status question': 'discard'}.get(fault, 'original')
                     with self.assertRaisesRegex(CheckFailure, '^company-draft-private-edit-' + stage + '$'):
                         driver.discard_private_edit(app, company)
         self.assertTrue(written)
         length = {'replaced prepare': 5, 'hidden editor': 5, 'wrong application branch': 5,
-                  'wrong decision focus': 8, 'lost unsaved words': 10, 'changed decision': 12,
+                  'wrong decision focus': 8, 'changed pending': 8, 'lost unsaved words': 10, 'changed decision': 12,
                   'ambiguous decision': 12, 'incomplete question': 12, 'status question': 12}.get(fault, len(actions))
         self.assertEqual(keys, list(actions[:length]))
 
