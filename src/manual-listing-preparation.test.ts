@@ -914,6 +914,65 @@ describe('manual application workspace from the saved Agent listing', () => {
     } finally { view.dispose(); }
   });
 
+  it.each([
+    { code: 'Enter', modifierReset: false },
+    { code: 'NumpadEnter', modifierReset: false },
+    { code: 'Enter', modifierReset: true },
+    { code: 'NumpadEnter', modifierReset: true },
+  ])('protects adjacent reference removal from held $code when modifier reset is $modifierReset', async ({ code, modifierReset }) => {
+    const view = fixture();
+    const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
+      target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+    const enter = { key: 'Enter', code, location: code === 'NumpadEnter' ? 3 : 0 };
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      write(answer(editor(view.host)), draft);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      const [reference] = references(view.host);
+      const remove = button(reference, 'Remove this wording reference');
+      const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+      today.focus();
+      expect(key(today, 'keydown', enter)).toBe(true);
+      today.click(); await settle();
+      const keep = button(view.host, 'Stay with my wording');
+      expect(document.activeElement).toBe(keep);
+      expect(reference.parentElement!.nextElementSibling!.querySelector('button')).toBe(keep);
+      const status = view.host.querySelector('.agent-history')?.textContent;
+      const notices = [...view.host.querySelectorAll('[role=status]')].map(node => node.textContent);
+
+      key(keep, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+      expect(key(keep, 'keydown', { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true);
+      remove.focus(); // jsdom does not move focus for the physical Shift+Tab default.
+      key(remove, 'keyup', { key: 'Tab', code: 'Tab', shiftKey: true });
+      key(remove, 'keyup', { key: 'Shift', code: 'ShiftLeft' });
+      const continued = key(remove, 'keydown', { ...enter, repeat: !modifierReset });
+      if (continued) remove.click(); // Represent the button activation an uncanceled press would perform.
+      await settle();
+      expect(continued).toBe(false);
+      expect(references(view.host)).toEqual([reference]);
+      expect(reference.textContent).toContain(draft);
+      expect(document.activeElement).toBe(remove);
+      expect(view.host.querySelector('.agent-history')?.textContent).toBe(status);
+      expect([...view.host.querySelectorAll('[role=status]')].map(node => node.textContent)).toEqual(notices);
+
+      key(remove, 'keyup', enter);
+      expect(key(remove, 'keydown', enter)).toBe(true);
+      remove.click();
+      key(view.host, 'keyup', enter);
+      await settle();
+      expect(references(view.host)).toHaveLength(0);
+      expect(document.activeElement).toBe(button(view.host, 'Check session'));
+
+      today.focus(); today.click(); await settle();
+      expect(view.host.querySelector('.agent-saved')).toBeNull();
+      const recent = view.host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!;
+      recent.focus();
+      expect(key(recent, 'keydown', { ...enter, repeat: true })).toBe(true);
+      key(recent, 'keyup', enter);
+    } finally { view.dispose(); }
+  });
+
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
     const returns: Array<() => void> = [];
