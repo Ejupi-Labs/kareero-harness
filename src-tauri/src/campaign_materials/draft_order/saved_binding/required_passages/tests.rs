@@ -208,7 +208,8 @@ fn inspection_roles_refuse_foreign_claims_and_invalid_occurrences() {
     let matched = compare(&source, "1");
     let mut sibling = binding();
     sibling.file_version_id = "separate-version".to_owned();
-    let sibling = compare(&verified(&sibling), "1");
+    let verified_sibling = verified(&sibling);
+    let sibling = compare(&verified_sibling, "1");
     let different_owner = compare(&source, "2");
     let generation = uuid::Uuid::new_v4();
     let current = confirmation(choices());
