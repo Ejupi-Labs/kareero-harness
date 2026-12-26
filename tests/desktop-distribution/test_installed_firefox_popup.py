@@ -7585,6 +7585,14 @@ class FirefoxPopupControls(unittest.TestCase):
             ("disabled choice", full, full | {"SENSITIVE"}, (40, 100, 90, 30), "permission-presented"),
             ("hidden choice", set(), {"ENABLED", "SENSITIVE"}, None, "permission-hidden-unbound"),
         )
+        late = {
+            "visible only": "permission-partial-presentation",
+            "showing only": "permission-partial-presentation",
+            "inconsistent child": "permission-partial-presentation",
+            "hidden ancestor": "permission-partial-presentation",
+            "missing geometry": "permission-geometry-unavailable",
+            "clipped choice": "permission-geometry-outside",
+        }
         for case, root_states, choice_states, rect, category in cases:
             for early in (False, True):
                 with self.subTest(case=case, early=early):
@@ -7593,7 +7601,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     branch = self.permission_notice_branch(clean[1], 3, root_states=root_states,
                                                            choice_states=choice_states, choice_rect=rect)
                     self.assert_permission_notice_refuses_once(session, [*clean, original, *branch],
-                                                               category, early=early)
+                                                               category if early else late.get(case, category), early=early)
 
     def test_presented_permission_requires_descendant_geometry_and_unobstructed_choices(self):
         full = {"VISIBLE", "SHOWING"}
@@ -7618,8 +7626,13 @@ class FirefoxPopupControls(unittest.TestCase):
                         descendant["states"].add("FOCUSABLE")
                     else:
                         descendant["permission_marks"] = frozenset({"description"})
-                    self.assert_permission_notice_refuses_once(
-                        session, [*clean, original, *branch, descendant], "permission-ambiguous", early=early)
+                    category = {
+                        "missing descendant bounds": "permission-geometry-unavailable",
+                        "descendant outside client": "permission-geometry-outside",
+                        "focusable panel overlap": "permission-conflicting-evidence",
+                    }[case]
+                    self.assert_permission_notice_refuses_once(session, [*clean, original, *branch, descendant],
+                                                               "permission-ambiguous" if early else category, early=early)
 
     def test_permission_notice_refuses_overlaps_mixed_classes_and_unmatched_descendants(self):
         full = {"VISIBLE", "SHOWING"}
@@ -7647,7 +7660,9 @@ class FirefoxPopupControls(unittest.TestCase):
                 category = {
                     "foreign": "ambiguous",
                     "substituted": "firefox-close-before-native-topology",
-                }.get(case, "permission-ambiguous")
+                    "overlap": "permission-conflicting-evidence",
+                    "mixed": "permission-mixed-evidence",
+                }[case]
                 if case == "substituted":
                     rows = [*clean, original, *branch]
                     self.extension_structure(rows)
@@ -7659,6 +7674,42 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.key.assert_not_called()
                 else:
                     self.assert_permission_notice_refuses_once(session, [*clean, original, *branch], category)
+
+    def test_only_exact_permission_evidence_refines_the_first_late_partial_notice(self):
+        for issue, marks, text, expected in (
+            ("shared marks", {"caption", "button-host"}, "", "permission-shared-markup"),
+            ("exact caption", {"caption"}, firefox.PERMISSION_CAPTION, "permission-partial-presentation"),
+            ("exact item text", set(), firefox.PERMISSION_ITEMS[0], "permission-partial-presentation"),
+            ("exact list identifier", {"permissions"}, "", "permission-partial-presentation"),
+            ("generic action alone", set(), "", "permission-ambiguous"),
+            ("caption suffix alone", set(), firefox.PERMISSION_CAPTION_SUFFIX, "permission-ambiguous"),
+            ("sentence containing stock text", set(), "Example: " + firefox.PERMISSION_ITEMS[0], "permission-ambiguous"),
+            ("unreadable attributes", {"notification"}, "", "permission-ambiguous"),
+            ("contradictory marks", {"notification", "contradictory"}, "", "ambiguous"),
+            ("sole unknown", {"notification"}, "", "permission-ambiguous"),
+            ("two different kinds", {"caption"}, "", "permission-mixed-evidence"),
+            ("unresolved other branch", {"notification"}, "", "permission-ambiguous"),
+        ):
+            with self.subTest(issue=issue):
+                session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                original = next(row for row in empty if row["role"] == "notification")
+                full = {"VISIBLE", "SHOWING"}
+                sole = issue == "sole unknown"
+                branch = self.permission_notice_branch(clean[1], 2 if sole else 3, root_states=full,
+                                                       choice_states={"VISIBLE"})
+                branch[0].update(permission_marks=frozenset(marks), text=text,
+                                 permission_attributes="complete-marked" if "notification" in marks else "complete-unmarked")
+                if issue == "unreadable attributes":
+                    branch[1].update(permission_attributes="unreadable", permission_marks_complete=False)
+                if issue in ("two different kinds", "unresolved other branch"):
+                    other = self.permission_notice_branch(clean[1], 4, root_states=full, choice_states={"VISIBLE"},
+                                                          native_path="/synthetic/other-unknown")
+                    if issue == "unresolved other branch":
+                        other[1].update(permission_attributes="malformed", permission_marks_complete=False)
+                    branch.extend(other)
+                rows = [*clean, *branch] if sole else [*clean, original, *branch]
+                self.assert_permission_notice_refuses_once(session, rows,
+                                                           expected, scope="sole" if sole else "additional")
 
     def test_hidden_permission_provenance_requires_original_descendants_and_actual_departure(self):
         for case in ("original descendants", "identical replacements", "partial replacement", "no departure"):
@@ -7713,6 +7764,23 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.process.wait.assert_not_called()
                 pause.assert_not_called()
                 clock.assert_not_called()
+
+    def test_first_late_permission_refinement_is_not_reused_at_the_final_gate(self):
+        session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+        initial = [dict(item) for item in clean]
+        current = [dict(item) for item in clean]
+        original = next(item for item in empty if item["role"] == "notification")
+        branch = self.permission_notice_branch(current[1], 3, root_states={"VISIBLE", "SHOWING"},
+                                               choice_states={"VISIBLE"})
+        current.extend([original, *branch])
+        self.extension_structure(current)
+        session.snapshot = Mock(side_effect=[initial, current])
+        with self.failure("firefox-close-permission-final-notification-additional-permission-ambiguous"):
+            session.close()
+        self.assertEqual(session.snapshot.call_args_list, [call(), call()])
+        session.permission_snapshot.assert_not_called()
+        session.key.assert_not_called()
+        session.request_close.assert_not_called()
 
     def test_other_competing_permission_branches_preserve_the_observation_phase(self):
         for stage, detail in (

@@ -145,6 +145,32 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.assertEqual(self.verify(legacy), legacy)
         self.assertEqual(self.verify(self.result), self.result)
 
+    def test_refined_late_notice_reasons_require_the_exact_first_close_prefix(self):
+        steps = self.result["observations"]
+        handoff_end = steps.index("firefox-receipt-confirmed") + 1
+        close_end = steps.index("original-records-unchanged") + 1
+        close = dict(self.result, outcome="FAIL", observations=steps[:close_end])
+        handoff = dict(close, observations=steps[:handoff_end], recordsSha256=None,
+                       viewports=self.result["viewports"][:2])
+        prefix = "firefox-close-permission-before-dismissal-notification-additional-permission-"
+        for suffix in ("shared-markup", "partial-presentation", "geometry-unavailable", "geometry-outside",
+                       "conflicting-evidence", "mixed-evidence"):
+            with self.subTest(suffix=suffix):
+                reason = prefix + suffix
+                stopped = dict(close, reason=reason)
+                self.assertEqual(self.verify(stopped), stopped)
+                self.assertFalse(check.accepted(stopped))
+                self.assertIsNone(self.verify(dict(stopped, reason=reason + "-invented")))
+                self.assertIsNone(self.verify(dict(stopped, outcome="PASS")))
+                self.assertIsNone(self.verify(dict(stopped, permissionReturn=None)))
+                self.assertIsNone(self.verify(dict(stopped, observations=steps[:close_end - 1])))
+                self.assertIsNone(self.verify(dict(stopped, observations=steps[:close_end + 1])))
+                self.assertIsNone(self.verify(dict(stopped, reason=reason.replace("-additional-", "-sole-"))))
+                for stage in ("after-dismissal", "final"):
+                    self.assertIsNone(self.verify(dict(stopped, reason=reason.replace("before-dismissal", stage))))
+                self.assertIsNone(self.verify(dict(handoff, reason=reason)))
+                self.assertIsNone(self.verify(dict(handoff, reason=reason.replace("firefox-close-", "firefox-handoff-", 1))))
+
     def test_permission_return_is_bounded_and_only_follows_the_observed_grant(self):
         self.assertEqual(self.verify({**self.result, 'permissionReturn': 'fresh-read'}),
                          {**self.result, 'permissionReturn': 'fresh-read'})

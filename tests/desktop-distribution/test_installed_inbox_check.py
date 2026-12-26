@@ -63,6 +63,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                    for kind in ('active', 'permission', 'permission-choice-shown', 'permission-presented',
                                 'permission-hidden-retired', 'permission-hidden-unbound', 'permission-ambiguous',
                                 'retained', 'inactive-empty', 'ambiguous')}
+        notices |= {'firefox-close-permission-before-dismissal-notification-additional-permission-' + detail
+                    for detail in ('shared-markup', 'partial-presentation', 'geometry-unavailable',
+                                   'geometry-outside', 'conflicting-evidence', 'mixed-evidence')}
         self.assertEqual({reason for reason in check.FIREFOX_CLOSE_ACTOR_REFUSALS if '-notification-' in reason}, notices)
         phased |= notices
         self.assertTrue(phased <= check.FIREFOX_CLOSE_ACTOR_REFUSALS)
