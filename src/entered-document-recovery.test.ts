@@ -1641,7 +1641,151 @@ describe('leaving a saved goal with an entered application', () => {
     return writer;
   }
 
+  async function dirtyEditorWithUnavailableHistory(entry: Surface) {
+    const f = fixture({ acknowledgement: Promise.resolve(), initialFacts: [fact, secondFact] });
+    const prior = f.mount();
+    await enter(prior, 'Direct', original);
+    await reviewEnteredPair(prior);
+    await activate(button(packet(prior), 'Save reviewed version'));
+    prior.retire();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    const editor = packet(view);
+    await activate(button(editor, 'Open version 1 · ' + savedAt));
+    const earlierDraft = { ...newerDraft, baseVersion: 1 };
+    writeDraft(editor, earlierDraft);
+    expectDraft(editor, earlierDraft, [secondFact.contribution, fact.contribution]);
+    const key = storageKey(original);
+    expect(localStorage.getItem(key)).toBeNull();
+    return { f, view, editor, earlierDraft, key };
+  }
+
   describe.each(surface)('recovering an earlier save without losing the newer draft from %s', entry => {
+    it.each(['Check and Resume', 'Close without a winner'] as const)(
+      'keeps edits after an unreadable empty slot becomes editable again before %s', async resolution => {
+        const { f, view, editor, earlierDraft, key } = await dirtyEditorWithUnavailableHistory(entry);
+        const committed = resolution === 'Check and Resume';
+        const writer = await reviewSecondAttempt(f, committed);
+        const read = Storage.prototype.getItem;
+        const unreadable = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name: string) {
+          if (name === key) throw new DOMException('The local slot is temporarily unreadable', 'SecurityError');
+          return read.call(this, name);
+        });
+        const beforeLoad = effects();
+        try {
+          await activate(button(editor, 'Load packet'));
+          expect(effects()).toEqual(beforeLoad);
+          expect(packet(view).textContent).not.toContain('Check this save');
+          expect(button(packet(view), 'Read save status again')).toBeTruthy();
+        } finally {
+          unreadable.mockRestore();
+        }
+        expect(localStorage.getItem(key)).toBeNull();
+        await activate(button(packet(view), 'Read save status again'));
+        const live = packet(view);
+        expectDraft(live, earlierDraft, [secondFact.contribution, fact.contribution]);
+        expect(input(live, prompt).readOnly).toBe(false);
+        expect(input(live, prompt).disabled).toBe(false);
+        const latest: PacketDraft = { ...earlierDraft, name: 'Updated synthetic applicant', contact: 'New local contact notes',
+          narrative: 'My later answer describes the samples I compared after reading the save status.',
+          facts: [...earlierDraft.facts].reverse().map(words => ({ ...words,
+            cv: 'Updated CV: ' + words.cv, letter: 'Updated letter: ' + words.letter,
+          })),
+        };
+        input(live, 'Include ' + secondFact.contribution).click();
+        input(live, 'Include ' + fact.contribution).click();
+        writeDraft(live, latest);
+        expectDraft(live, latest, [fact.contribution, secondFact.contribution]);
+        f.expectReview(latest, newerOperation);
+        await activate(button(live, 'Review CV and cover letter'));
+        expect(packet(view).textContent).toContain(latest.narrative);
+        const staleSave = button(packet(view), 'Save reviewed version');
+
+        await activate(button(packet(writer), 'Save reviewed version'));
+        writer.retire();
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+        const beforeStaleSave = effects();
+        await activate(staleSave);
+        expect(effects()).toEqual(beforeStaleSave);
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+        await activate(button(packet(view), 'Check this save'));
+        expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: secondOperation }]]);
+        if (committed) {
+          const receipt = packet(view);
+          expect(receipt.textContent).toContain(rivalDraft.narrative);
+          expect(receipt.textContent).toContain(newerSavedAt);
+          expect(receipt.textContent).not.toContain(latest.narrative);
+          await activate(button(receipt, 'Resume my draft'));
+          expect(calls('close_unfinished_packet_save')).toEqual([]);
+        } else {
+          await activate(button(packet(view), 'Close unfinished save'));
+          expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: secondOperation }]]);
+        }
+        const continued = packet(view);
+        expectDraft(continued, latest, [fact.contribution, secondFact.contribution]);
+        const back = button(continued, 'Back to listing');
+        const beforeBack = effects();
+        await activate(back);
+        await activate(button(continued, 'Keep editing'));
+        expect(document.activeElement).toBe(back);
+        expectDraft(packet(view), latest, [fact.contribution, secondFact.contribution]);
+        expect(effects()).toEqual(beforeBack);
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(calls('save_application_packet')).toEqual([
+          ['save_application_packet', { input: operation }], ['save_application_packet', { input: secondOperation }],
+        ]);
+        expect(calls('export_application_packet')).toEqual([]);
+      },
+    );
+
+    it('can keep editing or leave after delayed Load finds an unreadable slot during Back', async () => {
+      const { f, view, editor, earlierDraft, key } = await dirtyEditorWithUnavailableHistory(entry);
+      const origin = view.host.querySelector<HTMLButtonElement>(
+        `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+      );
+      expect(origin).not.toBeNull();
+      const back = button(editor, 'Back to listing');
+      const beforeLoad = effects().length;
+      const finish = f.delayContext();
+      let earlierDiscard!: HTMLButtonElement;
+      try {
+        await activate(button(editor, 'Load packet'));
+        expect(editor.getAttribute('aria-busy')).toBe('true');
+        await activate(back);
+        expect(document.activeElement).toBe(button(editor, 'Keep editing'));
+        earlierDiscard = button(editor, 'Discard edits and go back');
+        expect(origin!.closest('[hidden]')).not.toBeNull();
+        localStorage.setItem(key, '{');
+      } finally {
+        finish();
+        await flush();
+      }
+      const current = packet(view);
+      expect(current.getAttribute('aria-busy')).not.toBe('true');
+      expect(button(current, 'Read save status again')).toBeTruthy();
+      expectDraft(current, earlierDraft, [secondFact.contribution, fact.contribution]);
+      expect(effects().slice(beforeLoad)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+      const afterLoad = effects();
+      if (!earlierDiscard.isConnected) {
+        earlierDiscard.click();
+        await flush();
+        expect(packet(view)).toBe(current);
+      }
+      const waitingBack = button(current, 'Back to listing');
+      await activate(waitingBack);
+      await activate(button(current, 'Keep editing'));
+      expect(packet(view)).toBe(current);
+      expect(document.activeElement).toBe(waitingBack);
+      expectDraft(current, earlierDraft, [secondFact.contribution, fact.contribution]);
+      await activate(waitingBack);
+      await activate(button(current, 'Discard edits and go back'));
+      expect(view.host.querySelector('.packet-editor')).toBeNull();
+      expect(document.activeElement).toBe(origin);
+      expect(localStorage.getItem(key)).toBe('{');
+      expect(effects()).toEqual(afterLoad);
+    });
+
     it.each([
       { draft: 'dirty', resolution: 'Check' },
       { draft: 'clean', resolution: 'Check' },
