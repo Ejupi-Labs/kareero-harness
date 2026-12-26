@@ -187,14 +187,14 @@ function result(v: unknown, scope: AssessmentScope): v is Assessment {
     time(v.savedAt)
   );
 }
-function exact(a: unknown, b: unknown): boolean {
+export function exactEvidence(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => exact(v, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => exactEvidence(v, b[i]));
   return (
     obj(a) &&
     obj(b) &&
     Object.keys(a).length === Object.keys(b).length &&
-    Object.keys(a).every((k) => Object.hasOwn(b, k) && exact(a[k], b[k]))
+    Object.keys(a).every((k) => Object.hasOwn(b, k) && exactEvidence(a[k], b[k]))
   );
 }
 export class AssessmentError extends Error {}
@@ -207,7 +207,7 @@ export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEv
     }
   }
   function verify(value: unknown, request: SaveAssessment) {
-    if (!result(value, request.draft.selection) || !matchesManualEvidence(value.preview.source, expected) || !exact(value.request, request))
+    if (!result(value, request.draft.selection) || !matchesManualEvidence(value.preview.source, expected) || !exactEvidence(value.request, request))
       throw new AssessmentError('unknown_response');
     return value;
   }
@@ -230,7 +230,7 @@ export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEv
     },
     async preview(draft: AssessmentDraft, original: EvidenceSource): Promise<Preview> {
       const v = await send('preview_vacancy_assessment', draft);
-      if (!validPreview(v, draft.selection) || !matchesManualEvidence(v.source, expected) || !exact(v.source, original))
+      if (!validPreview(v, draft.selection) || !matchesManualEvidence(v.source, expected) || !exactEvidence(v.source, original))
         throw new AssessmentError('stale_evidence');
       return v;
     },

@@ -49,9 +49,8 @@
 .captured-packet { overflow-wrap: anywhere; }
 .packet-document-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
 .packet-editor .packet-document-actions > .button { margin: 0; max-inline-size: 100%; }
-.captured-packet .packet-document-heading { margin-block: .75rem .5rem; }
-.captured-packet .packet-saved-receipt-heading { margin-block: .75rem .5rem; }
-.captured-packet .packet-saved-receipt-heading + p { margin-block-start: 0; }
+.packet-editor :is(.packet-document-heading, .packet-saved-receipt-heading) { margin-block: .75rem .5rem; }
+.packet-editor .packet-saved-receipt-heading + p { margin-block-start: 0; }
 :is(.packet-document-heading, .packet-saved-receipt-heading):focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .captured-packet > [role=status],
 .packet-review-feedback { color: var(--ink); font-weight: 600; }
