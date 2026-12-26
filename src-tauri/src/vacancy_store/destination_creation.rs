@@ -197,11 +197,21 @@ impl Drop for Stage<'_> {
     }
 }
 
-pub(super) fn publish_empty(root: &Path, leaf: &str) -> Result<StoreFile, VacancyError> {
+pub(super) fn publish_empty(
+    root: &Path,
+    leaf: &str,
+    required_profile: Option<(u64, u64)>,
+) -> Result<StoreFile, VacancyError> {
     if Path::new(leaf).file_name() != Some(OsStr::new(leaf)) {
         return Err(VacancyError::store());
     }
     let profile = Profile::open(root)?;
+    // Check the held directory, before an unpublished file can be created.
+    if required_profile
+        .is_some_and(|expected| expected != (profile.original.device, profile.original.inode))
+    {
+        return Err(VacancyError::store());
+    }
     let name = CString::new(leaf).map_err(|_| VacancyError::store())?;
     let directory = &profile.directory;
     let mut stage = Stage::create(directory)?;

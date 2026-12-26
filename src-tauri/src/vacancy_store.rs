@@ -156,7 +156,7 @@ pub(crate) fn open_destination_database(
         if existing.is_some() || !create {
             return Ok(existing);
         }
-        let binding = destination_creation::publish_empty(dir, leaf)?;
+        let binding = destination_creation::publish_empty(dir, leaf, None)?;
         let db = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,

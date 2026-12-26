@@ -11,6 +11,15 @@ const SECOND: &str = "10000000-0000-4000-8000-000000000002";
 pub(super) const VACANCIES: &str = "goal-vacancies.sqlite3";
 pub(super) const SOURCES: &str = "pending-panta-sources-v2.sqlite3";
 
+pub(super) fn fixture_profile(dir: &Path) -> super::retained_destination::RetainedProfile<'_> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(dir).unwrap();
+    super::retained_destination::RetainedProfile {
+        root: dir,
+        original: (m.dev(), m.ino()),
+    }
+}
+
 pub(super) fn lead(title: &str) -> Lead {
     Lead {
         listing_id: LISTING.into(),
@@ -58,12 +67,18 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 pub(super) fn check(dir: &Path, operation: &str) -> Result<Existing, VacancyError> {
-    pending_source_store::check_retained_source(dir, GOAL, READ, LISTING, operation)
+    pending_source_store::check_retained_source(
+        fixture_profile(dir),
+        GOAL,
+        READ,
+        LISTING,
+        operation,
+    )
 }
 
 pub(super) fn keep(dir: &Path, operation: &str) -> Result<(), VacancyError> {
     pending_source_store::keep_retained_source(
-        dir,
+        fixture_profile(dir),
         GOAL,
         READ,
         operation,
@@ -78,7 +93,11 @@ fn destination_absence_is_passive_and_empty_or_damaged_files_are_disputed() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let store = VacancyStore::new(dir);
-    assert!(!store.check_retained_match(GOAL, LISTING).unwrap());
+    assert!(
+        !store
+            .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+            .unwrap()
+    );
     assert!(matches!(check(dir, FIRST).unwrap(), Existing::Missing));
     assert!(snapshot(dir).is_empty());
 
@@ -103,7 +122,11 @@ fn destination_absence_is_passive_and_empty_or_damaged_files_are_disputed() {
                 .unwrap();
         }
         let before = snapshot(dir);
-        assert!(store.check_retained_match(GOAL, LISTING).is_err());
+        assert!(
+            store
+                .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+                .is_err()
+        );
         assert!(check(dir, FIRST).is_err());
         assert_eq!(snapshot(dir), before);
     }
@@ -116,7 +139,7 @@ fn retained_match_preserves_newer_observation_and_cold_check_needs_no_write_lock
     let store = VacancyStore::new(dir);
     let at = OffsetDateTime::UNIX_EPOCH;
     store
-        .save_retained_match(GOAL, &lead("Original"), at)
+        .save_retained_match(fixture_profile(dir).original, GOAL, &lead("Original"), at)
         .unwrap();
     let newer = store
         .observe(GOAL, &lead("Newer"), at + time::Duration::seconds(1), true)
@@ -124,7 +147,7 @@ fn retained_match_preserves_newer_observation_and_cold_check_needs_no_write_lock
         .unwrap();
     let latest_bytes = snapshot(dir);
     store
-        .save_retained_match(GOAL, &lead("Original"), at)
+        .save_retained_match(fixture_profile(dir).original, GOAL, &lead("Original"), at)
         .unwrap();
     assert_eq!(snapshot(dir), latest_bytes);
 
@@ -133,8 +156,15 @@ fn retained_match_preserves_newer_observation_and_cold_check_needs_no_write_lock
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let cold = VacancyStore::new(dir);
-    assert!(cold.check_retained_match(GOAL, LISTING).unwrap());
-    assert!(!cold.check_retained_match(OTHER, LISTING).unwrap());
+    assert!(
+        cold.check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+            .unwrap()
+    );
+    assert!(
+        !cold
+            .check_retained_match(fixture_profile(dir).original, OTHER, LISTING)
+            .unwrap()
+    );
     reservation.rollback().unwrap();
     drop(writer);
     assert_eq!(snapshot(dir), latest_bytes);
@@ -158,7 +188,16 @@ fn retained_source_cold_check_preserves_active_duplicate_and_removed_receipts() 
         panic!("missing active operation");
     };
     assert!(matches!(check(dir, SECOND).unwrap(), Existing::Rejected));
-    assert!(pending_source_store::check_retained_source(dir, OTHER, READ, LISTING, FIRST).is_err());
+    assert!(
+        pending_source_store::check_retained_source(
+            fixture_profile(dir),
+            OTHER,
+            READ,
+            LISTING,
+            FIRST
+        )
+        .is_err()
+    );
     reservation.rollback().unwrap();
     drop(writer);
     assert_eq!(snapshot(dir), before);
@@ -177,7 +216,12 @@ fn changed_leaf_and_journal_never_prove_absence_or_presence() {
     let dir = dir.path();
     let store = VacancyStore::new(dir);
     store
-        .save_retained_match(GOAL, &lead("Original"), OffsetDateTime::UNIX_EPOCH)
+        .save_retained_match(
+            fixture_profile(dir).original,
+            GOAL,
+            &lead("Original"),
+            OffsetDateTime::UNIX_EPOCH,
+        )
         .unwrap();
     keep(dir, FIRST).unwrap();
 
@@ -186,7 +230,11 @@ fn changed_leaf_and_journal_never_prove_absence_or_presence() {
         fs::write(&journal, b"untrusted journal").unwrap();
         let before = snapshot(dir);
         if leaf == VACANCIES {
-            assert!(store.check_retained_match(GOAL, LISTING).is_err());
+            assert!(
+                store
+                    .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+                    .is_err()
+            );
         } else {
             assert!(check(dir, FIRST).is_err());
         }
@@ -196,7 +244,11 @@ fn changed_leaf_and_journal_never_prove_absence_or_presence() {
         symlink(dir.join("original"), dir.join(leaf)).unwrap();
         let before = snapshot(dir);
         if leaf == VACANCIES {
-            assert!(store.check_retained_match(GOAL, LISTING).is_err());
+            assert!(
+                store
+                    .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+                    .is_err()
+            );
         } else {
             assert!(check(dir, FIRST).is_err());
         }
@@ -212,7 +264,12 @@ fn initialized_but_damaged_exact_rows_cannot_prove_destination_status() {
     let dir = dir.path();
     let store = VacancyStore::new(dir);
     store
-        .save_retained_match(GOAL, &lead("Original"), OffsetDateTime::UNIX_EPOCH)
+        .save_retained_match(
+            fixture_profile(dir).original,
+            GOAL,
+            &lead("Original"),
+            OffsetDateTime::UNIX_EPOCH,
+        )
         .unwrap();
     keep(dir, FIRST).unwrap();
     store
@@ -228,7 +285,11 @@ fn initialized_but_damaged_exact_rows_cannot_prove_destination_status() {
         .unwrap();
 
     let before = snapshot(dir);
-    assert!(store.check_retained_match(GOAL, LISTING).is_err());
+    assert!(
+        store
+            .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+            .is_err()
+    );
     assert!(check(dir, FIRST).is_err());
     assert_eq!(snapshot(dir), before);
 }

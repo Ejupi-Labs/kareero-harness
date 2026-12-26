@@ -5,7 +5,7 @@ use crate::{
     pending_source_store::{self, Existing},
     saved_goal_entries::Route,
     vacancies::{Lead, UnresolvedLead, VacancyError, stamp},
-    vacancy_store::VacancyStore,
+    vacancy_store::{VacancyStore, retained_destination::RetainedProfile},
 };
 use panta_source::{
     AccessError, RetainedFirstOutcome, RetainedFirstResult, RetainedSearchHeader, SearchPage,
@@ -129,7 +129,11 @@ impl RetainedRowReference {
         let goal = self.goal.to_string();
         match self.kind {
             RetainedRowKind::SaveMatch => {
-                let present = VacancyStore::new(root).check_retained_match(&goal, &self.listing)?;
+                let present = VacancyStore::new(root).check_retained_match(
+                    self.original_profile,
+                    &goal,
+                    &self.listing,
+                )?;
                 Ok(if present {
                     RetainedRowStatus::Saved
                 } else {
@@ -138,7 +142,10 @@ impl RetainedRowReference {
             }
             RetainedRowKind::KeepSource => Ok(
                 match pending_source_store::check_retained_source(
-                    root,
+                    RetainedProfile {
+                        root,
+                        original: self.original_profile,
+                    },
                     &goal,
                     &self.read_id(),
                     &self.listing,
@@ -162,12 +169,20 @@ impl RetainedRowReference {
         let goal = self.goal.to_string();
         match row.kind {
             RetainedRowKind::SaveMatch => {
-                VacancyStore::new(root).save_retained_match(&goal, &row.lead, page.received_at)?;
+                VacancyStore::new(root).save_retained_match(
+                    self.original_profile,
+                    &goal,
+                    &row.lead,
+                    page.received_at,
+                )?;
                 Ok(RetainedRowStatus::Saved)
             }
             RetainedRowKind::KeepSource => {
                 match pending_source_store::keep_retained_source(
-                    root,
+                    RetainedProfile {
+                        root,
+                        original: self.original_profile,
+                    },
                     &goal,
                     &self.read_id(),
                     &self.operation.to_string(),

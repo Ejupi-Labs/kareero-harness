@@ -2,7 +2,7 @@ use super::*;
 use crate::vacancy_store::retained_destination;
 
 pub(crate) fn keep_retained_source(
-    dir: &Path,
+    dir: retained_destination::RetainedProfile<'_>,
     goal: &str,
     read: &str,
     operation: &str,
@@ -53,7 +53,7 @@ pub(crate) fn keep_retained_source(
 }
 
 pub(crate) fn check_retained_source(
-    dir: &Path,
+    dir: retained_destination::RetainedProfile<'_>,
     goal: &str,
     read: &str,
     listing: &str,

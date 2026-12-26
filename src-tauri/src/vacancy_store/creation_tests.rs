@@ -1,3 +1,4 @@
+use super::retained_tests::fixture_profile;
 use super::*;
 use crate::pending_source_store;
 use std::{
@@ -142,7 +143,12 @@ fn original_and_retained_first_creators_preserve_the_kernel_reservation() {
             move |dir| {
                 let store = VacancyStore::new(dir);
                 if retained {
-                    let _ = store.save_retained_match(GOAL, &lead("Original"), at);
+                    let _ = store.save_retained_match(
+                        fixture_profile(dir).original,
+                        GOAL,
+                        &lead("Original"),
+                        at,
+                    );
                 } else {
                     let _ = store.observe(GOAL, &lead("Original"), at, true);
                 }
@@ -150,9 +156,13 @@ fn original_and_retained_first_creators_preserve_the_kernel_reservation() {
             |dir| {
                 let store = VacancyStore::new(dir);
                 store
-                    .save_retained_match(GOAL, &lead("Original"), at)
+                    .save_retained_match(fixture_profile(dir).original, GOAL, &lead("Original"), at)
                     .unwrap();
-                assert!(store.check_retained_match(GOAL, LISTING).unwrap());
+                assert!(
+                    store
+                        .check_retained_match(fixture_profile(dir).original, GOAL, LISTING)
+                        .unwrap()
+                );
             },
         );
         first_creation_preserves_reservation(
@@ -195,7 +205,7 @@ fn competing_creator_keeps_the_winner_and_retires_only_its_own_stage() {
 
     let store = VacancyStore::new(dir);
     store
-        .save_retained_match(GOAL, &lead("Contender"), at)
+        .save_retained_match(fixture_profile(dir).original, GOAL, &lead("Contender"), at)
         .unwrap();
     assert!(
         matches!(fs::read_dir(dir).unwrap().collect::<Result<Vec<_>, _>>().unwrap().as_slice(), [leaf] if leaf.file_name() == std::ffi::OsStr::new(VACANCIES))

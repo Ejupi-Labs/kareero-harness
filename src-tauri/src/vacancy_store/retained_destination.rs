@@ -5,6 +5,23 @@ use crate::{
 };
 use std::os::unix::fs::MetadataExt;
 
+/// The original saved-goal entry supplies the identity, even after a cold reopen.
+/// A replacement at the same path cannot be its own proof of ownership.
+#[derive(Clone, Copy)]
+pub(crate) struct RetainedProfile<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) original: (u64, u64),
+}
+
+impl RetainedProfile<'_> {
+    fn verify(&self) -> Result<(), VacancyError> {
+        if directory_identity(self.root)? != self.original {
+            return Err(VacancyError::store());
+        }
+        Ok(())
+    }
+}
+
 fn directory_identity(root: &Path) -> Result<(u64, u64), VacancyError> {
     let meta = fs::symlink_metadata(root).map_err(|_| VacancyError::store())?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
@@ -86,26 +103,38 @@ fn read_bound<T>(
 }
 
 pub(crate) fn read<T>(
-    root: &Path,
+    profile: RetainedProfile<'_>,
     leaf: &str,
     read: impl FnOnce(&Connection) -> Result<T, VacancyError>,
 ) -> Result<Option<T>, VacancyError> {
-    bind_optional(root, leaf)?
-        .map(|binding| read_bound(root, leaf, &binding, read))
-        .transpose()
+    profile.verify()?;
+    let result = match bind_optional(profile.root, leaf)? {
+        None => None,
+        Some(binding) => {
+            if binding.witness().map_err(|_| VacancyError::store())?.0 != profile.original {
+                return Err(VacancyError::store());
+            }
+            Some(read_bound(profile.root, leaf, &binding, read)?)
+        }
+    };
+    profile.verify()?;
+    Ok(result)
 }
 
 pub(crate) fn write<T, U>(
-    root: &Path,
+    destination: RetainedProfile<'_>,
     leaf: &str,
     mutate: impl FnOnce(&Connection) -> Result<T, VacancyError>,
     readback: impl FnOnce(&Connection, T) -> Result<U, VacancyError>,
 ) -> Result<U, VacancyError> {
-    let profile = directory_identity(root)?;
+    destination.verify()?;
+    let root = destination.root;
+    let profile = destination.original;
     let binding = match bind_optional(root, leaf)? {
         Some(binding) => binding,
-        None => super::destination_creation::publish_empty(root, leaf)?,
+        None => super::destination_creation::publish_empty(root, leaf, Some(profile))?,
     };
+    destination.verify()?;
     if binding.witness().map_err(|_| VacancyError::store())?.0 != profile {
         return Err(VacancyError::store());
     }
@@ -128,10 +157,12 @@ pub(crate) fn write<T, U>(
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(VacancyError::store());
     }
+    destination.verify()?;
     let effect = mutate(&tx)?;
     // The transaction may now own its rollback journal.
     check_binding(&binding, root, leaf)?;
     original_handle(&tx)?;
+    destination.verify()?;
     tx.commit()?;
     check_read_snapshot(&binding, root, leaf)?;
     original_handle(&db)?;
@@ -142,13 +173,17 @@ pub(crate) fn write<T, U>(
 impl VacancyStore {
     pub(crate) fn save_retained_match(
         &self,
+        original: (u64, u64),
         goal: &str,
         lead: &Lead,
         when: OffsetDateTime,
     ) -> Result<(), VacancyError> {
         let listing = &lead.listing_id;
         write(
-            &self.dir,
+            RetainedProfile {
+                root: &self.dir,
+                original,
+            },
             LEAF,
             |db| {
                 Self::initialize(db)?;
@@ -169,12 +204,18 @@ impl VacancyStore {
 
     pub(crate) fn check_retained_match(
         &self,
+        original: (u64, u64),
         goal: &str,
         listing: &str,
     ) -> Result<bool, VacancyError> {
-        Ok(read(&self.dir, LEAF, |db| {
-            Self::retained_match_in(db, goal, listing)
-        })?
+        Ok(read(
+            RetainedProfile {
+                root: &self.dir,
+                original,
+            },
+            LEAF,
+            |db| Self::retained_match_in(db, goal, listing),
+        )?
         .unwrap_or(false))
     }
 
