@@ -1608,7 +1608,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for fault in ('prompt', 'delayed', 'other first', 'missing', 'busy only', 'coalesced', 'stale',
                       'inner panel', 'reversed', 'repeated', 'extra after idle', 'busy before', 'busy after',
                       'lost focus', 'wrong process', 'lost foreground', 'arm', 'disarm', 'callback', 'state',
-                      'pending flood', 'event flood', 'deadline', 'failed key'):
+                      'pending flood', 'event flood', 'deadline', 'failed key', 'arm false',
+                      'disarm false', 'late arm', 'stale during drain'):
             with self.subTest(fault=fault):
                 now, queue, sent = [100.0], [], []
                 app = Mock()
@@ -1626,7 +1627,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     note.getState.side_effect = RuntimeError('private failure')
                 button = dict(identity=save, path=(0, 1, 3, 1))
                 binding = SimpleNamespace(note=(note, (0, 1)))
-                registry, loop = Mock(), Mock()
+                listener, loop, native = Mock(), Mock(), Mock()
+                native.EventListener.new.return_value = listener
+                registry = Mock()
                 desktop = SimpleNamespace(
                     pyatspi=SimpleNamespace(Registry=registry, STATE_BUSY='busy', STATE_FOCUSED='focused',
                                             STATE_ENABLED='enabled', STATE_SENSITIVE='sensitive',
@@ -1640,18 +1643,19 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     return SimpleNamespace(type=event_type, source=source, detail1=value)
 
                 def receive(value):
-                    registry.registerEventListener.call_args.args[0](value)
+                    native.EventListener.new.call_args.args[0](value, None)
 
-                def connect(callback, kind):
+                def connect(kind):
                     self.assertEqual(kind, event_type)
                     if fault == 'arm':
                         raise RuntimeError('private failure')
                     if fault == 'stale':
                         queue.extend([event(1), event(0)])
+                    return fault != 'arm false'
 
                 def press(key):
-                    self.assertTrue(registry.registerEventListener.called)
-                    self.assertFalse(registry.deregisterEventListener.called)
+                    self.assertTrue(listener.register.called)
+                    self.assertFalse(listener.deregister.called)
                     sent.append(key)
                     if fault == 'failed key':
                         raise RuntimeError('private failure')
@@ -1675,17 +1679,38 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         else:
                             receive(event(edge))
 
-                registry.registerEventListener.side_effect = connect
+                def pending():
+                    if loop.pending.call_count == 2:
+                        if fault == 'late arm':
+                            now[0] = 115
+                        if fault == 'stale during drain':
+                            receive(event(1))
+                    return fault == 'pending flood' or bool(queue)
+
+                listener.register.side_effect = connect
+                listener.deregister.return_value = fault != 'disarm false'
                 if fault == 'disarm':
-                    registry.deregisterEventListener.side_effect = RuntimeError('private failure')
-                loop.pending.side_effect = lambda: fault == 'pending flood' or bool(queue)
+                    listener.deregister.side_effect = RuntimeError('private failure')
+
+                # These wrappers intentionally omit the return value just as the real registry does.
+                def register(callback, kind):
+                    native.EventListener.new(callback, None)
+                    listener.register(kind)
+
+                def deregister(_callback, kind):
+                    listener.deregister(kind)
+
+                registry.registerEventListener.side_effect = register
+                registry.deregisterEventListener.side_effect = deregister
+                loop.pending.side_effect = pending
                 loop.iteration.side_effect = lambda block: receive(queue.pop(0)) if queue else None
                 app.key.side_effect = press
 
                 def tick(seconds):
                     now[0] += max(seconds, 1)
 
-                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop,
+                                                'gi.repository': SimpleNamespace(Atspi=native)}),
                       patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]),
                       patch.object(driver.time, 'sleep', side_effect=tick)):
                     action = lambda: driver.activate_note_save(app, binding, button, 115)
@@ -1695,9 +1720,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-save-activity-') as err:
                             driver.note_step('save', action)
                         self.assertIn(str(err.exception), driver.NOTE_REFUSALS)
-                registry.registerEventListener.assert_called_once()
-                registry.deregisterEventListener.assert_called_once_with(*registry.registerEventListener.call_args.args)
-                no_action = ('arm', 'stale', 'busy before', 'lost focus', 'wrong process', 'state', 'pending flood')
+                native.EventListener.new.assert_called_once()
+                listener.register.assert_called_once_with(event_type)
+                listener.deregister.assert_called_once_with(event_type)
+                no_action = ('arm', 'stale', 'busy before', 'lost focus', 'wrong process', 'state', 'pending flood',
+                             'arm false', 'late arm', 'stale during drain')
                 self.assertEqual(sent, [] if fault in no_action else ['Return'])
                 self.assertLessEqual(loop.iteration.call_count, 4096)
 
