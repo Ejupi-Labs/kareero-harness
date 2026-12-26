@@ -112,13 +112,14 @@ impl PreviewBudget {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn open(&self, before_use: impl FnOnce()) -> Result<Budget, AccessError> {
-        self.open_with_cuts(before_use, |_| (), || ())
+        self.open_with_cuts(before_use, |_, _| (), |_| (), || ())
     }
 
     #[cfg(target_os = "linux")]
     fn open_with_cuts(
         &self,
         before_use: impl FnOnce(),
+        after_creation: impl FnOnce(&std::ffi::CStr, &rustix::fd::OwnedFd),
         after_stage: impl FnOnce(&std::ffi::CStr),
         after_leaf: impl FnOnce(),
     ) -> Result<Budget, AccessError> {
@@ -126,6 +127,7 @@ impl PreviewBudget {
             &self.profile,
             self.original_binding,
             before_use,
+            after_creation,
             after_stage,
             after_leaf,
         )?;
@@ -578,7 +580,7 @@ impl Budget {
         profile: &Path,
         cut: impl FnOnce(),
     ) -> Result<Self, AccessError> {
-        PreviewBudget::pin(profile)?.open_with_cuts(|| (), |_| (), cut)
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), |_, _| (), |_| (), cut)
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -586,7 +588,15 @@ impl Budget {
         profile: &Path,
         cut: impl FnOnce(&std::ffi::CStr),
     ) -> Result<Self, AccessError> {
-        PreviewBudget::pin(profile)?.open_with_cuts(|| (), cut, || ())
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), |_, _| (), cut, || ())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn open_review_after_creation(
+        profile: &Path,
+        cut: impl FnOnce(&std::ffi::CStr, &rustix::fd::OwnedFd),
+    ) -> Result<Self, AccessError> {
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), cut, |_| (), || ())
     }
 
     #[cfg(target_os = "linux")]

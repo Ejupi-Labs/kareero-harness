@@ -200,46 +200,21 @@ impl WindowsReviewRoot {
 #[cfg(windows)]
 impl WindowsReviewGuard {
     pub(crate) fn prepare_history(&self) -> Result<(fs::File, fs::File, bool), AccessError> {
-        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, MoveFileExW,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
 
+        let profile = self._ancestry.last().ok_or(UNAVAILABLE)?;
+        let Some(directory) = windows_directory_create::create_provider_directory(profile)? else {
+            return self
+                .hold_history()
+                .map(|(directory, leaf)| (directory, leaf, false));
+        };
         let provider = self.path.join("swiss-listing-access");
-        if provider.try_exists().map_err(|_| UNAVAILABLE)? {
-            return self
-                .hold_history()
-                .map(|(directory, leaf)| (directory, leaf, false));
-        }
-
-        let stage = self.path.join(format!(
-            ".new-swiss-listing-access-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir(&stage).map_err(|_| UNAVAILABLE)?;
-        let (_stage_witness, staged) = windows_review_directory(&stage, true)?;
-        let wide = |name: &Path| {
-            let mut encoded: Vec<_> = name.as_os_str().encode_wide().collect();
-            if encoded.contains(&0) {
-                return Err(UNAVAILABLE);
-            }
-            encoded.push(0);
-            Ok(encoded)
-        };
-        let from = wide(&stage)?;
-        let to = wide(&provider)?;
-        if identity(&stage, true, true)? != staged {
-            return Err(UNAVAILABLE);
-        }
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-            // A competing winner may have published its original. Never clean up
-            // its marker or any staging name whose identity is uncertain.
-            return self
-                .hold_history()
-                .map(|(directory, leaf)| (directory, leaf, false));
-        }
-        let (directory, published) = windows_review_directory(&provider, false)?;
-        if published != staged {
+        if identity(&provider, true, true)?
+            != windows_handle_identity(directory.as_raw_handle(), true)?
+        {
             return Err(UNAVAILABLE);
         }
         let leaf = fs::OpenOptions::new()
@@ -287,6 +262,125 @@ impl WindowsReviewGuard {
             return Err(UNAVAILABLE);
         }
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod windows_directory_create {
+    use super::{AccessError, UNAVAILABLE, fs};
+    use std::{
+        ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_TRAVERSE,
+        },
+    };
+
+    // The Native API returns the created directory's own handle. Win32's
+    // CreateDirectoryW returns only a status and would require a second lookup.
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: HANDLE,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        // The native first field is a union of NTSTATUS and a pointer.
+        status_or_pointer: usize,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            handle: *mut HANDLE,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status: *mut IoStatusBlock,
+            allocation_size: *mut i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut c_void,
+            ea_length: u32,
+        ) -> i32;
+    }
+
+    const STATUS_SUCCESS: i32 = 0;
+    const STATUS_OBJECT_NAME_COLLISION: i32 = 0xc000_0035_u32 as i32;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_CREATE: u32 = 2;
+    const FILE_CREATED: usize = 2;
+    const FILE_DIRECTORY_FILE: u32 = 0x1;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    pub(super) fn create_provider_directory(
+        profile: &fs::File,
+    ) -> Result<Option<fs::File>, AccessError> {
+        let mut encoded: Vec<_> = "swiss-listing-access".encode_utf16().collect();
+        let bytes =
+            u16::try_from(std::mem::size_of_val(encoded.as_slice())).map_err(|_| UNAVAILABLE)?;
+        let mut name = UnicodeString {
+            length: bytes,
+            maximum_length: bytes,
+            buffer: encoded.as_mut_ptr(),
+        };
+        let mut attributes = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: profile.as_raw_handle(),
+            object_name: &mut name,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut result = IoStatusBlock {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        let mut handle = std::ptr::null_mut();
+        // All pointers refer to live local values during the synchronous call.
+        // The fixed single component is relative to the held profile handle.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                &mut attributes,
+                &mut result,
+                std::ptr::null_mut(),
+                FILE_ATTRIBUTE_NORMAL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_CREATE,
+                FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let opened = (!handle.is_null() && handle != INVALID_HANDLE_VALUE)
+            .then(|| unsafe { fs::File::from_raw_handle(handle) });
+        match (status, result.information, opened) {
+            (STATUS_SUCCESS, FILE_CREATED, Some(directory)) => Ok(Some(directory)),
+            (STATUS_OBJECT_NAME_COLLISION, _, None) => Ok(None),
+            _ => Err(UNAVAILABLE),
+        }
     }
 }
 
@@ -421,7 +515,7 @@ mod windows_ordinary_tests {
 
         let (_, _, created_again) = guard.prepare_history().unwrap();
         assert!(!created_again);
-        assert_eq!(fs::read_dir(provider.clone()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&provider).unwrap().count(), 1);
         drop(leaf);
         drop(directory);
         drop(guard);

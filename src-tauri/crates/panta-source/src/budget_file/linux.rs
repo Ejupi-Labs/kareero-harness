@@ -7,8 +7,9 @@ use rustix::fd::BorrowedFd;
 use rustix::{
     fd::{AsFd, AsRawFd, OwnedFd},
     fs::{
-        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Stat, fstat, mkdirat, open, openat,
-        renameat_with, statat,
+        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Stat, fstat,
+        inotify::{self, CreateFlags, ReadFlags, Reader, WatchFlags},
+        mkdirat, open, openat, renameat_with, statat,
     },
     io::Errno,
 };
@@ -19,6 +20,7 @@ use sha2::{Digest, Sha256};
 use std::ptr::null_mut;
 use std::{
     ffi::{CStr, CString, c_void},
+    mem::MaybeUninit,
     path::{Component, Path, PathBuf},
     ptr::NonNull,
 };
@@ -55,6 +57,100 @@ fn child(dir: &OwnedFd, name: &CStr) -> Result<Option<Stat>, AccessError> {
         Ok(stat) => Ok(Some(stat)),
         Err(Errno::NOENT) => Ok(None),
         Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+struct CreationWatch {
+    events: OwnedFd,
+    watch: i32,
+}
+
+impl CreationWatch {
+    fn new(profile: &OwnedFd) -> Result<Self, AccessError> {
+        let events =
+            inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(|_| UNAVAILABLE)?;
+        let watch = inotify::add_watch(
+            &events,
+            format!("/proc/self/fd/{}", profile.as_raw_fd()),
+            WatchFlags::ONLYDIR
+                | WatchFlags::CREATE
+                | WatchFlags::DELETE
+                | WatchFlags::MOVED_FROM
+                | WatchFlags::MOVED_TO
+                | WatchFlags::MOVE_SELF
+                | WatchFlags::DELETE_SELF,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        Ok(Self { events, watch })
+    }
+
+    fn drain(
+        &self,
+        mut observe: impl FnMut(&CStr, ReadFlags, u32) -> Result<(), AccessError>,
+    ) -> Result<(), AccessError> {
+        let mut buffer = [MaybeUninit::uninit(); 4096];
+        let mut reader = Reader::new(&self.events, &mut buffer);
+        for _ in 0..1024 {
+            match reader.next() {
+                Err(Errno::AGAIN) => return Ok(()),
+                Err(Errno::INTR) => continue,
+                Err(_) => return Err(UNAVAILABLE),
+                Ok(event) if event.wd() == self.watch => {
+                    // Overflow, watch loss, unmount and parent movement do not name a child.
+                    let name = event.file_name().ok_or(UNAVAILABLE)?;
+                    observe(name, event.events(), event.cookie())?;
+                }
+                Ok(_) => return Err(UNAVAILABLE),
+            }
+        }
+        Err(UNAVAILABLE)
+    }
+
+    fn verify_created(&self, stage: &CStr) -> Result<(), AccessError> {
+        let mut seen = false;
+        self.drain(|name, events, cookie| {
+            if name == stage {
+                if seen || events != (ReadFlags::CREATE | ReadFlags::ISDIR) || cookie != 0 {
+                    return Err(UNAVAILABLE);
+                }
+                seen = true;
+            }
+            Ok(())
+        })?;
+        if !seen {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn verify_publication(&self, stage: &CStr, published: bool) -> Result<(), AccessError> {
+        let mut moved_from = None;
+        let mut moved_to = false;
+        self.drain(|name, events, cookie| {
+            if name == stage {
+                if !published
+                    || moved_from.is_some()
+                    || cookie == 0
+                    || events != (ReadFlags::MOVED_FROM | ReadFlags::ISDIR)
+                {
+                    return Err(UNAVAILABLE);
+                }
+                moved_from = Some(cookie);
+            } else if name == DIRECTORY && moved_from.is_some() {
+                if moved_to
+                    || moved_from != Some(cookie)
+                    || events != (ReadFlags::MOVED_TO | ReadFlags::ISDIR)
+                {
+                    return Err(UNAVAILABLE);
+                }
+                moved_to = true;
+            }
+            Ok(())
+        })?;
+        if published != moved_to {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
     }
 }
 
@@ -131,20 +227,24 @@ impl ReviewRoot {
         &self,
         profile: &Path,
         create: bool,
+        after_creation: impl FnOnce(&CStr, &OwnedFd),
         after_stage: impl FnOnce(&CStr),
     ) -> Result<(OwnedFd, bool), AccessError> {
         let root = self.root()?;
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        if create {
+        if create && child(root, DIRECTORY)?.is_none() {
             let stage = CString::new(format!(
                 ".new-swiss-listing-access-{}",
                 uuid::Uuid::new_v4().simple()
             ))
             .map_err(|_| UNAVAILABLE)?;
+            let creation = CreationWatch::new(root)?;
             mkdirat(root, stage.as_c_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)
                 .map_err(|_| UNAVAILABLE)?;
+            after_creation(&stage, &creation.events);
             let held =
                 openat(root, stage.as_c_str(), flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+            creation.verify_created(&stage)?;
             let actual = checked(
                 fstat(&held).map_err(|_| UNAVAILABLE)?,
                 FileType::Directory,
@@ -168,12 +268,14 @@ impl ReviewRoot {
                 RenameFlags::NOREPLACE,
             ) {
                 Ok(()) => {
+                    creation.verify_publication(&stage, true)?;
                     require_name(DIRECTORY)?;
                     return Ok((held, true));
                 }
                 Err(Errno::EXIST) => {
                     // A losing stage has no ledger. Leave its private marker in
                     // place because unlink does not bind the entry to the held fd.
+                    creation.verify_publication(&stage, false)?;
                     require_name(stage.as_c_str())?;
                 }
                 Err(_) => return Err(UNAVAILABLE),
@@ -188,6 +290,7 @@ impl ReviewRoot {
         profile: &Path,
         expected: Option<[u8; 32]>,
         before_use: impl FnOnce(),
+        after_creation: impl FnOnce(&CStr, &OwnedFd),
         after_stage: impl FnOnce(&CStr),
         after_leaf: impl FnOnce(),
     ) -> Result<OrdinaryOpening, AccessError> {
@@ -200,7 +303,8 @@ impl ReviewRoot {
         self.verify(profile)?;
         self.verify_descriptor_path()?;
 
-        let (directory, fresh) = self.open_directory(profile, prior.is_none(), after_stage)?;
+        let (directory, fresh) =
+            self.open_directory(profile, prior.is_none(), after_creation, after_stage)?;
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let provider = checked(
             fstat(&directory).map_err(|_| UNAVAILABLE)?,
@@ -230,15 +334,14 @@ impl ReviewRoot {
             FileType::RegularFile,
             true,
         )?;
-        if let Some(created) = created {
-            if checked(
+        if let Some(created) = created
+            && checked(
                 fstat(&created).map_err(|_| UNAVAILABLE)?,
                 FileType::RegularFile,
                 true,
             )? != file
-            {
-                return Err(UNAVAILABLE);
-            }
+        {
+            return Err(UNAVAILABLE);
         }
 
         let mut digest = Sha256::new();
@@ -677,24 +780,6 @@ mod ordinary_open_tests {
     };
     use std::{fs, os::unix::fs::symlink};
     use uuid::Uuid;
-
-    // Let the new first-pin cuts run against the eager baseline until the
-    // creation observer owns this boundary.
-    trait FirstDirectoryCut: Sized {
-        fn open_review_after_creation(
-            profile: &Path,
-            cut: impl FnOnce(&CStr, &OwnedFd),
-        ) -> Result<Self, AccessError>;
-    }
-
-    impl FirstDirectoryCut for Budget {
-        fn open_review_after_creation(
-            profile: &Path,
-            _cut: impl FnOnce(&CStr, &OwnedFd),
-        ) -> Result<Self, AccessError> {
-            Self::open(profile)
-        }
-    }
 
     #[test]
     fn replacing_the_fresh_stage_before_its_first_pin_cannot_initialize_the_substitute() {
