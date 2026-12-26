@@ -1,5 +1,6 @@
 """Closed receipt controls for the four independent bound reservations."""
 
+import json
 import unittest
 from copy import deepcopy
 
@@ -26,12 +27,12 @@ class BoundReceiptControls(unittest.TestCase):
             "cleanup": True, "counts": COUNTS.copy(),
         }
 
-    def verify(self, payload=None, *, trace=STEPS, cleanup=CLEAN, raw=None):
+    def verify(self, payload=None, *, trace=STEPS, cleanup=CLEAN, raw=None, refusal=None):
         from bound_receipt import verify_receipt
 
         return verify_receipt(canonical(self.payload if payload is None else payload) if raw is None else raw,
                               revision=REVISION, tree=TREE, executable=IMAGE,
-                              observed_steps=trace, cleanup=cleanup)
+                              observed_steps=trace, cleanup=cleanup, refusal=refusal)
 
     def test_complete_recovery_receipt_requires_verified_order_identity_and_exact_totals(self):
         self.assertEqual(self.verify(), self.payload)
@@ -68,3 +69,33 @@ class BoundReceiptControls(unittest.TestCase):
             self.verify({**incomplete, "counts": COUNTS}, trace=STEPS[:3], cleanup=refused_cleanup)
         with self.assertRaises(observe.Refusal):
             self.verify({**incomplete, "lastStep": STEPS[-1]}, trace=STEPS[:3], cleanup=refused_cleanup)
+
+    def test_visit_deadline_is_a_closed_failure_for_every_ordered_prefix(self):
+        refusal = "bound-visit-deadline"
+        payload = {key: value for key, value in self.payload.items() if key != "counts"}
+        payload.update(outcome="INCOMPLETE", cleanup=False, refusal=refusal)
+        cleanup = dict.fromkeys(CLEAN, False)
+
+        def encode(receipt):
+            return (json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+        for count in range(len(STEPS) + 1):
+            with self.subTest(count=count):
+                steps = STEPS[:count]
+                payload["lastStep"] = steps[-1] if steps else "none"
+                self.assertEqual(self.verify(trace=steps, cleanup=cleanup, raw=encode(payload), refusal=refusal),
+                                 payload)
+
+        for change in (dict(schema="linux-confirmed-passages-v2"), dict(schema="linux-saved-cv-v9"),
+                       dict(refusal="bound-actor-deadline-producer"), dict(counts=COUNTS),
+                       dict(lastStep="none"), dict(cleanup=True)):
+            with self.subTest(fields=tuple(change)), self.assertRaises(observe.Refusal):
+                self.verify(trace=STEPS, cleanup=cleanup, raw=encode({**payload, **change}), refusal=refusal)
+        for trace in ((*STEPS[:2], STEPS[3], STEPS[2], *STEPS[4:]), (*STEPS, STEPS[-1])):
+            with self.assertRaises(observe.Refusal):
+                self.verify(trace=trace, cleanup=cleanup, raw=encode(payload), refusal=refusal)
+        for raw in (encode(payload).rstrip(), encode(payload) + b"\n", encode(payload) * 2):
+            with self.assertRaises(observe.Refusal):
+                self.verify(cleanup=cleanup, raw=raw, refusal=refusal)
+        with self.assertRaises(observe.Refusal):
+            self.verify(cleanup={**cleanup, "actorsRetired": True}, raw=encode(payload), refusal=refusal)
