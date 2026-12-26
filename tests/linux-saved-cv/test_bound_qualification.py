@@ -264,7 +264,7 @@ class BoundQualificationTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 timer = MagicMock(deadline=100, timed_out=False)
 
-                def run(args, observed, mark, deadline, renew=None):
+                def run(args, observed, mark, deadline, renew=None, sample=None):
                     for step in STEPS[:3]:
                         mark(step)
                     actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
@@ -302,7 +302,7 @@ class BoundQualificationTests(unittest.TestCase):
                 now = 10.0
                 renewed = False
 
-                def run(args, observed, mark, deadline, renew=None):
+                def run(args, observed, mark, deadline, renew=None, sample=None):
                     nonlocal now, renewed
                     self.assertEqual(deadline, 730_000_000_000)
                     now = before
@@ -364,7 +364,7 @@ class BoundQualificationTests(unittest.TestCase):
             with self.subTest(unwind=unwind):
                 now = 10
 
-                def run(args, observed, mark, deadline, renew=None):
+                def run(args, observed, mark, deadline, renew=None, sample=None):
                     nonlocal now
                     now = 725
                     for step in STEPS[:3]:
@@ -408,7 +408,7 @@ class BoundQualificationTests(unittest.TestCase):
         import bound_reservation as bound
         import visit_progress as progress
 
-        def run(args, observed, mark, deadline, renew=None):
+        def run(args, observed, mark, deadline, renew=None, sample=None):
             for step in STEPS[:3]:
                 mark(step)
             actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
@@ -527,7 +527,7 @@ class BoundQualificationTests(unittest.TestCase):
 
             return SimpleNamespace(root=root, last=inventory.copy(), read=read), journey
 
-        def compete(owned, case, route, order, journey, deadline):
+        def compete(owned, case, route, order, journey, deadline, allowances):
             nonlocal now
             self.assertIs(owned, native)
             self.assertIs(journey, earlier[-1])
@@ -592,6 +592,22 @@ class BoundQualificationTests(unittest.TestCase):
                         raise
                 self.fail("the second visit deadline did not interrupt the read")
 
+            if not first and change != "missing producer grant":
+                latest = bound.current_request_digest(route, "confirmed", IMAGE, {"entry": case.root.name})
+                producer = bound.actor_type()(native, case, route, "bound-inspection-first")
+                producer.launched_at = now
+                producer.deadline = now + 120
+                producer.point = "confirmations-ready"
+                producer.identity = (100 * len(visits), 200 * len(visits))
+                producer.process = SimpleNamespace(
+                    poll=lambda: None, stdin=SimpleNamespace(write=len, flush=lambda: None))
+                producer.buffer = bytearray(
+                    f"INSPECTION stale-refused -\nINSPECTION sibling-refused -\nINSPECTION current {latest}\n",
+                    "ascii",
+                )
+                with patch.object(publication.Actor, "attest"):
+                    allowances.confirm(route, producer, latest, lambda: None)
+
         native = SimpleNamespace(principal=principal, no_actors=no_actors, prepare_inspection=prepare,
                                  identities=set(), specimen_identities=set(), retained={})
 
@@ -625,6 +641,13 @@ class BoundQualificationTests(unittest.TestCase):
         self.assertEqual(checks[:third_preparation].count(("physical", 2)), 2)
         self.assertEqual(result, dict(status=0, raw=encode(PASS), trace=TRACE))
         self.assertEqual(self.result(**result), PASS)
+
+    def test_midpoint_counters_cannot_replace_the_inspection_producer_grant(self):
+        result, visits, preparations, _, _ = self.run_midpoint_visit(change="missing producer grant")
+        self.assertEqual(preparations, ["campaign", "panta", "campaign"])
+        self.assertEqual(len(visits), 3)
+        self.assertEqual(result["status"], 1)
+        self.assertEqual(self.incomplete(**result), STEPS[2])
 
     def test_missing_crossed_or_live_midpoint_evidence_refuses_before_inspection_first(self):
         import ordinary_publication as publication
@@ -676,7 +699,7 @@ class BoundQualificationTests(unittest.TestCase):
 
         for action, prefix in (("missing", 3), ("early", 2), ("repeated", 3)):
             with self.subTest(action=action):
-                def run(args, observed, mark, deadline, renew=None):
+                def run(args, observed, mark, deadline, renew=None, sample=None):
                     for step in STEPS[:prefix]:
                         mark(step)
                     if action != "missing" and renew is not None:

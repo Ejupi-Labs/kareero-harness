@@ -355,8 +355,8 @@ class BoundReadDeadline:
             return "BOUND_PROTOCOL_" + failure
         return super()._process_refusal(failure)
 
-    def _bound_time_left(self, cutoff, *, phase=None):
-        remaining = self.deadline - time.monotonic()
+    def _bound_time_left(self, cutoff, *, phase=None, now=None):
+        remaining = self.deadline - (time.monotonic() if now is None else now)
         if remaining <= 0:
             route = self.deadline_route
             raise BoundActorDeadline(self.bound_role, route=route, cutoff=cutoff,
@@ -387,9 +387,9 @@ class BoundReadDeadline:
         self._bound_time_left("read")
         return line
 
-    def attest(self, fresh=False):
+    def attest(self, fresh=False, *, sample=None):
         super().attest(fresh=fresh)
-        self._bound_time_left("verify")
+        self._bound_time_left("verify", now=sample() if sample is not None else None)
 
     def reply(self, answer="continue", *, phase=None):
         observe.require(answer in ("continue", "withdraw"), "ORDINARY_ACTOR")
@@ -511,13 +511,43 @@ def prior_choices_refused(producer, latest, unchanged):
         unchanged()
 
 
+class InspectionProducerAllowances:
+    routes = ("campaign", "panta")
+
+    def __init__(self, sample):
+        self.sample = sample
+        self.grants = {}
+
+    def confirm(self, route, producer, latest, unchanged):
+        require(len(self.grants) < len(self.routes) and route == self.routes[len(self.grants)]
+                and isinstance(producer, BoundReadDeadline) and producer.bound_role == "producer"
+                and producer.mode == "bound-inspection-first" and producer.deadline_route == route
+                and producer.point == "confirmations-ready" and valid_digest(latest)
+                and producer.deadline == producer.launched_at + 120)
+        identity = actor_identity(producer)
+        require(identity not in self.grants.values())
+        prior_choices_refused(producer, latest, unchanged)
+        require(producer.point == "current" and producer.deadline_phase == "current-request")
+        # Sample the active visit after attestation and use that same instant
+        # for the original actor cutoff before changing its launch allowance.
+        producer.attest(sample=self.sample)
+        producer.deadline = producer.launched_at + 180
+        self.grants[route] = identity
+
+    def require_case(self, route):
+        require(route in self.grants)
+
+    def complete(self):
+        require(tuple(self.grants) == self.routes)
+
+
 def interrupt_producer(producer, writer):
     producer.deadline_phase = "interruption"
     only_processes(producer, writer)
     producer.interrupt()
 
 
-def run_case(run, case, route, order, journey, deadline):
+def run_case(run, case, route, order, journey, deadline, allowances):
     from contextlib import ExitStack
 
     import first_reservation as first
@@ -614,7 +644,11 @@ def run_case(run, case, route, order, journey, deadline):
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
 
         stage("confirmed-readings")
-        prior_choices_refused(producer, producer_current, unchanged_confirmations)
+        if order == "inspection-first":
+            require(producer.case is case and producer.run is run and peer is not None)
+            allowances.confirm(route, producer, producer_current, unchanged_confirmations)
+        else:
+            prior_choices_refused(producer, producer_current, unchanged_confirmations)
         event("current", producer, requestDigest=producer_current)
         if peer is not None:
             stage("competitor-ready", protocol=True)
@@ -826,7 +860,7 @@ def verify_midpoint(native, args, image, journeys, completed):
     require(observe.installed_image(args.executable, args.digest) == image)
 
 
-def run(args, observed, mark, deadline, renew):
+def run(args, observed, mark, deadline, renew, sample):
     from types import SimpleNamespace
 
     import bound_receipt
@@ -838,6 +872,7 @@ def run(args, observed, mark, deadline, renew):
     native.inspection_generations = set()
     journeys = []
     completed = []
+    allowances = InspectionProducerAllowances(sample)
     cases = (("campaign", "writer-first"), ("panta", "writer-first"),
              ("campaign", "inspection-first"), ("panta", "inspection-first"))
     mark("account-ready")
@@ -851,7 +886,9 @@ def run(args, observed, mark, deadline, renew):
             preparation = failure.at("prepare-original") if failure is not None else nullcontext()
             with preparation:
                 case, journey = native.prepare_inspection(route, journeys)
-            run_case(native, case, route, order, journey, deadline)
+            run_case(native, case, route, order, journey, deadline, allowances)
+            if order == "inspection-first":
+                allowances.require_case(route)
         except observe.Refusal as error:
             if failure is not None:
                 failure.capture(error)
@@ -860,6 +897,7 @@ def run(args, observed, mark, deadline, renew):
         if order == "writer-first":
             completed.append((case, journey, case.last.copy()))
         mark(route + "-" + order)
+    allowances.complete()
     native.principal()
     native.no_actors()
     observe.verify_retained(args.home, args.uid, {}, set(native.retained), specimen_count=4)
@@ -925,7 +963,7 @@ def main():
     try:
         with timer:
             try:
-                run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew)
+                run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew, timer._time)
             except BoundActorDeadline as error:
                 failure = getattr(args, "inspection_failure", None)
                 if failure is None or not failure.failed:
