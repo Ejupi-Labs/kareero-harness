@@ -535,13 +535,32 @@ def manual_article_sample(rows, reference, *, diagnose=None):
     if not headings:
         return rejected("heading-missing")
     if not lists:
-        alternate_lists = [row for row in body if row["role"] in ("group", "list", "section")
-                           and "VISIBLE" in row["states"]
-                           and any(term["role"] == "description term" and "VISIBLE" in term["states"]
-                                   and text_values(term) == {"Listing ID"} for term in children.get(row["id"], ()))]
-        if len(alternate_lists) > 1:
+        heading = headings[0]
+        displayed = manual_text_row(heading, children)
+        if (not exact or displayed is None or text_values(displayed) != {TITLE}
+                or "VISIBLE" not in (heading["states"] & displayed["states"])
+                or manual_path_collapsed(heading, index)):
+            return rejected("description-missing")
+
+        candidates = [body]
+        candidates.extend(children.get(row["id"], ()) for row in body
+                          if row["role"] in ("group", "list", "section") and "VISIBLE" in row["states"]
+                          and not manual_path_collapsed(row, index))
+        matches = 0
+        for candidate in candidates:
+            identifier, duplicate = manual_pair(candidate, "Listing ID", children)
+            if duplicate:
+                return rejected("article-structure")
+            if identifier is None or identifier["role"] != "description value":
+                continue
+            displayed_id = manual_text_row(identifier, children)
+            if (displayed_id is not None and text_values(displayed_id) == {reference}
+                    and "VISIBLE" in (identifier["states"] & displayed_id["states"])
+                    and not manual_path_collapsed(displayed_id, index)):
+                matches += 1
+        if matches > 1:
             return rejected("article-structure")
-        return rejected("description-alternate" if alternate_lists else "description-missing")
+        return rejected("description-alternate" if matches == 1 else "description-missing")
     if ("VISIBLE" not in lists[0]["states"] or manual_path_collapsed(lists[0], index)
             or "COLLAPSED" in headings[0]["states"]):
         return rejected("article-state")
