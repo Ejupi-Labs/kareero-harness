@@ -246,6 +246,70 @@ impl VacancyStore {
         .unwrap_or(false))
     }
 
+    pub(crate) fn check_retained_vacancy_id(
+        &self,
+        original: (u64, u64),
+        goal: &str,
+        vacancy: &str,
+    ) -> Result<bool, VacancyError> {
+        Ok(read(
+            RetainedProfile {
+                root: &self.dir,
+                original,
+            },
+            LEAF,
+            |db| {
+                Self::validate_schema(db)?;
+                let saved: Option<(String, String, String)> = db
+                    .query_row(
+                        "SELECT goal_id,provider,listing_id FROM vacancies WHERE vacancy_id=?1",
+                        [vacancy],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((saved_goal, provider, listing)) = saved else {
+                    // A corrupted vacancy ID must not disguise the same logical
+                    // listing as absence. Bound this fallback for large stores.
+                    const EMPTY_CHECK_LIMIT: usize = 4_096;
+                    let mut lookup = db.prepare(
+                        "SELECT listing_id, length(CAST(listing_id AS BLOB)), vacancy_id
+                         FROM vacancies WHERE goal_id=?1 AND provider=?2 LIMIT ?3",
+                    )?;
+                    let mut rows = lookup.query(params![
+                        goal,
+                        panta_source::INDEX_NAME,
+                        EMPTY_CHECK_LIMIT + 1
+                    ])?;
+                    for index in 0..=EMPTY_CHECK_LIMIT {
+                        let Some(row) = rows.next()? else {
+                            return Ok(false);
+                        };
+                        let length: usize = row.get(1)?;
+                        if index == EMPTY_CHECK_LIMIT || !(1..=500).contains(&length) {
+                            return Err(VacancyError::store());
+                        }
+                        let listing: String = row.get(0)?;
+                        let found: String = row.get(2)?;
+                        let canonical = Self::id(goal, &listing);
+                        if canonical != found || canonical == vacancy {
+                            return Err(VacancyError::store());
+                        }
+                    }
+                    return Err(VacancyError::store());
+                };
+                if saved_goal != goal
+                    || provider != panta_source::INDEX_NAME
+                    || Self::id(goal, &listing) != vacancy
+                    || !Self::retained_match_in(db, goal, &listing)?
+                {
+                    return Err(VacancyError::store());
+                }
+                Ok(true)
+            },
+        )?
+        .unwrap_or(false))
+    }
+
     fn retained_match_in(db: &Connection, goal: &str, listing: &str) -> Result<bool, VacancyError> {
         Self::validate_schema(db)?;
         let id = Self::id(goal, listing);

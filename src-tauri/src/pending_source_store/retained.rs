@@ -68,3 +68,46 @@ pub(crate) fn check_retained_source(
     })?
     .unwrap_or(Existing::Missing))
 }
+
+pub(crate) struct RecoverySource<'a> {
+    pub(crate) goal: &'a str,
+    pub(crate) read: &'a str,
+    pub(crate) operation: &'a str,
+    pub(crate) row: &'a str,
+    pub(crate) tuple: &'a str,
+}
+
+pub(crate) fn recovery_source_ids(
+    goal: &str,
+    read: &str,
+    listing: &str,
+    operation: &str,
+) -> (String, String) {
+    (
+        id(goal, read, listing, operation),
+        tuple(goal, read, listing),
+    )
+}
+
+pub(crate) fn check_retained_source_id(
+    dir: retained_destination::RetainedProfile<'_>,
+    expected: RecoverySource<'_>,
+) -> Result<Existing, VacancyError> {
+    Ok(retained_destination::read(dir, LEAF, |db| {
+        validate_schema(db)?;
+        let mut stmt = db.prepare("SELECT id,operation_id,tuple_hash,state,record,digest,goal_id FROM pending_sources WHERE operation_id=?1 OR id=?2")?;
+        let mut rows = stmt.query([expected.operation, expected.row])?;
+        let Some(row) = rows.next()? else { return Ok(Existing::Missing) };
+        if text_at(row, 6, 64)? != expected.goal {
+            return Err(VacancyError::store());
+        }
+        let (id, operation, tuple, outcome) = read_row(row, expected.goal)?;
+        if id != expected.row || operation != expected.operation || tuple != expected.tuple
+            || matches!(&outcome, Existing::Active(row) if row.read_id != expected.read)
+            || rows.next()?.is_some()
+        {
+            return Err(VacancyError::store());
+        }
+        Ok(outcome)
+    })?.unwrap_or(Existing::Missing))
+}

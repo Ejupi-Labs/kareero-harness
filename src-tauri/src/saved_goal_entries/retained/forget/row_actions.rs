@@ -1,5 +1,6 @@
 //! Deliberate row actions on a released first page. The operations retained here
 //! identify rows, never their descriptions, links or application content.
+use super::row_recovery::{Binding, Recovery, Target};
 use super::{Caller, Entries, Entry, Unavailable, eligible};
 use crate::{
     pending_source_store::{self, Existing},
@@ -160,6 +161,33 @@ impl RetainedRowReference {
         }
     }
 
+    fn recovery_binding(&self) -> Binding {
+        let goal = self.goal.to_string();
+        let target = match self.kind {
+            RetainedRowKind::SaveMatch => Target::Match(VacancyStore::id(&goal, &self.listing)),
+            RetainedRowKind::KeepSource => {
+                let (row, tuple) = pending_source_store::recovery_source_ids(
+                    &goal,
+                    &self.read_id(),
+                    &self.listing,
+                    &self.operation.to_string(),
+                );
+                Target::Source {
+                    collection: self.collection,
+                    consent: self.consent,
+                    row,
+                    tuple,
+                }
+            }
+        };
+        Binding {
+            profile: self.original_profile,
+            goal: self.goal,
+            operation: self.operation,
+            target,
+        }
+    }
+
     fn keep(
         &self,
         root: &Path,
@@ -308,9 +336,9 @@ impl Entries {
         // still holding the reference may check the destination after reopening.
         let selected = shown.actions.remove(index);
         let mut started = false;
-        let result = entry.with_original_retained(
+        let result = entry.with_checked_original_retained(
             || true,
-            |active| {
+            |active, check_goal| {
                 let outcome = active.with_original_first_selection(
                     &shown.origin,
                     selected.collection,
@@ -335,10 +363,25 @@ impl Entries {
                         active.verify_shelf_origin(&shown.origin)?;
                         #[cfg(test)]
                         before_destination();
+                        check_goal()?;
+                        let recovery = Recovery::open(entry.goal.profile_descriptor(), true)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?
+                            .ok_or(AccessError::LocalStateUnavailable)?;
+                        let binding = selected.recovery_binding();
+                        recovery
+                            .publish(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        active.verify_shelf_origin(&shown.origin)?;
+                        check_goal()?;
                         started = true;
-                        selected
+                        let effect = selected
                             .keep(&caller.profile, page, row)
-                            .map_err(|_| AccessError::LocalStateUnavailable)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        recovery
+                            .verify(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
+                        check_goal()?;
+                        Ok(effect)
                     },
                 )?;
                 active.verify_shelf_origin(&shown.origin)?;

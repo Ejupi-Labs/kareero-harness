@@ -1,6 +1,5 @@
 //! A local removal review belongs to one released first result, never to the last query.
 pub(crate) mod row_actions;
-#[cfg(test)]
 mod row_recovery;
 use super::{Caller, Entries, Entry, Unavailable, eligible};
 use panta_source::{

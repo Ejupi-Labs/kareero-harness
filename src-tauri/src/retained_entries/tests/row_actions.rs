@@ -655,3 +655,92 @@ async fn older_protected_first_page_grants_no_forget_affordance() {
     assert!(review_forget(&page.owner, caller, current_caller, input).is_err());
     no_more_reads(&page).await;
 }
+
+#[tokio::test]
+async fn durable_destination_check_reopens_by_operation_after_forget_without_a_row_reference() {
+    use RetainedRowStatus::*;
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let view = released(&page.owner, caller, page.entry, page.selection);
+        let saved = view.saved.operation;
+        let pending = view.pending.operation;
+        assert!(
+            page.owner
+                .list_retained_recovery(caller, page.entry)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            page.owner
+                .check_retained_recovery(caller, page.entry, saved)
+                .is_err()
+        );
+        assert_eq!(
+            page.owner
+                .keep_retained_row_losing_fixture_reply(
+                    caller,
+                    page.entry,
+                    view.display,
+                    &view.saved,
+                )
+                .unwrap(),
+            Uncertain
+        );
+        assert_eq!(
+            page.owner
+                .keep_retained_row_losing_fixture_reply(
+                    caller,
+                    page.entry,
+                    view.display,
+                    &view.pending,
+                )
+                .unwrap(),
+            Uncertain
+        );
+        let removal = page
+            .owner
+            .review_retained_forget(caller, page.entry, view.display)
+            .unwrap();
+        assert_eq!(
+            page.owner
+                .confirm_retained_forget(caller, page.entry, view.display, removal.reference)
+                .unwrap(),
+            RetainedForgetStatus::Confirmed
+        );
+        drop(view);
+        page.owner.teardown("main");
+        let cold = Entries::default();
+        let other = f.open(&cold, f.other);
+        assert!(
+            cold.list_retained_recovery(caller, other)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(cold.check_retained_recovery(caller, other, saved).is_err());
+        let entry = open_first_search(&f, &cold, !agent);
+        let records = cold.list_retained_recovery(caller, entry).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&(saved, RetainedRowKind::SaveMatch)));
+        assert!(records.contains(&(pending, RetainedRowKind::KeepSource)));
+        let before = original_files(&caller.profile);
+        for _ in 0..2 {
+            assert_eq!(
+                cold.check_retained_recovery(caller, entry, saved).unwrap(),
+                Saved
+            );
+            assert_eq!(
+                cold.check_retained_recovery(caller, entry, pending)
+                    .unwrap(),
+                SourceKept
+            );
+            assert!(
+                cold.check_retained_recovery(caller, entry, Uuid::new_v4())
+                    .is_err()
+            );
+        }
+        assert_eq!(original_files(&caller.profile), before);
+        no_more_reads(&page).await;
+    }
+}

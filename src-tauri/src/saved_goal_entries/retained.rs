@@ -76,6 +76,18 @@ fn with_original<T>(
     current: impl Fn() -> bool,
     action: impl FnOnce(&mut CurrentRetainedGoal<'_>) -> Result<T, AccessError>,
 ) -> Result<T, Unavailable> {
+    with_original_checked(entry, searches, current, |active, _| action(active))
+}
+
+fn with_original_checked<T>(
+    entry: &Entry,
+    searches: &mut RetainedSearches,
+    current: impl Fn() -> bool,
+    action: impl FnOnce(
+        &mut CurrentRetainedGoal<'_>,
+        &dyn Fn() -> Result<(), AccessError>,
+    ) -> Result<T, AccessError>,
+) -> Result<T, Unavailable> {
     // The original goal read pins and requalifies its physical profile and
     // goal file. A delayed computation rechecks the owner through `current`;
     // admission and final release already hold the native navigation lock.
@@ -98,7 +110,11 @@ fn with_original<T>(
                         }
                         check_file().map_err(|_| AccessError::LocalStateUnavailable)
                     },
-                    action,
+                    |active| {
+                        action(active, &|| {
+                            check_file().map_err(|_| AccessError::LocalStateUnavailable)
+                        })
+                    },
                 )
                 .map_err(|_| Unavailable)
         })
@@ -110,13 +126,24 @@ impl Entry {
         current: impl Fn() -> bool,
         action: impl FnOnce(&mut CurrentRetainedGoal<'_>) -> Result<T, AccessError>,
     ) -> Result<T, Unavailable> {
+        self.with_checked_original_retained(current, |active, _| action(active))
+    }
+
+    pub(super) fn with_checked_original_retained<T>(
+        &self,
+        current: impl Fn() -> bool,
+        action: impl FnOnce(
+            &mut CurrentRetainedGoal<'_>,
+            &dyn Fn() -> Result<(), AccessError>,
+        ) -> Result<T, AccessError>,
+    ) -> Result<T, Unavailable> {
         if self.caller.window != "main"
             || !matches!(self.route, Route::Direct | Route::AgentSearch { .. })
         {
             return Err(Unavailable);
         }
         let mut searches = RetainedSearches::new(&self.caller.profile);
-        with_original(self, &mut searches, current, action)
+        with_original_checked(self, &mut searches, current, action)
     }
 }
 

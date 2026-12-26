@@ -15,7 +15,10 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 mod retained;
 #[cfg(target_os = "linux")]
-pub(crate) use retained::{check_retained_source, keep_retained_source};
+pub(crate) use retained::{
+    RecoverySource, check_retained_source, check_retained_source_id, keep_retained_source,
+    recovery_source_ids,
+};
 
 const LEAF: &str = "pending-panta-sources-v2.sqlite3";
 const APP: i64 = 0x4b505352;
