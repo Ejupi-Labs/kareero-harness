@@ -369,7 +369,10 @@ pub(crate) fn reserve_confirmed(
 /// An internal, exact continuation only. The ordinary command surface cannot call this.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "First snapshot publication has no ordinary command")
+    expect(
+        dead_code,
+        reason = "First snapshot publication has no ordinary command"
+    )
 )]
 pub(crate) fn publish_confirmed_first(
     root: &Path,

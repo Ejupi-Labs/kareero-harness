@@ -423,12 +423,16 @@ fn exercise_bound_publication(
         "panta" => ("panta-confirmed-first", "panta-confirmed-attempt"),
         _ => panic!("unsupported bound publication journey"),
     };
-    let verify_claim = |reservation: &crate::saved_cv_inspection::contract::AdmissionReservation| {
-        assert_eq!(reservation.request.operation_id, operation);
-        assert_eq!(reservation.attempt_id, attempt);
-        assert_eq!(reservation.requested_configuration, sha256(b"confirmed passages reservation configuration"));
-        assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
-    };
+    let verify_claim =
+        |reservation: &crate::saved_cv_inspection::contract::AdmissionReservation| {
+            assert_eq!(reservation.request.operation_id, operation);
+            assert_eq!(reservation.attempt_id, attempt);
+            assert_eq!(
+                reservation.requested_configuration,
+                sha256(b"confirmed passages reservation configuration")
+            );
+            assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
+        };
     if mode == "bound-cold-recorded" {
         let public = bound_ordinary_check(root, goal, receipt, "recorded");
         let reservation = qualify_recorded_reservation(root, original).ok().unwrap();
@@ -451,9 +455,10 @@ fn exercise_bound_publication(
     trace_bound_reservation("publication-current", &reservation);
 
     if mode == "bound-publication-contender" {
-        let refused = qualify_bound_publication(root, original, &continuation, &LiveConsent, &|_, _| {
-            panic!("competing claimant reached the publication boundary")
-        });
+        let refused =
+            qualify_bound_publication(root, original, &continuation, &LiveConsent, &|_, _| {
+                panic!("competing claimant reached the publication boundary")
+            });
         assert_eq!(refused, ReservationResult::Refused);
         pause("publication-refused", None);
         return;
@@ -469,15 +474,27 @@ fn exercise_bound_publication(
         "publication-before-reply",
     ];
     let next = std::cell::Cell::new(0);
-    let result = qualify_bound_publication(root, original, &continuation, &LiveConsent, &|point, held| {
-        assert_eq!(stages.get(next.get()), Some(&point));
-        assert!(held == &reservation, "publication changed the independently recovered claim");
-        next.set(next.get() + 1);
-        trace_bound_reservation(point, held);
-        if point == "publication-before-reply" {
-            assert_eq!(journey, "campaign", "Panta producer must be interrupted before reply");
-        }
-    });
+    let result = qualify_bound_publication(
+        root,
+        original,
+        &continuation,
+        &LiveConsent,
+        &|point, held| {
+            assert_eq!(stages.get(next.get()), Some(&point));
+            assert!(
+                held == &reservation,
+                "publication changed the independently recovered claim"
+            );
+            next.set(next.get() + 1);
+            trace_bound_reservation(point, held);
+            if point == "publication-before-reply" {
+                assert_eq!(
+                    journey, "campaign",
+                    "Panta producer must be interrupted before reply"
+                );
+            }
+        },
+    );
     assert_eq!(next.get(), stages.len());
     assert_eq!(result, ReservationResult::Confirmed);
     assert!(qualify_recorded_reservation(root, original).ok().as_ref() == Some(&reservation));
