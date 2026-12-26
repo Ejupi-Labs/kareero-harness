@@ -170,10 +170,15 @@ it('retains a target-only unsaved move until the person resolves it, with later 
   const text = surface.querySelector<HTMLElement>(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild!;
   const selected = document.getSelection()!;
   selected.setBaseAndExtent(text, 8, text, 2);
+  const words = selected.toString();
   key(surface, `omit-${target.id}`)!.click();
   expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
   expect(selected.anchorOffset).toBe(8); expect(selected.focusOffset).toBe(2);
   expect(selected.anchorNode?.parentElement?.closest('section')).toBe(key(surface, 'omitted-sections')!.parentElement);
+  const omittedWords = surface.querySelector(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild;
+  expect(selected.anchorNode).toBe(omittedWords);
+  expect(selected.focusNode).toBe(omittedWords);
+  expect(selected.toString()).toBe(words);
   expect(key(surface, 'save-omission')?.getAttribute('aria-disabled')).toBe('true');
   key(surface, 'save-omission')!.click();
   key(surface, 'undo-omission')!.click();
@@ -183,6 +188,62 @@ it('retains a target-only unsaved move until the person resolves it, with later 
   ]);
   expect(selected.anchorNode?.parentElement?.closest('ol')).toBe(surface.querySelector('.campaign-cv-sections'));
   expect(selected.anchorOffset).toBe(8); expect(selected.focusOffset).toBe(2);
+  const restoredWords = surface.querySelector(`[data-cv-paragraph="${target.id}-${target.revision}-2"]`)!.firstChild;
+  expect(selected.anchorNode).toBe(restoredWords);
+  expect(selected.focusNode).toBe(restoredWords);
+  expect(selected.toString()).toBe(words);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it.each(['forward', 'backward'] as const)('retains the exact %s paragraph selection across omission and undo with equal wording in a sibling', direction => {
+  const { root, target, sibling } = authoredSourceFixture();
+  const call = vi.fn<Call>(), surface = mount(root, call);
+  const paragraph = (source: typeof target) =>
+    surface.querySelector<HTMLElement>(`[data-cv-paragraph="${source.id}-${source.revision}-2"]`)!;
+  const [anchor, focus] = direction === 'forward' ? [2, 8] : [8, 2];
+  key(surface, `section-${sibling.id}`)!.focus();
+  const selected = document.getSelection()!;
+  const targetText = paragraph(target).firstChild!;
+  expect(paragraph(target).textContent).toBe(paragraph(sibling).textContent);
+  selected.setBaseAndExtent(targetText, anchor, targetText, focus);
+  const words = selected.toString();
+  expect(words).toBe('peated');
+  const assertSelection = (owner: Element) => {
+    const current = paragraph(target);
+    expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+    expect(owner.contains(current)).toBe(true);
+    expect(selected.anchorNode).toBe(current.firstChild);
+    expect(selected.focusNode).toBe(current.firstChild);
+    expect([selected.anchorOffset, selected.focusOffset, selected.toString()]).toEqual([anchor, focus, words]);
+    expect(selected.isCollapsed).toBe(false);
+    expect(paragraph(sibling).textContent).toBe(current.textContent);
+  };
+  key(surface, `omit-${target.id}`)!.click();
+  assertSelection(key(surface, 'omitted-sections')!.parentElement!);
+  key(surface, 'undo-omission')!.click();
+  assertSelection(surface.querySelector('.campaign-cv-sections')!);
+  expect(call).not.toHaveBeenCalled();
+});
+
+it.each(['forward', 'backward'] as const)('invalidates a %s selection across sections when omission separates its endpoints', direction => {
+  const { root, target, sibling } = authoredSourceFixture();
+  const call = vi.fn<Call>(), surface = mount(root, call);
+  const paragraph = (source: typeof target) =>
+    surface.querySelector<HTMLElement>(`[data-cv-paragraph="${source.id}-${source.revision}-2"]`)!.firstChild!;
+  key(surface, `section-${sibling.id}`)!.focus();
+  const selected = document.getSelection()!;
+  const first = paragraph(target), last = paragraph(sibling);
+  if (direction === 'forward') selected.setBaseAndExtent(first, 2, last, 8);
+  else selected.setBaseAndExtent(last, 8, first, 2);
+  expect(selected.toString()).not.toBe('');
+  key(surface, `omit-${target.id}`)!.click();
+  expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+  expect(selected.toString()).toBe('');
+  expect(selected.isCollapsed).toBe(true);
+  key(surface, 'undo-omission')!.click();
+  expect(document.activeElement).toBe(key(surface, `section-${sibling.id}`));
+  expect(selected.toString()).toBe('');
+  expect(selected.isCollapsed).toBe(true);
   expect(call).not.toHaveBeenCalled();
 });
 

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { occurrence, type WordingReceipt } from './campaign-cv-wording';
@@ -149,40 +151,136 @@ function recordReveals() {
   return reveal;
 }
 
+// jsdom supplies neither layout nor native scrolling. Give the mounted proposal
+// real document coordinates and move every measured part by the same offset.
+function proposalArrival(fieldTop: number, fieldHeight: number, guidanceHeight: number) {
+  const start = 1_000, height = 480, width = 600;
+  let offset = start;
+  const movement: number[] = [];
+  const labelTop = fieldTop - 40, hintTop = fieldTop + fieldHeight + 8;
+  const guidanceTop = hintTop + 78, groupTop = labelTop - 12;
+  const parts: [string, number, number][] = [
+    ['#campaign-cv-wording-proposal', fieldTop, fieldHeight],
+    ['label[for="campaign-cv-wording-proposal"]', labelTop, 32],
+    ['#campaign-cv-wording-help', hintTop, 70],
+    ['#campaign-cv-wording-guidance', guidanceTop, guidanceHeight],
+    ['.campaign-cv-wording-field', groupTop, guidanceTop + guidanceHeight + 12 - groupTop],
+  ];
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function(this: Element) {
+    const part = parts.find(([selector]) => this.matches(selector));
+    return part ? new DOMRect(30, start + part[1] - offset, 520, part[2]) : originalRect.call(this);
+  });
+  const oldHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')!;
+  const oldViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
+  const scrollY = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => offset);
+  const move = (next: number) => {
+    if (next !== offset) { offset = next; movement.push(next); }
+  };
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === 'object' ? options.top : y;
+    if (top !== undefined) move(top);
+  });
+  // Model the previous nearest-edge group reveal too. An oversized group
+  // spanning both edges stays put even when the actual field is clipped.
+  const reveal = recordReveals().mockImplementation(function(this: HTMLElement, options?: ScrollIntoViewOptions) {
+    if (options?.block !== 'nearest' || !this.closest('.campaign-cv-wording-field')) return;
+    const bounds = this.getBoundingClientRect();
+    const above = bounds.top < 0, below = bounds.bottom > height, oversized = bounds.height > height;
+    if (above === below) return;
+    move(offset + (above && oversized || below && !oversized ? bounds.bottom - height : bounds.top));
+  });
+  disposals.push(() => {
+    rect.mockRestore(); scrollY.mockRestore(); scroll.mockRestore();
+    Object.defineProperty(window, 'innerHeight', oldHeight);
+    if (oldViewport) Object.defineProperty(window, 'visualViewport', oldViewport);
+    else Reflect.deleteProperty(window, 'visualViewport');
+  });
+  const visible = (element: HTMLElement, ring = 0) => {
+    expect(element.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+    const bounds = element.getBoundingClientRect();
+    expect(bounds.height).toBeGreaterThan(0);
+    expect(bounds.top - ring).toBeGreaterThanOrEqual(0);
+    expect(bounds.bottom + ring).toBeLessThanOrEqual(height);
+    expect(bounds.left - ring).toBeGreaterThanOrEqual(0);
+    expect(bounds.right + ring).toBeLessThanOrEqual(width);
+  };
+  return (field: HTMLTextAreaElement, expectedScroll: number, wholeGroup: boolean) => {
+    expect(document.activeElement).toBe(field);
+    visible(field, 6); visible(field.labels![0]); visible(document.getElementById('campaign-cv-wording-help')!);
+    const group = field.parentElement!;
+    expect(group.contains(field.labels![0])).toBe(true);
+    expect(reveal.mock.contexts.filter(node => node instanceof HTMLElement && (group.contains(node) || node.contains(group)))).toEqual([]);
+    if (wholeGroup) visible(group);
+    else expect(group.getBoundingClientRect().height).toBeGreaterThan(height);
+    expect(movement).toEqual([expectedScroll]);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: expectedScroll, behavior: 'instant' });
+  };
+}
+
+function nativeProposalState(field: HTMLTextAreaElement) {
+  return [field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop, field.scrollLeft];
+}
+
+function expectAuthoredProposal(app: Awaited<ReturnType<typeof openAuthoredDraft>>, field: HTMLTextAreaElement) {
+  const fact = app.original.review.draft.facts[0];
+  const panel = field.closest<HTMLElement>('.campaign-cv-wording')!;
+  expect(field.labels![0].textContent).toBe('Your CV wording');
+  expect(field.value).toBe('Recorded each delivery before dispatch.');
+  expect(panel.querySelector('.campaign-cv-wording-occurrence-name')?.textContent).toBe('Paragraph 2 · Synthetic work log');
+  expect(panel.querySelector('#campaign-cv-wording-origin')?.textContent).toBe(`Confirmed fact · ${fact.source} · Revision ${fact.revision} · Source line 2`);
+  expect(panel.querySelector('#campaign-cv-wording-source')?.textContent).toBe(fact.contribution);
+  expect(panel.querySelector('#campaign-cv-wording-original')?.textContent).toBe('Recorded the count.');
+  expect(panel.querySelector('#campaign-cv-wording-current')?.textContent).toBe(field.value);
+  expect(panel.querySelector('#campaign-cv-wording-help')?.textContent).toBe('Use one paragraph and up to 2,000 characters.');
+  expect(panel.querySelector('#campaign-cv-wording-guidance')?.textContent).toContain('Undo restores the saved wording');
+  expect(field.getAttribute('aria-describedby')).toBe('campaign-cv-wording-occurrence campaign-cv-wording-current campaign-cv-wording-help campaign-cv-wording-guidance');
+}
+
 it.each(routes)('reveals the label and field when opening a moved paragraph from the %s', async route => {
   const app = await openAuthoredDraft(route);
   await app.click('Move down');
-  const edit = app.find('Edit paragraph 2 · Checked stock.')!;
+  const edit = app.find('Edit paragraph 2 · Section 1')!;
   expect(edit.closest('li')).toBe(app.root.querySelectorAll('.campaign-cv-sections li')[1]);
-  const reveal = recordReveals();
+  // The field initially spans -210.64 to 28.14. The label and limit fit
+  // together with its outline, although the full instructions do not.
+  const arrived = proposalArrival(-210.64, 238.78, 450);
+  let native: ReturnType<typeof nativeProposalState> | undefined;
+  app.root.addEventListener('focusin', event => {
+    if (event.target instanceof HTMLTextAreaElement) native = nativeProposalState(event.target);
+  });
   await app.click(edit.textContent!);
 
   const field = app.root.querySelector<HTMLTextAreaElement>('textarea')!;
-  expect(document.activeElement).toBe(field);
-  expect(field.labels![0].textContent).toBe('Your CV wording');
-  expect(field.value).toBe('Recorded each delivery before dispatch.');
-  expect(reveal.mock.contexts).toEqual([field.labels![0].parentElement]);
-  expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  expectAuthoredProposal(app, field);
+  arrived(field, 749, false); // The label starts at -250.64, requiring 251 px upwards.
+  expect(native).toBeDefined(); expect(nativeProposalState(field)).toEqual(native);
   expect(app.native).not.toHaveBeenCalled();
 });
 
 it.each(routes)('reveals the entire labelled wording field after Undo from the %s', async route => {
   const app = await openAuthoredDraft(route);
-  await app.click('Edit paragraph 2 · Checked stock.');
+  await app.click('Edit paragraph 2 · Section 1');
   const field = app.root.querySelector<HTMLTextAreaElement>('textarea')!;
   const label = field.labels![0];
   const group = field.parentElement!;
-  const reveal = group.scrollIntoView = vi.fn();
   field.value = 'Recorded a later delivery.';
   field.dispatchEvent(new Event('input', { bubbles: true }));
-
+  // The field and its instructions extend below the window, but the complete
+  // 373.5 px group fits. Undo must reveal the group without centering it.
+  const arrived = proposalArrival(395.25, 158.5, 65);
+  let native: ReturnType<typeof nativeProposalState> | undefined;
+  app.root.addEventListener('focusin', event => { if (event.target === field) native = nativeProposalState(field); });
   await app.click('Undo wording change');
 
-  expect(document.activeElement).toBe(field);
-  expect(field.value).toBe('Recorded each delivery before dispatch.');
-  expect(group.contains(label)).toBe(true);
-  expect(label.textContent).toBe('Your CV wording');
-  expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  expect(app.root.querySelector('textarea')).toBe(field);
+  expect(field.parentElement).toBe(group);
+  expect(field.labels![0]).toBe(label);
+  expectAuthoredProposal(app, field);
+  arrived(field, 1237, true); // The group ends at 716.75, requiring 237 px downwards.
+  expect(native).toBeDefined(); expect(nativeProposalState(field)).toEqual(native);
   expect(app.native).not.toHaveBeenCalled();
 });
 
@@ -192,18 +290,40 @@ it.each(routes)('returns passive Check feedback alongside the exact paragraph ac
   const expose = recordReveals();
   await app.click('Check this save');
 
-  const returnedAction = app.find('Edit paragraph 2 · Checked stock.')!;
+  const returnedAction = app.find('Edit paragraph 2 · Section 1')!;
   expect(document.activeElement).toBe(returnedAction);
   const result = document.getElementById(returnedAction.getAttribute('aria-details')!);
   expect(result?.textContent).toMatch(/^CV wording saved in revision 2\. Local editor · /);
   const group = returnedAction.parentElement!;
   expect(result?.parentElement).toBe(group);
-  expect(app.find('Edit paragraph 1 · Checked stock.')?.hasAttribute('aria-details')).toBe(false);
+  expect(app.find('Edit paragraph 1 · Section 1')?.hasAttribute('aria-details')).toBe(false);
   expect(expose.mock.contexts).toEqual([group]);
   expect(expose).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   expect(Array.from(app.root.querySelectorAll('[role="status"]')).filter(node => node.textContent === result?.textContent)).toHaveLength(1);
   expect(app.wordingCalls).toHaveBeenCalledExactlyOnceWith({ action: 'latest', binding: app.draft.binding });
   expect(app.native.mock.calls.map(([command]) => command)).toEqual(['campaign_cv_wording', 'read_campaign_cv_draft']);
+});
+
+it.each(routes)('keeps focus clearance below both file decisions on the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  const css = document.createElement('style');
+  css.textContent = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8');
+  document.head.append(css);
+  try {
+    const review = app.find('Review CV file')!;
+    review.focus();
+    const check = (button: HTMLButtonElement) => {
+      expect(document.activeElement).toBe(button);
+      const section = button.closest<HTMLElement>('.campaign-cv-file')!;
+      const end = getComputedStyle(section).getPropertyValue('padding-block-end');
+      expect(parseFloat(end) * (end.endsWith('rem') ? 16 : 1)).toBeGreaterThanOrEqual(8);
+    };
+    check(review);
+    await app.click('Review CV file');
+    check(app.find('Save this document')!);
+    expect(app.present).toHaveBeenCalledTimes(1);
+    expect(app.save).not.toHaveBeenCalled();
+  } finally { css.remove(); }
 });
 
 it.each(routes)('reviews the exact authored revision before a separate file Save from the %s', async route => {
@@ -335,6 +455,7 @@ it.each(routes)('requires a refresh after a stale Review and keeps an earlier pe
   expect(app.root.textContent).toContain('An earlier file save is unconfirmed');
   expect(app.root.textContent).toContain('document review history');
   expect(app.find('Save this document')).toBeUndefined();
+  expect(app.find('Check this file save')).toBeTruthy();
   expect(app.save).not.toHaveBeenCalled();
   expect(app.check).not.toHaveBeenCalled();
 });
@@ -387,7 +508,7 @@ it.each(routes.flatMap(route => (['Review', 'later focus', 'outside focus', 'sel
       if (attention === 'selected progress') expect(selected.hidden).toBe(true);
     }
     expect(app.find('Save this document')).toBeUndefined();
-    expect(app.find('Check this file save')).toBeUndefined();
+    expect(app.find('Check this file save')).toBeTruthy();
     review.click();
     expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
     expect(app.find('Restore previous order')?.hasAttribute('aria-disabled')).toBe(false);

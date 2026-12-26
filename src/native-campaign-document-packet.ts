@@ -5,11 +5,11 @@ import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed
 import type { LetterHistoryAnchor } from './campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
 import { watchPantaEntryPress } from './panta-document-entry-press';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -79,7 +79,7 @@ export function createNativeCampaignPacket(options: Options) {
         context: options.context, goalTitle: options.goalTitle, publication: options.publication,
         checkDraftEntry: options.checkPrepareMaterial, onLetterHistory: options.onLetterHistory,
         cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource,
-        call: (command, args) => call(command, args ?? {}), announce: options.announce, appStatus: options.appStatus,
+        call: (command, args) => call(command, args ?? {}), announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication,
         onBack() {
           if (material !== next || !host || disposed) return;
           material = null;
