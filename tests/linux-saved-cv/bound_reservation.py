@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
+import subprocess
 import sys
 import time
 
@@ -255,9 +258,17 @@ def require_parent_release(case, inventory, producer):
                             (process / "fdinfo" / descriptor.name).read_text().splitlines()))
 
 class BoundActorDeadline(observe.Refusal):
-    def __init__(self, role):
+    def __init__(self, role, *, route=None, phase=None, cutoff=None):
         self.role = role
-        super().__init__("BOUND_ACTOR_READ_DEADLINE")
+        self.route = route
+        self.phase = phase
+        self.cutoff = cutoff
+        super().__init__("BOUND_ACTOR_DEADLINE")
+
+    def refusal(self, steps):
+        from bound_receipt import deadline_refusal
+
+        return deadline_refusal(self.role, steps, route=self.route, phase=self.phase, cutoff=self.cutoff)
 
 
 class InspectionFirstFailure:
@@ -265,6 +276,7 @@ class InspectionFirstFailure:
         require(route in ("campaign", "panta"))
         self.route = route
         self.category = None
+        self.actor_cutoff = None
         self.failed = False
         self.checkpoint = None
 
@@ -277,7 +289,10 @@ class InspectionFirstFailure:
         if self.failed or self.checkpoint is None or error is None:
             return
         self.failed = True
-        if not isinstance(error, observe.Refusal) or isinstance(error, BoundActorDeadline):
+        if isinstance(error, BoundActorDeadline):
+            self.actor_cutoff = error
+            return
+        if not isinstance(error, observe.Refusal):
             return
         stage, protocol = self.checkpoint
         if error.args == ("RESERVATION_SEQUENCE",) or (protocol and error.args in (
@@ -296,6 +311,15 @@ class InspectionFirstFailure:
         if kind in INSPECTION_FIRST_STAGES[stage]:
             self.category = f"inspection-first-{self.route}-{stage}-{kind}"
 
+    def refusal(self, steps):
+        from bound_receipt import eligible_refusals
+
+        if self.actor_cutoff is not None:
+            return self.actor_cutoff.refusal(steps)
+        if self.category in eligible_refusals(steps):
+            return self.category
+        return None
+
     @contextmanager
     def at(self, stage, *, protocol=False):
         previous = self.checkpoint
@@ -310,6 +334,9 @@ class InspectionFirstFailure:
 
 
 class BoundReadDeadline:
+    deadline_route = None
+    deadline_phase = "readiness"
+
     def cleanup(self):
         # Even Actor.__enter__ cleans up before propagating a failed launch.
         failure = getattr(self.run.args, "inspection_failure", None)
@@ -324,19 +351,78 @@ class BoundReadDeadline:
         super().__exit__(exc_type, error, traceback)
 
     def _process_refusal(self, failure):
-        if failure == "DEADLINE":
-            return "BOUND_ACTOR_READ_DEADLINE"
         if getattr(self.run.args, "inspection_failure", None) is not None and failure in ("EOF", "HARNESS"):
             return "BOUND_PROTOCOL_" + failure
         return super()._process_refusal(failure)
 
+    def _bound_time_left(self, cutoff, *, phase=None):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            route = self.deadline_route
+            raise BoundActorDeadline(self.bound_role, route=route, cutoff=cutoff,
+                                     phase=(phase or self.deadline_phase) if route is not None else None)
+        return remaining
+
     def read_more(self):
+        observe.require(not self.eof, self._process_refusal("EOF"))
+        self._bound_time_left("read")
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.process.stdout, selectors.EVENT_READ)
+            ready = selector.select(timeout=self._bound_time_left("read"))
+            self._bound_time_left("read")
+            observe.require(ready, self._process_refusal("DEADLINE"))
+        self._bound_time_left("read")
+        raw = os.read(self.process.stdout.fileno(), 4096)
+        self._bound_time_left("read")
+        if not raw:
+            self.eof = True
+            return
+        self.total += len(raw)
+        observe.require(self.total <= 32 * 1024, self._process_refusal("OUTPUT"))
+        self.buffer.extend(raw)
+
+    def line(self):
+        self._bound_time_left("read")
+        line = super().line()
+        self._bound_time_left("read")
+        return line
+
+    def attest(self, fresh=False):
+        super().attest(fresh=fresh)
+        self._bound_time_left("verify")
+
+    def reply(self, answer="continue", *, phase=None):
+        observe.require(answer in ("continue", "withdraw"), "ORDINARY_ACTOR")
+        self._bound_time_left("command", phase=phase)
+        process = self.process
+        observe.require(process.poll() is None, self._process_refusal("IDENTITY"))
+        command = (answer + "\n").encode("ascii")
+        self._bound_time_left("command", phase=phase)
+        observe.require(process.stdin.write(command) == len(command), self._process_refusal("IDENTITY"))
+        self._bound_time_left("command", phase=phase)
+        process.stdin.flush()
+        if phase is not None:
+            self.deadline_phase = phase
+        self._bound_time_left("command", phase=phase)
+
+    def retire(self):
+        self.deadline_phase = "retirement"
+        ordinary_limit = super()._retirement_timeout()
         try:
-            return super().read_more()
-        except observe.Refusal as error:
-            if error.args == ("BOUND_ACTOR_READ_DEADLINE",):
-                raise BoundActorDeadline(self.bound_role) from None
+            status = self.process.wait(timeout=min(ordinary_limit, self._bound_time_left("wait")))
+        except subprocess.TimeoutExpired:
+            self._bound_time_left("wait")
             raise
+        observe.require(status in (0, -signal.SIGKILL), "ORDINARY_RETIREMENT")
+        self._bound_time_left("wait")
+        observe.require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
+        self._bound_time_left("verify")
+        return True
+
+    def completed_process(self):
+        retired = super().completed_process()
+        self._bound_time_left("verify")
+        return retired
 
 
 def writer_actor_type():
@@ -363,6 +449,8 @@ def actor_type():
             publication.Actor.__init__(self, run, case, mode, ())
             self.mode = mode
             self.inspection_failure = getattr(run.args, "inspection_failure", None)
+            if mode == "bound-inspection-first":
+                self.deadline_route = route
             self.bound_role = {
                 "bound-writer-first": "producer", "bound-inspection-first": "producer",
                 "bound-contender": "competitor", "bound-cold-empty": "cold-reader",
@@ -378,6 +466,23 @@ def actor_type():
             self.environment["KAREERO_INSPECTION_RESERVATION_CASE"] = mode
             self.environment["KAREERO_BOUND_JOURNEY"] = route
 
+        def finish(self):
+            self.reply(phase="completion")
+            self.marker("FIRST RESERVATION COMPLETE")
+            observe.require(self.completed_process(), "RESERVATION_ACTOR")
+
+        def interrupt(self):
+            self.deadline_phase = "interruption"
+            self.attest()
+            self._bound_time_left("command")
+            os.killpg(self.process.pid, signal.SIGKILL)
+            retired = self.retire()
+            observe.require(self.process.returncode == -signal.SIGKILL, "ORDINARY_RETIREMENT")
+            while (line := self.line()) is not None:
+                observe.require(line == "", "ORDINARY_ACTOR")
+            self.activity.finish_interrupted(retired)
+            self._bound_time_left("verify")
+
         def finish_interrupted(self, retired):
             require(retired and self.mode == "bound-inspection-first" and self.point == "before-reply")
             self.point = None
@@ -387,7 +492,7 @@ def actor_type():
 
 def confirmations_ready(producer):
     """Stop after the three real saves, before either refusal or any contender."""
-    producer.reply()
+    producer.reply(phase="confirmations")
     for _ in range(3):
         producer.materials("HELD")
     producer.paused("confirmations-ready")
@@ -396,9 +501,10 @@ def confirmations_ready(producer):
 def prior_choices_refused(producer, latest, unchanged):
     """A stale reading or a sibling cannot start another Materials transaction."""
     failure = getattr(producer, "inspection_failure", None)
-    for stage in ("stale-refused", "sibling-refused", "current"):
+    for stage, phase in (("stale-refused", "stale-choice"), ("sibling-refused", "sibling-choice"),
+                         ("current", "current-request")):
         with failure.at("confirmed-readings", protocol=True) if failure is not None else nullcontext():
-            producer.reply()
+            producer.reply(phase=phase)
             producer.paused(stage, latest if stage == "current" else None)
         unchanged()
 
@@ -549,8 +655,9 @@ def run_case(run, case, route, order, journey, deadline):
             writer.reply()
         else:
             stage("materials-hold", protocol=True)
-            producer.reply()
+            producer.reply(phase="materials-hold")
             producer.materials("HELD")
+            producer.deadline_phase = "proposal"
             stage("proposal-payload", protocol=True)
             proof = producer.payload("before-commit", binding_digest)
             stage("held-inventory")
@@ -586,7 +693,7 @@ def run_case(run, case, route, order, journey, deadline):
                 first.ORIGINAL: first.CLOSE, **first.writer_source_closes(route, "whole"),
             })
             stage("commit", protocol=True)
-            producer.reply()
+            producer.reply(phase="commit")
             after_proof = producer.payload("after-commit", binding_digest, proof)
             committed = case.snapshot()
             first.unchanged_files(confirmed, committed, changed=(first.LEDGER,))
@@ -599,7 +706,7 @@ def run_case(run, case, route, order, journey, deadline):
                   custody=None, nonce=nonce, journal=False)
             first.observe_events(movement, case, {first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR})
             stage("release", protocol=True)
-            producer.reply()
+            producer.reply(phase="release")
             release_proof = producer.payload("before-reply", binding_digest, proof)
             interrupted.verify_released(case, committed)
             require_parent_release(case, committed, producer)
@@ -620,7 +727,7 @@ def run_case(run, case, route, order, journey, deadline):
                 producer.interrupt()
                 observed["plannedInterruptions"] += 1
             else:
-                producer.reply()
+                producer.reply(phase="answer")
                 producer.paused("answered", binding_digest)
                 answer = {"step": "answered", "process": actor_identity(producer), "bindingDigest": binding_digest}
                 producer.finish()
@@ -628,6 +735,7 @@ def run_case(run, case, route, order, journey, deadline):
                 "process": owner, "group": group, "status": producer.process.returncode,
                 "retired": observe.exited(owner[0]), "answer": answer, "producerRecovery": answer is not None,
             })
+            producer._bound_time_left("verify")
             only_processes(writer)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
             stage("writer-resumed", protocol=True)
@@ -762,7 +870,11 @@ def main():
             try:
                 run(args, observed, mark, int(timer.deadline * 1_000_000_000))
             except BoundActorDeadline as error:
-                refusal = bound_receipt.deadline_refusal(error.role, steps)
+                failure = getattr(args, "inspection_failure", None)
+                if failure is None or not failure.failed:
+                    refusal = error.refusal(steps)
+                else:
+                    refusal = failure.refusal(steps)
             else:
                 receipt.update(outcome="PASS", cleanup=True,
                                counts={key: observed[key] for key in bound_receipt.COUNTS})
@@ -776,8 +888,8 @@ def main():
         # Only a checkpoint already observed can survive a failed unwind.
         status = 1
         failure = getattr(args, "inspection_failure", None)
-        if failure is not None and failure.category in bound_receipt.eligible_refusals(steps):
-            refusal = failure.category
+        if failure is not None:
+            refusal = failure.refusal(steps)
     if timer.timed_out:
         status = 124
         refusal = bound_receipt.VISIT_DEADLINE

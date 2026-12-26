@@ -203,7 +203,7 @@ class BoundLedgerControls(unittest.TestCase):
             audit = []
             actor.nonempty = lambda: next(stream, "")
             actor.attest = lambda: audit.append("attest")
-            actor.reply = lambda: audit.append("release " + actor.point)
+            actor.reply = lambda *, phase: audit.append("release " + actor.point)
             confirmations_ready(actor)
             audit.append("snapshot " + actor.point)
             prior_choices_refused(actor, latest, lambda: audit.append("verify " + actor.point))
@@ -770,6 +770,7 @@ class BoundProcessDeadlineControls(unittest.TestCase):
                     producer.reply = Mock()
                     producer.attest = Mock()
                     producer.buffer = bytearray("".join(line + "\n" for line in checkpoints[:count]), "ascii")
+                    producer.deadline = float("inf")
                     producer.eof = True
                     unchanged = Mock()
                     with self.assertRaisesRegex(observe.Refusal, "^BOUND_PROTOCOL_EOF$"):

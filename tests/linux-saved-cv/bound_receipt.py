@@ -25,10 +25,43 @@ DEADLINE_ROLES = ("producer", "competitor", "writer", "cold-reader")
 DEADLINE_PREFIX = "bound-actor-deadline-"
 
 
-def deadline_refusal(role, observed_steps):
+PRODUCER_CUTOFFS = {
+    "readiness": ("read", "verify"),
+    "confirmations": ("command", "read", "verify"),
+    "stale-choice": ("command", "read", "verify"),
+    "sibling-choice": ("command", "read", "verify"),
+    "current-request": ("command", "read", "verify"),
+    "materials-hold": ("command", "read"),
+    "proposal": ("read", "verify"),
+    "commit": ("command", "read", "verify"),
+    "release": ("command", "read", "verify"),
+}
+ROUTE_CUTOFFS = {
+    "campaign": {
+        "answer": ("command", "read", "verify"),
+        "completion": ("command", "read"),
+        "retirement": ("wait", "verify"),
+    },
+    "panta": {
+        "interruption": ("command", "verify"),
+        "retirement": ("read", "wait", "verify"),
+    },
+}
+
+
+def deadline_refusal(role, observed_steps, *, route=None, phase=None, cutoff=None):
     steps = tuple(observed_steps)
-    if (role in DEADLINE_ROLES and steps == STEPS[:len(steps)] and 1 <= len(steps) <= 4
-            and (role != "competitor" or len(steps) >= 3)):
+    if (role not in DEADLINE_ROLES or not 1 <= len(steps) <= 4 or steps != STEPS[:len(steps)]
+            or (role == "competitor" and len(steps) < 3)):
+        return None
+    if role == "producer" and len(steps) >= 3:
+        if route != ("campaign", "panta")[len(steps) - 3]:
+            return None
+        phases = {**PRODUCER_CUTOFFS, **ROUTE_CUTOFFS[route]}
+        if cutoff in phases.get(phase, ()):
+            return f"{DEADLINE_PREFIX}producer-{route}-{phase}-{cutoff}"
+        return None
+    if (route, phase) == (None, None) and cutoff in (None, "read"):
         return DEADLINE_PREFIX + role
     return None
 
@@ -63,7 +96,10 @@ def eligible_refusals(observed_steps):
     if len(steps) not in (3, 4) or steps != STEPS[:len(steps)]:
         return deadlines
     route = ("campaign", "panta")[len(steps) - 3]
-    return deadlines + tuple(f"inspection-first-{route}-{stage}-{kind}"
+    phases = {**PRODUCER_CUTOFFS, **ROUTE_CUTOFFS[route]}
+    producer = tuple(f"{DEADLINE_PREFIX}producer-{route}-{phase}-{cutoff}"
+                     for phase, cutoffs in phases.items() for cutoff in cutoffs)
+    return deadlines + producer + tuple(f"inspection-first-{route}-{stage}-{kind}"
                              for stage, kinds in INSPECTION_FIRST_STAGES.items()
                              for kind in kinds)
 
