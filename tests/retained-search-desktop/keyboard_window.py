@@ -28,7 +28,7 @@ class Driver(Protocol):
 
 _ROLES = {
     "heading": {"heading"},
-    "button": {"push button"},
+    "button": {"button", "push button"},
     "entry": {"entry", "text"},
     "checkbox": {"check box"},
     "text": {"paragraph", "static", "label", "text"},
