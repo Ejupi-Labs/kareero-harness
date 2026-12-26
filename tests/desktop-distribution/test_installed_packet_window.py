@@ -470,7 +470,11 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                     rows.pop(at)
                     rows.append(dict(value, id=23, parent=2, depth=3))
                 elif fault == "reversed":
-                    rows[at - 1:at + 1] = [value, rows[at - 1]]
+                    # Keep the orphan value away from the preceding Employer pair.
+                    term = rows[at - 1]
+                    del rows[at - 1:at + 1]
+                    first_term = next(i for i, row in enumerate(rows) if row["role"] == "description term")
+                    rows[first_term:first_term] = [value, term]
                 elif fault == "wrong":
                     value["name"] += " Extra text."
                 elif fault == "hidden":
@@ -513,14 +517,18 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
 
     def test_conflicting_final_field_vetoes_earlier_credit_on_the_same_listing(self):
         early = self.article({"excerpt": {"rect": (20, 715, 220, 30)}})
-        for conflict in ("different employer", "duplicate employer term"):
+        for conflict in ("different employer", "duplicate employer term", "changed text child"):
             with self.subTest(conflict=conflict):
                 final = self.article()
                 at = next(i for i, row in enumerate(final) if row["name"] == "Employer")
                 if conflict == "different employer":
                     final[at + 1]["name"] = "Another employer"
-                else:
+                elif conflict == "duplicate employer term":
                     final[at + 2:at + 2] = [dict(final[at], id=23), dict(final[at + 1], id=24)]
+                else:
+                    value = final[at + 1]
+                    final.append(dict(record("Another employer", "static", rect=value["rect"]),
+                                      id=23, parent=value["id"], depth=7))
                 self.assertIsNone(self.refused(self.driver([early] * 23 + [final])))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-employer")
 
