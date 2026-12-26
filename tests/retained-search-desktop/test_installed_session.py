@@ -12,11 +12,16 @@ from installed_window import WindowFailure
 from closed_storage import PROVIDER_DIR
 
 
+_SAVED = "01234567-89ab-4cde-8fed-012345678901"
+_SOURCE = "01234567-89ab-4cde-8fed-012345678902"
+
+
 class SessionOrchestrationTests(unittest.TestCase):
     def setUp(self):
         self.events = []
         self.visits = []
         self.failure = None
+        self.visible = (_SAVED, _SOURCE)
         self.launcher = Path("/fixture/install/bin/kareero")
         self.image = Path("/fixture/install/lib/kareero")
         self.root = Path("/fixture/profile")
@@ -122,13 +127,14 @@ class SessionOrchestrationTests(unittest.TestCase):
             window.before_confirm()
             if self.failure == "repeated":
                 window.before_confirm()
+        return self.visible if phase == "kept" else None
 
     def cut(self, root, phase, origin, previous):
         self.assertEqual(root, self.root)
         self.events.append(("cut", phase, origin, previous))
         if self.failure == "cut":
             raise ValueError("arbitrary withheld text")
-        return SimpleNamespace(phase=phase, origin=origin)
+        return SimpleNamespace(phase=phase, origin=origin, saved_operation=_SAVED, source_operation=_SOURCE)
 
     def run_session(self, origin="opportunities"):
         return run_session(self.launcher, self.image, self.digest, self.root, origin)
@@ -166,6 +172,19 @@ class SessionOrchestrationTests(unittest.TestCase):
                 self.assertEqual(caught.exception.phase, phase)
                 self.assertIn(caught.exception.reason, ("confirmation", "receiver"))
                 self.assertNotEqual(caught.exception.reason, "arbitrary withheld text")
+
+    def test_refuses_wrong_or_missing_visible_receipts_at_the_kept_cut(self):
+        for visible in ((_SOURCE, _SAVED), (_SAVED, "01234567-89ab-4cde-8fed-012345678903"),
+                        (_SAVED,), None):
+            with self.subTest(visible=visible):
+                self.events.clear()
+                self.visits.clear()
+                self.visible = visible
+                with self.assertRaises(SessionFailure) as caught:
+                    self.run_session()
+                self.assertEqual((caught.exception.phase, caught.exception.reason), ("kept", "references"))
+                self.assertEqual(self.visits, ["preview", "kept"])
+                self.assertNotIn(_SAVED, str(caught.exception))
 
     def test_refuses_unretired_window_without_cold_cut_and_cleans_observers(self):
         self.failure = "desktop"

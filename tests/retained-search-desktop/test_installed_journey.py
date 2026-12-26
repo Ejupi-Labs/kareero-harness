@@ -38,12 +38,14 @@ class KeyboardWindow:
     def assert_absent(self, target):
         self.events.append(("absent", target))
 
-    def activate(self, target, *, before_return=None):
+    def activate(self, target, *, scope_guard=None, confirm=False):
         self.events.append(("focused", target))
         if self.reject and self.reject(target, True):
             raise JourneyFailure("control")
-        if before_return:
-            before_return()
+        if scope_guard:
+            scope_guard()
+        if confirm:
+            self.before_confirm()
         self.events.append(("return", target))
 
     def enter(self, target, value):
@@ -77,7 +79,8 @@ class InstalledJourneyTests(unittest.TestCase):
 
     def test_confirmation_records_one_focused_boundary_and_uses_original_row_controls(self):
         window = KeyboardWindow()
-        run_visit(window, "kept", "opportunities", cut("preview", "opportunities"))
+        observed = run_visit(window, "kept", "opportunities", cut("preview", "opportunities"))
+        self.assertEqual(observed, (SAVED, SOURCE))
         events = window.events
         starts = [index for index, event in enumerate(events) if event[0] == "start-confirmation"]
         self.assertEqual(len(starts), 1)

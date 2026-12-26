@@ -92,9 +92,15 @@ class NativeKeyboardTests(unittest.TestCase):
             driver.rows[0]["states"].discard("FOCUSED")
             driver.rows[1]["states"].add("FOCUSED")
         driver.after_tab = focus
+        original_snapshot = driver.snapshot
+        def snapshot():
+            driver.keys.append("native-read")
+            return original_snapshot()
+        driver.snapshot = snapshot
         window = self.window(driver, lambda: driver.keys.append("boundary"))
-        window.activate(Target("button", "Confirm"), before_return=window.before_confirm)
-        self.assertEqual(driver.keys, ["Tab", "boundary", "Return"])
+        window.activate(Target("button", "Confirm"), scope_guard=lambda: driver.keys.append("scope"), confirm=True)
+        self.assertEqual(driver.keys.count("Tab"), 1)
+        self.assertEqual(driver.keys[-4:], ["scope", "native-read", "boundary", "Return"])
 
     def test_stale_focus_or_replaced_control_refuses_after_guard_callback(self):
         for changed in ("identity", "focus"):
@@ -106,7 +112,10 @@ class NativeKeyboardTests(unittest.TestCase):
                     else:
                         driver.rows[0]["states"].discard("FOCUSED")
                 with self.assertRaises(JourneyFailure):
-                    self.window(driver).activate(Target("button", "Confirm"), before_return=replace)
+                    self.window(driver, lambda: driver.keys.append("boundary")).activate(
+                        Target("button", "Confirm"), scope_guard=replace, confirm=True,
+                    )
+                self.assertNotIn("boundary", driver.keys)
                 self.assertNotIn("Return", driver.keys)
 
     def test_duplicate_or_crossed_description_values_refuse(self):
