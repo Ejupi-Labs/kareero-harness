@@ -12,9 +12,11 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile},
 };
-use rusqlite::{Connection, OptionalExtension};
 #[cfg(test)]
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, OptionalExtension};
+#[cfg(any(test, target_os = "linux"))]
+use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 #[cfg(all(test, unix))]
 use std::sync::Arc;
@@ -29,6 +31,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod bound_reservation_actor;
 
 const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
 const PROVISION: &str = "saved-cv-inspection-provision.json";
@@ -563,17 +568,69 @@ fn v4(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }
 
+fn passage_provision(profile: &ProvisionRecord) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        profile.version == passages::VERSION
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = profile;
+        false
+    }
+}
+
 fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> bool {
     r.request.valid()
         && valid_id(&r.attempt_id)
         && valid_hash(&r.requested_configuration)
         && v4(r.lock.nonce)
         && v4(r.store_witness)
+        && (r.passage_commitment.is_none()
+            || (passage_provision(profile)
+                && r.first_snapshot
+                && r.request.intent.predecessor().is_none()))
         && r.lock.file.0 == profile.ledger.0
         && r.request
             .intent
             .predecessor()
             .is_none_or(|id| id != &r.attempt_id && !r.first_snapshot)
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn insert_reservation<L: Serialize>(
+    tx: &Transaction<'_>,
+    profile: &ProvisionRecord,
+    count: i64,
+    reservation: &AdmissionReservation,
+    legacy: Option<L>,
+) -> Result<bool> {
+    let payload = serde_json::to_string(&DurableReservation {
+        generation: profile.generation,
+        reservation: reservation.clone(),
+        legacy,
+    })
+    .checked()?;
+    if payload.len() > MAX_RECORD_BYTES {
+        return Err(CustodyUnavailable);
+    }
+    tx.execute(
+        "INSERT INTO inspection_reservations VALUES(?1,?2,?3,?4,?5,?6,0)",
+        params![
+            count + 1,
+            reservation.request.operation_id,
+            reservation.request.binding.file_version_id,
+            reservation.attempt_id,
+            payload,
+            sha256(payload.as_bytes())
+        ],
+    )
+    .checked()?;
+    let changed = tx.execute(
+        "UPDATE inspection_profile SET reservations=?1,first_operation=coalesce(first_operation,?2) WHERE singleton=1 AND reservations=?3",
+        params![count + 1, reservation.request.operation_id, count],
+    ).checked()?;
+    Ok(changed == 1)
 }
 
 #[cfg(test)]
@@ -777,36 +834,20 @@ impl NativeInspectionCustody {
         if !eligible {
             return Ok(false);
         }
-        let payload = serde_json::to_string(&DurableReservation {
-            generation: self.profile.generation(),
-            reservation: r.clone(),
-            legacy: self.legacy.clone(),
-        })
-        .checked()?;
-        if payload.len() > MAX_RECORD_BYTES {
-            return Err(CustodyUnavailable);
-        }
-        tx.execute(
-            "INSERT INTO inspection_reservations VALUES(?1,?2,?3,?4,?5,?6,0)",
-            params![
-                state.count + 1,
-                r.request.operation_id,
-                self.binding.file_version_id,
-                r.attempt_id,
-                payload,
-                sha256(payload.as_bytes())
-            ],
+        insert_reservation(
+            tx,
+            &self.profile.record,
+            state.count,
+            r,
+            self.legacy.clone(),
         )
-        .checked()?;
-        let changed = tx.execute(
-            "UPDATE inspection_profile SET reservations=?1,first_operation=coalesce(first_operation,?2) WHERE singleton=1 AND reservations=?3",
-            params![state.count + 1, r.request.operation_id, state.count],
-        ).checked()?;
-        Ok(changed == 1)
     }
 
     fn advance(&self, r: &AdmissionReservation, old: ReservationPhase) -> Result<bool> {
-        if r.request.binding != self.binding || !self.current_lock(r.lock) {
+        if r.request.binding != self.binding
+            || !self.current_lock(r.lock)
+            || r.passage_commitment.is_some()
+        {
             return Ok(false);
         }
         let mut bound = self.profile.connect(true)?;
@@ -905,9 +946,11 @@ impl AdmissionProvenance for NativeInspectionCustody {
                 let latest =
                     latest_for_file(db, &binding.file_version_id, &self.profile.record, state)?;
                 if operation.as_ref().is_some_and(|entry| {
-                    Some(reservation_store(&entry.value.reservation)) != state.store
+                    entry.value.reservation.passage_commitment.is_some()
+                        || Some(reservation_store(&entry.value.reservation)) != state.store
                 }) || latest.as_ref().is_some_and(|entry| {
-                    &entry.value.reservation.request.binding != binding
+                    entry.value.reservation.passage_commitment.is_some()
+                        || &entry.value.reservation.request.binding != binding
                         || entry.proof != self.legacy
                 }) {
                     return Err(CustodyUnavailable);
@@ -924,6 +967,7 @@ impl AdmissionProvenance for NativeInspectionCustody {
     fn reserve(&self, reservation: &AdmissionReservation) -> ReservationResult {
         use ReservationResult::*;
         if reservation.request.binding != self.binding
+            || reservation.passage_commitment.is_some()
             || !valid_reservation(reservation, &self.profile.record)
             || !proof_matches(&self.binding, self.legacy.as_ref(), &self.profile.record)
         {
@@ -1064,8 +1108,276 @@ mod tests {
             requested_configuration: "f".repeat(64),
             store_witness: witness,
             first_snapshot: true,
+            passage_commitment: None,
             lock,
         }
+    }
+
+    fn first_publication_ledger() -> (
+        tempfile::TempDir,
+        Connection,
+        ProvisionRecord,
+        AdmissionReservation,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("custody");
+        let profile = InspectionProfile::provision_new(&root).unwrap().record;
+        let (_held, lock) = lock(&root);
+        let mut reservation = reserve_for(&draft("original"), "first-start", lock, Uuid::new_v4());
+        reservation.passage_commitment = PassageCommitment::new(Uuid::new_v4(), 2, "f".repeat(64));
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("{PROFILE_SCHEMA};{RESERVATION_SCHEMA};"))
+            .unwrap();
+        db.execute(
+            "INSERT INTO inspection_profile VALUES(1,?1,0,NULL)",
+            [profile.generation.to_string()],
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(insert_reservation(&tx, &profile, 0, &reservation, None::<()>).unwrap());
+        tx.commit().unwrap();
+        (temp, db, profile, reservation)
+    }
+
+    fn publication_row(db: &Connection) -> (i64, String, String) {
+        db.query_row(
+            "SELECT phase,payload,digest FROM inspection_reservations WHERE ordinal=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn first_publication_phases_compare_the_exact_original_row_and_advance_once() {
+        use super::bound_publication::advance;
+
+        let (_temp, mut db, profile, original) = first_publication_ledger();
+        let mut crossed = original.clone();
+        crossed.request.binding.file_version_id = "same-bytes-other-version".into();
+        let mut other_lock = original.clone();
+        other_lock.lock.nonce = Uuid::new_v4();
+        let mut stale_confirmation = original.clone();
+        stale_confirmation.passage_commitment =
+            PassageCommitment::new(Uuid::new_v4(), 2, "f".repeat(64));
+        let mut other_attempt = original.clone();
+        other_attempt.attempt_id = "another-attempt".into();
+        let mut wrong_configuration = original.clone();
+        wrong_configuration.requested_configuration = "a".repeat(64);
+        let mut legacy = original.clone();
+        legacy.passage_commitment = None;
+        for (old, next) in [
+            (
+                ReservationPhase::Unpublished,
+                ReservationPhase::PublicationFenced,
+            ),
+            (
+                ReservationPhase::PublicationFenced,
+                ReservationPhase::SnapshotPublicationClaimed,
+            ),
+        ] {
+            let before = publication_row(&db);
+            let tx = db.transaction().unwrap();
+            for wrong in [
+                &crossed,
+                &other_lock,
+                &stale_confirmation,
+                &other_attempt,
+                &wrong_configuration,
+                &legacy,
+            ] {
+                assert!(advance(&tx, profile.generation, wrong, old).is_err());
+                assert_eq!(publication_row(&tx), before);
+            }
+            assert!(advance(&tx, Uuid::new_v4(), &original, old).is_err());
+            tx.execute(
+                "UPDATE inspection_profile SET first_operation='other-start'",
+                [],
+            )
+            .unwrap();
+            assert!(advance(&tx, profile.generation, &original, old).is_err());
+            tx.execute(
+                "UPDATE inspection_profile SET first_operation=?1",
+                [&original.request.operation_id],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1",
+                ["b".repeat(64)],
+            )
+            .unwrap();
+            assert!(advance(&tx, profile.generation, &original, old).is_err());
+            tx.execute(
+                "UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1",
+                [&before.2],
+            )
+            .unwrap();
+            assert!(advance(&tx, profile.generation, &original, next).is_err());
+            advance(&tx, profile.generation, &original, old).unwrap();
+            assert!(advance(&tx, profile.generation, &original, old).is_err());
+            tx.commit().unwrap();
+            let after = publication_row(&db);
+            assert_eq!(after, (before.0 + 1, before.1, before.2));
+        }
+    }
+
+    #[test]
+    fn first_publication_completion_is_separate_canonical_and_cannot_replace_the_claim() {
+        use super::bound_publication::{
+            Completion, advance, complete, read_completion, recorded_reservation,
+        };
+
+        let (_temp, mut db, profile, original) = first_publication_ledger();
+        let proof = Completion {
+            witness: 11u64,
+            snapshot: 12u64,
+            reservation_digest: sha256(&serde_json::to_vec(&original).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        assert!(complete(&tx, profile.generation, &original, &proof).is_err());
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::Unpublished,
+        )
+        .unwrap();
+        assert!(complete(&tx, profile.generation, &original, &proof).is_err());
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        assert!(
+            read_completion::<u64>(&tx, profile.generation, &original)
+                .unwrap()
+                .is_none()
+        );
+        let claimed = publication_row(&tx);
+        let operation = &original.request.operation_id;
+        assert!(recorded_reservation(&tx, operation).is_err());
+        let crossed = Completion {
+            reservation_digest: "a".repeat(64),
+            ..proof.clone()
+        };
+        let malformed = Completion {
+            snapshot_digest: "not-a-digest".into(),
+            ..proof.clone()
+        };
+        let repeated = Completion {
+            snapshot: proof.witness,
+            ..proof.clone()
+        };
+        for wrong in [&crossed, &malformed, &repeated] {
+            assert!(complete(&tx, profile.generation, &original, wrong).is_err());
+            assert_eq!(publication_row(&tx), claimed);
+        }
+        complete(&tx, profile.generation, &original, &proof).unwrap();
+        let completed = publication_row(&tx);
+        assert!(complete(&tx, profile.generation, &original, &proof).is_err());
+        assert_eq!(publication_row(&tx), completed);
+        tx.commit().unwrap();
+
+        assert_eq!(completed.0, claimed.0);
+        assert_eq!(completed.2, sha256(completed.1.as_bytes()));
+        let mut expected: serde_json::Value = serde_json::from_str(&claimed.1).unwrap();
+        assert!(expected.get("publicationCompletion").is_none());
+        expected["publicationCompletion"] = serde_json::to_value(&proof).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&completed.1).unwrap(),
+            expected
+        );
+        assert_eq!(
+            read_completion(&db, profile.generation, &original).unwrap(),
+            Some(proof)
+        );
+        assert_eq!(recorded_reservation(&db, operation).unwrap(), original);
+        assert!(recorded_reservation(&db, "another-operation").is_err());
+        assert!(
+            read_entry(
+                &db,
+                "ordinal=1 AND operation=?1",
+                &original.request.operation_id,
+                &profile
+            )
+            .is_err()
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let profile = ProvisionRecord {
+                version: passages::VERSION,
+                ..profile.clone()
+            };
+            assert!(
+                read_stored_entry::<()>(
+                    &db,
+                    "ordinal=1 AND operation=?1",
+                    &original.request.operation_id,
+                    &profile
+                )
+                .is_err()
+            );
+        }
+        for corrupt in [
+            format!(
+                "{},\"publicationCompletion\":null}}",
+                claimed.1.strip_suffix('}').unwrap()
+            ),
+            completed.1.replace(&"d".repeat(64), "bad"),
+            completed.1.replace(
+                &sha256(&serde_json::to_vec(&original).unwrap()),
+                &"a".repeat(64),
+            ),
+        ] {
+            db.execute(
+                "UPDATE inspection_reservations SET payload=?1,digest=?2",
+                params![corrupt, sha256(corrupt.as_bytes())],
+            )
+            .unwrap();
+            assert!(read_completion::<u64>(&db, profile.generation, &original).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_reservation_keeps_its_encoding_and_cannot_enter_the_bound_publication_path() {
+        use super::bound_publication::advance;
+
+        let (_temp, mut db, profile, mut original) = first_publication_ledger();
+        original.passage_commitment = None;
+        let tx = db.transaction().unwrap();
+        tx.execute("DELETE FROM inspection_reservations", [])
+            .unwrap();
+        tx.execute(
+            "UPDATE inspection_profile SET reservations=0,first_operation=NULL",
+            [],
+        )
+        .unwrap();
+        assert!(insert_reservation(&tx, &profile, 0, &original, None::<()>).unwrap());
+        let before = publication_row(&tx);
+        assert!(before.1.ends_with("\"legacy\":null}"));
+        let read = read_stored_entry::<()>(
+            &tx,
+            "ordinal=1 AND operation=?1",
+            &original.request.operation_id,
+            &profile,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(read.value.reservation, original);
+        assert_eq!(read.value.phase, ReservationPhase::Unpublished);
+        assert!(
+            advance(
+                &tx,
+                profile.generation,
+                &original,
+                ReservationPhase::Unpublished
+            )
+            .is_err()
+        );
+        assert_eq!(publication_row(&tx), before);
     }
 
     #[test]
@@ -1222,6 +1534,10 @@ mod tests {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+#[path = "native_custody/bound_publication.rs"]
+mod bound_publication;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "native_custody/ordinary_tests.rs"]
 mod ordinary_tests;
@@ -1232,7 +1548,8 @@ mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
     ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
-    read_required_passages, read_settled_child,
+    publish_bound_first_child, read_required_passages, read_settled_child,
+    reserve_bound_first_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

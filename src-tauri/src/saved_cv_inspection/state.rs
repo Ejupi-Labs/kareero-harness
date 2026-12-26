@@ -343,6 +343,28 @@ impl DecisionRecord {
 }
 
 impl Attempt {
+    fn admitted(request: &AdmissionRequest, id: Id, configuration: &str) -> Self {
+        Self {
+            operation_id: request.operation_id.clone(),
+            intent: request.intent.clone(),
+            id,
+            requested_configuration: configuration.into(),
+            stage: Stage::Admitted,
+            status: AttemptStatus::Open {},
+            text_evidence: None,
+            pages: None,
+            coverage_commitment: None,
+            position: None,
+            position_revision: 0,
+            position_visit: None,
+            pending_positions: Vec::new(),
+            checks: Vec::new(),
+            findings: Vec::new(),
+            settlement_revision: 0,
+            decisions: Vec::new(),
+        }
+    }
+
     fn request(&self, binding: &SavedBinding) -> AdmissionRequest {
         AdmissionRequest {
             operation_id: self.operation_id.clone(),
@@ -850,7 +872,10 @@ impl InspectionStore {
         lock: Option<AdmissionLockWitness>,
     ) -> bool {
         let reservation = &entry.reservation;
-        if entry.phase != ReservationPhase::Unpublished || lock != Some(reservation.lock) {
+        if entry.phase != ReservationPhase::Unpublished
+            || lock != Some(reservation.lock)
+            || reservation.passage_commitment.is_some()
+        {
             return false;
         }
         let request = &reservation.request;
@@ -1385,6 +1410,7 @@ impl InspectionStore {
                     requested_configuration: attempt.requested_configuration.clone(),
                     store_witness: snapshot.admission_witness,
                     first_snapshot: first_admission,
+                    passage_commitment: None,
                     lock: lock.initialize()?,
                 };
                 self.sync_directory()?;
@@ -1417,6 +1443,70 @@ impl InspectionStore {
         Ok(value)
     }
 
+    /// Encode the exact first bound snapshot for native publication and passive readback.
+    /// The generic snapshot decoder has no authority to read this inspection record.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn confirmed_first_snapshot(reservation: &AdmissionReservation) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundSnapshot<'a> {
+            version: u32,
+            admission_witness: Uuid,
+            records: [BoundRecord<'a>; 1],
+        }
+
+        #[derive(Serialize)]
+        struct BoundRecord<'a> {
+            binding: &'a SavedBinding,
+            attempts: [BoundAttempt; 1],
+        }
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundAttempt {
+            #[serde(flatten)]
+            attempt: Attempt,
+            reservation_digest: Hash,
+        }
+
+        let request = &reservation.request;
+        let unavailable = Failure::InspectionStateUnreadable;
+        if !request.valid()
+            || !matches!(&request.binding.lineage, SavedLineage::Draft { .. })
+            || !matches!(request.intent, AdmissionIntent::Start {})
+            || !reservation.first_snapshot
+            || reservation.passage_commitment.is_none()
+            || !valid_id(&reservation.attempt_id)
+            || !valid_hash(&reservation.requested_configuration)
+            || [reservation.store_witness, reservation.lock.nonce]
+                .iter()
+                .any(|id| id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122)
+        {
+            return Err(unavailable);
+        }
+        let proof = reservation.continuation().map_err(|_| unavailable)?;
+        let bytes = serde_json::to_vec(&BoundSnapshot {
+            version: VERSION,
+            admission_witness: reservation.store_witness,
+            records: [BoundRecord {
+                binding: &request.binding,
+                attempts: [BoundAttempt {
+                    attempt: Attempt::admitted(
+                        request,
+                        reservation.attempt_id.clone(),
+                        &reservation.requested_configuration,
+                    ),
+                    reservation_digest: proof.reservation_digest,
+                }],
+            }],
+        })
+        .map_err(|_| unavailable)?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(unavailable);
+        }
+        Ok(bytes)
+    }
+
     /// The ordinary native reader already holds the original, existing lock
     /// and has read the sole first ledger row. Prove the narrower passive state
     /// without issuing a continuation or consulting installed configuration.
@@ -1434,7 +1524,10 @@ impl InspectionStore {
             return Err(Failure::BindingUnconfirmed);
         }
         if !matches!(self.read_snapshot()?, SnapshotReadback::Absent)
-            || !self.can_continue(entry, None, Some(lock))
+            || entry.phase != ReservationPhase::Unpublished
+            || reservation.lock != lock
+            || !reservation.first_snapshot
+            || reservation.request.intent.predecessor().is_some()
             || !reservation.request.valid()
             || !valid_id(&reservation.attempt_id)
             || !valid_hash(&reservation.requested_configuration)
@@ -1810,28 +1903,14 @@ impl InspectionStore {
             {
                 return Err(Failure::EvidenceUnconfirmed);
             }
-            let attempt = Attempt {
-                operation_id: request.operation_id.clone(),
-                intent: request.intent.clone(),
-                id: reservation.map_or_else(
+            let attempt = Attempt::admitted(
+                request,
+                reservation.map_or_else(
                     || Uuid::new_v4().to_string(),
                     |reserved| reserved.attempt_id.clone(),
                 ),
-                requested_configuration: requested_configuration.into(),
-                stage: Stage::Admitted,
-                status: AttemptStatus::Open {},
-                text_evidence: None,
-                pages: None,
-                coverage_commitment: None,
-                position: None,
-                position_revision: 0,
-                position_visit: None,
-                pending_positions: Vec::new(),
-                checks: Vec::new(),
-                findings: Vec::new(),
-                settlement_revision: 0,
-                decisions: Vec::new(),
-            };
+                requested_configuration,
+            );
             let mut receipt = attempt.readback(binding, true, artifacts);
             receipt.reservation_digest = continuation.map(|proof| proof.reservation_digest.clone());
             record.attempts.push(attempt);
@@ -2554,6 +2633,7 @@ mod tests {
                 requested_configuration: CONFIGURATION.into(),
                 store_witness: Uuid::new_v4(),
                 first_snapshot: true,
+                passage_commitment: None,
                 lock,
             },
             phase: ReservationPhase::Unpublished,
@@ -2592,6 +2672,184 @@ mod tests {
         fs::remove_file(snapshot).unwrap();
         assert!(check(&original).is_ok());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    fn first_confirmed_reservation() -> AdmissionReservation {
+        AdmissionReservation {
+            request: start(&binding(), "bound-original"),
+            attempt_id: "bound-attempt".into(),
+            requested_configuration: CONFIGURATION.into(),
+            store_witness: Uuid::from_u128(0x00000000_0000_4000_8000_000000000001),
+            first_snapshot: true,
+            lock: AdmissionLockWitness {
+                file: ((1, 2), (1, 3)),
+                nonce: Uuid::from_u128(0x00000000_0000_4000_8000_000000000002),
+            },
+            passage_commitment: PassageCommitment::new(
+                Uuid::from_u128(0x00000000_0000_4000_8000_000000000003),
+                2,
+                "d".repeat(64),
+            ),
+        }
+    }
+
+    fn legacy_first_snapshot_bytes(reservation: &AdmissionReservation) -> String {
+        format!(
+            concat!(
+                r#"{{"version":2,"admissionWitness":"{}","records":[{{"binding":{},"attempts":["#,
+                r#"{{"operationId":"{}","intent":{{"action":"start"}},"id":"{}","requestedConfiguration":"{}","#,
+                r#""stage":"admitted","status":{{"kind":"open"}},"textEvidence":null,"pages":null,"#,
+                r#""coverageCommitment":null,"position":null,"positionRevision":0,"checks":[],"findings":[],"#,
+                r#""settlementRevision":0,"decisions":[]}}]}}]}}"#,
+            ),
+            reservation.store_witness,
+            serde_json::to_string(&reservation.request.binding).unwrap(),
+            reservation.request.operation_id,
+            reservation.attempt_id,
+            reservation.requested_configuration,
+        )
+    }
+
+    #[test]
+    fn confirmed_first_snapshot_encodes_the_one_open_attempt_and_complete_reservation_digest() {
+        let reservation = first_confirmed_reservation();
+        let encoded = InspectionStore::confirmed_first_snapshot(&reservation).unwrap();
+        let digest = sha256(&serde_json::to_vec(&reservation).unwrap());
+        let expected = legacy_first_snapshot_bytes(&reservation).replace(
+            r#""decisions":[]"#,
+            &format!(r#""decisions":[],"reservationDigest":"{digest}""#),
+        );
+        assert_eq!(encoded, expected.as_bytes());
+        assert_eq!(
+            reservation.continuation().unwrap().reservation_digest,
+            digest
+        );
+
+        let mut changed_commitment = reservation.clone();
+        changed_commitment.passage_commitment =
+            PassageCommitment::new(Uuid::new_v4(), 3, "d".repeat(64));
+        let mut changed_lock = reservation.clone();
+        changed_lock.lock.nonce = Uuid::new_v4();
+        let mut changed_store = reservation.clone();
+        changed_store.store_witness = Uuid::new_v4();
+        for changed in [changed_commitment, changed_lock, changed_store] {
+            let new_digest = sha256(&serde_json::to_vec(&changed).unwrap());
+            assert_ne!(new_digest, digest);
+            let fresh = InspectionStore::confirmed_first_snapshot(&changed).unwrap();
+            assert_ne!(fresh, encoded);
+            assert!(String::from_utf8(fresh).unwrap().contains(&new_digest));
+        }
+    }
+
+    #[test]
+    fn confirmed_first_snapshot_refuses_unbound_retry_nonfirst_and_invalid_requests() {
+        let original = first_confirmed_reservation();
+        let mut cases = Vec::new();
+        let mut changed = original.clone();
+        changed.passage_commitment = None;
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.first_snapshot = false;
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.intent = AdmissionIntent::Retry {
+            expected_predecessor: "other-attempt".into(),
+        };
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.binding.lineage = SavedLineage::Legacy {
+            proof: LegacyProof::SavedUnderV1,
+        };
+        assert!(changed.request.valid());
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.operation_id.clear();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.attempt_id.clear();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.requested_configuration = "malformed".into();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.store_witness = Uuid::nil();
+        cases.push(changed);
+        let mut changed = original;
+        changed.lock.nonce = Uuid::nil();
+        cases.push(changed);
+
+        for rejected in cases {
+            assert!(InspectionStore::confirmed_first_snapshot(&rejected).is_err());
+        }
+    }
+
+    #[test]
+    fn generic_readback_keeps_legacy_bytes_and_refuses_a_bound_first_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = InspectionStore::new(dir.path(), None);
+        let reservation = first_confirmed_reservation();
+        let witness = dir.path().join(ADMISSION_WITNESS_FILE);
+        let file = dir.path().join(RECORD_FILE);
+        let encoded = InspectionStore::confirmed_first_snapshot(&reservation).unwrap();
+        let bound = String::from_utf8(encoded.clone()).unwrap();
+        let digest = reservation.continuation().unwrap().reservation_digest;
+        let old = legacy_first_snapshot_bytes(&reservation);
+        let write_owned = |path: &Path, bytes: &[u8]| {
+            open_owned(path, true, true)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        write_owned(&witness, reservation.store_witness.as_bytes());
+
+        write_owned(&file, old.as_bytes());
+        let read = store.load_snapshot().unwrap().unwrap();
+        assert_eq!(serde_json::to_vec(&read).unwrap(), old.as_bytes());
+
+        let prefix = format!(
+            r#""version":2,"admissionWitness":"{}""#,
+            reservation.store_witness
+        );
+        let reordered = format!(
+            r#""admissionWitness":"{}","version":2"#,
+            reservation.store_witness
+        );
+        let attempt = bound
+            .split_once(r#""attempts":["#)
+            .unwrap()
+            .1
+            .strip_suffix("]}]}")
+            .unwrap();
+        for changed in [
+            bound.clone(),
+            bound.replace(r#""stage":"admitted""#, r#""stage":"rendering""#),
+            bound.replace(
+                &reservation.store_witness.to_string(),
+                &Uuid::new_v4().to_string(),
+            ),
+            bound.replace(&digest, &"0".repeat(64)),
+            bound.replace(
+                &format!(r#""reservationDigest":"{digest}""#),
+                r#""reservationDigest":null"#,
+            ),
+            bound.replacen(&prefix, &reordered, 1),
+            bound.replacen(attempt, &format!("{attempt},{attempt}"), 1),
+        ] {
+            fs::write(&file, changed.as_bytes()).unwrap();
+            assert!(matches!(
+                store.load_snapshot(),
+                Err(Failure::InspectionStateUnreadable)
+            ));
+            assert_eq!(fs::read(&file).unwrap(), changed.as_bytes());
+            assert_eq!(changed.as_bytes() == encoded, changed == bound);
+        }
+
+        fs::write(&file, old.as_bytes()).unwrap();
+        fs::write(witness, Uuid::new_v4().as_bytes()).unwrap();
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(Failure::InspectionStateUnreadable)
+        ));
     }
 
     fn counts(
@@ -2914,6 +3172,63 @@ mod tests {
     #[test]
     fn continuing_retry_after_reservation_withdrawal_cannot_allocate_or_publish() {
         assert_withdrawn_reservation_cannot_publish(true);
+    }
+
+    #[test]
+    fn a_legacy_reservation_cannot_continue_with_claimed_passage_authority() {
+        let (profile, saved, execution, request, _) = interrupted_reservation(false);
+        let cold = profile.store();
+        let original = cold
+            .custody(saved.binding(), Some(&request.operation_id))
+            .unwrap()
+            .operation
+            .unwrap();
+        let proof = original.reservation.continuation().unwrap();
+        let mut claimed = serde_json::to_value(original.reservation).unwrap();
+        assert_eq!(claimed.as_object().unwrap().len(), 6);
+        claimed["passage_commitment"] = serde_json::json!({
+            "operation": Uuid::new_v4(),
+            "revision": 1,
+            "evidence_digest": "a".repeat(64),
+        });
+        let claimed: AdmissionReservation = serde_json::from_value(claimed).unwrap();
+        let claimed_proof = claimed.continuation().unwrap();
+        assert_ne!(proof, claimed_proof);
+        let files = snapshot(profile.path());
+        let effects = counts(&cold, saved.binding(), &execution);
+        let reservations = profile.reservation_counts();
+
+        assert_eq!(
+            cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: claimed_proof.clone(),
+                },
+                &ARTIFACTS,
+            ),
+            AdmissionReadback::Unconfirmed {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            cold.continue_admission(&saved, &claimed_proof, &ARTIFACTS),
+            AdmissionResult::Refused {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            *checked_continuation(cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: proof.clone()
+                },
+                &ARTIFACTS,
+            )),
+            proof
+        );
+        assert_eq!(snapshot(profile.path()), files);
+        assert_eq!(counts(&cold, saved.binding(), &execution), effects);
+        assert_eq!(profile.reservation_counts(), reservations);
     }
 
     fn assert_check_retains_original_after_replacement(retrying: bool) {
@@ -6306,6 +6621,7 @@ mod tests {
                     requested_configuration: CONFIGURATION.into(),
                     store_witness,
                     first_snapshot: true,
+                    passage_commitment: None,
                     lock: AdmissionLockWitness { file, nonce },
                 },
             );
@@ -6672,6 +6988,7 @@ mod tests {
                     lock: AdmissionLockWitness { file, nonce },
                     first_snapshot: true,
                     requested_configuration: CONFIGURATION.into(),
+                    passage_commitment: None,
                 },
             );
             if role == "read" {

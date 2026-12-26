@@ -4,11 +4,15 @@ use super::*;
 use crate::{
     campaign_materials::draft_order::{
         original_export::reservation_guard::OriginalHoldError,
-        saved_binding::required_passages::MatchedPassages,
+        saved_binding::required_passages::{InspectionPassageEvidence, MatchedPassages},
     },
-    saved_cv_inspection::native_custody::{
-        PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
-        append_required_passages, read_required_passages,
+    saved_cv_inspection::{
+        contract::{AdmissionRequest, Hash, Id, ReservationResult},
+        native_custody::{
+            PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
+            append_required_passages, publish_bound_first_child, read_required_passages,
+            reserve_bound_first_child,
+        },
     },
 };
 
@@ -16,6 +20,7 @@ pub(crate) struct Reading {
     pub record: Record,
     pub matched: MatchedPassages,
     pub confirmation: Option<PassageConfirmation>,
+    pub inspection: Option<InspectionPassageEvidence>,
 }
 
 /// The view receives neither the account commitment nor the physical witnesses.
@@ -35,12 +40,11 @@ impl Reading {
     }
 }
 
-fn compare(
-    held: &Held,
+pub(super) fn compare(
+    owner: &MaterialsWorkspace,
     source: &OriginalObservation,
     generation: Uuid,
 ) -> Result<MatchedPassages, Failure> {
-    let owner = &held.verified.binding;
     // Use the immutable birth of the account's workspace. The publication
     // endpoint can grow later and is checked separately on every read.
     let identity = serde_json::to_vec(&(
@@ -76,7 +80,7 @@ pub(crate) fn read(
     let evidence = verify_child(
         &held.records.workspace,
         &held.verified.lifecycle,
-        source.version(),
+        (&source, &held.verified.binding),
         root,
         &intact,
         &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),
@@ -92,7 +96,7 @@ pub(crate) fn read(
     source
         .prepare_first_reservation(&owner)
         .map_err(|_| Failure::OriginalSave)?;
-    let matched = compare(&held, &source, setup.generation)?;
+    let matched = compare(&held.verified.binding, &source, setup.generation)?;
     let confirmation = read_required_passages(
         &owner,
         (&child_witnesses(inspection), setup.generation),
@@ -112,6 +116,9 @@ pub(crate) fn read(
     {
         return Err(Failure::Inspection);
     }
+    let inspection = matched
+        .current_inspection_evidence(setup.generation, operation, confirmation.as_ref())
+        .map_err(|_| Failure::Inspection)?;
     let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);
@@ -120,6 +127,7 @@ pub(crate) fn read(
         record,
         matched,
         confirmation,
+        inspection,
     })
 }
 
@@ -140,7 +148,7 @@ fn append(
     let proof = source
         .prepare_first_reservation(&owner)
         .map_err(|_| Failure::OriginalSave)?;
-    let matched = compare(held, source, setup.generation)?;
+    let matched = compare(&held.verified.binding, source, setup.generation)?;
     if matched.claim != expected.claim || !matched.accepts(&positions) {
         return Err(Failure::OriginalSave);
     }
@@ -227,4 +235,214 @@ pub(crate) fn save(
         return Err(Failure::Inspection);
     }
     Ok(returned)
+}
+
+/// Native intent for a first unpublished reservation. Tool authority is separate.
+pub(crate) struct FirstPassageReservation {
+    pub request: AdmissionRequest,
+    pub attempt_id: Id,
+    pub requested_configuration: Hash,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only the isolated actor can request admission until publication and recovery are qualified"
+    )
+)]
+pub(crate) fn reserve_confirmed(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &Reading,
+    intent: FirstPassageReservation,
+    consent: &dyn Consent,
+) -> ReservationResult {
+    use ReservationResult::*;
+    let Some(commitment) = expected
+        .inspection
+        .as_ref()
+        .and_then(|value| value.commitment().ok())
+    else {
+        return Refused;
+    };
+    if !consent.current()
+        || !expected.record.seal.current()
+        || intent.request.binding != expected.record.binding
+        || !intent.request.valid()
+        || intent.request.intent.predecessor().is_some()
+    {
+        return Refused;
+    }
+    let Ok(held) = Held::open(root, false) else {
+        return Refused;
+    };
+    let original = &expected.record.seal.identity;
+    if original.workspace != held.verified.binding
+        || original.endpoint != held.verified.endpoint
+        || original.lifecycle != held.verified.lifecycle
+    {
+        return Refused;
+    }
+    let Ok(source) = held.read_source(lookup) else {
+        return Refused;
+    };
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return Refused;
+    };
+    let result: Result<_, Unconfirmed> = (|| {
+        require(source.version().binding() == &intent.request.binding)?;
+        observe_custody_child(&held, inspection, false)?;
+        let parent = || held.current();
+        let owner = held.owner(&parent);
+        let proof = source
+            .prepare_first_reservation(&owner)
+            .map_err(|_| Unconfirmed)?;
+        let matched =
+            compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
+        require(matched.claim == expected.matched.claim)?;
+        let mut outcome = Refused;
+        let mut proposal = None;
+        let mut intent = Some(intent);
+        let guarded = consent.reserve(&mut || {
+            require(consent.current())?;
+            held.source_current(&source, true)?;
+            require(expected.record.seal.current())?;
+            let intent = intent.take().ok_or(Unconfirmed)?;
+            let intact = || consent.current() && source.physical_current(&owner).is_ok();
+            outcome = reserve_bound_first_child(
+                &owner,
+                (&child_witnesses(inspection), setup.generation),
+                (source.version(), &matched),
+                &proof,
+                &intact,
+                |lock| {
+                    let reservation = AdmissionReservation {
+                        request: intent.request,
+                        attempt_id: intent.attempt_id,
+                        requested_configuration: intent.requested_configuration,
+                        store_witness: Uuid::new_v4(),
+                        first_snapshot: true,
+                        lock,
+                        passage_commitment: Some(commitment.clone()),
+                    };
+                    proposal = Some(reservation.clone());
+                    reservation
+                },
+            );
+            Ok(())
+        });
+        if guarded.is_err() && outcome != Refused {
+            outcome = Uncertain;
+        }
+        Ok((outcome, proposal))
+    })();
+    let released = release_custody(held, &source);
+    let Ok((outcome, proposal)) = result else {
+        return Refused;
+    };
+    if released.is_err() && outcome != Refused {
+        return Uncertain;
+    }
+    if outcome != Confirmed {
+        return outcome;
+    }
+    let Some(reservation) = proposal else {
+        return Uncertain;
+    };
+    #[cfg(test)]
+    if released.is_ok() {
+        crate::saved_cv_inspection::native_custody::bound_reservation_actor::observe(
+            "before-reply",
+            Some(&reservation),
+        );
+    }
+    let Ok(proof) = reservation.continuation() else {
+        return Uncertain;
+    };
+    match check_bound_reservation(root, lookup, &proof, &|| consent.current()) {
+        Ok(record) if record.seal.identity == *original => Confirmed,
+        _ => Uncertain,
+    }
+}
+
+/// An internal, exact continuation only. The ordinary command surface cannot call this.
+#[expect(
+    dead_code,
+    reason = "First snapshot publication has no ordinary command or qualified caller yet"
+)]
+pub(crate) fn publish_confirmed_first(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &AdmissionContinuation,
+    consent: &dyn Consent,
+) -> ReservationResult {
+    use ReservationResult::*;
+    let Ok(pending) = check_bound_reservation(root, lookup, expected, &|| consent.current()) else {
+        return Refused;
+    };
+    let Some(reservation) = pending.unpublished_reservation() else {
+        return Refused;
+    };
+    let Ok(held) = Held::open(root, false) else {
+        return Refused;
+    };
+    let original = &pending.seal.identity;
+    if original.workspace != held.verified.binding
+        || original.endpoint != held.verified.endpoint
+        || original.lifecycle != held.verified.lifecycle
+    {
+        return Refused;
+    }
+    let Ok(source) = held.read_source(lookup) else {
+        return Refused;
+    };
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return Refused;
+    };
+    let mut outcome = Refused;
+    let prepared = (|| {
+        require(source.version().binding() == &reservation.request.binding)?;
+        observe_custody_child(&held, inspection, false)?;
+        let parent = || held.current();
+        let owner = held.owner(&parent);
+        let source_proof = source
+            .prepare_first_reservation(&owner)
+            .map_err(|_| Unconfirmed)?;
+        let matched =
+            compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
+        let mut unused = Some(());
+        consent.reserve(&mut || {
+            unused.take().ok_or(Unconfirmed)?;
+            require(consent.current() && pending.seal.current())?;
+            held.source_current(&source, true)?;
+            let intact = || consent.current() && source.physical_current(&owner).is_ok();
+            outcome = publish_bound_first_child(
+                &owner,
+                (&child_witnesses(inspection), setup.generation),
+                (source.version(), &matched),
+                &source_proof,
+                &reservation,
+                &intact,
+            );
+            Ok(())
+        })
+    })();
+    let released = release_custody(held, &source);
+    if outcome == Refused {
+        return Refused;
+    }
+    if prepared.is_err() || released.is_err() || outcome != Confirmed {
+        return Uncertain;
+    }
+    match check(root, lookup, &|| consent.current()) {
+        Ok(record)
+            if record.seal.identity == *original
+                && record.recorded_reservation() == Some(reservation)
+                && record.seal.current() =>
+        {
+            Confirmed
+        }
+        _ => Uncertain,
+    }
 }

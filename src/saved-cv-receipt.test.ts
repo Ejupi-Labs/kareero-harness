@@ -4291,6 +4291,69 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
       ...Array.from({ length: 3 }, () => [checkInspection, { input: reference }])]);
   });
 
+const recordedInspection = 'Inspection request recorded for this version. No saved pages were confirmed.';
+
+it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_receipt'] as const).map(kind => ({ source, kind }))))(
+  'recovers the recorded first request for the original $source $kind without launching anything', async ({ source, kind }) => {
+    let response: unknown;
+    const { host, receipt, call, file, reference, row } = inspectionReceipt(source, kind, async () => response);
+    await click(receipt.action);
+    response = { state: 'reserved', binding: file.binding };
+    await click(button(host, checkRecord));
+    const status = host.querySelector<HTMLElement>('[data-saved-cv-inspection-result]')!;
+    expect(status.textContent).toContain('Inspection reserved');
+    response = { state: 'recorded', binding: structuredClone(file.binding) };
+    await click(button(host, checkRecord));
+    expect(host.querySelector('[data-saved-cv-inspection-result]')).toBe(status);
+    expect(status.textContent).toContain(recordedInspection);
+    expect(status.textContent).toContain(row.document!.filename);
+    expect(status.textContent).toContain(row.document!.fileVersionId);
+    expect(status.parentElement!.getAttribute('aria-labelledby')).toBe(status.id);
+    expect(document.activeElement).toBe(status.parentElement);
+    expect(host.textContent).not.toMatch(/Inspection reserved|Start inspection|Continue inspection|Retry inspection|Mark reviewed/u);
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    response = { state: 'unconfirmed', reason: 'inspection_unavailable' };
+    await click(button(host, checkRecord));
+    expect(status.textContent).toContain('Unconfirmed');
+    expect(status.textContent).not.toContain(recordedInspection);
+    expect(call.mock.calls).toEqual([[command, { input: reference }],
+      ...Array.from({ length: 3 }, () => [checkInspection, { input: reference }])]);
+  });
+
+it.each(['same bytes', 'another claim', 'private details', 'only status', 'unknown state'] as const)(
+  'cannot infer a recorded first request from %s', async fault => {
+    let response: unknown;
+    const { host, receipt, call, file } = inspectionReceipt('Panta', 'history', async () => response);
+    await click(receipt.action);
+    const binding = structuredClone(file.binding);
+    expect(binding.lineage.kind).toBe('draft');
+    if (fault === 'same bytes') binding.fileVersionId = fixtureId(992);
+    if (fault === 'another claim' && binding.lineage.kind === 'draft') binding.lineage.claimId = fixtureId(993);
+    response = fault === 'only status' ? { state: 'recorded' } : fault === 'private details'
+      ? { state: 'recorded', binding, attemptId: confirmationId }
+      : { state: fault === 'unknown state' ? 'published' : 'recorded', binding };
+    await click(button(host, checkRecord));
+    expect(host.textContent).toContain('Unconfirmed');
+    expect(host.textContent).not.toContain(recordedInspection);
+    expect(host.textContent).not.toContain(confirmationId);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+it('keeps later reading focus when a recorded first request arrives', async () => {
+  const wait = delayed();
+  const { host, receipt, file, call } = inspectionReceipt('Campaign', 'draft_receipt', async () => wait.response);
+  await click(receipt.action);
+  await click(button(host, checkRecord));
+  const target = button(host, 'Compare saved text')!;
+  target.focus();
+  wait.deliver({ state: 'recorded', binding: file.binding });
+  await flush();
+  expect(host.textContent).toContain(recordedInspection);
+  expect(document.activeElement).toBe(target);
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
 it.each(['wrong version', 'extra evidence', 'no binding'] as const)(
   'does not claim a reserved inspection from %s', async fault => {
     let response: unknown;

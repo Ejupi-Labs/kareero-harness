@@ -94,7 +94,7 @@ mod vacancy_store;
 ))]
 use saved_cv_inspection::contract;
 #[cfg(all(test, unix))]
-use saved_cv_inspection::plain_content;
+use saved_cv_inspection::{plain_content, role_evidence};
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;

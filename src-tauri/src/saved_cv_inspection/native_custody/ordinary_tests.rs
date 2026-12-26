@@ -195,7 +195,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
             &path,
             generation,
             &witnesses,
-            file,
+            (file, None),
             &|| true,
             &|_| true,
         )
@@ -226,6 +226,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
         requested_configuration: CONFIGURATION.into(),
         store_witness: Uuid::new_v4(),
         first_snapshot: true,
+        passage_commitment: None,
         lock: AdmissionLockWitness {
             file: StoreFile::bind(&child, INSPECTION_LOCK_FILE, true)
                 .unwrap()
@@ -364,7 +365,12 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
     let mut legacy = Connection::open_in_memory().unwrap();
     initialize(&mut legacy, generation);
     assert!(read_ledger(&legacy, generation).is_err());
-    let mut db = confirmation_ledger(generation);
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("inspection.sqlite3");
+    let mut db = Connection::open(&database).unwrap();
+    let setup = db.transaction().unwrap();
+    initialize_passage_ledger(&setup, generation).unwrap();
+    setup.commit().unwrap();
     assert!(read_ledger(&db, generation).unwrap().is_empty());
     assert!(read_ledger(&db, Uuid::new_v4()).is_err());
     let lock = AdmissionLockWitness {
@@ -460,7 +466,11 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
     .unwrap();
     exact(&separate, sibling_first, None, 1);
     tx.commit().unwrap();
+    drop(db);
 
+    let original_bytes = std::fs::read(&database).unwrap();
+    let db =
+        Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let records = read_ledger(&db, generation).unwrap();
     assert_eq!(records.len(), 3);
     assert_eq!(
@@ -471,6 +481,7 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
         exact_record(&records, &original, None),
         Ok(Some(&original_second))
     );
+    assert_eq!(exact_record(&records, &sibling, None), Ok(Some(&separate)));
     assert!(exact_record(&records, &sibling, Some(first)).is_err());
     assert_eq!(
         exact_record(&records, &passage_claim("different-file"), None),
@@ -482,6 +493,9 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
         })
         .unwrap();
     assert_eq!(starts, 0);
+    drop(db);
+    assert_eq!(std::fs::read(&database).unwrap(), original_bytes);
+    let db = Connection::open(&database).unwrap();
     db.execute(
         "UPDATE inspection_passages SET digest=?1 WHERE ordinal=1",
         ["0".repeat(64)],
@@ -561,7 +575,7 @@ fn primed_passage_ledger_is_read_only_without_an_inspection_start() {
             &path,
             generation,
             &witnesses,
-            &saved,
+            (&saved, None),
             &|| true,
             &|_| true,
         )
@@ -637,4 +651,119 @@ fn interrupted_passage_lock_is_preserved_and_proves_no_result() {
         .is_err()
     );
     assert_eq!(protected_bytes(&child), interrupted);
+}
+
+#[test]
+#[ignore = "Requires the independently admitted disposable Linux account and physical filesystem handles"]
+fn first_snapshot_publication_is_exclusive_and_readback_binds_both_actual_objects() {
+    use super::ordinary::reservation::publication::{
+        check_first_snapshot, publish_first_snapshot, write_store_witness,
+    };
+    use super::{INSPECTION_SNAPSHOT_FILE, INSPECTION_SNAPSHOT_WITNESS_FILE};
+
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let directory = fs::File::open(workspace.path()).unwrap();
+    let witness_path = workspace.path().join(INSPECTION_SNAPSHOT_WITNESS_FILE);
+    let snapshot_path = workspace.path().join(INSPECTION_SNAPSHOT_FILE);
+    let nonce = Uuid::new_v4();
+    let canonical = b"synthetic canonical snapshot bytes";
+    let digest = "d".repeat(64);
+    let witness = write_store_witness(&directory, nonce, &|| true).unwrap();
+    assert_eq!(
+        fs::read(&witness_path).unwrap().as_slice(),
+        nonce.as_bytes()
+    );
+    assert!(write_store_witness(&directory, nonce, &|| true).is_err());
+
+    let complete =
+        publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).unwrap();
+    assert_eq!(fs::read(&snapshot_path).unwrap().as_slice(), canonical);
+    assert!(
+        publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).is_err()
+    );
+    let stable = protected_bytes(workspace.path());
+    assert!(check_first_snapshot(&directory, &complete, nonce, &digest, canonical).is_ok());
+    assert!(
+        check_first_snapshot(&directory, &complete, nonce, &"a".repeat(64), canonical).is_err()
+    );
+    assert!(
+        check_first_snapshot(&directory, &complete, Uuid::new_v4(), &digest, canonical).is_err()
+    );
+    assert_eq!(protected_bytes(workspace.path()), stable);
+    for leaf in [witness_path, snapshot_path] {
+        let retired = workspace.path().join("retired-original");
+        fs::rename(&leaf, &retired).unwrap();
+        assert!(check_first_snapshot(&directory, &complete, nonce, &digest, canonical).is_err());
+        fs::copy(&retired, &leaf).unwrap();
+        assert_eq!(fs::read(&leaf).unwrap(), fs::read(&retired).unwrap());
+        assert!(check_first_snapshot(&directory, &complete, nonce, &digest, canonical).is_err());
+        fs::rename(retired, leaf).unwrap();
+        assert!(check_first_snapshot(&directory, &complete, nonce, &digest, canonical).is_ok());
+    }
+}
+
+#[test]
+#[ignore = "Requires the independently admitted disposable Linux account and physical filesystem handles"]
+fn interrupted_first_publication_keeps_evidence_and_never_issues_completion() {
+    use super::ordinary::reservation::publication::{publish_first_snapshot, write_store_witness};
+    use super::{INSPECTION_SNAPSHOT_FILE, INSPECTION_SNAPSHOT_WITNESS_FILE};
+
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+    for boundary in [
+        "before-witness",
+        "witness-created",
+        "temporary-created",
+        "snapshot-renamed",
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let directory = fs::File::open(workspace.path()).unwrap();
+        let witness_path = workspace.path().join(INSPECTION_SNAPSHOT_WITNESS_FILE);
+        let snapshot_path = workspace.path().join(INSPECTION_SNAPSHOT_FILE);
+        let nonce = Uuid::new_v4();
+        let canonical = b"synthetic canonical snapshot bytes";
+        if boundary.starts_with("before") || boundary == "witness-created" {
+            let outcome = write_store_witness(&directory, nonce, &|| {
+                boundary != "before-witness" && !witness_path.exists()
+            });
+            assert!(outcome.is_err(), "{boundary}");
+            assert_eq!(witness_path.exists(), boundary == "witness-created");
+            assert!(!snapshot_path.exists());
+        } else {
+            let witness = write_store_witness(&directory, nonce, &|| true).unwrap();
+            let outcome = publish_first_snapshot(
+                &directory,
+                &witness,
+                nonce,
+                &"d".repeat(64),
+                canonical,
+                &|| {
+                    if boundary == "temporary-created" {
+                        fs::read_dir(workspace.path()).unwrap().count() == 1
+                    } else {
+                        !snapshot_path.exists()
+                    }
+                },
+            );
+            assert!(outcome.is_err(), "{boundary}");
+            assert!(witness_path.exists());
+            if boundary == "snapshot-renamed" {
+                assert_eq!(fs::read(&snapshot_path).unwrap().as_slice(), canonical);
+            } else {
+                assert!(!snapshot_path.exists());
+                assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 2);
+            }
+            assert!(
+                publish_first_snapshot(
+                    &directory,
+                    &witness,
+                    nonce,
+                    &"d".repeat(64),
+                    canonical,
+                    &|| true
+                )
+                .is_err()
+            );
+        }
+    }
 }

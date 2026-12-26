@@ -6,6 +6,30 @@ import sys
 
 HELPERS = "/kareero-cv-scope/helpers"
 INTERPRETER = "/usr/bin/python3"
+COMMON = {
+    "account_bootstrap.py", "native_scope.py", "observe.py", "case_results.py",
+    "ordinary_publication.py", "ordinary_publication_records.py", "published_save_records.py",
+    "first_reservation.py", "interrupted_reservation.py", "visit_progress.py",
+}
+ORIGINAL = COMMON | {
+    "later_word_save.py", "reorder_images.py", "reorder_during_inspection.py",
+    "reorder_during_inspection_records.py",
+}
+BOUND = COMMON | {"bound_reservation.py", "bound_receipt.py", "bound-source"}
+
+
+def observer_inventory():
+    names = set(os.listdir(HELPERS))
+    if names not in (ORIGINAL, BOUND):
+        return None
+    for name in names:
+        info = os.lstat(HELPERS + "/" + name)
+        if (info.st_uid, info.st_gid, info.st_mode, info.st_nlink) != (0, 0, 0o100444, 1):
+            return None
+    if names == BOUND and any(os.path.lexists("/kareero-cv-scope/" + name)
+                              for name in ("earlier-writer", "current-writer", "writer-images")):
+        return None
+    return "bound" if names == BOUND else "original"
 
 
 def allowed_start(arguments, uid, gid, pid):
@@ -28,6 +52,9 @@ def entry():
         info = os.lstat(name)
         if (info.st_uid, info.st_gid, info.st_mode) != (0, 0, 0o40755):
             return 100
+    inventory = observer_inventory()
+    if inventory is None:
+        return 100
     # The interpreter itself supplies all standard modules. Append only the
     # immutable helper directory staged and verified by the outer runner.
     sys.path.append(HELPERS)
@@ -43,14 +70,17 @@ def entry():
         except Exception:
             return 103
     try:
-        import observe
+        if inventory == "bound":
+            import bound_reservation as observer
+        else:
+            import observe as observer
     except Exception:
         return 102
-    sys.argv[:] = [observe.__file__, "--executable", "/kareero-cv-scope/test-image",
+    sys.argv[:] = [observer.__file__, "--executable", "/kareero-cv-scope/test-image",
                    "--home", "/kareero-cv-scope/home", "--gate", "/kareero-cv-scope/observation",
                    "--uid", sys.argv[1], "--gid", sys.argv[2], "--digest", sys.argv[3]]
     try:
-        return observe.main()
+        return observer.main()
     except Exception:
         return 104
 

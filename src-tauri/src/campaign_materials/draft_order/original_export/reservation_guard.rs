@@ -166,4 +166,6 @@ fn materials_progress(point: &str) {
     use std::io::Write;
     println!("RESERVATION MATERIALS {point}");
     std::io::stdout().flush().unwrap();
+    #[cfg(target_os = "linux")]
+    crate::saved_cv_inspection::native_custody::bound_reservation_actor::observe(point, None);
 }

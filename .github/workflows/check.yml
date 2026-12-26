@@ -83,6 +83,31 @@ jobs:
           github.run_attempt == 1
         run: bash tests/linux-saved-cv/qualify.sh
 
+  confirmed-passages:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+      github.workflow_sha == github.sha &&
+      github.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal --component clippy
+      - name: Verify the confirmed original after competing requests and a lost answer
+        run: bash tests/linux-saved-cv/qualify_bound.sh
+
   saved-page-verifier-arm64:
     if: >-
       github.event_name == 'workflow_dispatch' &&
