@@ -121,6 +121,23 @@ describe('local retained search request boundary', () => {
     }
   });
 
+  it('retains the original consent for Check and never rearms it from a replayed review', async () => {
+    const reply = { collection, consent, brief: nativeBrief, fields: briefFields(brief) };
+    const native = vi.fn(async (command: string) => {
+      if (command === 'review_retained_panta_first') return reply;
+      if (command === 'confirm_retained_panta_first') return 'uncertain';
+      if (command === 'open_retained_panta_first') return unresolved;
+      throw new Error('unexpected command');
+    });
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    await requests.review(brief);
+    expect(await requests.confirm(consent)).toBe('uncertain');
+    await expect(requests.review(brief)).rejects.toThrow();
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    expect((await requests.open(selection)).header.originalRead).toBe(consent);
+    expect(native.mock.calls.filter(([command]) => command === 'confirm_retained_panta_first')).toHaveLength(1);
+  });
+
   it('discards late Direct and Agent replies and sends the child generation only', async () => {
     const nav = vi.fn(async command => command === 'enter_agent_panta_search' ? agent : null);
     const parent = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
