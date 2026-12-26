@@ -402,7 +402,9 @@ async fn authorized_page_has_one_first_poll_and_one_arrival_across_concurrent_la
         let entry = Arc::clone(&entry);
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(8);
-            while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+            loop {
+                let completed = done.load(Ordering::Acquire);
+                assert!(Instant::now() < deadline, "receiver expired before cold reads");
                 match listener.accept() {
                     Ok((mut socket, _)) => {
                         socket.set_nonblocking(false).unwrap();
@@ -434,6 +436,9 @@ async fn authorized_page_has_one_first_poll_and_one_arrival_across_concurrent_la
                         socket.write_all(body).unwrap();
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if completed {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(5))
                     }
                     Err(error) => panic!("controlled receiver: {error}"),
