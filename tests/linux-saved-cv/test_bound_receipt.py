@@ -9,19 +9,20 @@ from ordinary_publication_records import canonical
 
 REVISION, TREE, IMAGE = "a" * 40, "b" * 40, "c" * 64
 COUNTS = {
-    "actors": 44, "normalExits": 43, "plannedInterruptions": 1, "confirmations": 12,
+    "actors": 56, "normalExits": 54, "plannedInterruptions": 2, "confirmations": 12,
     "busyRefusals": 2, "competingRefusals": 2, "blockedWritersCompleted": 2, "durableWinners": 2,
     "uninspectedReads": 4, "reservedReads": 4,
+    "recordedOriginals": 2, "publicationRefusals": 2, "draftUpdates": 4, "recordedReads": 8,
 }
 STEPS = ("account-ready", "campaign-writer-first", "panta-writer-first", "campaign-inspection-first",
-         "panta-inspection-first", "final-verification")
+         "panta-inspection-first", "campaign-recorded", "panta-recorded", "final-verification")
 CLEAN = {"actorsRetired": True, "mountsReleased": True, "rootsDisposed": True, "imageUnchanged": True}
 
 
 class BoundReceiptControls(unittest.TestCase):
     def setUp(self):
         self.payload = {
-            "schema": "linux-confirmed-passages-v1", "revision": REVISION, "tree": TREE,
+            "schema": "linux-confirmed-passages-v2", "revision": REVISION, "tree": TREE,
             "executableSha256": IMAGE, "outcome": "PASS", "lastStep": STEPS[-1],
             "cleanup": True, "counts": COUNTS.copy(),
         }
@@ -53,6 +54,33 @@ class BoundReceiptControls(unittest.TestCase):
         for raw in (bad[:-1] + b',"outcome":"PASS"}', bad + b'{}', bad + b' ' * 2048):
             with self.assertRaises(observe.Refusal):
                 self.verify(raw=raw)
+
+    def test_publication_requires_the_full_reservation_prefix_and_both_later_reads(self):
+        from bound_receipt import RESERVATION_COUNTS
+
+        preceding = {k: v for k, v in COUNTS.items()
+                     if k not in ("recordedOriginals", "publicationRefusals", "draftUpdates", "recordedReads")}
+        preceding.update(actors=44, normalExits=43, plannedInterruptions=1)
+        self.assertEqual(RESERVATION_COUNTS, preceding)
+        for key in COUNTS:
+            for replacement in (True, COUNTS[key] - 1, COUNTS[key] + 1):
+                with self.subTest(key=key, replacement=replacement), self.assertRaises(observe.Refusal):
+                    self.verify({**self.payload, "counts": {**COUNTS, key: replacement}})
+        for value in (preceding, {**COUNTS, "unverified": 1}):
+            with self.assertRaises(observe.Refusal):
+                self.verify({**self.payload, "counts": value})
+        with self.assertRaises(observe.Refusal):
+            self.verify({**self.payload, "schema": "linux-confirmed-passages-v1"})
+        for step in (5, 6):
+            with self.assertRaises(observe.Refusal):
+                self.verify(trace=STEPS[:step] + STEPS[step + 1:])
+        for size in (5, 6, 7):
+            trace = STEPS[:size]
+            incomplete = {**self.payload, "outcome": "INCOMPLETE", "lastStep": trace[-1]}
+            with self.assertRaises(observe.Refusal):
+                self.verify(incomplete, trace=trace)
+            del incomplete["counts"]
+            self.assertEqual(self.verify(incomplete, trace=trace), incomplete)
 
     def test_incomplete_or_uncertain_cleanup_cannot_carry_success_counts(self):
         for flag in CLEAN:
