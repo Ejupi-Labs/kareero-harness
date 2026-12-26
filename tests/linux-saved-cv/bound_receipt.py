@@ -12,7 +12,7 @@ STEPS = ("account-ready", "campaign-writer-first", "panta-writer-first", "campai
 RESERVATION_COUNTS = {
     "actors": 44, "normalExits": 43, "plannedInterruptions": 1, "confirmations": 12,
     "busyRefusals": 2, "competingRefusals": 2, "blockedWritersCompleted": 2, "durableWinners": 2,
-    "uninspectedReads": 4, "reservedReads": 4,
+    "uninspectedReads": 4, "reservedReads": 4, "insideStaleRefusals": 2,
 }
 COUNTS = {
     **RESERVATION_COUNTS,

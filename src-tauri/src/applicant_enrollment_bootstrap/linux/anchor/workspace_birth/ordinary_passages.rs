@@ -317,6 +317,11 @@ pub(crate) fn reserve_confirmed(
                 &proof,
                 &intact,
                 |lock| {
+                    #[cfg(test)]
+                    let commitment =
+                        crate::saved_cv_inspection::native_custody::bound_reservation_actor::proposal_commitment(
+                            &commitment,
+                        );
                     let reservation = AdmissionReservation {
                         request: intent.request,
                         attempt_id: intent.attempt_id,
@@ -335,14 +340,25 @@ pub(crate) fn reserve_confirmed(
         if guarded.is_err() && outcome != Refused {
             outcome = Uncertain;
         }
-        Ok((outcome, proposal))
+        Ok((outcome, proposal, guarded.is_ok()))
     })();
     let released = release_custody(held, &source);
-    let Ok((outcome, proposal)) = result else {
+    let Ok((outcome, proposal, _guarded)) = result else {
         return Refused;
     };
     if released.is_err() && outcome != Refused {
         return Uncertain;
+    }
+    #[cfg(test)]
+    if outcome == Refused
+        && _guarded
+        && released.is_ok()
+        && crate::saved_cv_inspection::native_custody::bound_reservation_actor::released_stale()
+    {
+        crate::saved_cv_inspection::native_custody::bound_reservation_actor::observe(
+            "stale-comparison-released",
+            proposal.as_ref(),
+        );
     }
     if outcome != Confirmed {
         return outcome;

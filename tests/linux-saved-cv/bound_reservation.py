@@ -35,7 +35,7 @@ def valid_digest(value):
     return isinstance(value, str) and observe.DIGEST.fullmatch(value) is not None
 
 
-def verify_passages(head, rows, generation, binding, claims, lock, positions, *, prior=()):
+def verify_passages(head, rows, generation, binding, claims, lock, positions, *, prior=(), ordered_original=False):
     require(observe.canonical_uuid(generation) and len(rows) == 3 and len(claims) == 2
             and len(prior) <= len(rows) and tuple(rows[:len(prior)]) == tuple(prior))
     original, sibling = claims
@@ -50,6 +50,7 @@ def verify_passages(head, rows, generation, binding, claims, lock, positions, *,
                 and choices == sorted(set(choices)))
     previous = None
     seen = []
+    originals = []
     for ordinal, (row, claim, revision) in enumerate(zip(rows, (sibling, original, original), (1, 1, 2)), 1):
         require(len(row) == 5)
         index, operation, version, raw, hash_value = row
@@ -67,23 +68,31 @@ def verify_passages(head, rows, generation, binding, claims, lock, positions, *,
         require(canonical(expected).decode("utf-8") == raw and observe.digest(raw.encode()) == hash_value)
         previous = hash_value
         seen.append(operation)
+        if ordinal != 1:
+            originals.append((operation, revision, milliseconds))
     require(len(head) == 1 and len(head[0]) == 4 and type(head[0][0]) is int and type(head[0][2]) is int
             and tuple(head[0]) == (1, generation, 3, previous))
-    instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=milliseconds)
-    refined_time = instant.isoformat(timespec="seconds").removesuffix("+00:00")
-    fraction = f"{milliseconds % 1000:03d}".rstrip("0")
-    native_time = refined_time + ("." + fraction if fraction else "") + "Z"
-    roles = [("ApprovedName", positions["name"])]
-    roles.extend(("ApprovedContact", ordinal) for ordinal in positions["contact"])
-    roles.extend(({"EssentialSection": f"saved-passage-{ordinal}"}, ordinal) for ordinal in positions["essential"])
-    evidence = {"claim": original, "page_binding_digest": digest(binding), "generation": generation,
-                "operation": seen[-1], "revision": 2, "confirmed_at_ms": milliseconds,
-                "roles": {"review": binding["review"], "authority": {"ExplicitConfirmation": {
-                    "name": original["ownerDigest"], "time": native_time}},
-                    "roles": [{"role": role, "span": {"Occurrences": {"start": ordinal - 1, "end": ordinal}}}
-                              for role, ordinal in roles]}}
-    return {"operation": seen[-1], "revision": 2,
-            "evidence_digest": digest(["inspection-passage-commitment-v1", evidence])}
+
+    def commitment(operation, revision, milliseconds):
+        instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=milliseconds)
+        refined_time = instant.isoformat(timespec="seconds").removesuffix("+00:00")
+        fraction = f"{milliseconds % 1000:03d}".rstrip("0")
+        native_time = refined_time + ("." + fraction if fraction else "") + "Z"
+        roles = [("ApprovedName", positions["name"])]
+        roles.extend(("ApprovedContact", ordinal) for ordinal in positions["contact"])
+        roles.extend(({"EssentialSection": f"saved-passage-{ordinal}"}, ordinal) for ordinal in positions["essential"])
+        evidence = {"claim": original, "page_binding_digest": digest(binding), "generation": generation,
+                    "operation": operation, "revision": revision, "confirmed_at_ms": milliseconds,
+                    "roles": {"review": binding["review"], "authority": {"ExplicitConfirmation": {
+                        "name": original["ownerDigest"], "time": native_time}},
+                        "roles": [{"role": role, "span": {"Occurrences": {"start": ordinal - 1, "end": ordinal}}}
+                                  for role, ordinal in roles]}}
+        return {"operation": operation, "revision": revision,
+                "evidence_digest": digest(["inspection-passage-commitment-v1", evidence])}
+
+    if ordered_original:
+        return tuple(commitment(*record) for record in originals)
+    return commitment(*originals[-1])
 
 
 def verify_winner(head, rows, *, generation, binding, lock, operation, attempt, configuration,
@@ -173,7 +182,7 @@ def verify_producer_exit(route, producer, pause, outcome):
     require(canonical(outcome) == canonical(expected))
 
 
-def ledger(case, inventory, generation, binding, claims, positions, *, prior=()):
+def ledger(case, inventory, generation, binding, claims, positions, *, prior=(), ordered_original=False):
     """Open only the attested rollback-mode ledger and decode its committed view."""
     import first_reservation as first
     import ordinary_publication as publication
@@ -187,7 +196,8 @@ def ledger(case, inventory, generation, binding, claims, positions, *, prior=())
         publication.verify_inspection_schema(db)
         passages = tuple(observe.rows(db, "SELECT * FROM inspection_passages ORDER BY ordinal", 3))
         head = observe.rows(db, "SELECT * FROM inspection_passage_head", 1)
-        commitment = verify_passages(head, passages, generation, binding, claims, lock, positions, prior=prior)
+        commitment = verify_passages(head, passages, generation, binding, claims, lock, positions,
+                                     prior=prior, ordered_original=ordered_original)
         singleton = observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1)
         reservations = tuple(observe.rows(db, "SELECT * FROM inspection_reservations ORDER BY ordinal", 1))
     require(publication.native_identity(case.root / first.LEDGER) ==
@@ -281,12 +291,76 @@ def confirmations_ready(producer):
     producer.paused("confirmations-ready")
 
 
-def prior_choices_refused(producer, latest, unchanged):
-    """A stale reading or a sibling cannot start another Materials transaction."""
-    for stage in ("stale-refused", "sibling-refused", "current"):
+def prior_choices_refused(producer, latest, unchanged, *, inside=None):
+    """The two early refusals cannot start another Materials transaction."""
+    for stage in ("stale-refused", "sibling-refused"):
         producer.reply()
-        producer.paused(stage, latest if stage == "current" else None)
+        producer.paused(stage, None)
         unchanged()
+    if inside is not None:
+        inside()
+    producer.reply()
+    producer.paused("current", latest)
+    unchanged()
+
+
+def verify_parent_and_file_locks(case, inventory, actor):
+    import first_reservation as first
+    import ordinary_publication as publication
+
+    for leaf in ("configuration", publication.DATA):
+        first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+    first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
+    first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
+
+
+def require_no_stale_journal(inventory):
+    import first_reservation as first
+
+    require(first.JOURNAL not in inventory and first.ORIGINAL + "-journal" not in inventory)
+
+
+def verify_stale_hold(case, producer, inventory):
+    import first_reservation as first
+
+    require_no_stale_journal(inventory)
+    case.unchanged(inventory)
+    verify_parent_and_file_locks(case, inventory, producer)
+    first.require_actor_inode(producer, case, first.LEDGER, inventory[first.LEDGER])
+
+
+def require_stale_released_descriptors(case, inventory, producer):
+    import first_reservation as first
+
+    producer.attest()
+    originals = {(inventory[leaf].device, inventory[leaf].inode)
+                 for leaf in (first.ORIGINAL, first.LEDGER, first.LOCK)}
+    for descriptor in (Path("/proc") / str(producer.process.pid) / "fd").iterdir():
+        metadata = descriptor.stat()
+        require((metadata.st_dev, metadata.st_ino) not in originals)
+
+
+def verify_stale_release(case, producer, inventory):
+    import interrupted_reservation as interrupted
+
+    require_no_stale_journal(inventory)
+    case.unchanged(inventory)
+    interrupted.verify_released(case, inventory)
+    require_parent_release(case, inventory, producer)
+    require_stale_released_descriptors(case, inventory, producer)
+
+
+def observe_stale_refusal(producer, binding_digest, request, lock, earlier, latest, *, verify_held, verify_released):
+    require(earlier != latest)
+    expected = digest(["bound-stale-comparison-v1", request, lock, earlier, latest])
+    producer.reply()
+    producer.materials("HELD")
+    producer.marker(f"RESERVATION STALE {expected}")
+    producer.paused("stale-comparison-held", binding_digest)
+    verify_held()
+    producer.reply()
+    producer.paused("stale-comparison-released", binding_digest)
+    verify_released()
 
 
 def run_case(run, case, route, order, journey, deadline):
@@ -321,13 +395,7 @@ def run_case(run, case, route, order, journey, deadline):
     def verify_held(inventory, actor):
         require(first.JOURNAL in inventory and inventory[first.JOURNAL].size > 0)
         first.require_actor_inode(actor, case, first.LEDGER, inventory[first.LEDGER])
-        verify_parent_and_file_locks(inventory, actor)
-
-    def verify_parent_and_file_locks(inventory, actor):
-        for leaf in ("configuration", publication.DATA):
-            first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
-        first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
-        first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
+        verify_parent_and_file_locks(case, inventory, actor)
 
     if order == "writer-first":
         with publication.Movement(case.root / publication.DATA) as movement:
@@ -373,7 +441,30 @@ def run_case(run, case, route, order, journey, deadline):
             require(snapshot(confirmed, passages) == before and first.materials_rows(case) == material)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
 
-        prior_choices_refused(producer, producer_current, unchanged_confirmations)
+        def stale_comparison():
+            ordered = ledger(case, confirmed, generation, binding, claims, positions,
+                             prior=passages, ordered_original=True)
+            unused(ordered, generation)
+            earlier, latest = ordered[4]
+            require(ordered[:4] == before[:4] and latest == before[4])
+            request = digest(["bound-current-request-v1", f"{route}-stale-first",
+                              f"{route}-stale-attempt", configuration, binding])
+
+            def held():
+                verify_stale_hold(case, producer, confirmed)
+                unchanged_confirmations()
+
+            def released():
+                verify_stale_release(case, producer, confirmed)
+                unchanged_confirmations()
+
+            observe_stale_refusal(producer, binding_digest, request, before[3], earlier, latest,
+                                  verify_held=held, verify_released=released)
+
+        prior_choices_refused(producer, producer_current, unchanged_confirmations,
+                              inside=stale_comparison if peer is not None else None)
+        if peer is not None:
+            observed["insideStaleRefusals"] += 1
         event("current", producer, requestDigest=producer_current)
         if peer is not None:
             peer.reply()
@@ -453,7 +544,7 @@ def run_case(run, case, route, order, journey, deadline):
             committed = case.snapshot()
             first.unchanged_files(confirmed, committed, changed=(first.LEDGER,))
             require(committed[first.LEDGER] != confirmed[first.LEDGER])
-            verify_parent_and_file_locks(committed, producer)
+            verify_parent_and_file_locks(case, committed, producer)
             require(first.reserved_owner(case.root / first.LEDGER, committed[first.LEDGER]) is None)
             after = snapshot(committed, passages)
             require(len(after[1]) == 1 and after[1][0][6] == 0 and first.materials_rows(case) == material)

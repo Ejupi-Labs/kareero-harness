@@ -923,9 +923,16 @@ fn commit_bound_first(
     let written = write_passage_ledger(child, intact, |tx, reserved| {
         require(reserved())?;
         let (attempts, before) = passage_state(tx, child, Some(lock), false)?;
-        require(
-            attempts == 0 && current_commitment(matched, profile.generation, &before)? == *expected,
-        )?;
+        require(attempts == 0)?;
+        let current = current_commitment(matched, profile.generation, &before)?;
+        #[cfg(test)]
+        if current != *expected {
+            require(reserved())?;
+            super::super::bound_reservation_actor::compared_stale(proposed, &current);
+            require(reserved())?;
+            super::super::bound_reservation_actor::rechecked_stale();
+        }
+        require(current == *expected)?;
         require(super::super::insert_reservation::<()>(
             tx, profile, 0, proposed, None,
         )?)?;
