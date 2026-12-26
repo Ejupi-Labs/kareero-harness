@@ -644,6 +644,11 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if ((save_observation or save_inventory) and in_note and row['role'] in TEXT_CUES
                 and row['role'] not in NOTE_STATUSES and desktop.normalize(expected_note) in values(row)):
             row['raw_note'] = raw_note_value(desktop, node)
+        elif (strict_inventory and not readiness and not save_inventory and not save_observation
+              and in_note and row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
+              and NOTE in values(row)):
+            # Use this same native inventory. Keep editor relation capture enabled.
+            row['raw_note'] = raw_note_value(desktop, node)
         if not readiness and in_note and row['role'] in ENTRIES and row['name'] == 'Your private note':
             if 'EDITABLE' in row['states']:
                 row['raw_note'] = raw_note_value(desktop, node)
@@ -1434,7 +1439,14 @@ def verified_note_view(tree, panel, anchors, *, reading):
     note, branch, bound = later_note_editor_anchors(tree, panel, anchors, reason='note')
     prompt = NOTE if reading else 'Discard your unsaved note changes?'
     buttons = ('Edit note', 'Remove note', 'Close private note') if reading else ('Keep editing', 'Discard changes')
-    need('BUSY' not in note['states'] and present(branch, prompt)
+    # A status or a text node under a button is never the displayed body.
+    excluded = [path for _, path in bound[-3:]]
+    excluded.extend(item['path'] for item in branch if item['role'] in NOTE_STATUSES + BUTTONS)
+    body = only((item for item in branch if item['role'] in TEXT_CUES and 'VISIBLE' in item['states']
+                 and values(item) and not any(inside(item, path) for path in excluded)), 'note')
+    native_binding(body, 'note')
+    need(values(body) == {prompt} and (not reading or body.get('raw_note') == NOTE), 'note')
+    need('BUSY' not in note['states']
          and not any('EDITABLE' in item['states'] or item['name'] == 'Your private note' for item in branch)
          and tuple(item['name'] for item in branch if item['role'] in BUTTONS) == buttons, 'note')
     for label in buttons:
