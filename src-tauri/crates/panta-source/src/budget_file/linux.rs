@@ -395,3 +395,120 @@ fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transpo
 
 mod shelf_watch;
 pub(crate) use shelf_watch::ShelfWatch;
+
+#[cfg(test)]
+mod ordinary_open_tests {
+    use super::*;
+    use crate::{
+        AttemptKind, RetryDelay,
+        budget::{Budget, Settlement},
+    };
+    use std::{fs, os::unix::fs::symlink};
+    use uuid::Uuid;
+
+    // Keep the new controls executable against the eager baseline.
+    trait ReviewOpenCut: Sized {
+        fn open_review_after_leaf(profile: &Path, cut: impl FnOnce()) -> Result<Self, AccessError>;
+    }
+
+    impl ReviewOpenCut for Budget {
+        fn open_review_after_leaf(
+            profile: &Path,
+            _cut: impl FnOnce(),
+        ) -> Result<Self, AccessError> {
+            Self::open(profile)
+        }
+    }
+
+    #[test]
+    fn a_changed_regular_ledger_or_symlink_after_pinning_never_opens() {
+        for link in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let substitute = tempfile::tempdir().unwrap();
+            drop(Budget::open(profile.path()).unwrap());
+            drop(Budget::open(substitute.path()).unwrap());
+            let leaf = super::super::path(profile.path());
+            let other = super::super::path(substitute.path());
+            let saved = leaf.with_file_name("original-ledger");
+            let before = fs::read(&other).unwrap();
+            let opening = Budget::open_review_after_leaf(profile.path(), || {
+                fs::rename(&leaf, &saved).unwrap();
+                if link {
+                    symlink(&other, &leaf).unwrap();
+                } else {
+                    fs::rename(&other, &leaf).unwrap();
+                }
+            });
+            assert!(matches!(opening, Err(AccessError::LocalStateUnavailable)));
+            assert!(saved.is_file());
+            assert_eq!(fs::read(&leaf).unwrap(), before);
+            if link {
+                assert!(leaf.symlink_metadata().unwrap().is_symlink());
+                assert_eq!(fs::read(other).unwrap(), before);
+            }
+            assert_eq!(fs::read_dir(leaf.parent().unwrap()).unwrap().count(), 2);
+            fs::remove_file(&leaf).unwrap();
+            fs::rename(saved, &leaf).unwrap();
+            assert!(Budget::open_review_after_leaf(profile.path(), || ()).is_ok());
+        }
+    }
+
+    #[test]
+    fn reopening_an_ordinary_budget_keeps_the_older_writer_and_default_filesystem() {
+        let profile = tempfile::tempdir().unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        let default = unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) };
+        assert!(!default.is_null());
+        let mut earlier = Budget::open(profile.path()).unwrap();
+        let consent = Uuid::new_v4();
+        let brief = Uuid::new_v4();
+        earlier
+            .reserve(consent, brief, &[1; 32], AttemptKind::Initial, 1000)
+            .unwrap();
+        for _ in 0..3 {
+            let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+            assert_eq!(
+                observed.reserve(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    &[2; 32],
+                    AttemptKind::Initial,
+                    1001
+                ),
+                Err(AccessError::UnsettledAttempt)
+            );
+        }
+        earlier
+            .settle(
+                consent,
+                Settlement::Retry {
+                    delay: RetryDelay::Seconds(60),
+                    provider_wide: true,
+                },
+                2000,
+            )
+            .unwrap();
+        let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            observed.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                61_999
+            ),
+            Err(AccessError::WaitUntil(62_001))
+        );
+        let ordinary = Connection::open(unrelated.path().join("unrelated.sqlite3")).unwrap();
+        ordinary
+            .execute_batch("CREATE TABLE original(value INTEGER); INSERT INTO original VALUES(1)")
+            .unwrap();
+        assert_eq!(
+            ordinary
+                .query_row("SELECT value FROM original", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) }, default);
+    }
+}
