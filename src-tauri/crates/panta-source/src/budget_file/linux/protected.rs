@@ -16,10 +16,13 @@ use rustix::{
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString},
+    fs::{File, TryLockError},
     mem::MaybeUninit,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 const MAIN: &CStr = c"request-budget-v3.sqlite3";
@@ -229,11 +232,11 @@ impl HistoryWatch {
     }
 }
 
-fn fd_stat(fd: &OwnedFd) -> Result<Stat, AccessError> {
+fn fd_stat(fd: &impl AsFd) -> Result<Stat, AccessError> {
     fstat(fd).map_err(|_| UNAVAILABLE)
 }
 
-fn original(fd: &OwnedFd, kind: FileType) -> Result<Identity, AccessError> {
+fn original(fd: &impl AsFd, kind: FileType) -> Result<Identity, AccessError> {
     checked(fd_stat(fd)?, kind, true)
 }
 
@@ -241,7 +244,7 @@ fn named(dir: &OwnedFd, entry: &CStr, kind: FileType) -> Result<Identity, Access
     checked(child(dir, entry)?.ok_or(UNAVAILABLE)?, kind, true)
 }
 
-fn mount_at(fd: &OwnedFd, entry: &CStr, flags: AtFlags) -> Result<u64, AccessError> {
+fn mount_at(fd: &impl AsFd, entry: &CStr, flags: AtFlags) -> Result<u64, AccessError> {
     let identity = statx(fd, entry, flags, StatxFlags::MNT_ID).map_err(|_| UNAVAILABLE)?;
     if identity.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
         return Err(UNAVAILABLE);
@@ -249,7 +252,7 @@ fn mount_at(fd: &OwnedFd, entry: &CStr, flags: AtFlags) -> Result<u64, AccessErr
     Ok(identity.stx_mnt_id)
 }
 
-fn mount(fd: &OwnedFd) -> Result<u64, AccessError> {
+fn mount(fd: &impl AsFd) -> Result<u64, AccessError> {
     mount_at(fd, c"", AtFlags::EMPTY_PATH)
 }
 
@@ -274,6 +277,60 @@ fn readable_directory(directory: &OwnedFd) -> Result<OwnedFd, AccessError> {
         Mode::empty(),
     )
     .map_err(|_| UNAVAILABLE)
+}
+
+// Each caller opens its own description of the pinned directory. No lock
+// file, duplicated descriptor, or SQLite timeout participates in ordering.
+pub(crate) struct ProviderDirectoryGuard {
+    file: File,
+    exclusive: bool,
+}
+
+impl ProviderDirectoryGuard {
+    fn acquire(root: &OwnedFd, directory: &OwnedFd, exclusive: bool) -> Result<Self, AccessError> {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let file = File::from(readable_directory(directory)?);
+        let guard = Self { file, exclusive };
+        guard.require(root, directory, exclusive)?;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(UNAVAILABLE)?;
+            let locked = if exclusive {
+                guard.file.try_lock()
+            } else {
+                guard.file.try_lock_shared()
+            };
+            match locked {
+                Ok(()) => {
+                    guard.require(root, directory, exclusive)?;
+                    if Instant::now() >= deadline {
+                        return Err(UNAVAILABLE);
+                    }
+                    return Ok(guard);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    thread::sleep(remaining.min(Duration::from_millis(5)))
+                }
+                Err(_) => return Err(UNAVAILABLE),
+            }
+        }
+    }
+
+    fn require(
+        &self,
+        root: &OwnedFd,
+        directory: &OwnedFd,
+        exclusive: bool,
+    ) -> Result<(), AccessError> {
+        if (exclusive && !self.exclusive)
+            || original(&self.file, FileType::Directory)? != directory_current(root, directory)?
+            || mount(&self.file)? != mount(directory)?
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
 }
 
 fn exactly(dir: &OwnedFd, names: &[&CStr]) -> Result<(), AccessError> {
@@ -405,8 +462,18 @@ struct ObservedHistory {
 
 impl ObservedHistory {
     fn new(profile: &Path, root: &ReviewRoot) -> Result<Self, AccessError> {
+        Self::observe(profile, root, None, false).map(|(observed, _)| observed)
+    }
+
+    fn observe(
+        profile: &Path,
+        root: &ReviewRoot,
+        held: Option<&ProviderDirectoryGuard>,
+        exclusive: bool,
+    ) -> Result<(Self, Option<ProviderDirectoryGuard>), AccessError> {
         let mut names = HistoryWatch::new(profile, root)?;
         let original = root.root()?;
+        let mut acquired = None;
         let observation = if child(original, DIRECTORY)?.is_some() {
             let directory = openat(
                 original,
@@ -420,6 +487,15 @@ impl ObservedHistory {
                 names.contents = Contents::Ordinary;
                 Observation::Ordinary
             } else {
+                if let Some(guard) = held {
+                    guard.require(original, &directory, exclusive)?;
+                } else {
+                    acquired = Some(ProviderDirectoryGuard::acquire(
+                        original, &directory, exclusive,
+                    )?);
+                }
+                verify_ancestry(root, profile)?;
+                names.quiet()?;
                 let pair = PairFiles::open(original, directory)?;
                 if !pair.initialized(&pair.journal(false)?)? {
                     return Err(UNAVAILABLE);
@@ -431,7 +507,7 @@ impl ObservedHistory {
         };
         verify_ancestry(root, profile)?;
         names.quiet()?;
-        Ok(Self { names, observation })
+        Ok((Self { names, observation }, acquired))
     }
 }
 
@@ -651,15 +727,36 @@ impl ProtectedHistory {
         fsync(readable_directory(directory)?).map_err(|_| UNAVAILABLE)
     }
 
+    #[cfg(test)]
     pub(crate) fn open(
         profile: &Path,
         root: Arc<ReviewRoot>,
         writable: bool,
     ) -> Result<Self, AccessError> {
+        Self::open_ordered(profile, root, writable).map(|(history, _)| history)
+    }
+
+    pub(crate) fn open_ordered(
+        profile: &Path,
+        root: Arc<ReviewRoot>,
+        writable: bool,
+    ) -> Result<(Self, ProviderDirectoryGuard), AccessError> {
+        let (observed, guard) = ObservedHistory::observe(profile, &root, None, writable)?;
+        let guard = guard.ok_or(UNAVAILABLE)?;
+        let history = Self::finish_open(profile, root, observed, writable)?;
+        Ok((history, guard))
+    }
+
+    fn finish_open(
+        profile: &Path,
+        root: Arc<ReviewRoot>,
+        observed: ObservedHistory,
+        writable: bool,
+    ) -> Result<Self, AccessError> {
         let ObservedHistory {
             names,
             observation: Observation::Protected(files),
-        } = ObservedHistory::new(profile, &root)?
+        } = observed
         else {
             return Err(UNAVAILABLE);
         };
@@ -673,9 +770,21 @@ impl ProtectedHistory {
         Self::new(profile, root, names, files, journal, writable)
     }
 
-    pub(crate) fn reopen_writable(&self) -> Result<Self, AccessError> {
+    pub(crate) fn order(&self, exclusive: bool) -> Result<ProviderDirectoryGuard, AccessError> {
+        let guard =
+            ProviderDirectoryGuard::acquire(self.root.root()?, &self.files.directory, exclusive)?;
         self.verify()?;
-        let current = Self::open(&self.profile, Arc::clone(&self.root), true)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn reopen_writable(
+        &self,
+        guard: &ProviderDirectoryGuard,
+    ) -> Result<Self, AccessError> {
+        guard.require(self.root.root()?, &self.files.directory, true)?;
+        self.verify()?;
+        let (observed, _) = ObservedHistory::observe(&self.profile, &self.root, Some(guard), true)?;
+        let current = Self::finish_open(&self.profile, Arc::clone(&self.root), observed, true)?;
         if current.binding() != self.binding() {
             return Err(UNAVAILABLE);
         }
@@ -749,7 +858,15 @@ impl ProtectedHistory {
         Ok(fd_stat(&self.files.main)?.st_size == 0 && fd_stat(&self.journal)?.st_size == 0)
     }
 
-    pub(crate) fn pair(&self) -> Result<PreparedPair<'_>, AccessError> {
+    pub(crate) fn write_pair<'a>(
+        &'a self,
+        guard: &'a ProviderDirectoryGuard,
+    ) -> Result<PreparedPair<'a>, AccessError> {
+        guard.require(self.root.root()?, &self.files.directory, true)?;
+        self.pair()
+    }
+
+    fn pair(&self) -> Result<PreparedPair<'_>, AccessError> {
         let mut names = self.names.lock().map_err(|_| UNAVAILABLE)?;
         self.verify_witness(&mut names)?;
         match names.contents {
@@ -762,7 +879,11 @@ impl ProtectedHistory {
         self.loan(&self.journal)
     }
 
-    pub(crate) fn read_pair(&self) -> Result<PreparedPair<'_>, AccessError> {
+    pub(crate) fn read_pair<'a>(
+        &'a self,
+        guard: &'a ProviderDirectoryGuard,
+    ) -> Result<PreparedPair<'a>, AccessError> {
+        guard.require(self.root.root()?, &self.files.directory, false)?;
         let journal = self.passive_journal.as_ref().unwrap_or(&self.journal);
         self.verify()?;
         if !self.files.initialized(journal)? {

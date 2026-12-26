@@ -172,19 +172,7 @@ impl CurrentRetainedGoal<'_> {
         if review.goal() != self.goal || review.witness.store != history.binding() {
             return Err(AccessError::NoCurrentReview);
         }
-        history.forget_first(&review)?;
-        // Read independently through the original passive owner, including after an
-        // ambiguous writer acknowledgement. Do not retry the mutation.
-        Ok(
-            if history
-                .read(|rows| verify_forgotten(rows, history.binding(), &review))
-                .is_ok()
-            {
-                RetainedForgetStatus::Confirmed
-            } else {
-                RetainedForgetStatus::Uncertain
-            },
-        )
+        history.forget_first(&review)
     }
 
     pub fn check_forget(

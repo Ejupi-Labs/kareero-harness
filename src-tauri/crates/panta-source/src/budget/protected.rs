@@ -1,14 +1,14 @@
 use super::{Rows, Settlement, check_admission, settle_rows};
 use crate::{
     AccessError, AttemptKind,
-    budget_file::linux::{ProtectedHistory, ReviewRoot},
+    budget_file::linux::{ProtectedHistory, ProviderDirectoryGuard, ReviewRoot},
     retained_search::{
         RetainedAdmission,
         retained_settlement::{
-            FirstCharge, FirstSettlement, RetainedForgetReview, has_removed_charge, prepare_forget,
-            prepare_removed_settlement, settle_first_rows, validate_first_structure,
-            validate_links, verify_first_in_flight, verify_first_settled, verify_forgotten,
-            verify_removed_settlement,
+            FirstCharge, FirstSettlement, RetainedForgetReview, RetainedForgetStatus,
+            has_removed_charge, prepare_forget, prepare_removed_settlement, settle_first_rows,
+            validate_first_structure, validate_links, verify_first_in_flight, verify_first_settled,
+            verify_forgotten, verify_removed_settlement,
         },
     },
 };
@@ -41,15 +41,13 @@ impl ProtectedBudget {
         root: Arc<ReviewRoot>,
         writable: bool,
     ) -> Result<Self, AccessError> {
-        let mut budget = Self {
-            history: ProtectedHistory::open(profile, root, false)?,
+        let (history, guard) = ProtectedHistory::open_ordered(profile, root, writable)?;
+        let budget = Self {
+            history,
             disputed: AtomicBool::new(false),
-            writable: false,
+            writable,
         };
-        budget.read(|_| Ok(()))?;
-        if writable {
-            budget.enable_writes()?;
-        }
+        budget.read_ordered(&guard, |_| Ok(()))?;
         Ok(budget)
     }
 
@@ -64,7 +62,8 @@ impl ProtectedBudget {
     pub(crate) fn enable_writes(&mut self) -> Result<(), AccessError> {
         self.verify()?;
         if !self.writable {
-            self.history = self.history.reopen_writable()?;
+            let guard = self.history.order(true)?;
+            self.history = self.history.reopen_writable(&guard)?;
             self.writable = true;
         }
         Ok(())
@@ -90,9 +89,25 @@ impl ProtectedBudget {
         &self,
         read: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
+        let guard = self.order(false)?;
+        self.read_ordered(&guard, read)
+    }
+
+    fn order(&self, exclusive: bool) -> Result<ProviderDirectoryGuard, AccessError> {
+        if self.disputed.load(Ordering::Acquire) {
+            return Err(UNAVAILABLE);
+        }
+        self.history.order(exclusive)
+    }
+
+    fn read_ordered<T>(
+        &self,
+        guard: &ProviderDirectoryGuard,
+        read: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         self.verify()?;
         read_panta_history(
-            self.history.read_pair()?,
+            self.history.read_pair(guard)?,
             &self.history,
             &self.binding(),
             |rows| {
@@ -130,11 +145,21 @@ impl ProtectedBudget {
         initialize: Option<Uuid>,
         change: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
+        let guard = self.order(true)?;
+        self.write_ordered(&guard, initialize, change)
+    }
+
+    fn write_ordered<T>(
+        &self,
+        guard: &ProviderDirectoryGuard,
+        initialize: Option<Uuid>,
+        change: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         self.verify()?;
         if !self.writable {
             return Err(UNAVAILABLE);
         }
-        let pair = self.history.pair()?;
+        let pair = self.history.write_pair(guard)?;
         let binding = self.binding();
         let mut refusal = None;
         let change = |rows: &private_sqlite::PreparedRows<'_>| {
@@ -253,10 +278,13 @@ impl ProtectedBudget {
         })
     }
 
-    pub(crate) fn forget_first(&self, review: &RetainedForgetReview) -> Result<(), AccessError> {
-        self.verify()?;
-        let writer = self.history.reopen_writable()?;
-        let pair = writer.pair()?;
+    pub(crate) fn forget_first(
+        &self,
+        review: &RetainedForgetReview,
+    ) -> Result<RetainedForgetStatus, AccessError> {
+        let guard = self.order(true)?;
+        let writer = self.history.reopen_writable(&guard)?;
+        let pair = writer.write_pair(&guard)?;
         let binding = self.binding();
         let result = forget_panta_first(
             pair,
@@ -274,9 +302,16 @@ impl ProtectedBudget {
             },
         );
         match result {
-            PreparedPairResult::CommittedCandidate(()) | PreparedPairResult::CheckOriginal => {
-                Ok(())
-            }
+            PreparedPairResult::CommittedCandidate(()) | PreparedPairResult::CheckOriginal => Ok(
+                if self
+                    .read_ordered(&guard, |rows| verify_forgotten(rows, binding, review))
+                    .is_ok()
+                {
+                    RetainedForgetStatus::Confirmed
+                } else {
+                    RetainedForgetStatus::Uncertain
+                },
+            ),
             PreparedPairResult::RolledBack => Err(UNAVAILABLE),
         }
     }
@@ -287,38 +322,30 @@ impl ProtectedBudget {
         evidence: FirstSettlement,
         now: i64,
     ) -> Result<(), AccessError> {
+        let guard = self.order(true)?;
         let binding = self.binding();
-        let mut evidence = Some(evidence);
-        let mut removed = false;
-        let result = self.write(None, |rows| {
-            if has_removed_charge(rows, binding, charge)? {
-                // Refuse the ordinary writer before consuming the detached evidence.
-                removed = true;
-                return Err(UNAVAILABLE);
-            }
-            settle_first_rows(
-                rows,
-                binding,
-                charge,
-                evidence.take().ok_or(UNAVAILABLE)?,
-                now,
-            )
-        });
+        let removed =
+            self.read_ordered(&guard, |rows| has_removed_charge(rows, binding, charge))?;
         if removed {
-            return self.settle_removed_first(charge, evidence.take().ok_or(UNAVAILABLE)?, now);
+            return self.settle_removed_first(&guard, charge, evidence, now);
         }
-        let expected = result?;
-        self.read(|rows| verify_first_settled(rows, binding, charge, expected))
+        let expected = self.write_ordered(&guard, None, |rows| {
+            settle_first_rows(rows, binding, charge, evidence, now)
+        })?;
+        self.read_ordered(&guard, |rows| {
+            verify_first_settled(rows, binding, charge, expected)
+        })
     }
 
     fn settle_removed_first(
         &self,
+        guard: &ProviderDirectoryGuard,
         charge: &FirstCharge,
         evidence: FirstSettlement,
         now: i64,
     ) -> Result<(), AccessError> {
         self.verify()?;
-        let pair = self.history.pair()?;
+        let pair = self.history.write_pair(guard)?;
         let binding = self.binding();
         let expected = Cell::new(None);
         let result = settle_removed_panta_first(
@@ -349,7 +376,9 @@ impl ProtectedBudget {
         match result {
             PreparedPairResult::CommittedCandidate(()) => {
                 let expected = expected.get().ok_or(UNAVAILABLE)?;
-                self.read(|rows| verify_removed_settlement(rows, binding, charge, expected))
+                self.read_ordered(guard, |rows| {
+                    verify_removed_settlement(rows, binding, charge, expected)
+                })
             }
             PreparedPairResult::RolledBack => Err(UNAVAILABLE),
             PreparedPairResult::CheckOriginal => {

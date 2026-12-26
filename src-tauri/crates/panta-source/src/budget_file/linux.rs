@@ -158,7 +158,7 @@ impl CreationWatch {
 }
 
 mod protected;
-pub(crate) use protected::{HistoryLayout, ProtectedHistory, layout};
+pub(crate) use protected::{HistoryLayout, ProtectedHistory, ProviderDirectoryGuard, layout};
 
 pub(crate) struct ReviewRoot {
     ancestry: Vec<OwnedFd>,
