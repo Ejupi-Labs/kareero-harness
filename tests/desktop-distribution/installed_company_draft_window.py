@@ -80,6 +80,8 @@ NOTE_REFUSALS = (
                 for step in ('add', 'editing') for fault in (
                     'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-add-focus-identity'}
+    | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
+        'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
     | frozenset(f'company-draft-private-note-editing-description-{read}-{fault}'
                 for read in NOTE_DESCRIPTION_READS for fault in NOTE_DESCRIPTION_FAULTS)
@@ -1131,6 +1133,97 @@ def note_save_route(tree, panel, current, text):
                          native_binding(current, stage), pinned, progress, description_paths, text)
 
 
+def activate_note_save(app, binding, save, deadline):
+    """Use only the original section's busy edges to schedule the first passive read."""
+    import installed_applicant_window as desktop
+
+    api = desktop.pyatspi
+    original = binding.note[0]
+    event_type = 'object:state-changed:busy'
+    phase = 'arm'
+    armed = invalid = False
+    edges = events = dispatched = 0
+
+    def receive(event):
+        nonlocal events, invalid, edges
+        events += 1
+        try:
+            if events > 4096 or time.monotonic() >= deadline:
+                invalid = True
+            elif not invalid and event.source == original:
+                if (not armed or event.type != event_type or edges >= 2
+                        or event.detail1 != (1, 0)[edges]):
+                    invalid = True
+                else:
+                    edges += 1
+        except Exception:
+            # Native callbacks cannot propagate access errors to the caller.
+            invalid = True
+
+    def check_time():
+        if invalid:
+            raise CheckFailure('company-draft-activity-sequence')
+        if time.monotonic() >= deadline:
+            reason = 'missing' if not edges else 'incomplete' if edges == 1 else 'deadline'
+            raise CheckFailure('company-draft-activity-' + reason)
+
+    def drain():
+        nonlocal dispatched
+        check_time()
+        while loop.pending():
+            need(dispatched < 4096, 'activity-limit')
+            dispatched += 1
+            loop.iteration(False)
+            check_time()
+
+    def states(node):
+        node.clear_cache()
+        need(desktop.belongs(node.get_process_id(), app.process.pid), 'activity-owner')
+        return node.getState()
+
+    def require_idle():
+        state = states(original)
+        need(state.contains(api.STATE_VISIBLE) and not state.contains(api.STATE_BUSY), 'activity-state')
+
+    try:
+        loop = desktop.GLib.MainContext.default()
+        registry = api.Registry
+        try:
+            registry.registerEventListener(receive, event_type)
+            phase = 'read'
+            drain()
+            keyboard(app)
+            require_idle()
+            action = states(save['identity'])
+            need(all(action.contains(state) for state in (
+                api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
+                api.STATE_FOCUSED)), 'activity-state')
+            drain()
+            armed = True
+            app.key('Return')
+            while True:
+                drain()
+                if edges == 2:
+                    break
+                time.sleep(min(.012, max(0, deadline - time.monotonic())))
+            keyboard(app)
+            require_idle()
+            drain()
+        finally:
+            armed = False
+            try:
+                registry.deregisterEventListener(receive, event_type)
+            except Exception:
+                raise CheckFailure('company-draft-activity-cleanup') from None
+        check_time()
+    except CheckFailure as error:
+        if str(error).startswith('company-draft-activity-'):
+            raise
+        raise CheckFailure('company-draft-activity-owner') from None
+    except Exception:
+        raise CheckFailure('company-draft-activity-' + phase) from None
+
+
 def save_verified_note(app, panel, field, text):
     def verify(tree):
         current = scoped_control(tree, panel, 'Your private note', ENTRIES)
@@ -1148,7 +1241,7 @@ def save_verified_note(app, panel, field, text):
         require_bound_note_focus(tree, save)
     binding = note_save_route(tree, panel, current, text)
     deadline = time.monotonic() + 15
-    app.key('Return')
+    activate_note_save(app, binding, save, deadline)
     return binding, deadline
 
 

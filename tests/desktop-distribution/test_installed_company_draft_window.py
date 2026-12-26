@@ -1161,6 +1161,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
               patch.object(driver, "open_empty_note_editor", side_effect=observe_open),
               patch.object(driver.time, "sleep"),
               patch.object(driver, "await_note_save") as saved,
+              patch.object(driver, 'activate_note_save', side_effect=lambda window, *_: window.key('Return')),
               patch.object(driver.time, "monotonic", return_value=100)):
             if fault == "exact":
                 driver.private_save(app, company)
@@ -1836,6 +1837,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       patch.object(driver, 'open_empty_note_editor',
                                    return_value={**before[-4], 'raw_note': ''}) as open_editor,
                       patch.object(driver, 'focus', return_value=(before[-3], before)) as focus_save,
+                      patch.object(driver, 'activate_note_save', side_effect=lambda window, *_: window.key('Return')),
                       patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
                       patch.object(driver, 'destination_tree', side_effect=passive) as observe,
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
