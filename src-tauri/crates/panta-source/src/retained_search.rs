@@ -660,6 +660,16 @@ pub struct RetainedShelfOrigin {
     original: ShelfStore,
 }
 
+/// Local history classification. It confers no search or removal authority.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RetainedEligibility {
+    Fresh,
+    Protected,
+    Ordinary,
+}
+
 /// Only available during the native host's protected current-goal call.
 pub struct CurrentRetainedGoal<'a> {
     searches: &'a mut RetainedSearches,
@@ -699,6 +709,33 @@ impl CurrentRetainedGoal<'_> {
             ShelfStore::Legacy(legacy) => legacy.verify(&self.searches.profile),
             #[cfg(target_os = "linux")]
             ShelfStore::Protected(protected) => protected.verify_profile(&self.searches.profile),
+        }
+    }
+
+    /// Rejoin the original history under the host's current saved-goal authority.
+    #[cfg(target_os = "linux")]
+    pub fn retained_eligibility(
+        &self,
+        origin: &RetainedShelfOrigin,
+    ) -> Result<RetainedEligibility, AccessError> {
+        self.verify_shelf_origin(origin)?;
+        let profile = &self.searches.profile;
+        match &origin.original {
+            ShelfStore::Protected(protected) => {
+                protected.validate_for_retention()?;
+                protected.verify_profile(profile)?;
+                Ok(RetainedEligibility::Protected)
+            }
+            ShelfStore::Legacy(legacy) => {
+                let layout = linux::layout(profile)?;
+                legacy.snapshot(profile, |snapshot| match (layout, snapshot) {
+                    (HistoryLayout::Missing, None) => Ok(RetainedEligibility::Fresh),
+                    (HistoryLayout::Ordinary, Some((_, 1 | 2))) => {
+                        Ok(RetainedEligibility::Ordinary)
+                    }
+                    _ => Err(UNAVAILABLE),
+                })
+            }
         }
     }
 

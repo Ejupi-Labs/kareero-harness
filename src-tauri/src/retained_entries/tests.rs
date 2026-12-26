@@ -1282,3 +1282,82 @@ async fn retained_first_lost_goal_evidence_before_poll_stays_uncertain_and_passi
         assert_eq!(original_files(&f.caller.profile), bytes);
     }
 }
+
+#[test]
+fn first_use_eligibility_distinguishes_an_ordinary_store_from_absence_and_partial_history() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let owner = Entries::default();
+        let entry = open_first_search(&f, &owner, agent);
+        let provider = f.caller.profile.join("swiss-listing-access");
+        let probe = || {
+            owner
+                .compute_retained_eligibility(&f.caller, entry)
+                .and_then(|pending| owner.release_retained_eligibility(&f.caller, entry, pending))
+        };
+
+        let ordinary = original_files(&f.caller.profile);
+        assert_eq!(probe().unwrap(), RetainedEligibility::Ordinary);
+        assert_eq!(original_files(&f.caller.profile), ordinary);
+        fs::remove_dir_all(&provider).unwrap();
+        let absent = original_files(&f.caller.profile);
+        let reviewed = owner
+            .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(probe().unwrap(), RetainedEligibility::Fresh);
+        owner
+            .dismiss_retained_first(&f.caller, entry, reviewed.consent)
+            .unwrap();
+        assert_eq!(original_files(&f.caller.profile), absent);
+        assert!(!provider.exists());
+
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, entry)
+            .unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
+        assert!(probe().is_err());
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, entry, pending)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), absent);
+        assert_eq!(fs::read_dir(&provider).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn retained_eligibility_refuses_a_replaced_goal_entry_and_history_even_if_restored() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let owner = Entries::default();
+        let entry = open_first_search(&f, &owner, agent);
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, entry)
+            .unwrap();
+        let replacement = open_first_search(&f, &owner, agent);
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, replacement, pending)
+                .is_err()
+        );
+
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, replacement)
+            .unwrap();
+        let provider = f.caller.profile.join("swiss-listing-access");
+        let moved = f._temp.path().join("moved-history");
+        fs::rename(&provider, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
+        fs::remove_dir(&provider).unwrap();
+        fs::rename(&moved, &provider).unwrap();
+        let before = original_files(&f.caller.profile);
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, replacement, pending)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), before);
+    }
+}
