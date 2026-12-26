@@ -2,7 +2,10 @@ use super::*;
 use crate::{
     fault_controls::{binding, original_bytes, verified},
     ordered_content::tests::review,
-    saved_cv_inspection::{native_custody::PassageConfirmation, plain_content::{Provenance, Style}},
+    saved_cv_inspection::{
+        native_custody::PassageConfirmation,
+        plain_content::{Provenance, Style},
+    },
 };
 
 fn choices() -> PassagePositions {
@@ -121,7 +124,13 @@ fn inspection_roles_keep_original_word_occurrences_and_confirmation_identity() {
     });
     let generation = uuid::Uuid::new_v4();
     let mapped = matched
-        .inspection_evidence(&retained.key, generation, &matched.claim, &current, current.operation)
+        .inspection_evidence(
+            &retained.key,
+            generation,
+            &matched.claim,
+            &current,
+            current.operation,
+        )
         .unwrap();
     assert_eq!(mapped.claim, matched.claim);
     assert_eq!(mapped.generation, generation);
@@ -144,7 +153,10 @@ fn inspection_roles_keep_original_word_occurrences_and_confirmation_identity() {
     assert!(matches!(roles[4].role, Role::EssentialSection(_)));
     assert_ne!(roles[3].role, roles[4].role);
     for (role, occurrence) in roles.iter().zip([1, 1, 2, 3, 4]) {
-        assert_eq!(role.span, ApprovedSpan::Occurrences(occurrence..occurrence + 1));
+        assert_eq!(
+            role.span,
+            ApprovedSpan::Occurrences(occurrence..occurrence + 1)
+        );
     }
     assert_eq!(matched.paragraphs[0].style, Style::Title);
     assert_eq!(matched.paragraphs[3].text, "Filed café receipts & tags.");
@@ -158,12 +170,26 @@ fn inspection_roles_keep_original_word_occurrences_and_confirmation_identity() {
         revision: 2,
         ..current.clone()
     };
-    assert!(matched.inspection_evidence(
-        &retained.key, generation, &matched.claim, &successor, current.operation,
-    ).is_err());
-    let renewed = matched.inspection_evidence(
-        &retained.key, generation, &matched.claim, &successor, successor.operation,
-    ).unwrap();
+    assert!(
+        matched
+            .inspection_evidence(
+                &retained.key,
+                generation,
+                &matched.claim,
+                &successor,
+                current.operation,
+            )
+            .is_err()
+    );
+    let renewed = matched
+        .inspection_evidence(
+            &retained.key,
+            generation,
+            &matched.claim,
+            &successor,
+            successor.operation,
+        )
+        .unwrap();
     assert_eq!(renewed.roles, mapped.roles);
     assert_eq!(renewed.operation, successor.operation);
     assert_eq!(renewed.revision, 2);
@@ -184,20 +210,51 @@ fn inspection_roles_refuse_foreign_claims_and_invalid_occurrences() {
     let generation = uuid::Uuid::new_v4();
     let current = confirmation(choices());
     for claim in [&sibling.claim, &different_owner.claim] {
-        assert!(matched.inspection_evidence(
-            &retained.key, generation, claim, &current, current.operation,
-        ).is_err());
+        assert!(
+            matched
+                .inspection_evidence(
+                    &retained.key,
+                    generation,
+                    claim,
+                    &current,
+                    current.operation,
+                )
+                .is_err()
+        );
     }
     for positions in [
-        PassagePositions { name: 1, ..choices() },
-        PassagePositions { contact: vec![7], ..choices() },
-        PassagePositions { contact: vec![], ..choices() },
-        PassagePositions { essential: vec![4, 4], ..choices() },
-        PassagePositions { essential: vec![5, 4], ..choices() },
+        PassagePositions {
+            name: 1,
+            ..choices()
+        },
+        PassagePositions {
+            contact: vec![7],
+            ..choices()
+        },
+        PassagePositions {
+            contact: vec![],
+            ..choices()
+        },
+        PassagePositions {
+            essential: vec![4, 4],
+            ..choices()
+        },
+        PassagePositions {
+            essential: vec![5, 4],
+            ..choices()
+        },
     ] {
         let invalid = confirmation(positions);
-        assert!(matched.inspection_evidence(
-            &retained.key, generation, &matched.claim, &invalid, invalid.operation,
-        ).is_err());
+        assert!(
+            matched
+                .inspection_evidence(
+                    &retained.key,
+                    generation,
+                    &matched.claim,
+                    &invalid,
+                    invalid.operation,
+                )
+                .is_err()
+        );
     }
 }
