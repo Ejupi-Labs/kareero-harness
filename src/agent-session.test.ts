@@ -124,7 +124,7 @@ describe('goal agent session through the normal desktop shell', () => {
         .mockImplementationOnce(() => recovery.promise);
       const view = setup(native);
       const replaceChildren = Element.prototype.replaceChildren;
-      const connected: Array<{ region: HTMLElement; hidden: boolean; name: string | null }> = [];
+      const connected: Array<{ region: HTMLElement; hidden: HTMLElement['hidden']; name: string | null }> = [];
       const connection = vi.spyOn(Element.prototype, 'replaceChildren').mockImplementation(function (
         this: Element, ...children: (Node | string)[]
       ) {
