@@ -608,7 +608,13 @@ class FirefoxTransferTests(unittest.TestCase):
                     return rows
 
                 window.wait.side_effect = wait
-                window.key.side_effect = lambda key, reason, before_dispatch: before_dispatch()
+                activated = Mock()
+
+                def key(key_name, reason, before_dispatch):
+                    before_dispatch()
+                    activated(key_name)
+
+                window.key.side_effect = key
                 with patch.dict(sys.modules, {'installed_desktop_window': driver}):
                     if refused:
                         with self.assertRaisesRegex(check.CheckFailure, '^' + refused + '$'):
@@ -618,7 +624,9 @@ class FirefoxTransferTests(unittest.TestCase):
                         window.observe.assert_called_once()
                         self.assertEqual(window.observe.call_args.args,
                                          (visit.TITLE, visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))
-                self.assertEqual(window.key.call_count if returns else window.observe.call_count, returns)
+                self.assertEqual(activated.call_args_list, [call('Return')] * returns)
+                if not returns:
+                    window.observe.assert_not_called()
                 window.disclose.assert_not_called()
 
     def test_original_return_requires_one_odoo_action_under_the_earlier_goal(self):
