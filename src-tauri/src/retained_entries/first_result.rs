@@ -119,7 +119,8 @@ impl Entries {
                                     return Err(AccessError::NoCurrentReview);
                                 }
                                 let brief = header.brief.clone();
-                                let actions = RetainedRowReference::for_page(&header, &result);
+                                let actions =
+                                    RetainedRowReference::for_page(entry, &header, &result)?;
                                 let reply = project(header, result)?;
                                 if reply != computed.reply {
                                     return Err(AccessError::NoCurrentReview);

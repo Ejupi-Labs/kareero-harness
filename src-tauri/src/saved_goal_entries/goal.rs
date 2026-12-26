@@ -44,6 +44,14 @@ mod supported {
                 directory_name,
             })
         }
+        pub(super) fn profile_identity(&self) -> Result<(u64, u64), Unavailable> {
+            use std::os::unix::fs::MetadataExt;
+            let file = self.directory.metadata().map_err(|_| Unavailable)?;
+            if !file.is_dir() {
+                return Err(Unavailable);
+            }
+            Ok((file.dev(), file.ino()))
+        }
         pub(super) fn matches_profile(&self, held: &File) -> Result<(), Unavailable> {
             use std::os::unix::fs::MetadataExt;
             let original = self.directory.metadata().map_err(|_| Unavailable)?;
@@ -120,6 +128,10 @@ impl OriginalGoal {
             let _ = (profile, id);
             Err(Unavailable)
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn profile_identity(&self) -> Result<(u64, u64), Unavailable> {
+        self.source.profile_identity()
     }
     pub(super) fn matches_profile(&self, file: &std::fs::File) -> Result<(), Unavailable> {
         #[cfg(target_os = "linux")]

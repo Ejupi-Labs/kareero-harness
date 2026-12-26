@@ -21,6 +21,8 @@ pub(crate) enum RetainedRowKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RetainedRowReference {
+    // Native custody only. Do not expose filesystem identifiers in the view.
+    original_profile: (u64, u64),
     pub(crate) kind: RetainedRowKind,
     pub(crate) goal: Uuid,
     pub(crate) collection: Uuid,
@@ -94,15 +96,21 @@ fn original_rows(page: &SearchPage) -> Vec<Row> {
 
 impl RetainedRowReference {
     pub(crate) fn for_page(
+        entry: &Entry,
         header: &RetainedSearchHeader,
         result: &RetainedFirstResult,
-    ) -> Vec<Self> {
+    ) -> Result<Vec<Self>, AccessError> {
         let Some(page) = observed_page(result) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        original_rows(page)
+        let original_profile = entry
+            .goal
+            .profile_identity()
+            .map_err(|_| AccessError::NoCurrentReview)?;
+        Ok(original_rows(page)
             .into_iter()
             .map(|row| Self {
+                original_profile,
                 kind: row.kind,
                 goal: header.goal,
                 collection: header.collection,
@@ -110,7 +118,7 @@ impl RetainedRowReference {
                 listing: row.lead.listing_id,
                 operation: Uuid::new_v4(),
             })
-            .collect()
+            .collect())
     }
 
     fn read_id(&self) -> String {
@@ -191,7 +199,8 @@ impl Entries {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         let visit = state.retained.visit.as_mut().ok_or(Unavailable)?;
-        if entry.goal.id != reference.goal
+        if entry.goal.profile_identity()? != reference.original_profile
+            || entry.goal.id != reference.goal
             || visit.selection != (reference.collection, reference.consent)
         {
             return Err(Unavailable);
@@ -258,7 +267,8 @@ impl Entries {
     ) -> Result<RetainedRowStatus, Unavailable> {
         let state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        if reference.goal != entry.goal.id
+        if entry.goal.profile_identity()? != reference.original_profile
+            || reference.goal != entry.goal.id
             || reference.operation.get_version_num() != 4
             || reference.collection.is_nil()
             || reference.consent.is_nil()
