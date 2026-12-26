@@ -124,12 +124,63 @@ class ReservationActor(publication.Actor):
             "cold": "COLD", "empty": "COLD", "lock-without-proof": "COLD",
         }.get(mode)
         self.point = None
+        self._verified_first_choice = False
+        self._correction_granted = False
         self.command = ('--ignored', '--exact', RESERVATION_SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
         self.test_prefix = f'test {RESERVATION_SELECTOR} ... '
         self.activity = self
         del self.environment['KAREERO_ORDINARY_CV_PUBLICATION_TEST']
         del self.environment['KAREERO_ORDINARY_CV_PUBLICATION_PAUSE']
         self.environment['KAREERO_INSPECTION_RESERVATION_CASE'] = mode
+
+    def _v9_choice(self):
+        report = getattr(self.run, "report", {})
+        return (self.mode == "choose-passages" and report.get("schema") == "linux-saved-cv-v9"
+                and report.get("case") == "FIRST_RESERVATION" and hasattr(self, "launched_at"))
+
+    def _choice_time_left(self):
+        if not self._v9_choice():
+            return None
+        progress = getattr(self.run, "progress", None)
+        if progress is not None:
+            progress._time()
+        remaining = self.deadline - publication.time.monotonic()
+        require(remaining > 0, self._process_refusal("DEADLINE"))
+        return remaining
+
+    def grant_choice_correction(self, route):
+        require(route in ("campaign", "panta") and self._v9_choice()
+                and getattr(self.run, "progress", None) is not None
+                and self.point == "passages-confirmed" and self._verified_first_choice
+                and not self._correction_granted and self.deadline == self.launched_at + 120,
+                "RESERVATION_SEQUENCE")
+        self._choice_time_left()
+        self.deadline = self.launched_at + 180
+        self._correction_granted = True
+
+    def line(self):
+        self._choice_time_left()
+        line = super().line()
+        self._choice_time_left()
+        return line
+
+    def reply(self, answer="continue"):
+        self._choice_time_left()
+        super().reply(answer)
+
+    def _retirement_timeout(self):
+        remaining = self._choice_time_left()
+        ordinary = super()._retirement_timeout()
+        return ordinary if remaining is None else min(ordinary, remaining)
+
+    def completed_process(self):
+        try:
+            retired = super().completed_process()
+        except publication.subprocess.TimeoutExpired:
+            self._choice_time_left()
+            raise
+        self._choice_time_left()
+        return retired
 
     def accept(self, token):
         require(token == 'INSPECTION ready -', 'RESERVATION_SEQUENCE')
@@ -140,8 +191,11 @@ class ReservationActor(publication.Actor):
     def paused(self, point, digest=None):
         self.marker(f'INSPECTION {point} {digest or "-"}')
         self.attest()
+        self._choice_time_left()
         self.point = point
         self._process_boundary = "CHECKPOINT"
+        if point == "passages-confirmed" and isinstance(digest, str) and observe.DIGEST.fullmatch(digest):
+            self._verified_first_choice = True
 
     def materials(self, outcome):
         require(outcome in ('HELD', 'REFUSED'), 'RESERVATION_SEQUENCE')
@@ -537,7 +591,7 @@ def writer_first(run, case, route, journey):
     settle_case(run, case, confirmed_baseline)
 
 
-def choose_passages(run, case, initial, material, chosen, generation):
+def choose_passages(run, case, initial, material, chosen, generation, *, route):
     claim, positions = expected_passages(case, initial, chosen, generation, material)
     digest = observe.digest(records.canonical(chosen))
     with publication.Movement(case.root / publication.DATA) as movement:
@@ -555,6 +609,7 @@ def choose_passages(run, case, initial, material, chosen, generation):
             first_row = read_unreserved_passages(case, first, generation, claim, positions[:1])
             require(reserved_owner(case.root / ORIGINAL, first[ORIGINAL]) is None, 'RESERVATION_LOCK')
             observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: WRITES, JOURNAL: SIDECAR, LOCK: LOCK_CREATION})
+            actor.grant_choice_correction(route)
             run.report['reservationPassageConfirmations'] += 1
             actor.reply()
             actor.materials('HELD')
@@ -578,7 +633,9 @@ def guard_first(run, case, route, journey):
     report = run.report
     confirmed_baseline, confirmed_rows, chosen, generation = prepared_original(run, case, route, journey)
     digest = observe.digest(records.canonical(chosen))
-    confirmed_baseline, passages = choose_passages(run, case, confirmed_baseline, confirmed_rows, chosen, generation)
+    confirmed_baseline, passages = choose_passages(
+        run, case, confirmed_baseline, confirmed_rows, chosen, generation, route=route,
+    )
 
     with publication.Movement(case.root / publication.DATA) as movement, WriterActor(run, case, 'guard-first') as writer:
         movement.watch_passive(case.root, confirmed_baseline)

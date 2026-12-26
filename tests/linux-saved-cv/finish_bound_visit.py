@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from bound_receipt import CLEANUP, STEPS, verify_receipt
+from bound_receipt import CLEANUP, DEADLINE_ROLES, STEPS, deadline_refusal, deadline_trace, verify_receipt
 import observe
 
 
@@ -31,8 +31,20 @@ def evaluate(*, revision, tree, executable, trace, raw, status, cleanup):
         offset += len(expected)
         observed.append(step)
         result["lastStep"] = step
-    if (offset != len(trace) or type(status) is not int or status != 0
-            or cleanup != "confirmed" or len(observed) != len(STEPS)):
+    if type(status) is not int or cleanup != "confirmed":
+        return result
+    if status == 1:
+        for role in DEADLINE_ROLES:
+            refusal = deadline_refusal(role, observed)
+            if refusal is not None and trace[offset:] == deadline_trace(executable, refusal):
+                try:
+                    return verify_receipt(raw, revision=revision, tree=tree, executable=executable,
+                                          observed_steps=observed, cleanup=dict.fromkeys(CLEANUP, False),
+                                          refusal=refusal)
+                except (observe.Refusal, ValueError, TypeError, RecursionError):
+                    return result
+        return result
+    if offset != len(trace) or status != 0 or len(observed) != len(STEPS):
         return result
     # The observer's isolated account, actor, file and image checks are
     # provisional until the caller independently confirms host cleanup.
@@ -58,7 +70,8 @@ def main():
     result = evaluate(revision=revision, tree=tree, executable=executable,
                       trace=read_limited(logs / "scope.log", 32768),
                       raw=read_limited(logs / "observer.json", 2048),
-                      status=0 if status == "0" else 1, cleanup=cleanup)
+                      status=int(status) if re.fullmatch(r"0|[1-9][0-9]{0,2}", status) else None,
+                      cleanup=cleanup)
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["outcome"] == "PASS" else 1
 
