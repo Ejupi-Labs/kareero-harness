@@ -9,6 +9,14 @@ const MAIN: &str = "request-budget-v3.sqlite3";
 const APPLICATION: i64 = 0x4b504e54;
 const UNAVAILABLE: PrivateStoreUnavailable = PrivateStoreUnavailable;
 
+#[cfg(test)]
+mod followup;
+#[cfg(test)]
+pub(crate) use followup::{
+    PantaFollowupAttempt, PantaFollowupCharge, PantaLiveAttempt, PantaLiveSettlement,
+    charge_panta_followup_fixture, settle_panta_live_fixture,
+};
+
 // These are both the complete bootstrap script and the exact definitions
 // accepted on reopen. SQLite records them without a trailing semicolon.
 const TABLES: &[(&str, &str)] = &[
@@ -555,17 +563,6 @@ fn validated_layout(
     user_version: i64,
 ) -> Result<(Clock, Layout), PrivateStoreUnavailable> {
     let layout = definitions(db, user_version)?;
-    #[cfg(test)]
-    if layout == Layout::FollowupFixture {
-        require(
-            integer(
-                db,
-                "SELECT NOT EXISTS(SELECT 1 FROM retained_followups)
-                AND NOT EXISTS(SELECT 1 FROM retained_followup_outcomes)
-                AND NOT EXISTS(SELECT 1 FROM collection_attempts WHERE ordinal>1)",
-            )? == 1,
-        )?;
-    }
     let ok: String = db.query_row("PRAGMA main.integrity_check(1)", [], |r| r.get(0))?;
     require(
         ok == "ok"
@@ -607,6 +604,11 @@ fn validated_layout(
         [clock.last], |row| row.get(0),
     )?;
     require(!disputed)?;
+    #[cfg(test)]
+    if layout == Layout::FollowupFixture {
+        followup::validate(db, clock.last)?;
+        return Ok((clock, layout));
+    }
     validate_retained_members(db, clock.last, layout)?;
     Ok((clock, layout))
 }

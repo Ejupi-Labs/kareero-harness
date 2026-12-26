@@ -10,8 +10,10 @@ pub use panta_history::{
 };
 #[cfg(test)]
 pub(crate) use panta_history::{
-    initialize_followup_panta_history_fixture, initialize_prior_panta_history_fixture,
-    read_followup_panta_history_fixture,
+    PantaFollowupAttempt, PantaFollowupCharge, PantaLiveAttempt, PantaLiveSettlement,
+    charge_panta_followup_fixture, initialize_followup_panta_history_fixture,
+    initialize_prior_panta_history_fixture, read_followup_panta_history_fixture,
+    settle_panta_live_fixture,
 };
 
 use rusqlite::{Params, Row};
