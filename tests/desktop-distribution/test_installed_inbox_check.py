@@ -2,6 +2,10 @@
 
 import copy
 from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -15,6 +19,23 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.passed = check.new_receipt(self.pins)
         self.passed.update(outcome='PASS', reason='complete', observations=list(check.STEPS),
                            viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
+
+    def test_document_visit_can_import_the_record_reader_from_its_own_staged_files(self):
+        driver = Path(__file__).parent
+        runner = (driver / "run_installed_inbox.sh").read_text()
+        common = re.search(r'for source in (.*?)"\$\{extra_sources\[@\]\}"', runner, re.S)
+        documents = re.search(r'extra_sources=\(([^)]+)\)', runner)
+        self.assertIsNotNone(common)
+        self.assertIsNotNone(documents)
+        with tempfile.TemporaryDirectory() as stage:
+            for leaf in (common[1] + " " + documents[1]).split():
+                self.assertRegex(leaf, r"^[a-z_]+\.py$")
+                shutil.copyfile(driver / leaf, Path(stage) / leaf)
+            # Keep the repository, user site and the parent test process off the import path.
+            probe = "import sys\nsys.path.insert(0, sys.argv[1])\nimport installed_capture_records"
+            result = subprocess.run([sys.executable, "-ISB", "-c", probe, stage],
+                                    cwd=stage, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
