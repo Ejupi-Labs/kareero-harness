@@ -653,11 +653,13 @@ impl Released {
             owner.workspace(),
             &|| {
                 #[cfg(test)]
-                released_read_tests::apply_refusal(&owner);
-                let current = self.source.physical_current(&owner).is_ok();
-                #[cfg(test)]
-                released_read_tests::observe(released_read_tests::Cut::Child);
-                current
+                {
+                    released_read_tests::child(self, &owner)
+                }
+                #[cfg(not(test))]
+                {
+                    self.source.physical_current(&owner).is_ok()
+                }
             },
             &|lock| self.account.parents.continuity.observe(lock, true).is_ok(),
         )?;
@@ -669,16 +671,22 @@ impl Released {
             self.access_for_setup(&workspace)?;
         }
         checked_close(workspace)?;
-        let current = self.parent_current();
         #[cfg(test)]
-        released_read_tests::observe(released_read_tests::Cut::ParentAfter);
-        current
+        {
+            let current = self.parent_current();
+            released_read_tests::observe(released_read_tests::Cut::ParentAfter);
+            current
+        }
+        #[cfg(not(test))]
+        {
+            self.parent_current()
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "ordinary_inspection_released_read_tests.rs"]
-pub(in super::super) mod released_read_tests;
+pub(crate) mod released_read_tests;
 
 // Check effective access on the already identified objects. The kernel also
 // accounts for mount permissions. No speculative directory, log open for

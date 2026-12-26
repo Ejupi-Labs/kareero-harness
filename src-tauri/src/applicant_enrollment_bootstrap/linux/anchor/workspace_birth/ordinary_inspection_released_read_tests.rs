@@ -11,36 +11,128 @@ pub(super) enum Cut {
     ParentAfter,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum Phase {
+    Armed,
+    Reading,
+    Complete,
+}
+
 struct Trace {
+    state: Status,
+    phase: Phase,
     cuts: Vec<(Cut, Reads)>,
-    refuse_owner: bool,
 }
 
 thread_local! {
     static RELEASED_READ_TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
 }
 
+fn active() -> bool {
+    RELEASED_READ_TRACE.with_borrow(|trace| {
+        trace
+            .as_ref()
+            .is_some_and(|trace| trace.phase == Phase::Reading)
+    })
+}
+
+fn counts() -> Reads {
+    PUBLICATION_READ_COUNTS.with(Cell::get).unwrap()
+}
+
+fn delta(before: Reads, after: Reads) -> Reads {
+    std::array::from_fn(|index| after[index].checked_sub(before[index]).unwrap())
+}
+
 pub(super) fn observe(cut: Cut) {
     RELEASED_READ_TRACE.with_borrow_mut(|trace| {
-        if let Some(trace) = trace {
-            let reads = PUBLICATION_READ_COUNTS.with(Cell::get).unwrap();
-            let before = trace.cuts.last().map_or([0; 5], |(_, reads)| *reads);
-            assert!(
-                reads
-                    .iter()
-                    .zip(before)
-                    .all(|(&after, before)| after >= before)
-            );
-            trace.cuts.push((cut, reads));
+        if let Some(trace) = trace.as_mut().filter(|trace| trace.phase == Phase::Reading) {
+            trace.cuts.push((cut, counts()));
         }
     });
 }
 
-pub(super) fn apply_refusal(owner: &MaterialsOwner<'_>) {
-    if RELEASED_READ_TRACE.with_borrow(|trace| trace.as_ref().is_some_and(|trace| trace.refuse_owner))
-    {
-        owner.refused.set(true);
+pub(super) fn child(released: &Released, owner: &MaterialsOwner<'_>) -> bool {
+    let current = || released.source.physical_current(owner).is_ok();
+    if !active() {
+        return current();
     }
+
+    assert!(!owner.writable());
+    let control = |refused| MaterialsOwner {
+        refused: Cell::new(refused),
+        ..*owner
+    };
+    let former_owner = control(false);
+    let already_refused = control(true);
+    let before = counts();
+    let former = released.parent_current().is_ok()
+        && released.source.physical_current(&former_owner).is_ok();
+    let after_former = counts();
+    assert!(former, "former released child check failed");
+    assert_eq!(delta(before, after_former), [2; 5], "former child reads");
+
+    let observed = current();
+    let after_current = counts();
+    assert!(observed, "ordinary released child check failed");
+    assert_eq!(
+        delta(after_former, after_current),
+        [1; 5],
+        "ordinary child reads"
+    );
+
+    assert!(released.source.physical_current(&already_refused).is_err());
+    assert!(already_refused.refused.get());
+    assert_eq!(
+        delta(after_current, counts()),
+        [0; 5],
+        "pre-refused owner reads"
+    );
+    assert!(!owner.refused.get());
+    observe(Cut::Child);
+    observed
+}
+
+struct ResetReads;
+
+impl Drop for ResetReads {
+    fn drop(&mut self) {
+        PUBLICATION_READ_COUNTS.with(|counts| counts.set(None));
+    }
+}
+
+pub(crate) fn at_release(record: &Record) -> bool {
+    let measuring = RELEASED_READ_TRACE.with_borrow_mut(|trace| {
+        let Some(trace) = trace else {
+            return false;
+        };
+        assert_eq!(trace.phase, Phase::Armed, "duplicate caller release trace");
+        assert_eq!(record.state, trace.state);
+        trace.phase = Phase::Reading;
+        true
+    });
+    if !measuring {
+        return record.seal.current();
+    }
+
+    let _reset = ResetReads;
+    PUBLICATION_READ_COUNTS.with(|counts| assert_eq!(counts.replace(Some([0; 5])), None));
+    let current = record.seal.current();
+    RELEASED_READ_TRACE.with_borrow_mut(|trace| {
+        let trace = trace.as_mut().unwrap();
+        assert_eq!(trace.phase, Phase::Reading);
+        assert!(
+            current,
+            "caller release did not prove the ordinary inspection"
+        );
+        assert_eq!(
+            trace.cuts.last(),
+            Some(&(Cut::ParentAfter, counts())),
+            "caller release ended outside the final parent checkpoint"
+        );
+        trace.phase = Phase::Complete;
+    });
+    current
 }
 
 struct ResetTrace;
@@ -48,83 +140,65 @@ struct ResetTrace;
 impl Drop for ResetTrace {
     fn drop(&mut self) {
         RELEASED_READ_TRACE.with_borrow_mut(|trace| *trace = None);
-        PUBLICATION_READ_COUNTS.with(|counts| counts.set(None));
     }
-}
-
-fn measure(seal: &ParentSeal, refuse_owner: bool) -> (bool, Vec<(Cut, Reads)>) {
-    let _reset = ResetTrace;
-    PUBLICATION_READ_COUNTS.with(|counts| assert_eq!(counts.replace(Some([0; 5])), None));
-    RELEASED_READ_TRACE.with_borrow_mut(|trace| {
-        assert!(trace.is_none());
-        *trace = Some(Trace {
-            cuts: Vec::new(),
-            refuse_owner,
-        });
-    });
-    let current = seal.current();
-    let trace = RELEASED_READ_TRACE.with_borrow_mut(|trace| trace.take().unwrap());
-    let mut before = [0; 5];
-    let cuts = trace
-        .cuts
-        .into_iter()
-        .map(|(cut, after)| {
-            let delta = std::array::from_fn(|index| after[index] - before[index]);
-            before = after;
-            (cut, delta)
-        })
-        .collect();
-    let final_reads = PUBLICATION_READ_COUNTS.with(Cell::get).unwrap();
-    assert_eq!(
-        final_reads, before,
-        "publication reads after the last checkpoint"
-    );
-    (current, cuts)
 }
 
 fn source_reads((cut, reads): (Cut, Reads), expected: Cut) -> Reads {
     assert_eq!(cut, expected);
-    assert!(reads[0] > 0, "source check did not rejoin the original owner");
+    assert!(
+        reads[0] > 0,
+        "source check did not rejoin the original owner"
+    );
     assert_eq!(reads, [reads[0]; 5]);
     reads
 }
 
-pub(in super::super::super) fn exercise(root: &Path, lookup: &Lookup, expected: Status) {
+pub(crate) fn measure<T>(state: Status, request: impl FnOnce() -> T) -> T {
     use Cut::*;
 
-    let record = check(root, lookup, &|| true).expect("ordinary inspection source and child");
-    assert_eq!(record.state, expected);
-    let callbacks = match expected {
+    let _reset = ResetTrace;
+    RELEASED_READ_TRACE.with_borrow_mut(|trace| {
+        assert!(trace.is_none());
+        *trace = Some(Trace {
+            state,
+            phase: Phase::Armed,
+            cuts: Vec::new(),
+        });
+    });
+    let result = request();
+    let trace = RELEASED_READ_TRACE.with_borrow_mut(|trace| trace.take().unwrap());
+    assert_eq!(trace.phase, Phase::Complete, "missing caller release trace");
+    let callbacks = match state {
         Status::SetupAvailable => 2,
         Status::Uninspected => 7,
         _ => panic!("expected an original setup or pristine settled child"),
     };
-
-    let (current, cuts) = measure(&record.seal, false);
-    assert!(current);
-    assert_eq!(cuts.len(), callbacks + 4);
+    assert_eq!(trace.cuts.len(), callbacks + 4);
+    let mut before = [0; 5];
+    let cuts: Vec<_> = trace
+        .cuts
+        .into_iter()
+        .map(|(cut, after)| {
+            let reads = delta(before, after);
+            before = after;
+            (cut, reads)
+        })
+        .collect();
     assert_eq!(cuts[0], (ParentBefore, [1; 5]));
     let before = source_reads(cuts[1], SourceBefore);
     assert_eq!(source_reads(cuts[callbacks + 2], SourceAfter), before);
     assert_eq!(cuts[callbacks + 3], (ParentAfter, [1; 5]));
-    for (index, &reads) in cuts[2..callbacks + 2].iter().enumerate() {
-        assert_eq!(
-            reads,
-            (Child, [1; 5]),
-            "released child checkpoint {} must reread the original publication exactly once",
-            index + 1,
-        );
-    }
-
-    let (current, refused) = measure(&record.seal, true);
-    assert!(!current);
-    assert_eq!(
-        refused,
-        [
-            (ParentBefore, [1; 5]),
-            (SourceBefore, before),
-            (Child, [0; 5]),
-        ]
+    assert!(
+        cuts[2..callbacks + 2]
+            .iter()
+            .all(|&cut| cut == (Child, [3; 5])),
+        "each child checkpoint must record the former, current and pre-refused checks"
     );
-    assert_eq!(measure(&record.seal, false), (false, Vec::new()));
+    result
+}
+
+#[test]
+#[should_panic(expected = "missing caller release trace")]
+fn an_unobserved_caller_release_cannot_qualify() {
+    measure(Status::SetupAvailable, || ());
 }

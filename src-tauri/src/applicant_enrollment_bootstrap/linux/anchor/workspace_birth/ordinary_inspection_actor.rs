@@ -1002,6 +1002,8 @@ fn after_confirmation(
 #[test]
 #[ignore = "requires the independently admitted disposable ordinary publication account"]
 fn inspection_actor() {
+    use super::ordinary::inspection::{Status, released_read_tests::measure};
+
     require_disposable_publication_account().unwrap();
     pause("ready", None);
     let root = dirs::data_local_dir()
@@ -1046,7 +1048,12 @@ fn inspection_actor() {
     let action = std::env::var("KAREERO_INSPECTION_CASE").unwrap();
     if action == "cold" {
         for (index, point) in [(2, "selected"), (0, "peer"), (1, "different")] {
-            let reply = check(history(index), "uninspected");
+            let read = || check(history(index), "uninspected");
+            let reply = if index == 2 {
+                measure(Status::Uninspected, read)
+            } else {
+                read()
+            };
             pause(point, Some(&reply["binding"]));
         }
         check(history(3), "unconfirmed");
@@ -1055,7 +1062,9 @@ fn inspection_actor() {
         pause("settled-preparation-refused", None);
     } else {
         assert!(matches!(action.as_str(), "campaign" | "panta"));
-        let reply = check(selected.clone(), "setup_available");
+        let reply = measure(Status::SetupAvailable, || {
+            check(selected.clone(), "setup_available")
+        });
         pause("initial", Some(&reply["binding"]));
         check(history(3), "unconfirmed");
         pause("ordinary", None);
@@ -1087,41 +1096,6 @@ fn inspection_actor() {
         }
     }
     entries.teardown("main");
-    println!("INSPECTION COMPLETE");
-}
-
-#[test]
-#[ignore = "requires an independently admitted disposable ordinary Save before or after native setup"]
-fn released_publication_reader() {
-    use super::ordinary::inspection::{Status, released_read_tests};
-    use crate::campaign_materials::draft_order::saved_binding::Lookup;
-
-    require_disposable_publication_account().unwrap();
-    pause("ready", None);
-    let root = dirs::data_local_dir()
-        .unwrap()
-        .join("com.ejupilabs.kareero");
-    let receipts: Vec<Value> =
-        serde_json::from_reader(std::fs::File::open(root.join("test-receipts.json")).unwrap())
-            .unwrap();
-    assert_eq!(receipts.len(), 4);
-    let receipt = &receipts[2];
-    let goal = receipt["binding"]["scope"]["context"]["selection"]["goalId"]
-        .as_str()
-        .unwrap();
-    let (reference, expected) = match std::env::var("KAREERO_INSPECTION_CASE").as_deref() {
-        Ok("setup") => (
-            json!({"kind":"draft_receipt", "goalId":goal, "receipt":receipt}),
-            Status::SetupAvailable,
-        ),
-        Ok("settled") => (
-            json!({"kind":"history", "goalId":goal, "operation":receipt["revision"], "document":receipt["document"]}),
-            Status::Uninspected,
-        ),
-        _ => panic!("expected an original setup or settled inspection"),
-    };
-    let lookup = Lookup::parse("main", &reference).unwrap();
-    released_read_tests::exercise(&root, &lookup, expected);
     println!("INSPECTION COMPLETE");
 }
 
