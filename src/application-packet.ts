@@ -443,7 +443,7 @@ export function mountApplicationPacket(
   function documentText(section: HTMLElement, paragraphs: Reviewed['documents']['cv']) {
     for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
   }
-  function exact(review: Reviewed, canRead = localListing) {
+  function exact(review: Reviewed, canRead = localListing, ownsConfirmedCopy?: () => boolean) {
     const part = el('section');
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
@@ -465,8 +465,9 @@ export function mountApplicationPacket(
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
         const read = button(label, () => {
-          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
-            && (!manual || visibleManualPacket(heading));
+          const canJump = () => alive && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
+            && (!manual || visibleManualPacket(heading))
+            && (ownsConfirmedCopy ? visibleManualPacket(read) && ownsConfirmedCopy() : !pending);
           if (!canJump()) return;
           if (manual) focusWithoutMovingReadingPosition(heading);
           else heading.focus({ preventScroll: true });
@@ -1154,8 +1155,9 @@ export function mountApplicationPacket(
         // Rendering and export still require the live matching record.
         confirmedPendingCopy ??= value;
         preview = null;
-        if (stillCurrent(operation)) notice = '';
-        draw(true);
+        const retained = stillCurrent(operation);
+        if (retained) notice = '';
+        draw(focusReceipt && retained ? 'saved receipt' : true);
       } else announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
@@ -1516,10 +1518,13 @@ export function mountApplicationPacket(
     return part;
   }
   function confirmedCopyView(panel: HTMLElement, value: Saved, operation: Operation) {
+    const heading = el('h3', manualSavedPrefix(value) + 'Saved copy');
+    const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
+    const current = () => confirmedPendingCopy === value && pending === operation && !unreadable &&
+      visibleManualPacket(heading) && recovery?.matches(operation) === true;
     panel.append(
-      el('h3', 'Version ' + value.version),
-      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
-      exact(value.reviewed),
+      heading, time,
+      exact(value.reviewed, true, current),
       button('Check this save', () => check(operation), true),
       button('Export Word documents', () => {
         if (confirmedPendingCopy !== value || pending !== operation) return;
@@ -1532,6 +1537,7 @@ export function mountApplicationPacket(
         });
       }),
     );
+    return { heading, time, current };
   }
 
   function savedView(panel: HTMLElement, value: Saved) {
@@ -1911,7 +1917,7 @@ export function mountApplicationPacket(
     const message = el('p', statusText());
     message.setAttribute('role', 'status');
     panel.append(message);
-    let receipt: ReturnType<typeof savedView> | undefined;
+    let receipt: (ReturnType<typeof savedView> & { current?: () => boolean }) | undefined;
     if (manual && (unreadable || (!confirmedPendingCopy && (pending || freshReviewReason || (!context && !saved))))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
@@ -1931,7 +1937,7 @@ export function mountApplicationPacket(
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed, captured));
     } else if (confirmedPendingCopy && pending) {
-      confirmedCopyView(panel, confirmedPendingCopy, pending);
+      receipt = confirmedCopyView(panel, confirmedPendingCopy, pending);
     } else if (pending) {
       const op = pending;
       panel.append(
@@ -1963,10 +1969,6 @@ export function mountApplicationPacket(
       attachmentsView(panel, attachmentReview);
     } else if (saved) {
       receipt = savedView(panel, saved);
-      if (focus === 'saved receipt') {
-        receipt.heading.tabIndex = -1;
-        receipt.heading.classList.add('packet-saved-receipt-heading');
-      }
     } else if (preview?.operation) {
       const op = preview.operation;
       const saveButton = button('Save reviewed version', () => save(op, false, captured ? saveButton : undefined), true);
@@ -1990,11 +1992,15 @@ export function mountApplicationPacket(
     const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
+    if (focus === 'saved receipt' && receipt) {
+      receipt.heading.tabIndex = -1;
+      receipt.heading.classList.add('packet-saved-receipt-heading');
+    }
     host.replaceChildren(panel);
     if (focus === 'saved receipt' && receipt) {
-      const { heading: resultHeading, time } = receipt;
+      const { heading: resultHeading, time, current } = receipt;
       const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading) &&
-        (!manual || (visibleManualPacket(resultHeading) && !readingPacket()));
+        (!manual || (visibleManualPacket(resultHeading) && !readingPacket())) && (!current || current());
       if (!isCurrent()) return;
       if (manual) focusWithoutMovingReadingPosition(resultHeading);
       else resultHeading.focus({ preventScroll: true });
