@@ -1956,6 +1956,232 @@ function reply(input: LetterDraftInput, original: MaterialReview['operation'], o
   return { requestId: input.requestId, expectedParent: input.expectedParent, intended: input.wording, original, outcome };
 }
 
+const chooseEarlierWording = 'Use wording from another letter in this goal';
+async function chooseSavedOpening(entry: typeof paths[number][0], vacancy: typeof paths[number][1]) {
+  const app = await setup(entry, vacancy, false);
+  await app.openReview();
+  await app.activate(app.button('Edit letter'));
+  const original = app.selected.operation;
+  const source = draftFixture({ campaignId: id(82), assessmentId: id(83),
+    selection: { ...selection, vacancyId: '8'.repeat(64) } }, { ...identity, postingId: '93' }, 3).review;
+  source.draft.request.kind = 'letter';
+  source.draft.request.language = 'fr';
+  const wording = { ...blankWording, opening: '  Ma candidature…\nÉquipe du soir.', closing: 'Unselected closing' };
+  const input = { requestId: id(90), expectedParent: null, wording };
+  const revision = authoredRevision(source.operation, wording);
+  const recorded = reply(input, source.operation, { status: 'saved', revision });
+  const targetHistory = { goal: goal.id, original, saves: [], nextBefore: null };
+  app.readCatalog.mockResolvedValue({ reviews: [source, app.cv, app.selected], nextBefore: null });
+  app.readHistory.mockImplementation(async op => op === source.operation.operationId ? [source] : []);
+  app.recoverDraft.mockImplementation(async (command, args) => {
+    const read = args?.input as { original: MaterialReview['operation'] };
+    if (command === 'check_campaign_letter_draft_save') return {
+      input: { goal: goal.id, original: source.operation, ...input },
+      result: { status: 'recorded', save: recorded, canContinue: false },
+    };
+    if (command !== 'read_campaign_letter_draft_saves') throw new Error('Unexpected change to a previous save');
+    return read.original.operationId === original.operationId ? targetHistory :
+      { goal: goal.id, original: source.operation, saves: [recorded], nextBefore: null };
+  });
+  const before = app.native.mock.calls.length;
+  expect(app.recoverDraft).not.toHaveBeenCalled();
+  await app.activate(app.button(chooseEarlierWording));
+  const startsWith = (label: string) => [...app.host.querySelectorAll('button')]
+    .find(button => !button.closest('[hidden]') && button.textContent?.startsWith(label))!;
+  const choose = startsWith('Choose letter');
+  expect(choose.textContent).toContain('greenhouse / sample / 93');
+  await app.activate(choose);
+  await app.activate(startsWith('Revision 1'));
+  const checkboxes = app.host.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+  expect(checkboxes).toHaveLength(2);
+  checkboxes[0].click();
+  return { ...app, original, source, before, input, targetHistory };
+}
+
+function letterViewport() {
+  const page = document.documentElement;
+  const height = 480;
+  vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => page.scrollTop);
+  vi.spyOn(window, 'scrollTo').mockImplementation((destination?: number | ScrollToOptions, y?: number) => {
+    if (typeof destination === 'object' && destination.top !== undefined) page.scrollTop = destination.top;
+    else if (typeof y === 'number') page.scrollTop = y;
+  });
+  page.scrollTop = 1000;
+  return { page, height, rect: (top: number, extent: number) => new DOMRect(30, top - page.scrollTop, 390, extent) };
+}
+
+it.each([
+  ['shortlist', 'Campaign', 160, 'clipped'], ['Agent', 'Panta', 240, 'clipped'],
+  ['shortlist', 'Panta', 240, 'fits'], ['Agent', 'Campaign', 160, 'fits'],
+] as const)('reveals the exact %s %s Opening and label after Apply and grouped Undo when %spx %s', async (entry, vacancy, extent, edge) => {
+  const app = await chooseSavedOpening(entry, vacancy);
+  const opening = field(app.host, 'Opening'), label = opening.labels![0];
+  const chooser = app.host.querySelector<HTMLElement>('.earlier-letter-review')!;
+  const { page, height, rect } = letterViewport();
+  let undoing = false;
+  // The chooser changes height when it disappears or reappears. Both layouts
+  // must be measured after the editor has reported its new wording state.
+  const fieldTop = () => (undoing ? !chooser.hidden : chooser.hidden)
+    ? edge === 'clipped' ? undoing ? 932 : 966 : 1100
+    : 1390;
+  vi.spyOn(opening, 'getBoundingClientRect').mockImplementation(() => rect(fieldTop(), extent));
+  vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() => rect(fieldTop() - 34, extent + 34));
+  function visible() {
+    expect(document.activeElement).toBe(opening);
+    expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(opening.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+    expect(opening.getBoundingClientRect().bottom).toBeLessThanOrEqual(height - 6);
+    if (edge === 'fits') expect(page.scrollTop).toBe(1000);
+  }
+  await app.activate(app.button('Use selected wording'));
+  expect(opening.value).toBe(app.input.wording.opening);
+  expect([opening.selectionStart, opening.selectionEnd]).toEqual([opening.value.length, opening.value.length]);
+  visible();
+  // Start the next deliberate action at the same simulated reading position.
+  page.scrollTop = 1000;
+  undoing = true;
+  shortcutUndo(opening);
+  await flush();
+  expect(opening.value).toBe('');
+  expect([opening.selectionStart, opening.selectionEnd]).toEqual([0, 0]);
+  visible();
+  expect(field(app.host, 'Closing').value).toBe('');
+  expect(app.saveDraft).not.toHaveBeenCalled();
+});
+
+it.each(['owned', 'already fits', 'later focus', 'focus and return', 'later typing', 'text selection', 'later scroll', 'wheel and return'] as const)(
+  'reveals the draft Save and its confirmation only for the original reader after %s', async activity => {
+    const app = await chooseSavedOpening('Agent', 'Panta');
+    await app.activate(app.button('Use selected wording'));
+    const save = app.button('Save letter draft'), pending = deferred();
+    app.saveDraft.mockReturnValueOnce(pending.promise);
+    const { page, height, rect } = letterViewport();
+    const visibleConfirmation = () => Array.from(app.host.querySelectorAll('p')).find(line =>
+      line.textContent === 'Draft saved.' && !line.hidden && !line.classList.contains('visually-hidden'));
+    vi.spyOn(save, 'getBoundingClientRect').mockImplementation(() =>
+      rect(visibleConfirmation() && activity !== 'already fits' ? 1510 : 1400, 58));
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === visibleConfirmation()) return rect(activity === 'already fits' ? 1330 : 1430, 66);
+      if (this.textContent === 'Draft save requested.' && !this.hidden && this.tagName === 'P') return rect(1330, 50);
+      return originalBounds.call(this);
+    });
+    await app.activate(save);
+    expect(document.activeElement).toBe(save);
+    const request = app.saveDraft.mock.calls[0][1]!.input as LetterDraftInput;
+    const submitted = { ...blankWording, opening: app.input.wording.opening };
+    expect(request.wording).toEqual(submitted);
+    const later = field(app.host, 'Closing');
+    const selected = document.getSelection()!;
+    let range: Range | undefined;
+    if (activity === 'later focus' || activity === 'focus and return') {
+      later.focus();
+      if (activity === 'focus and return') save.focus();
+    } else if (activity === 'later typing') {
+      input(later, 'A deliberate later edit.');
+      later.setSelectionRange(2, 6, 'backward');
+      save.focus();
+    } else if (activity === 'text selection') {
+      const sourceHeading = Array.from(app.host.querySelectorAll('h2')).find(heading => heading.textContent === 'Retained sources')!;
+      range = document.createRange(); range.selectNodeContents(sourceHeading);
+      selected.removeAllRanges(); selected.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    } else if (activity === 'later scroll' || activity === 'wheel and return') {
+      const before = page.scrollTop;
+      if (activity === 'wheel and return') document.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+      page.scrollTop += 40; document.dispatchEvent(new Event('scroll'));
+      if (activity === 'wheel and return') { page.scrollTop = before; document.dispatchEvent(new Event('scroll')); }
+    }
+    const beforeReply = page.scrollTop, focus = document.activeElement;
+    pending.resolve(reply(request, app.original, { status: 'saved', revision: authoredRevision(app.original, submitted) }));
+    await flush();
+    expect(app.saveDraft).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(focus);
+    expect(field(app.host, 'Opening').value).toBe(submitted.opening);
+    const confirmation = visibleConfirmation()!;
+    expect(confirmation).toBeDefined();
+    if (activity === 'owned' || activity === 'already fits') {
+      expect(save.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+      expect(save.getBoundingClientRect().bottom).toBeLessThanOrEqual(height - 6);
+      expect(confirmation.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      expect(confirmation.getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+      if (activity === 'already fits') expect(page.scrollTop).toBe(beforeReply);
+    } else {
+      expect(page.scrollTop).toBe(beforeReply);
+      if (activity === 'text selection') {
+        expect(selected.getRangeAt(0)).toBe(range);
+        expect(selected.toString()).toBe('Retained sources');
+      }
+      if (activity === 'later typing') {
+        expect(later.value).toBe('A deliberate later edit.');
+        expect([later.selectionStart, later.selectionEnd, later.selectionDirection]).toEqual([2, 6, 'backward']);
+      }
+    }
+  });
+
+it.each(paths)('takes only one saved section into a different %s %s vacancy and reopens the new save on the other route', async (entry, vacancy) => {
+  const app = await chooseSavedOpening(entry, vacancy);
+  await app.activate(app.button('Use selected wording'));
+  const wording = { ...blankWording, opening: app.input.wording.opening };
+  expect(Array.from(app.host.querySelectorAll('textarea'), area => area.value)).toEqual([wording.opening, '', '']);
+  expect(app.native.mock.calls.slice(app.before).filter(([name]) => name === 'read_campaign_standalone_letter'))
+    .toEqual([letterRead(vacancy, app.original), letterRead(vacancy, app.original)]);
+  const targetRead = { input: { goal: goal.id, original: app.original, before: null } };
+  expect(app.recoverDraft.mock.calls).toEqual([
+    ['read_campaign_letter_draft_saves', targetRead],
+    ['read_campaign_letter_draft_saves', { input: { goal: goal.id, original: app.source.operation, before: null } }],
+    ['check_campaign_letter_draft_save', { input: { goal: goal.id, original: app.source.operation, ...app.input } }],
+    ['read_campaign_letter_draft_saves', targetRead],
+  ]);
+  const calls = app.native.mock.calls.slice(app.before);
+  expect(calls.filter(([command]) => command === 'list_campaign_materials').map(([, args]) => args?.input)).toEqual([
+    { goalId: goal.id, before: null }, exactLetterHistory(app.source.operation), exactLetterHistory(app.source.operation),
+  ]);
+  expect(calls.some(([command]) => /^(save_|continue_|submit_|review_)/u.test(command))).toBe(false);
+  const saved = { ...authoredRevision(app.original, wording), id: id(89) };
+  app.saveDraft.mockImplementationOnce(async (_command, args) =>
+    reply(args?.input as LetterDraftInput, app.original, { status: 'saved', revision: saved }));
+  await app.activate(app.button('Save letter draft'));
+  expect(app.saveDraft).toHaveBeenCalledExactlyOnceWith('save_campaign_letter_draft', { input: {
+    anchor: letterRead(vacancy, app.original)[1].input, requestId: expect.any(String), expectedParent: null, wording,
+  } });
+  expect((app.saveDraft.mock.calls[0][1]!.input as LetterDraftInput).requestId).not.toBe(app.input.requestId);
+  app.host.remove();
+  const next = await setup(entry === 'Agent' ? 'shortlist' : 'Agent', vacancy, false);
+  next.openingReads.mockResolvedValue({ status: 'editable', original: next.selected, draftRevision: saved });
+  await next.openReview();
+  await next.activate(next.button('Edit letter'));
+  expect(field(next.host, 'Opening').value).toBe(wording.opening);
+  expect(field(next.host, 'Closing').value).toBe('');
+  expect(next.host.textContent).not.toContain(chooseEarlierWording);
+  expect(next.saveDraft).not.toHaveBeenCalled();
+});
+
+it.each(['a saved revision', 'a new file', 'a different goal', 'an interrupted save', 'an unavailable history'])(
+  'keeps the editor empty when the destination acquires %s during review', async change => {
+    const app = await chooseSavedOpening('Agent', 'Panta');
+    const original = structuredClone(app.selected);
+    const draftRevision = change === 'a saved revision' ? authoredRevision(app.original, app.input.wording) : undefined;
+    if (change === 'a new file') Object.assign(original, { state: 'saved', document: app.savedLetter.document });
+    if (change === 'a different goal') original.draft.request.selection.goalId = id(101);
+    app.openingReads.mockResolvedValue({ status: 'editable', original, draftRevision });
+    const check = app.recoverDraft.getMockImplementation()!;
+    app.recoverDraft.mockImplementation(async (command, args) => {
+      if (command === 'read_campaign_letter_draft_saves') {
+        if (change === 'an unavailable history') return null;
+        if (change === 'an interrupted save') return { ...app.targetHistory, saves: [
+          reply({ ...app.input, requestId: id(95) }, app.original, { status: 'pending' }),
+        ] };
+      }
+      return check(command, args);
+    });
+    await app.activate(app.button('Use selected wording'));
+    expect(field(app.host, 'Opening').value).toBe('');
+    expect(app.saveDraft).not.toHaveBeenCalled();
+    expect(app.letterFile).not.toHaveBeenCalled();
+  });
+
 it.each(paths)('saves exact person wording through ordinary %s %s and passively reopens that revision', async (entry, vacancy) => {
   const { host, activate, button, selected, openReview, openingReads, saveDraft, native } = await setup(entry, vacancy);
   const original = selected.operation;

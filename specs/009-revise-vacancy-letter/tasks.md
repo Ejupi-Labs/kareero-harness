@@ -24,3 +24,10 @@ Use the [specification](spec.md), [plan](plan.md), [native contract](contracts/s
 
 - [ ] T010 Execute independent mounted, native and applicable installed cases in the [verification guide](quickstart.md). Compare exact stored records, file bytes, keyboard status and side-effect counters.
 - [ ] T011 Recheck the combined revision and artifacts, close exact review findings and record measured platform and speech scope before merge. SC-001, SC-002, SC-003, SC-004.
+
+## Phase 5 · Use wording from a previous letter
+
+- [ ] T012 [US4] Review [FR-008 and the read boundary](contracts/earlier-wording.md) before implementation. Verify access to original and destination independently.
+- [ ] T013 [US4] Exercise failed and successful catalogue, exact original, save history and passive check reads, including distinct goals, postings, repeated titles and older revisions. Implement a narrowly scoped reader through the existing adapter.
+- [ ] T014 [US4] Exercise and implement review, selected insertion, cancellation and one Undo in the shared editor. Preserve the active typing position, pending Save, conflict, unavailable and delayed answer behavior. Check the actual target again on insertion.
+- [ ] T015 [US4] Run [the cross-entry journey](quickstart.md#start-with-two-sections-from-an-earlier-letter). Verify ordinary keyboard and pointer, compact and enlarged text, announcements, cold reopen, unchanged earlier documents and no side effects. Keep incomplete platform or integration checks open.

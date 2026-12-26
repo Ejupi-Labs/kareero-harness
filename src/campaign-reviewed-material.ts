@@ -1,6 +1,7 @@
 import { validMembershipMaterial, validMembershipShape, type SectionMembership } from './campaign-cv-section-membership';
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
+import type { EarlierLetterReader } from './earlier-letter-wording';
 import { newGoalId } from './local-goals';
 import { validPacketScope, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import { validSaved as validSavedDocument, type SavedDocument } from './career-documents';
@@ -57,7 +58,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; earlierLetters?: (target: MaterialReview) => EarlierLetterReader; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -1208,11 +1209,33 @@ export function createCampaignReviewedMaterial(options: Options) {
     letterFeedback = null;
     review = structuredClone(original);
     passiveReview ||= !editable || !!original.document;
+    const recovery = options.letterRecovery?.(structuredClone(original.operation));
+    const earlierLetters = editable && revision === undefined && recovery && options.saveLetterDraft &&
+      (original.state === 'reviewed' || original.state === 'saved') ? options.earlierLetters?.(structuredClone(original)) : undefined;
+    const target = structuredClone(original);
+    const sameVisit = () => !disposed && host === root && root.isConnected && ticket === letterTicket &&
+      !!letterEditor && !draftEditor && !busy && !checking && !pending;
+    const checkEmptyLetter = earlierLetters && recovery && (async () => {
+      if (!sameVisit()) return false;
+      const fresh = await readStandaloneLetter(read, target.operation);
+      const current = fresh?.letter;
+      if (!sameVisit() || fresh?.current !== true || current?.status !== 'editable' || current.draftRevision !== undefined) return false;
+      const found = current.original;
+      // The immutable attribution excludes file state. Do not copy into a
+      // changed or unconfirmed destination even if its wording still matches.
+      if (!validCurrentReview(found, null, undefined, true) || !sameMaterialReview(found, target) ||
+          found.state !== target.state || !same(found.document, target.document) ||
+          !same(found.letterFileCustody, target.letterFileCustody) ||
+          !agreesWithLetterFile(found, firstLetterFile(target)) ||
+          letterFileHold(found, target.document, earlierRecordedFile(target))) return false;
+      const history = await bounded(recovery.history(null), options.deadlineMs ?? 10_000).catch(() => null);
+      return sameVisit() && history?.saves.length === 0 && history.nextBefore === null;
+    });
     letterEditor = mountCampaignLetterEditor(root, {
       original: review, editable, goalTitle: options.goalTitle,
       revision, makeRequestId: options.makeId ?? newGoalId, appStatus: options.appStatus,
       file: options.letterFile?.(original),
-      recovery: options.letterRecovery?.(original.operation),
+      recovery, earlierLetters, checkEmptyLetter,
       save: options.saveLetterDraft && (input => options.saveLetterDraft!(structuredClone(context), original.operation, input)),
       onHistory: options.onLetterHistory && (() => showLetterHistory(original)),
       onBack() {
