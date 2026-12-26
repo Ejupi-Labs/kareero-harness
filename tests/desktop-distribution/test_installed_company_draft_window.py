@@ -51,7 +51,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         desktop = SimpleNamespace(
             pyatspi=SimpleNamespace(Registry=SimpleNamespace(getDesktop=Mock(return_value=display))),
             belongs=lambda observed, expected: observed == expected,
-            describe=Mock(side_effect=lambda item, *, strict=False: row((), 'section')),
+            describe=Mock(side_effect=lambda item, *, strict=False, defer_relations_for=None: row((), 'section')),
             ACCESS_ERRORS=(RuntimeError,),
         )
         app = Mock()
@@ -82,7 +82,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     field: ('entry', 'Your private note'), child: ('section', ''),
                 }
 
-                def describe(item):
+                def describe(item, *, strict=False, defer_relations_for=None):
                     record = row((), *names[item])
                     if item is field:
                         record['states'].add('EDITABLE')
@@ -156,7 +156,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         container.getState.return_value.contains.return_value = False
                     display.getChildAtIndex.side_effect = lambda _: root
 
-                    def describe(item):
+                    def describe(item, *, strict=False, defer_relations_for=None):
                         projected = row((), *names[item])
                         if item in (add, field):
                             projected["states"].update({"FOCUSED", "FOCUSABLE"})
@@ -1474,7 +1474,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                           (0, 0, 2): note, (0, 0, 2, 0): note_title, (0, 0, 3): progress}
                 binding = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)),
                                                pinned, (0, 0, 3), ((0, 0, 2, 1), (0, 0, 2, 2)), raw_text)
-                def describe(item, *, strict=False):
+                def describe(item, *, strict=False, defer_relations_for=None):
                     self.assertTrue(strict)
                     return row((), item.getRoleName(), item.name, desktop.get_text(item))
 
