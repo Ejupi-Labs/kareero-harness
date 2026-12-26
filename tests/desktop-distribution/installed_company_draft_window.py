@@ -1137,6 +1137,8 @@ def activate_note_save(app, binding, save, deadline):
     """Use only the original section's busy edges to schedule the first passive read."""
     import installed_applicant_window as desktop
 
+    from gi.repository import Atspi
+
     api = desktop.pyatspi
     original = binding.note[0]
     event_type = 'object:state-changed:busy'
@@ -1144,7 +1146,7 @@ def activate_note_save(app, binding, save, deadline):
     armed = invalid = False
     edges = events = dispatched = 0
 
-    def receive(event):
+    def receive(event, _data=None):
         nonlocal events, invalid, edges
         events += 1
         try:
@@ -1175,6 +1177,7 @@ def activate_note_save(app, binding, save, deadline):
             dispatched += 1
             loop.iteration(False)
             check_time()
+        check_time()
 
     def states(node):
         node.clear_cache()
@@ -1187,9 +1190,12 @@ def activate_note_save(app, binding, save, deadline):
 
     try:
         loop = desktop.GLib.MainContext.default()
-        registry = api.Registry
+        # Registry wrappers discard the native results. Own one handle and
+        # require positive registration and removal of that same listener.
+        listener = Atspi.EventListener.new(receive, None)
+        need(listener is not None, 'activity-arm')
         try:
-            registry.registerEventListener(receive, event_type)
+            need(listener.register(event_type) is True, 'activity-arm')
             phase = 'read'
             drain()
             keyboard(app)
@@ -1212,7 +1218,7 @@ def activate_note_save(app, binding, save, deadline):
         finally:
             armed = False
             try:
-                registry.deregisterEventListener(receive, event_type)
+                need(listener.deregister(event_type) is True, 'activity-cleanup')
             except Exception:
                 raise CheckFailure('company-draft-activity-cleanup') from None
         check_time()
