@@ -94,21 +94,50 @@ def observed_text(row):
 
 
 def require_return_evidence(packet, values, require, reason="first-fact-identity"):
-    visible = [row for row in packet if 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']]
+    expected = set(values)
+    observed = set()
     text_roles = {'heading', 'paragraph', 'description value', 'static', 'text', 'section-text'}
-    observed = {value for row in visible if row['role'] in text_roles for value in observed_text(row)}
+    inline_roles = {'static', 'text', 'section-text'}
+    visible = [row for row in packet if 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']]
     children = defaultdict(list)
     for row in visible:
         children[row['parent']].append(row)
+
+    paragraphs = {}
+    inline_ids = set()
     for row in visible:
-        # WebKit can expose the text of a paragraph with inline time or span
-        # elements through separate children. Rejoin only one owned paragraph.
-        if row['role'] != 'paragraph':
+        parts = children[row['id']]
+        if row['role'] == 'paragraph' and parts and all(
+            part['role'] in inline_roles and observed_text(part) and not children[part['id']] for part in parts
+        ):
+            paragraphs[row['id']] = parts
+            inline_ids.update(part['id'] for part in parts)
+
+    for row in visible:
+        if row['role'] not in text_roles or row['id'] in inline_ids:
             continue
-        parts = [observed_text(child) for child in children[row['id']] if child['role'] in text_roles]
-        if len(parts) == len(children[row['id']]) and parts and all(len(part) == 1 for part in parts):
-            observed.add(' '.join(next(iter(part)) for part in parts))
-    require(all(value in observed for value in values), reason)
+        representations = observed_text(row)
+        parts = paragraphs.get(row['id'], ())
+        ambiguous = any(len(observed_text(part)) != 1 for part in parts)
+        if parts:
+            # Join each channel within its own paragraph. A complete parent
+            # representation and any complete child representation must agree.
+            inline = {' '.join(part[channel] or part[other] for part in parts)
+                      for channel, other in (('name', 'text'), ('text', 'name'))}
+            if not ambiguous:
+                full = next(iter(inline))
+                # An embedded object marker can stand for one of the held
+                # inline children when its expansion reproduces the full text.
+                representations = {
+                    full if value.count('\ufffc') == 1 and any(
+                        value.replace('\ufffc', next(iter(observed_text(part)))) == full for part in parts
+                    ) else value for value in representations
+                }
+            representations.update(inline)
+        if expected.intersection(representations):
+            require(len(representations) == 1 and not ambiguous, reason)
+            observed.update(representations)
+    require(expected <= observed, reason)
 
 
 def returned_packet(rows, fields, require):
@@ -127,10 +156,15 @@ def returned_packet(rows, fields, require):
             row = index[row['parent']]
             yield row['id']
 
-    owner_path = (owner, *ancestors(index[owner]))
-    require(any(index[key]['role'] == 'document web' for key in owner_path)
-            and all(owner in ancestors(row) for row in fields.values()), reason)
-    packet = [row for row in rows if owner in ancestors(row)]
+    def nearest_document(row):
+        return next((key for key in (row['id'], *ancestors(row))
+                     if index[key]['role'] == 'document web'), None)
+
+    document = nearest_document(headings[0])
+    require(document is not None, reason)
+    packet = [row for row in rows if owner in ancestors(row) and nearest_document(row) == document]
+    members = {row['id'] for row in packet}
+    require(all(row['id'] in members for row in fields.values()), reason)
 
     # Each fresh reader assigns new row IDs. Compare the controls' structural
     # positions under the verified headings, keeping row IDs snapshot-local.

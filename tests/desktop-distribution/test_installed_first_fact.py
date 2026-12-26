@@ -147,18 +147,20 @@ class FirstFactReturn(unittest.TestCase):
                     self.assertGreaterEqual(visit.window.disclose.call_count, 4)
 
     def test_visible_source_can_use_inline_native_text_in_its_own_paragraph(self):
-        visit = ConfirmedReturn(capture)
+        for parent_text in ("", "Captured " + SECOND.observed_at, "Captured \ufffc"):
+            with self.subTest(parent_text=parent_text):
+                visit = ConfirmedReturn(capture)
 
-        def split_source(rows, read):
-            parent = next(row for row in rows if row["name"] == "Captured " + SECOND.observed_at)
-            parent.update(name="", text="")
-            for value in ("Captured", SECOND.observed_at):
-                rows.append(dict(parent, id=len(rows), parent=parent["id"], depth=parent["depth"] + 1,
-                                 role="static", text=value))
+                def split_source(rows, read):
+                    parent = next(row for row in rows if row["name"] == "Captured " + SECOND.observed_at)
+                    parent.update(name="", text=parent_text)
+                    for value in ("Captured", SECOND.observed_at):
+                        rows.append(dict(parent, id=len(rows), parent=parent["id"], depth=parent["depth"] + 1,
+                                         role="static", text=value))
 
-        visit.mutate = split_source
-        visit.run()
-        self.assertEqual(visit.keys, KEYS + ["space"])
+                visit.mutate = split_source
+                visit.run()
+                self.assertEqual(visit.keys, KEYS + ["space"])
 
     def test_bad_evidence_ends_the_route_before_the_next_key(self):
         for source in (entered, capture):
@@ -240,7 +242,7 @@ class FirstFactReturn(unittest.TestCase):
 
     def test_return_refuses_conflicting_inline_source_under_a_matching_paragraph(self):
         for read in (1, 10):
-            for conflict in ("child channels", "joined text"):
+            for conflict in ("child channels", "joined text", "same joined wording"):
                 with self.subTest(read=read, conflict=conflict):
                     visit = ConfirmedReturn(capture)
 
@@ -250,7 +252,11 @@ class FirstFactReturn(unittest.TestCase):
                         parent = next(row for row in rows if row["name"] == "Captured " + SECOND.observed_at)
                         other_time = "2026-04-20T08:30:45.123456Z"
                         named_time = SECOND.observed_at if conflict == "child channels" else other_time
-                        for name, text in (("Captured", "Captured"), (named_time, other_time)):
+                        parts = (("Captured", "Captured"), (named_time, other_time))
+                        if conflict == "same joined wording":
+                            parent = next(row for row in rows if row["name"] == capture.GOAL + " · Browser")
+                            parts = ((capture.GOAL + " ·", capture.GOAL), ("Browser", "· Browser"))
+                        for name, text in parts:
                             rows.append(dict(parent, id=len(rows), parent=parent["id"], depth=parent["depth"] + 1,
                                              role="static", name=name, text=text))
 
