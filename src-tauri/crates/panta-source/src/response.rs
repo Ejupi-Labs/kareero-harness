@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, hash_map::Entry};
 use time::OffsetDateTime;
 use url::Url;
 
@@ -133,6 +133,29 @@ pub struct UnresolvedLead {
     pub reasons: Vec<UnresolvedReason>,
 }
 
+/// Index in the unchanged match or unresolved list, independent of provider row order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LeadPosition {
+    Matched(usize),
+    Unresolved(usize),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RepeatOrigin {
+    First(LeadPosition),
+    Later(LeadPosition),
+}
+
+/// Borrowed only at the decoder's existing duplicate decision. The ID is
+/// already qualified as an identified lead and cannot escape via SearchPage.
+#[allow(dead_code)] // The retained follow-up codec is qualified separately.
+pub(crate) struct RepeatObservation<'a> {
+    pub(crate) listing_id: &'a str,
+    pub(crate) earlier: RepeatOrigin,
+    /// Zero-based row in the later provider response, including filtered rows.
+    pub(crate) position: usize,
+}
+
 impl SearchPage {
     pub fn disposition(&self) -> PageDisposition {
         if self.next_offset.is_some()
@@ -176,17 +199,43 @@ impl SearchPage {
     }
 
     pub fn read_next_page(&self, response: &Response<'_>) -> Result<Self, ProviderFailure> {
+        self.read_next_page_with_overlap(response, |_| {})
+    }
+
+    pub(crate) fn read_next_page_with_overlap(
+        &self,
+        response: &Response<'_>,
+        record: impl FnMut(RepeatObservation<'_>),
+    ) -> Result<Self, ProviderFailure> {
         let offset = self
             .next_offset
             .filter(|_| self.offset == 0)
             .ok_or(ProviderFailure::NoNextPage)?;
-        let earlier: Vec<_> = self
-            .leads
+        if self.leads.len().saturating_add(self.unresolved_leads.len()) > PAGE_SIZE {
+            return Err(ProviderFailure::InvalidResponse);
+        }
+        let matches = self.leads.iter().enumerate().map(|(index, lead)| {
+            (
+                lead.id().to_owned(),
+                RepeatOrigin::First(LeadPosition::Matched(index)),
+            )
+        });
+        let unresolved = self
+            .unresolved_leads
             .iter()
-            .chain(self.unresolved_leads.iter().map(|row| &row.lead))
-            .cloned()
-            .collect();
-        self.brief.read_page(response, offset, &earlier)
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row.lead.id().to_owned(),
+                    RepeatOrigin::First(LeadPosition::Unresolved(index)),
+                )
+            });
+        self.brief.read_page(
+            response,
+            offset,
+            matches.chain(unresolved).collect(),
+            record,
+        )
     }
 }
 
@@ -217,14 +266,15 @@ struct PageBody {
 
 impl ReviewedBrief {
     pub fn read_first_page(&self, response: &Response<'_>) -> Result<SearchPage, ProviderFailure> {
-        self.read_page(response, 0, &[])
+        self.read_page(response, 0, HashMap::new(), |_| {})
     }
 
     fn read_page(
         &self,
         response: &Response<'_>,
         offset: u16,
-        earlier: &[JobLead],
+        mut seen: HashMap<String, RepeatOrigin>,
+        mut record: impl FnMut(RepeatObservation<'_>),
     ) -> Result<SearchPage, ProviderFailure> {
         use ProviderFailure::InvalidResponse;
         let page: PageBody = response.decode(false)?;
@@ -263,8 +313,7 @@ impl ReviewedBrief {
             unresolved: 0,
             duplicates: 0,
         };
-        let mut seen: HashSet<String> = earlier.iter().map(|lead| lead.id().to_owned()).collect();
-        for row in page.jobs {
+        for (position, row) in page.jobs.into_iter().enumerate() {
             let Some(lead) = serde_json::from_value::<SearchJob>(row)
                 .ok()
                 .and_then(SearchJob::project)
@@ -272,29 +321,39 @@ impl ReviewedBrief {
                 result.unresolved += 1;
                 continue;
             };
-            match lead.matches(self) {
+            let (retained, reasons) = match lead.matches(self) {
                 BriefMatch::Excluded => {
                     result.excluded += 1;
                     continue;
                 }
-                BriefMatch::Unknown(reasons) => {
-                    if !seen.insert(lead.id().to_owned()) {
-                        result.duplicates += 1;
-                        continue;
-                    }
-                    result.unresolved += 1;
-                    result
-                        .unresolved_leads
-                        .push(UnresolvedLead { lead, reasons });
+                BriefMatch::Unknown(reasons) => (
+                    LeadPosition::Unresolved(result.unresolved_leads.len()),
+                    Some(reasons),
+                ),
+                BriefMatch::Matches => (LeadPosition::Matched(result.leads.len()), None),
+            };
+            match seen.entry(lead.id().to_owned()) {
+                Entry::Occupied(earlier) => {
+                    result.duplicates += 1;
+                    record(RepeatObservation {
+                        listing_id: lead.id(),
+                        earlier: *earlier.get(),
+                        position,
+                    });
                     continue;
                 }
-                BriefMatch::Matches => {}
+                Entry::Vacant(slot) => {
+                    slot.insert(RepeatOrigin::Later(retained));
+                }
             }
-            if !seen.insert(lead.id().to_owned()) {
-                result.duplicates += 1;
-                continue;
+            if let Some(reasons) = reasons {
+                result.unresolved += 1;
+                result
+                    .unresolved_leads
+                    .push(UnresolvedLead { lead, reasons });
+            } else {
+                result.leads.push(lead);
             }
-            result.leads.push(lead);
         }
         Ok(result)
     }
