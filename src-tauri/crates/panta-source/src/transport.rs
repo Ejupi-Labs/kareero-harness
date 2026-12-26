@@ -219,6 +219,14 @@ async fn collect_error_body(response: &mut reqwest::Response) -> ErrorDiagnostic
     result
 }
 
+pub(crate) fn valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,12 +496,4 @@ mod tests {
         assert!(reply.body.is_empty());
         writer.await.unwrap();
     }
-}
-
-pub(crate) fn valid_request_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
 }

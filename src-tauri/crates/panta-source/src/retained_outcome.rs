@@ -423,7 +423,8 @@ pub(super) fn encode(binding: &Binding<'_>, outcome: &Outcome) -> Result<Encoded
             valid_page(binding.brief, page)?;
             let received_ns = page.received_at.unix_timestamp_nanos();
             require(
-                (0..=i128::from(binding.observed)).contains(&received_ns.div_euclid(1_000_000)),
+                (i128::from(binding.started)..=i128::from(binding.observed))
+                    .contains(&received_ns.div_euclid(1_000_000)),
             )?;
             let metadata = PageMetadata {
                 request_id: request_id.clone(),
