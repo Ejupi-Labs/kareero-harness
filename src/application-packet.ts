@@ -69,14 +69,19 @@ export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement |
   PacketDepartureApproval | false | Promise<PacketDepartureApproval | false>;
 export type RegisterGoalPacket = (request: PacketDepartureRequest) => { changed(): void; dispose(): void };
 
+export type PersonalPacketWord = { label: 'Name' | 'Contact details' | 'Motivation' | 'CV wording' | 'Cover letter wording'; text: string };
+
 // Both manual entry points must retain the linked observation across profile reads.
 export function mountEnteredApplication(
   host: HTMLElement, scope: AssessmentScope, back: () => void,
   expected: ManualEvidenceExpectation, profile?: ApplicationProfile,
   goalOwner?: { register: RegisterGoalPacket; reveal?: () => void },
 ) {
-  return mountApplicationPacket(host, scope, back, packetAdapter(undefined, expected),
-    undefined, undefined, undefined, undefined, profile, undefined, goalOwner);
+  let takePersonalWording: () => PersonalPacketWord[] = () => [];
+  const packet = mountApplicationPacket(host, scope, back, packetAdapter(undefined, expected),
+    undefined, undefined, undefined, undefined, profile, undefined, goalOwner,
+    take => { takePersonalWording = take; });
+  return { ...packet, takePersonalWording };
 }
 
 export function mountApplicationPacket(
@@ -91,6 +96,7 @@ export function mountApplicationPacket(
   profile?: ApplicationProfile,
   outerBack?: HTMLButtonElement,
   goalOwner?: { register: RegisterGoalPacket; reveal?: () => void },
+  exposePersonalWording?: (take: () => PersonalPacketWord[]) => void,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
@@ -108,7 +114,10 @@ export function mountApplicationPacket(
   // An operation already read in this visit must always return the same frozen copy.
   const observedManualVersions = new Map<string, Saved>();
   let preview: Preview | null = null, saved: Saved | null = null;
-  let retainedManualDraft: { draft: PacketDraft; facts: PacketContext['facts'] } | null = null;
+  let retainedManualDraft: { draft: PacketDraft; facts: PacketContext['facts']; personal: Map<string, PersonalPacketWord> } | null = null;
+  let personalWording = new Map<string, PersonalPacketWord>();
+  const personalExcluded = new Map<string, PersonalPacketWord>();
+  let personalTaken = false;
   const excludedWording = new Map<string, { title: string; reason: string; cv: string; letter: string }>();
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
@@ -367,7 +376,7 @@ export function mountApplicationPacket(
     const ownPending = pendingDraftRevision === draftRevision ? pending : null;
     if (attempt ? exactEvidence(preview?.operation ?? ownPending, attempt) : ownPending) return;
     const facts = context.facts.filter(fact => draft.facts.some(pick => pick.id === fact.id && pick.revision === fact.revision));
-    retainedManualDraft = structuredClone({ draft, facts });
+    retainedManualDraft = structuredClone({ draft, facts, personal: personalWording });
   }
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
     const node = doc.createElement(tag);
@@ -426,6 +435,34 @@ export function mountApplicationPacket(
   }
   function ownsQuestion(control: HTMLElement) {
     return !localListing || (!closeFact && here() && host.isConnected && host.contains(control));
+  }
+  function markPersonal(key: string, label: PersonalPacketWord['label'], text: string) {
+    if (!manual || !exposePersonalWording) return;
+    if (text) personalWording.set(key, { label, text });
+    else personalWording.delete(key);
+  }
+  function personalFactKey(fact: FactWording, field: 'cv' | 'letter') {
+    return fact.id + ':' + fact.revision + ':' + field;
+  }
+  function personalDraftWords(words: PacketDraft, owned: Map<string, PersonalPacketWord>) {
+    const values: Array<[string, string]> = [['name', words.name], ['contact', words.contact], ['narrative', words.narrative]];
+    for (const fact of words.facts)
+      for (const field of ['cv', 'letter'] as const) values.push([personalFactKey(fact, field), fact[field]]);
+    return values.flatMap(([key, text]) => {
+      const entry = owned.get(key);
+      return entry?.text === text ? [entry] : [];
+    });
+  }
+  function takePersonalWording() {
+    if (!alive || !manual || personalTaken) return [];
+    personalTaken = true;
+    const retained = retainedManualDraft;
+    const candidates = [
+      ...(draft && changed ? personalDraftWords(draft, personalWording) : []),
+      ...(retained ? personalDraftWords(retained.draft, retained.personal) : []),
+      ...personalExcluded.values(),
+    ];
+    return [...new Map(candidates.map(word => [JSON.stringify(word), word])).values()];
   }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
     const input = multi ? el('textarea') : el('input');
@@ -519,6 +556,11 @@ export function mountApplicationPacket(
       const prior = previousFacts.find(fact => fact.id === pick.id && fact.revision === pick.revision);
       if (currentFact?.revision === pick.revision && (!manual || !prior || exactEvidence(currentFact, prior))) return true;
       if (manual && (pick.cv || pick.letter)) {
+        for (const field of ['cv', 'letter'] as const) {
+          const key = personalFactKey(pick, field);
+          const word = personalWording.get(key);
+          if (word?.text === pick[field]) personalExcluded.set(key, word);
+        }
         excludedWording.set(pick.id + ':' + pick.revision, {
           title: prior?.contribution ?? 'Previously selected fact',
           reason: currentFact ? 'This confirmed fact changed.' : 'This confirmed fact is no longer available.',
@@ -803,6 +845,7 @@ export function mountApplicationPacket(
         draft.name,
         (v) => {
           draft.name = v;
+          markPersonal('name', 'Name', v);
         },
         150,
         false,
@@ -812,6 +855,7 @@ export function mountApplicationPacket(
         draft.contact,
         (v) => {
           draft.contact = v;
+          markPersonal('contact', 'Contact details', v);
         },
         600,
       ),
@@ -820,6 +864,7 @@ export function mountApplicationPacket(
         draft.narrative,
         (v) => {
           draft.narrative = v;
+          markPersonal('narrative', 'Motivation', v);
           draft.narrativeApproved = false;
           approve.input.checked = false;
         },
@@ -849,7 +894,10 @@ export function mountApplicationPacket(
               letter: f.contribution,
               wordingApproved: false,
             });
-          else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
+          else if (!on) {
+            draft.facts = draft.facts.filter((p) => p.id !== f.id);
+            if (current) for (const field of ['cv', 'letter'] as const) personalWording.delete(personalFactKey(current, field));
+          }
           if (localListing) syncWordings();
           else {
             draw();
@@ -881,6 +929,7 @@ export function mountApplicationPacket(
             p[k],
             (v) => {
               p[k] = v;
+            markPersonal(personalFactKey(p, k), label, v);
               p.wordingApproved = false;
               approve.input.checked = false;
             },
@@ -1209,7 +1258,10 @@ export function mountApplicationPacket(
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    if (replacedDraft) excludedWording.clear();
+    if (replacedDraft) {
+      excludedWording.clear();
+      personalWording.clear();
+    }
     if (context) {
       const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
       const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
@@ -1388,6 +1440,7 @@ export function mountApplicationPacket(
       verifiedManualHistory = current.history;
       notice = reason + ' Review the documents again before saving.';
       const words = retainedManualDraft?.draft ?? draft;
+      if (retainedManualDraft) personalWording = retainedManualDraft.personal;
       retainedManualDraft = null;
       if (words) correct(words, previousFacts);
       else draft = blank(current);
@@ -1599,7 +1652,11 @@ export function mountApplicationPacket(
             offerManualHistoryLoad();
             return;
           }
-          if (manual) excludedWording.clear();
+          if (manual) {
+            excludedWording.clear();
+            personalWording.clear();
+            personalExcluded.clear();
+          }
           showVersion(value, '', manual ? 'saved receipt' : 'opened version');
         });
       }
@@ -1847,6 +1904,7 @@ export function mountApplicationPacket(
       context = current;
       verifiedManualHistory = current.history;
       retainedManualDraft = null;
+      personalWording = retained.personal;
       notice = 'Your draft is ready to review against the current listing and facts.';
       correct(retained.draft, retained.facts);
       draw(true);
@@ -2219,6 +2277,8 @@ export function mountApplicationPacket(
   function retire() {
     if (!alive) return;
     alive = false;
+    personalWording.clear();
+    personalExcluded.clear();
     retainedManualDraft = null;
     excludedWording.clear();
     cancelGoalChoice?.();
@@ -2241,6 +2301,7 @@ export function mountApplicationPacket(
     application?.visit();
     application = null;
   }
+  exposePersonalWording?.(takePersonalWording);
   open();
   return { requestBack, interruptGoalDeparture: goalStateChanged, dispose: retire };
 }

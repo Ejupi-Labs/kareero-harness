@@ -429,8 +429,9 @@ describe('manual application workspace from the saved Agent listing', () => {
     status: 'running', modelCalls: 1, toolCalls: 0, entries: [],
   };
 
-  function fixture() {
+  function fixture(initialFacts: Fact[] = []) {
     const host = root();
+    let currentFacts = initialFacts;
     let state: AgentSnapshot = {
       goalId, revision: 0, context: { note: '', selectedVacancyId: retained.id, selectedVacancy: retained },
       vacancies: [], assessment: null, packet: null, applications: [], turns: [], events: [],
@@ -466,8 +467,9 @@ describe('manual application workspace from the saved Agent listing', () => {
         expect(args?.input).toEqual(scope);
         const pending = packetRead;
         packetRead = undefined;
-        return pending ?? history;
+        return pending ?? { ...history, facts: currentFacts };
       }
+      if (command === 'list_profile_facts') return { facts: currentFacts };
       throw new Error('Unavailable on this device');
     });
     const mounted = mountApp(host, {
@@ -524,7 +526,8 @@ describe('manual application workspace from the saved Agent listing', () => {
       return { opportunities, terms, search, originalRow, otherRow, backToResults,
         prepare: button(opportunities, 'Prepare application packet'), row };
     }
-    return { host, agent, openListing, delayPacket, delaySession, dispose: mounted.dispose };
+    return { host, agent, openListing, delayPacket, delaySession,
+      setFacts(value: Fact[]) { currentFacts = value; }, dispose: mounted.dispose };
   }
 
   function write(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -696,6 +699,384 @@ describe('manual application workspace from the saved Agent listing', () => {
         expect(document.activeElement).toBe(focus === 'conversation' ? prior : view.host.querySelector('#agent-saved-results'));
         expect(document.activeElement).not.toBe(otherRow);
         expect(view.agent.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+      } finally { view.dispose(); }
+    },
+  );
+
+  const referenceTitle = 'Unverified wording from a closed application';
+
+  function references(host: HTMLElement) {
+    return [...host.querySelectorAll<HTMLElement>('section[aria-labelledby], [role=region][aria-labelledby]')]
+      .filter(section => document.getElementById(section.getAttribute('aria-labelledby')!)?.textContent === referenceTitle);
+  }
+  function labelled<T extends HTMLInputElement | HTMLTextAreaElement>(host: HTMLElement, label: string) {
+    return [...host.querySelectorAll('label')].find(item => item.textContent?.trim() === label)!.control as T;
+  }
+  async function checkRows(view: ReturnType<typeof fixture>, changes: Partial<AgentSnapshot>) {
+    const complete = view.delaySession();
+    button(view.host, 'Check session').click();
+    complete(changes);
+    await settle();
+  }
+
+  it('keeps literal personal and excluded wording but never copies defaults or source evidence after retirement', async () => {
+    const authored: Fact = { id: '123e4567-e89b-42d3-a456-426614174074', revision: '123e4567-e89b-42d3-a456-426614174075',
+      kind: 'project', contribution: 'Default source contribution', source: 'Private source identifier',
+      confirmedAt: new Date(enteredAt).toISOString() };
+    const included = { ...authored, id: '123e4567-e89b-42d3-a456-426614174076',
+      revision: '123e4567-e89b-42d3-a456-426614174077', contribution: 'Second untouched source contribution' };
+    const view = fixture([authored, included]);
+    const native = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === 'preview_application_packet') throw { code: 'stale_fact' };
+      return native(command, args);
+    });
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      const text = '<img src=x onerror=alert(1)> & my exact personal words';
+      write(labelled(packet, 'Name (optional)'), 'My entered name');
+      write(labelled(packet, 'Contact details (optional)'), 'My private contact');
+      write(answer(packet), text);
+      labelled(packet, 'Include ' + authored.contribution).click();
+      write(labelled(packet, 'CV wording'), 'My excluded CV wording');
+      labelled(packet, 'Include ' + included.contribution).click();
+      const lastFact = [...packet.querySelectorAll('fieldset')].find(item => item.textContent?.includes(included.contribution))!;
+      write(labelled(lastFact, 'Cover letter wording'), 'My included cover letter wording');
+      button(packet, 'Review CV and cover letter').click(); await settle();
+      view.setFacts([included]);
+      const refresh = button(packet, 'Refresh listing and facts');
+      refresh.focus(); refresh.click(); await settle();
+      const current = editor(view.host);
+      expect(current.textContent).toContain('My excluded CV wording');
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(current.isConnected).toBe(false);
+      expect(editor(view.host)).toBeNull();
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(listing.title);
+      for (const word of [text, 'My entered name', 'My private contact', 'My excluded CV wording', 'My included cover letter wording'])
+        expect(reference?.textContent).toContain(word);
+      for (const word of [authored.contribution, included.contribution, authored.source, authored.id, listing.url])
+        expect(reference?.textContent).not.toContain(word);
+      expect(reference.querySelector('img, a, textarea, input, [contenteditable=true]')).toBeNull();
+      expect(reference.textContent).not.toMatch(/Approve|Save reviewed version/);
+    } finally { view.dispose(); }
+  });
+
+  it('keeps both retired notes and vetoes a stale discard when the second authoring result is hidden', async () => {
+    const view = fixture();
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const first = editor(view.host);
+      write(answer(first), 'First independent personal wording.');
+      const filler = Array.from({ length: 20 }, (_, i) => ({ ...retained, id: 'retained-job-' + i }));
+      const beyondPage = [...filler, vacancy(listing), vacancy(namesake)];
+      await checkRows(view, { vacancies: beyondPage, context: { note: '', selectedVacancy: vacancy(listing),
+        selectedVacancyId: vacancy(listing).id } });
+      expect(editor(view.host)).toBe(first);
+      expect(opportunities.hidden).toBe(true);
+      expect(references(view.host)).toHaveLength(0);
+      await checkRows(view, { vacancies: [vacancy(namesake)], context: { note: '', selectedVacancy: retained,
+        selectedVacancyId: retained.id } });
+      expect(first.isConnected).toBe(false);
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      const second = editor(view.host);
+      expect(answer(second).value).toBe('');
+      write(answer(second), 'Second independent personal wording.');
+      view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!.click();
+      await settle();
+      const accepted = button(view.host, 'Leave and discard unverified wording');
+      accepted.focus(); accepted.click(); await settle();
+      const discard = button(second, 'Discard edits and continue');
+      expect(document.activeElement).toBe(button(second, 'Keep editing'));
+      await checkRows(view, { vacancies: beyondPage });
+      expect(second.isConnected).toBe(false);
+      discard.click(); await settle();
+      await checkRows(view, { vacancies: beyondPage });
+      const sections = references(view.host);
+      expect(sections).toHaveLength(2);
+      expect(sections[0].textContent).toContain('First independent personal wording.');
+      expect(sections[1].textContent).toContain('Second independent personal wording.');
+    } finally { view.dispose(); }
+  });
+
+  it('keeps the original pending claim and its personal words when the retired save finds no receipt', async () => {
+    const view = fixture();
+    const native = invoke.getMockImplementation()!;
+    const op = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174083', digest: 'c'.repeat(64) };
+    const key = 'application-packet-pending.' + goalId + '.' + scope.vacancyId;
+    let finish!: () => void;
+    const pending = new Promise<null>(resolve => { finish = () => resolve(null); });
+    invoke.mockImplementation(async (command, args) => {
+      if (command === 'preview_application_packet') return { operation: op, questions: [],
+        reviewed: { draft: args?.input, source, reviewedAt: enteredAt, facts: [],
+          documents: { cv: [], letter: [{ style: 'body', text: draft }] } } };
+      if (command === 'save_application_packet') return pending;
+      if (command === 'check_application_packet_save') {
+        expect(args).toEqual({ input: op });
+        return null;
+      }
+      return native(command, args);
+    });
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      write(answer(packet), draft);
+      labelled(packet, 'I approve this motivation for the letter').click();
+      button(packet, 'Review CV and cover letter').click(); await settle();
+      button(editor(view.host), 'Save reviewed version').click(); await settle();
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(editor(view.host)).toBeNull();
+      finish(); await settle();
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      button(editor(view.host), 'Check this save').click(); await settle();
+      expect(editor(view.host).textContent).toContain('No receipt was found');
+      expect(invoke.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+      expect(invoke.mock.calls.filter(([name]) => name === 'check_application_packet_save')).toHaveLength(1);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(draft);
+      expect(reference?.textContent).not.toContain(op.operationId);
+    } finally { view.dispose(); }
+  });
+
+  it('keeps a linked Career draft with its original owner after retiring the manual editor', async () => {
+    const view = fixture();
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      write(answer(packet), draft);
+      button(packet, 'Add a career fact').click(); await settle();
+      const child = packet.querySelector<HTMLElement>('.application-fact-visit')!;
+      write(labelled(child, 'What did you do?'), 'My separate Career contribution.');
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(packet.isConnected).toBe(false);
+      expect(child.isConnected).toBe(false);
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      const fresh = editor(view.host);
+      expect(answer(fresh).value).toBe('');
+      button(fresh, 'Resume career fact').click(); await settle();
+      expect(labelled(fresh, 'What did you do?').value).toBe('My separate Career contribution.');
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(draft);
+      expect(reference?.textContent).not.toContain('My separate Career contribution.');
+      expect(invoke.mock.calls.some(([name]) => name === 'confirm_profile_fact')).toBe(false);
+    } finally { view.dispose(); }
+  });
+
+  it('requires an explicit departure for unverified wording and lets me remove just that reference', async () => {
+    const view = fixture();
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      const text = '<literal>\nMy own comment.';
+      write(answer(packet), text);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      const [reference] = references(view.host);
+      const words = [...reference.querySelectorAll('dd')].find(item => item.textContent === text)!;
+      expect(words).toBeDefined();
+      const selection = document.getSelection()!;
+      selection.setBaseAndExtent(words.firstChild!, 0, words.firstChild!, text.length);
+      expect(selection.toString()).toBe(text);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(selection.toString()).toBe(text);
+      expect(references(view.host)).toEqual([reference]);
+      selection.removeAllRanges();
+
+      const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+      today.focus(); today.click(); await settle();
+      const keep = button(view.host, 'Stay with my wording');
+      const oldLeave = button(view.host, 'Leave and discard unverified wording');
+      expect(document.activeElement).toBe(keep);
+      keep.click(); await settle();
+      expect(document.activeElement).toBe(today);
+      expect(reference.isConnected).toBe(true);
+      oldLeave.click(); await settle();
+      expect(reference.isConnected).toBe(true);
+      const remove = button(reference, 'Remove this wording reference');
+      remove.focus(); remove.click(); await settle();
+      expect(references(view.host)).toHaveLength(0);
+      expect(document.activeElement).toBe(button(view.host, 'Check session'));
+      today.focus(); today.click(); await settle();
+      expect(view.host.querySelector('.agent-saved')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it.each([
+    { code: 'Enter', modifierReset: false },
+    { code: 'NumpadEnter', modifierReset: false },
+    { code: 'Enter', modifierReset: true },
+    { code: 'NumpadEnter', modifierReset: true },
+  ])('protects adjacent reference removal from held $code when modifier reset is $modifierReset', async ({ code, modifierReset }) => {
+    const view = fixture();
+    const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
+      target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+    const enter = { key: 'Enter', code, location: code === 'NumpadEnter' ? 3 : 0 };
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      write(answer(editor(view.host)), draft);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      const [reference] = references(view.host);
+      const remove = button(reference, 'Remove this wording reference');
+      const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+      today.focus();
+      expect(key(today, 'keydown', enter)).toBe(true);
+      today.click(); await settle();
+      const keep = button(view.host, 'Stay with my wording');
+      expect(document.activeElement).toBe(keep);
+      expect(reference.parentElement!.nextElementSibling!.querySelector('button')).toBe(keep);
+      const status = view.host.querySelector('.agent-history')?.textContent;
+      const notices = [...view.host.querySelectorAll('[role=status]')].map(node => node.textContent);
+
+      key(keep, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+      expect(key(keep, 'keydown', { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true);
+      remove.focus(); // jsdom does not move focus for the physical Shift+Tab default.
+      key(remove, 'keyup', { key: 'Tab', code: 'Tab', shiftKey: true });
+      key(remove, 'keyup', { key: 'Shift', code: 'ShiftLeft' });
+      const continued = key(remove, 'keydown', { ...enter, repeat: !modifierReset });
+      if (continued) remove.click(); // Represent the button activation an uncanceled press would perform.
+      await settle();
+      expect(continued).toBe(false);
+      expect(references(view.host)).toEqual([reference]);
+      expect(reference.textContent).toContain(draft);
+      expect(document.activeElement).toBe(remove);
+      expect(view.host.querySelector('.agent-history')?.textContent).toBe(status);
+      expect([...view.host.querySelectorAll('[role=status]')].map(node => node.textContent)).toEqual(notices);
+
+      key(remove, 'keyup', enter);
+      expect(key(remove, 'keydown', enter)).toBe(true);
+      remove.click();
+      key(view.host, 'keyup', enter);
+      await settle();
+      expect(references(view.host)).toHaveLength(0);
+      expect(document.activeElement).toBe(button(view.host, 'Check session'));
+
+      today.focus(); today.click(); await settle();
+      expect(view.host.querySelector('.agent-saved')).toBeNull();
+      const recent = view.host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!;
+      recent.focus();
+      expect(key(recent, 'keydown', { ...enter, repeat: true })).toBe(true);
+      key(recent, 'keyup', enter);
+    } finally { view.dispose(); }
+  });
+
+  it.each(['Stay with my wording', 'Leave and discard unverified wording'] as const)(
+    'refuses a repeat on %s from an unrelated Return and still allows deliberate departure', async label => {
+      const view = fixture();
+      const enter = (target: HTMLElement, type: 'keydown' | 'keyup', repeat = false) => target.dispatchEvent(
+        new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
+      try {
+        const { prepare } = await view.openListing();
+        prepare.click(); await settle();
+        write(answer(editor(view.host)), draft);
+        await checkRows(view, { vacancies: [vacancy(namesake)] });
+        const [reference] = references(view.host);
+        const check = button(view.host, 'Check session');
+        const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+        check.focus();
+        expect(enter(check, 'keydown')).toBe(true);
+        check.click(); await settle();
+        // Open departure by pointer while the unrelated key is still held.
+        today.focus(); today.click(); await settle();
+        const choice = button(view.host, label);
+        choice.focus();
+        const repeated = enter(choice, 'keydown', true);
+        if (repeated) choice.click();
+        await settle();
+        expect(repeated).toBe(false);
+        expect(reference.isConnected).toBe(true);
+        expect(choice.isConnected).toBe(true);
+        expect(document.activeElement).toBe(choice);
+        enter(choice, 'keyup');
+
+        const leave = button(view.host, 'Leave and discard unverified wording');
+        leave.focus();
+        expect(enter(leave, 'keydown')).toBe(true);
+        leave.click(); await settle();
+        expect(reference.isConnected).toBe(false);
+        expect(view.host.querySelector('.agent-saved')).toBeNull();
+        expect(view.host.querySelector('[data-action="open-recent"]')).not.toBeNull();
+        enter(view.host, 'keyup');
+      } finally { view.dispose(); }
+    },
+  );
+
+  it.each(['first Remove', 'Check session'] as const)(
+    'protects wording from a modifier reset while Return is still held from %s', async origin => {
+      const view = fixture();
+      const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
+        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+      const enter = { key: 'Enter', code: 'Enter' };
+      try {
+        const { prepare, row, opportunities } = await view.openListing();
+        prepare.click(); await settle();
+        write(answer(editor(view.host)), draft);
+        await checkRows(view, { vacancies: [vacancy(namesake)] });
+        const [first] = references(view.host);
+        let reference = first;
+        let from: HTMLElement;
+        let reverse = false;
+        if (origin === 'first Remove') {
+          await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+          row(listing).click(); await settle();
+          button(opportunities, 'Prepare application packet').click(); await settle();
+          write(answer(editor(view.host)), 'My second independent wording reference.');
+          await checkRows(view, { vacancies: [vacancy(namesake)] });
+          const entries = references(view.host);
+          expect(entries).toHaveLength(2);
+          reference = entries[1];
+          const firstRemove = button(first, 'Remove this wording reference');
+          firstRemove.focus();
+          expect(key(firstRemove, 'keydown', enter)).toBe(true);
+          firstRemove.click(); await settle();
+          expect(first.isConnected).toBe(false);
+          from = reference.querySelector<HTMLElement>('h3')!;
+        } else {
+          const check = button(view.host, 'Check session');
+          check.focus();
+          expect(key(check, 'keydown', enter)).toBe(true);
+          check.click(); await settle();
+          const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+          today.focus(); today.click(); await settle();
+          from = button(view.host, 'Stay with my wording');
+          reverse = true;
+        }
+
+        expect(document.activeElement).toBe(from);
+        const remove = button(reference, 'Remove this wording reference');
+        if (reverse) key(from, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+        expect(key(from, 'keydown', { key: 'Tab', code: 'Tab', shiftKey: reverse })).toBe(true);
+        remove.focus(); // jsdom substitutes only the browser's Tab focus default.
+        key(remove, 'keyup', { key: 'Tab', code: 'Tab', shiftKey: reverse });
+        if (!reverse) key(remove, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+        key(remove, 'keyup', { key: 'Shift', code: 'ShiftLeft' });
+        const allowed = key(remove, 'keydown', { ...enter, repeat: false });
+        if (allowed) remove.click();
+        await settle();
+        expect(allowed).toBe(false);
+        expect(references(view.host)).toEqual([reference]);
+        expect(document.activeElement).toBe(remove);
+
+        key(remove, 'keyup', enter);
+        expect(key(remove, 'keydown', enter)).toBe(true);
+        remove.click(); await settle();
+        expect(references(view.host)).toHaveLength(0);
+        expect(document.activeElement).toBe(button(view.host, 'Check session'));
+        key(view.host, 'keyup', enter);
       } finally { view.dispose(); }
     },
   );
