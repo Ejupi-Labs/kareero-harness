@@ -106,19 +106,46 @@ const providerOperations = (data: ReturnType<typeof fixture>) => data.provider.m
 
 const workingRole = { ...second, terms: 'warehouse liaison' };
 const roleRange = (field: HTMLInputElement) => [field.selectionStart, field.selectionEnd, field.selectionDirection];
+const reverseTab = { key: 'Tab', code: 'Tab', shiftKey: true };
+const webKitReverseTab = { ...reverseTab, key: 'Unidentified', keyCode: 9 };
+type RoleRange = Parameters<HTMLInputElement['setSelectionRange']>;
+type NavigationKey = KeyboardEventInit & { keyCode?: number };
 
-function nativeTab(target: HTMLElement, backward = false, focusDefault?: () => void, commitTextChange = false) {
+function dispatchNavigationKey(target: Element, type: 'keydown' | 'keyup', key: NavigationKey) {
+  const event = new KeyboardEvent(type, { ...key, bubbles: true, cancelable: true });
+  if (key.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: key.keyCode });
+  return target.dispatchEvent(event);
+}
+
+function nativeTab(target: HTMLElement, backward = false, focusDefault?: () => void, commitTextChange = false,
+  spelling?: NavigationKey) {
   const from = document.activeElement as HTMLElement;
   expect(from).not.toBe(target);
-  const key = { key: 'Tab', code: 'Tab', shiftKey: backward, bubbles: true, cancelable: true };
-  expect(from.dispatchEvent(new KeyboardEvent('keydown', key))).toBe(true);
+  const key = spelling ?? { key: 'Tab', code: 'Tab', shiftKey: backward };
+  expect(dispatchNavigationKey(from, 'keydown', key)).toBe(true);
   if (commitTextChange) from.dispatchEvent(new Event('change', { bubbles: true }));
   // jsdom does not follow native Tab order or run the input's focus default.
   // Represent that movement and the browser's observed select-all after focus.
   target.focus();
   focusDefault?.();
-  target.dispatchEvent(new KeyboardEvent('keyup', key));
+  dispatchNavigationKey(target, 'keyup', key);
   expect(document.activeElement).toBe(target);
+}
+
+function startRoleReturn(terms: HTMLInputElement, key: NavigationKey, arrival?: RoleRange, canceled = false) {
+  expect(dispatchNavigationKey(document.activeElement!, 'keydown', key)).toBe(!canceled);
+  // Model the native selection reported during focusin and then observe the
+  // browser's later default separately. The app owns any restoration.
+  if (arrival) terms.setSelectionRange(...arrival);
+  terms.focus();
+  expect(document.activeElement).toBe(terms);
+  if (arrival) expect(roleRange(terms)).toEqual(arrival);
+  return () => dispatchNavigationKey(terms, 'keyup', key);
+}
+
+function reportNativeRoleRange(terms: HTMLInputElement, range: RoleRange) {
+  terms.setSelectionRange(...range);
+  terms.dispatchEvent(new Event('selectionchange', { bubbles: true }));
 }
 
 function pressFocusedButton() {
@@ -155,8 +182,22 @@ async function roleComparison(path: 'direct' | 'agent', savedValues = first) {
     nativeTab(view.button('Fill form'));
   }
 
-  function returnToCanton() {
-    for (const control of [...approach, clear].reverse()) nativeTab(control, true);
+  function cancelFill() {
+    const fill = view.button('Fill form');
+    expect(document.activeElement).toBe(fill);
+    pressFocusedButton();
+    expect(comparison.textContent).toContain('This will replace your current terms and filters.');
+    nativeTab(view.button('Confirm fill'));
+    nativeTab(view.button('Cancel'));
+    pressFocusedButton();
+    const restored = view.button('Fill form');
+    expect(restored).not.toBe(fill);
+    expect(fill.isConnected).toBe(false);
+    expect(document.activeElement).toBe(restored);
+  }
+
+  function returnToCanton(spelling?: NavigationKey) {
+    for (const control of [...approach, clear].reverse()) nativeTab(control, true, undefined, false, spelling);
   }
 
   function returnToRole() {
@@ -179,7 +220,7 @@ async function roleComparison(path: 'direct' | 'agent', savedValues = first) {
     expect(providerOperations(data)).toEqual([]);
   }
 
-  return { data, view, terms, clear, trigger, comparison, openFromRole, returnToCanton, returnToRole, unchanged };
+  return { data, view, terms, clear, trigger, comparison, openFromRole, cancelFill, returnToCanton, returnToRole, unchanged };
 }
 
 async function settleRoleFocus() {
@@ -194,18 +235,7 @@ it.each([
 ] as const)('returns to the same interior range in %s with %s selection and cancellation=%s', async (path, direction, cancel) => {
   const visit = await roleComparison(path);
   await visit.openFromRole(direction, !cancel);
-  if (cancel) {
-    const fill = visit.view.button('Fill form');
-    pressFocusedButton();
-    expect(visit.comparison.textContent).toContain('This will replace your current terms and filters.');
-    nativeTab(visit.view.button('Confirm fill'));
-    nativeTab(visit.view.button('Cancel'));
-    pressFocusedButton();
-    const restored = visit.view.button('Fill form');
-    expect(restored).not.toBe(fill);
-    expect(fill.isConnected).toBe(false);
-    expect(document.activeElement).toBe(restored);
-  }
+  if (cancel) visit.cancelFill();
   expect(visit.trigger.getAttribute('aria-expanded')).toBe('true');
   expect(visit.comparison.hidden).toBe(false);
   visit.unchanged();
@@ -219,6 +249,147 @@ it.each([
   expect(visit.terms.value.slice(visit.terms.selectionStart!, visit.terms.selectionEnd!)).toBe('house');
   visit.unchanged();
 });
+
+it.each([['ordinary Tab', reverseTab], ['native reverse Tab', webKitReverseTab]] as const)(
+  'restores an interior role range after %s with one default change after focus', async (_label, key) => {
+    const visit = await roleComparison('direct');
+    await visit.openFromRole('backward');
+    visit.returnToCanton(key);
+    const { terms } = visit;
+    const release = startRoleReturn(terms, key);
+    expect(roleRange(terms)).toEqual([4, 9, 'backward']);
+    reportNativeRoleRange(terms, [0, terms.value.length, 'forward']);
+    release();
+    await settleRoleFocus();
+    expect(document.activeElement).toBe(terms);
+    expect(roleRange(terms)).toEqual([4, 9, 'backward']);
+    visit.unchanged();
+  },
+);
+
+it.each([
+  ['direct', 'forward', false], ['direct', 'backward', false], ['agent', 'forward', false], ['agent', 'backward', false],
+  ['direct', 'forward', true], ['direct', 'backward', true], ['agent', 'forward', true], ['agent', 'backward', true],
+] as const)('returns to the same %s role field with a %s range on native reverse Tab and cancellation=%s', async (path, direction, cancel) => {
+  const visit = await roleComparison(path);
+  await visit.openFromRole(direction);
+  if (cancel) visit.cancelFill();
+  expect(document.activeElement).toBe(visit.view.button('Fill form'));
+  expect(visit.trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(visit.comparison.hidden).toBe(false);
+  visit.unchanged();
+  const { terms } = visit;
+  const focus = vi.spyOn(terms, 'focus');
+  cleanups.push(() => focus.mockRestore());
+  visit.returnToCanton(webKitReverseTab);
+  const release = startRoleReturn(terms, webKitReverseTab, [0, 0, 'forward']);
+  reportNativeRoleRange(terms, [0, terms.value.length, 'forward']);
+  release();
+  await settleRoleFocus();
+  expect(focus).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(terms);
+  expect(roleRange(terms)).toEqual([4, 9, direction]);
+  expect(terms.value.slice(terms.selectionStart!, terms.selectionEnd!)).toBe('house');
+  visit.unchanged();
+});
+
+it('recognizes the native reverse Tab change when only the restoration frame can observe it', async () => {
+  const visit = await roleComparison('agent');
+  await visit.openFromRole('backward');
+  visit.returnToCanton(webKitReverseTab);
+  const { terms } = visit;
+  const release = startRoleReturn(terms, webKitReverseTab, [0, 0, 'forward']);
+  await flush();
+  // Drain the focus microtask before changing the range. Suppress the events
+  // jsdom can emit for setSelectionRange so only the frame can see the change.
+  const quiet = (event: Event) => {
+    if (event.target === terms || event.target === document) event.stopPropagation();
+  };
+  window.addEventListener('select', quiet, true);
+  window.addEventListener('selectionchange', quiet, true);
+  cleanups.push(() => {
+    window.removeEventListener('select', quiet, true);
+    window.removeEventListener('selectionchange', quiet, true);
+  });
+  terms.setSelectionRange(0, terms.value.length, 'forward');
+  release();
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual([4, 9, 'backward']);
+  expect(document.activeElement).toBe(terms);
+  visit.unchanged();
+});
+
+it.each([
+  ['different key', { key: 'Process' }], ['different code', { code: 'KeyT' }], ['no Shift', { shiftKey: false }],
+  ['no legacy code', { keyCode: 0 }], ['different legacy code', { keyCode: 8 }], ['Alt', { altKey: true }],
+  ['Control', { ctrlKey: true }], ['Meta', { metaKey: true }], ['composition', { isComposing: true }],
+  ['canceled navigation', {}],
+] as const)('does not recognize a reverse Tab lookalike with %s', async (label, difference) => {
+  const visit = await roleComparison('direct');
+  await visit.openFromRole('backward');
+  visit.returnToCanton(webKitReverseTab);
+  const canceled = label === 'canceled navigation';
+  if (canceled) document.activeElement!.addEventListener('keydown', event => event.preventDefault(), { once: true });
+  const { terms } = visit;
+  const release = startRoleReturn(terms, { ...webKitReverseTab, ...difference }, undefined, canceled);
+  const whole: RoleRange = [0, terms.value.length, 'forward'];
+  reportNativeRoleRange(terms, whole);
+  release();
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual(whole);
+  expect(document.activeElement).toBe(terms);
+  visit.unchanged();
+});
+
+it.each([['ordinary Tab', reverseTab], ['native reverse Tab', webKitReverseTab]] as const)(
+  'treats a return after release of %s as a new focus change', async (_label, key) => {
+    const visit = await roleComparison('agent');
+    await visit.openFromRole('backward');
+    visit.returnToCanton(key);
+    const source = document.activeElement!;
+    expect(dispatchNavigationKey(source, 'keydown', key)).toBe(true);
+    expect(dispatchNavigationKey(source, 'keyup', key)).toBe(true);
+    const { terms } = visit;
+    terms.focus();
+    const whole: RoleRange = [0, terms.value.length, 'forward'];
+    reportNativeRoleRange(terms, whole);
+    await settleRoleFocus();
+    expect(roleRange(terms)).toEqual(whole);
+    expect(document.activeElement).toBe(terms);
+    visit.unchanged();
+  },
+);
+
+it.each(['ordinary Tab', 'nonzero arrival', 'opposite reset order', 'second reset', 'new caret', 'new selection', 'pointer'] as const)(
+  'keeps the latest role range on a two-stage return with %s', async interruption => {
+    const visit = await roleComparison('agent');
+    await visit.openFromRole('backward');
+    const key = interruption === 'ordinary Tab' ? reverseTab : webKitReverseTab;
+    visit.returnToCanton(key);
+    const { terms } = visit;
+    const start = interruption === 'nonzero arrival' ? 2 : 0;
+    const caret: RoleRange = [start, start, 'forward'];
+    const whole: RoleRange = [0, terms.value.length, 'forward'];
+    const wholeFirst = interruption === 'opposite reset order';
+    const release = startRoleReturn(terms, key, wholeFirst ? whole : caret);
+    reportNativeRoleRange(terms, wholeFirst ? caret : whole);
+    release();
+    if (interruption === 'second reset') {
+      reportNativeRoleRange(terms, [0, 0, 'forward']);
+      reportNativeRoleRange(terms, whole);
+    } else if (interruption === 'new caret') reportNativeRoleRange(terms, [2, 2, 'none']);
+    else if (interruption === 'new selection') reportNativeRoleRange(terms, [10, 14, 'backward']);
+    else if (interruption === 'pointer') {
+      terms.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      reportNativeRoleRange(terms, [5, 5, 'none']);
+    }
+    const latest = roleRange(terms);
+    await settleRoleFocus();
+    expect(roleRange(terms)).toEqual(latest);
+    expect(document.activeElement).toBe(terms);
+    visit.unchanged();
+  },
+);
 
 it.each(['programmatic', 'pointer', 'outside', 'window blur', 'hidden', 'edit', 'composition'] as const)(
   'does not carry an earlier role range through %s', async interruption => {
