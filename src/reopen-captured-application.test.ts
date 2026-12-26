@@ -5,11 +5,12 @@ import { mountApp } from './main';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import { createAgentAdapter } from './local-agent-session';
 import { savedTime } from './saved-opportunities';
-import type { Goal } from './local-goals';
+import type { Goal, Invoke } from './local-goals';
 import type { PacketDraft, Saved } from './local-packets';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { SearchAdapter, WithdrawResult } from './local-search';
 import type { Posting, SavedVacancy } from './vacancy-reads';
+import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import {
   capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
@@ -564,7 +565,7 @@ describe('leaving a goal with application edits', () => {
       referenceState: 'observed', advertisedType: null },
   }));
 
-  async function goalVisit(peer = capturedApplicationPeer(), searchAdapter?: SearchAdapter) {
+  async function goalVisit(peer = capturedApplicationPeer(), searchAdapter?: SearchAdapter, materials?: Invoke) {
     const history = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       expect(command).toBe('list_campaign_materials');
       expect(args).toEqual({ input: { goalId: goal.id, before: null } });
@@ -585,7 +586,7 @@ describe('leaving a goal with application edits', () => {
       return native(command, args);
     });
     installPeer(peer);
-    const view = mount(peer, { careerDocumentsInvoke: history, searchAdapter });
+    const view = mount(peer, { careerDocumentsInvoke: materials ?? history, searchAdapter });
     await view.openGoal();
     const target = () => expect(view.root.querySelector('h1')?.textContent).toBe(goal.title);
     const stayed = () => {
@@ -840,8 +841,12 @@ describe('leaving a goal with application edits', () => {
   function deliveryPeer() {
     const peer = capturedApplicationPeer(true);
     const native = peer.native.getMockImplementation()!;
-    const historyRead = vi.fn(async () => []);
-    peer.native.mockImplementation((name, args) => name === 'list_application_history' ? historyRead() : native(name, args));
+    const historyRead = vi.fn<() => Promise<unknown[]>>(async () => []);
+    peer.native.mockImplementation((name, args) => {
+      if (name !== 'list_application_history') return native(name, args);
+      expect(args?.input).toBeUndefined();
+      return historyRead();
+    });
     return { peer, historyRead };
   }
 
@@ -871,6 +876,101 @@ describe('leaving a goal with application edits', () => {
     expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
     expect(historyRead).toHaveBeenCalledTimes(1);
+    expect(peer.unexpected).toEqual([]);
+  });
+
+  it.each([
+    ['received answer', 'Open agent session'],
+    ['checked original approval', 'Search saved vacancies'],
+    ['received answer', 'Document review history'],
+  ] as const)('leaves a sent receipt after a %s through %s without losing unsubmitted work earlier', async (resolution, exit) => {
+    const { peer, historyRead } = deliveryPeer();
+    const native = peer.native.getMockImplementation()!;
+    const identity = { attemptId: '00000000-0000-4000-8000-000000000845', previewId: '00000000-0000-4000-8000-000000000846' };
+    const destinationId = '00000000-0000-4000-8000-000000000847';
+    const payloadSha256 = 'f'.repeat(64);
+    const version = { ...scope, operationId: version2.operation.operationId };
+    const form = { name: '', replyAddress: '', message: 'Please see the two saved documents with my field notes.' };
+    const reviewed = { ...scope, ...identity, packetVersion: version.operationId, payloadSha256, destinationId, form,
+      role: listing.payload.title, source: listing.payload.source.originalUrl, observedAt,
+      destination: 'https://127.0.0.1:18761/applications', requiresCheckpoint: false, versionNumber: version2.version,
+      documents: [
+        { filename: 'CV.docx', sha256: 'a'.repeat(64), paragraphs: ['Original CV.'] },
+        { filename: 'Cover letter.docx', sha256: 'b'.repeat(64), paragraphs: ['Original cover letter.'] },
+      ],
+    };
+    const receiptId = '00000000-0000-4000-8000-000000000848';
+    const sent = { ...reviewed, state: 'sent', generation: 0,
+      receipt: { ...identity, payloadSha256, destinationId, state: 'received', receiptId, receivedAt: observedAt } };
+    let release!: () => void;
+    const deferred = new Promise<void>(resolve => { release = resolve; });
+    const deliveries = vi.fn(async () => {
+      await deferred;
+      if (resolution === 'checked original approval') throw Error('Synthetic missing reply');
+      return sent;
+    });
+    const deliveryCommands = ['list_application_history', 'prepare_application_review',
+      'approve_application_review', 'read_approved_application'];
+    peer.native.mockImplementation(async (name, args) => {
+      if (name === 'prepare_application_review') {
+        expect(args).toEqual({ input: { version, form } });
+        return reviewed;
+      }
+      if (name === 'approve_application_review') {
+        expect(args).toEqual({ input: { ...identity, payloadSha256 } });
+        return deliveries();
+      }
+      if (name === 'read_approved_application') {
+        expect(args).toEqual({ input: identity });
+        return reviewed;
+      }
+      return native(name, args);
+    });
+    const f = await goalVisit(peer);
+    const child = await openDelivery(f);
+    const activeDelivery = () => f.view.root.querySelector<HTMLElement>('.application-send')!;
+    const leave = () => press(button(f.view.root, exit));
+    setText(child, 'Message', form.message);
+    await leave();
+    f.stayed();
+    expect(field(child, 'Message').value).toBe(form.message);
+    try {
+      await press(button(child, 'Preview documents and destination'));
+      await press(button(activeDelivery(), 'Confirm and send to test portal'));
+      expect(deliveries).toHaveBeenCalledTimes(1);
+      const waiting = activeDelivery();
+      await leave();
+      f.stayed();
+      expect(activeDelivery()).toBe(waiting);
+    } finally { release(); await settle(); }
+    const explicitRead = resolution === 'checked original approval';
+    if (explicitRead) {
+      expect(button(activeDelivery(), 'Check original approval')).toBeDefined();
+      await leave();
+      f.stayed();
+      expect(historyRead).toHaveBeenCalledTimes(1);
+      historyRead.mockResolvedValueOnce([sent]);
+      await press(button(activeDelivery(), 'Check original approval'));
+    }
+    const recorded = activeDelivery();
+    expect(recorded.textContent).toContain('Application received by the test portal.');
+    expect(recorded.textContent).toContain(receiptId);
+    expect(recorded.textContent).toContain(form.message);
+    expect(recorded.querySelector('input, textarea')).toBeNull();
+    const states = f.sourceStates();
+    await leave();
+    expect(recorded.isConnected).toBe(false);
+    await f.arriveAndReturn(exit, states);
+    expect(peer.native.mock.calls.filter(([name]) => deliveryCommands.includes(name))
+      .map(([name, args]) => name === 'list_application_history' ? [name] : [name, args])).toEqual([
+      ['list_application_history'],
+      ['prepare_application_review', { input: { version, form } }],
+      ['approve_application_review', { input: { ...identity, payloadSha256 } }],
+      ...(explicitRead ? [['list_application_history'], ['read_approved_application', { input: identity }]] : []),
+    ]);
+    expect(deliveries).toHaveBeenCalledTimes(1);
+    expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
     expect(peer.unexpected).toEqual([]);
   });
 
@@ -973,6 +1073,170 @@ describe('leaving a goal with application edits', () => {
       expect(peer.unexpected).toEqual([]);
     },
   );
+
+  async function goalVisitWithCampaignWording(peer = capturedApplicationPeer(), searchAdapter?: SearchAdapter) {
+    const selection = { ...draftContext.selection, goalId: goal.id };
+    const context = { ...draftContext, selection };
+    const draft = draftFixture(context);
+    const { eligibility, source } = draft.review.draft;
+    const candidate = { goalId: goal.id, campaignId: context.campaignId!, assessmentId: context.assessmentId,
+      title: source.listingTitle, organization: 'Synthetic employer', officialIdentity: eligibility.vacancySourceIdentity,
+      candidateDigest: 'a'.repeat(64) };
+    peer.readCampaignShortlist.mockImplementation(async goalId => ({
+      goalId, otherDecisions: [], eligible: goalId === goal.id ? [{
+        ...candidate, disposition: 'eligible' as const, location: null, sourceHost: 'boards.greenhouse.io', rank: 1,
+        findings: [], holds: [], unresolvedCitations: [],
+      }] : [],
+    }));
+    const materials = vi.fn<Invoke>(async (name, args) => {
+      const input = args?.input as Record<string, unknown> | undefined;
+      if (name === 'manage_goal_packet_candidate') {
+        expect(input?.goalId).toBe(goal.id);
+        expect(input?.assessmentId).toBe(context.assessmentId);
+        expect(input?.campaignId).toBe(context.campaignId);
+        expect(['get', 'adopt']).toContain(input?.action);
+        return { version: 1, status: input?.action === 'get' ? 'candidate' : 'adopted',
+          ...candidate, vacancyId: selection.vacancyId, selection, eligibility };
+      }
+      if (name === 'list_campaign_materials') {
+        expect(input?.goalId).toBe(goal.id);
+        const exact = input?.operationId;
+        if (exact !== undefined) expect(exact).toBe(draft.review.operation.operationId);
+        return { reviews: exact ? [draft.review] : [], nextBefore: null };
+      }
+      if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_profile_facts') return { facts: draft.review.draft.facts };
+      if (name === 'read_campaign_cv_draft') {
+        expect(input?.context).toEqual(context);
+        if (input?.draftId) expect(input.draftId).toBe(draft.binding.draftId);
+        return draft;
+      }
+      throw Error('Unexpected Campaign CV request ' + name);
+    });
+    const f = await goalVisit(peer, searchAdapter, materials);
+    const root = f.view.root;
+    await press(button(root.querySelector('.goal-shortlist')!, 'Prepare application'));
+    await press(button(root, 'Review documents for this vacancy'));
+    await press(action(root, '[data-packet-focus="prepare-material"]'));
+    await press(button(root, 'Open saved CV draft'));
+    expect(root.querySelector('[data-cv-focus="heading"]')?.textContent).toBe('Campaign CV draft');
+    await press(action(root, '[data-cv-focus^="edit-wording"]'));
+    const wording = field(root, 'Your CV wording') as HTMLTextAreaElement;
+    expect(wording).toBeInstanceOf(HTMLTextAreaElement);
+    expect(document.activeElement).toBe(wording);
+    return { ...f, wording, materials };
+  }
+
+  it.each(['later wording edit', 'failed withdrawal'] as const)(
+    'keeps live Browser answers and Campaign CV wording after %s', async fault => {
+      let release!: (result: WithdrawResult) => void;
+      const deferred = new Promise<WithdrawResult>(resolve => { release = resolve; });
+      const withdraw = vi.fn<SearchAdapter['withdraw']>(() => deferred);
+      const start = vi.fn<SearchAdapter['start']>(async () => ({ status: 'unavailable' }));
+      const adapter: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
+        prepare: async () => ({ status: 'review', review: { reviewId: requestId, goalId: goal.id,
+          tool: 'local_listing_fixture_v1', fixtureInput: { title: goal.title, aim: goal.aim } } }) };
+      const f = await goalVisitWithCampaignWording(capturedApplicationPeer(), adapter);
+      const root = f.view.root;
+      const local = root.querySelector<HTMLElement>('.goal-search-host')!;
+      await press(button(local, 'Prepare search'));
+      await press(button(local, 'Review search'));
+      const browser = await f.openBrowser();
+      setText(browser, motivation, answer);
+      const text = 'I recorded the updated field count.';
+      const changeWording = () => {
+        setText(root, 'Your CV wording', text);
+        f.wording.setSelectionRange(2, 10, 'backward');
+      };
+      const retainsBoth = () => {
+        expect(browser.isConnected && f.wording.isConnected).toBe(true);
+        expect(field(browser, motivation).value).toBe(answer);
+        expect(field(root, 'Your CV wording')).toBe(f.wording);
+        expect(f.wording.value).toBe(text);
+        expect([f.wording.selectionStart, f.wording.selectionEnd, f.wording.selectionDirection]).toEqual([2, 10, 'backward']);
+      };
+      if (fault === 'failed withdrawal') changeWording();
+      const nativeBefore = f.materials.mock.calls.length;
+      try {
+        await press(button(root, 'Search saved vacancies'));
+        await press(decision(root, browser, listing.payload.title).discard);
+        if (fault === 'failed withdrawal') {
+          expect(document.activeElement).toBe(button(root, 'Keep editing'));
+          expect(withdraw).not.toHaveBeenCalled();
+          await press(button(root, 'Discard unsaved wording'));
+        }
+        expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId: requestId });
+        f.stayed();
+        if (fault === 'later wording edit') changeWording();
+        retainsBoth();
+      } finally {
+        release({ status: fault === 'failed withdrawal' ? 'unavailable' : 'withdrawn' });
+        await settle();
+      }
+      f.stayed();
+      retainsBoth();
+      expect(start).not.toHaveBeenCalled();
+      expect(f.materials.mock.calls).toHaveLength(nativeBefore);
+      f.noEffects();
+    },
+  );
+
+  it('keeps the packet Return through the wording choice and transfers both keys to saved search until release', async () => {
+    const peer = capturedApplicationPeer();
+    const native = peer.native.getMockImplementation()!;
+    const search = vi.fn(async () => ({ ...peer.session(), revision: peer.session().revision + 1 }));
+    peer.native.mockImplementation((name, args) => {
+      if (name !== 'update_goal_agent_session') return native(name, args);
+      expect(args).toEqual({ input: { goalId: goal.id, requestId, expectedRevision: peer.session().revision,
+        action: { kind: 'search_saved_vacancies', terms: 'local field notes' } } });
+      return search();
+    });
+    const f = await goalVisitWithCampaignWording(peer);
+    const root = f.view.root;
+    const browser = await f.openBrowser();
+    setText(browser, motivation, answer);
+    setText(root, 'Your CV wording', 'My original field count.');
+    const nativeBefore = f.materials.mock.calls.length;
+    await press(button(root, 'Search saved vacancies'));
+    const packetChoice = decision(root, browser, listing.payload.title);
+    tabToDiscard(packetChoice);
+    expect(await activateReturn(packetChoice.discard, 'Enter')).toBe(true);
+
+    const words = { keep: button(root, 'Keep editing'), discard: button(root, 'Discard unsaved wording') };
+    expect(browser.contains(words.keep)).toBe(false);
+    expect(browser.isConnected && f.wording.isConnected).toBe(true);
+    tabToDiscard(words);
+    shiftEdge(words.discard, true);
+    expect(await activateReturn(words.discard, 'Enter', true)).toBe(false);
+    shiftEdge(words.discard, false);
+    returnKey(words.discard, 'keyup', 'NumpadEnter');
+    expect(await activateReturn(words.discard, 'Enter')).toBe(false);
+    f.stayed();
+    expect(field(browser, motivation).value).toBe(answer);
+    expect(f.wording.value).toBe('My original field count.');
+
+    expect(await activateReturn(words.discard, 'NumpadEnter')).toBe(true);
+    const terms = field(root, 'Search terms for saved vacancies');
+    expect(document.activeElement).toBe(terms);
+    expect(browser.isConnected || f.wording.isConnected).toBe(false);
+    setText(root, 'Search terms for saved vacancies', 'local field notes');
+    returnKey(terms, 'keydown', 'Enter');
+    returnKey(terms, 'keydown', 'NumpadEnter');
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    returnKey(terms, 'keyup', 'NumpadEnter');
+    returnKey(terms, 'keydown', 'Enter');
+    expect(search).not.toHaveBeenCalled();
+    returnKey(terms, 'keydown', 'NumpadEnter');
+    await settle();
+    expect(search).toHaveBeenCalledTimes(1);
+    returnKey(terms, 'keyup', 'Enter');
+    returnKey(terms, 'keyup', 'NumpadEnter');
+    expect(f.materials.mock.calls).toHaveLength(nativeBefore);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+  });
 
   it.each(['failed search withdrawal', 'replaced exit and later answers'] as const)(
     'keeps the packet when asynchronous departure meets %s', async scenario => {
