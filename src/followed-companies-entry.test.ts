@@ -3410,6 +3410,131 @@ it.each(['locally invalid', 'held reply', 'released before reply'] as const)(
   },
 );
 
+async function openNoteForHeldSave() {
+  enableCompanyNotes();
+  const text = 'Retain these original draft words.';
+  const saveReply = deferred<unknown>();
+  const renewal = deferred<unknown>();
+  const actions: string[] = [];
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      actions.push(input.action);
+      if (actions.length === 1) return { status: 'ready', editor: id(451), text: null };
+      if (input.action === 'save') return saveReply.promise;
+      return renewal.promise;
+    }
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  const field = companyField<HTMLTextAreaElement>('Your private note', text);
+  return { text, field, saveReply, renewal, actions, save: companyButton('Save note') };
+}
+
+it.each(['original submitter', 'canceled click and different submitter'] as const)(
+  'binds the note Save across a native click checkpoint only for the %s', async mode => {
+    const { text, field, saveReply, actions, save } = await openNoteForHeldSave();
+    const form = field.form!;
+    const original = mode === 'original submitter';
+    const submitter = original ? save : document.createElement('button');
+    if (!original) {
+      submitter.type = 'submit';
+      form.append(submitter);
+      save.addEventListener('click', event => event.preventDefault(), { once: true });
+    }
+    save.focus();
+    expect(companyReturn(save)).toBe(true);
+    // jsdom runs click and its default submission in one stack. Separate the
+    // stages so the click listener can reach the browser's microtask checkpoint.
+    if (original) save.type = 'button';
+    save.click();
+    save.type = 'submit';
+    await Promise.resolve();
+    expect(actions).toEqual(['open-company']);
+    form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }));
+    expect(actions).toEqual(['open-company', 'save']);
+    expect(field.readOnly).toBe(true);
+    saveReply.resolve({ status: 'invalid' });
+    await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent)
+      .toContain('The note could not be saved.'));
+    const editor = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+    expect(editor.value).toBe(text);
+    expect(document.activeElement).toBe(editor);
+    if (original) expectEditorReturnHandoff(editor);
+    else {
+      expect(companyReturn(editor, { repeat: true })).toBe(true);
+      expect(companyReturn(editor, {}, 'keyup')).toBe(false);
+    }
+  },
+);
+
+it.each([
+  ['Enter', false], ['NumpadEnter', false], ['Enter', true], ['NumpadEnter', true],
+] as const)('keeps delayed note Save paired with %s when composition releases its match: %s', async (code, matching) => {
+  const { field, saveReply, actions, save } = await openNoteForHeldSave();
+  save.focus();
+  expect(companyReturn(save, { code })).toBe(true);
+  save.click();
+  expect(field.readOnly).toBe(true);
+  const alternate = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+  expect(companyReturn(save, { key: 'Process', code: alternate, isComposing: true }, 'keyup')).toBe(true);
+  if (matching) expect(companyReturn(save, { key: 'Process', code, isComposing: true }, 'keyup')).toBe(true);
+  saveReply.resolve({ status: 'invalid' });
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent)
+    .toContain('The note could not be saved.'));
+  const editor = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+  expect(document.activeElement).toBe(editor);
+  if (!matching) {
+    expect(companyReturn(editor, { code, repeat: true })).toBe(false);
+    expect(companyReturn(editor, { code }, 'keyup')).toBe(false);
+  }
+  expect(companyReturn(editor, { code })).toBe(true);
+  expect(companyReturn(editor, { code, repeat: true })).toBe(true);
+  expect(companyReturn(editor, { code }, 'keyup')).toBe(true);
+  expect(actions).toEqual(['open-company', 'save']);
+});
+
+it.each([
+  ['conflict', 'held'], ['unavailable', 'held'], ['conflict', 'released'], ['unavailable', 'interrupted'],
+] as const)('keeps the original draft after %s with Read current note %s', async (outcome, ownership) => {
+  const { text, saveReply, renewal, actions, save } = await openNoteForHeldSave();
+  save.focus();
+  save.click();
+  saveReply.resolve({ status: outcome });
+  const read = await vi.waitFor(() => companyButton('Read current note'));
+  activateCompanyControlWithReturn(read);
+  expect(actions).toEqual(['open-company', 'save', 'open-company']);
+  const outside = companyButton('Go back to the list');
+  if (ownership === 'released') expect(companyReturn(read, {}, 'keyup')).toBe(true);
+  if (ownership === 'interrupted') outside.focus();
+  renewal.resolve({ status: 'ready', editor: id(452), text: 'Updated saved note.' });
+  const field = await vi.waitFor(() => {
+    const editor = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+    expect(editor?.value).toBe(text);
+    return editor;
+  });
+  if (ownership === 'held') expectEditorReturnHandoff(field);
+  else {
+    if (ownership === 'interrupted') {
+      expect(document.activeElement).toBe(outside);
+      field.focus();
+      expect(companyReturn(field, { repeat: true })).toBe(true);
+      expect(companyReturn(field, {}, 'keyup')).toBe(false);
+    } else expect(document.activeElement).toBe(field);
+    expect(companyReturn(field)).toBe(true);
+    expect(companyReturn(field, { repeat: true })).toBe(true);
+    expect(companyReturn(field, {}, 'keyup')).toBe(true);
+  }
+  expect(field.value).toBe(text);
+  expect(root.querySelector('.private-experience-latest')?.textContent).toContain('Updated saved note.');
+});
+
 it.each(['save', 'check'] as const)('retires the ordinary private company note after a stale %s', async loss => {
   enableCompanyNotes();
   const text = 'Private text belonging to the original company';
