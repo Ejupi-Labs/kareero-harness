@@ -417,6 +417,69 @@ fn a_truncated_original_journal_never_allows_settlement_or_read() {
 }
 
 #[test]
+fn journal_loss_between_the_verified_snapshot_and_the_first_settlement_write_is_final() {
+    let (store, first) = funded();
+    let folder = store.temporary.path().join(DIRECTORY);
+    let unchanged = fs::read(folder.join(MAIN)).unwrap();
+    let journal = store.journal(true);
+    let reached = Cell::new(false);
+    let result = write_panta_history(store.pair(&journal), &Unrelated, &BINDING, |rows| {
+        assert!(journal.metadata().unwrap().len() >= 28);
+        reached.set(true);
+        journal.set_len(0).unwrap();
+        journal.sync_all().unwrap();
+        rows.execute(
+            "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
+            params!["finished", 0, first.to_string()],
+        )?;
+        Ok(())
+    });
+    assert!(reached.get());
+    assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
+    assert_eq!(journal.metadata().unwrap().len(), 0);
+    assert_eq!(fs::read(folder.join(MAIN)).unwrap(), unchanged);
+    assert!(cold(&store, &BINDING).is_err());
+}
+
+#[test]
+fn an_empty_creation_witness_withdrawn_before_the_pager_write_is_final() {
+    struct Withdrawn {
+        checked: Cell<bool>,
+        entered: Cell<bool>,
+    }
+    impl PreparedPairCustody for Withdrawn {
+        fn originals_current(&self, _: PreparedPairUse) -> bool {
+            true
+        }
+        fn owns_empty_panta_history(&self) -> bool {
+            !self.checked.replace(true)
+        }
+        fn admit_content_writes(&self) -> bool {
+            self.entered.set(true);
+            true
+        }
+    }
+    let store = Original::new();
+    let journal = store.journal(true);
+    let first = Uuid::new_v4();
+    let called = Cell::new(false);
+    let guard = Withdrawn {
+        checked: Cell::new(false),
+        entered: Cell::new(false),
+    };
+    let result = initialize_panta_history(store.pair(&journal), &guard, &BINDING, &first, |rows| {
+        called.set(true);
+        first_rows(rows, first, true)
+    });
+    assert!(guard.checked.get());
+    assert!(!guard.entered.get());
+    assert!(!called.get());
+    assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
+    assert_eq!(store.leaf.metadata().unwrap().len(), 0);
+    assert_eq!(journal.metadata().unwrap().len(), 0);
+}
+
+#[test]
 fn malformed_identifiers_must_not_fund_a_collection() {
     let store = Original::new();
     let first = Uuid::new_v4();

@@ -283,6 +283,28 @@ struct Clock {
     hold: i64,
 }
 
+fn validate_identifiers(db: &Connection) -> Result<(), PrivateStoreUnavailable> {
+    // All link keys are covered by these originals and the foreign key check.
+    // Avoid allocating from a malformed text length, including an embedded NUL.
+    let mut ids = db.prepare(
+        "SELECT consent FROM attempts UNION ALL SELECT brief FROM attempts
+         UNION ALL SELECT collection FROM retained_collections
+         UNION ALL SELECT goal FROM retained_collections
+         UNION ALL SELECT brief FROM retained_collections",
+    )?;
+    let mut rows = ids.query([])?;
+    while let Some(row) = rows.next()? {
+        let bytes = row.get_ref(0)?.as_bytes().map_err(|_| UNAVAILABLE)?;
+        require(bytes.len() == 36)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| UNAVAILABLE)?;
+        let id = Uuid::parse_str(text).map_err(|_| UNAVAILABLE)?;
+        require(
+            !id.is_nil() && id.as_hyphenated().encode_lower(&mut Uuid::encode_buffer()) == text,
+        )?;
+    }
+    Ok(())
+}
+
 fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreUnavailable> {
     definitions(db)?;
     let ok: String = db.query_row("PRAGMA main.integrity_check(1)", [], |r| r.get(0))?;
@@ -308,9 +330,13 @@ fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreU
         },
     )?;
     require(clock.last >= 0 && clock.hold >= 0)?;
+    validate_identifiers(db)?;
     let disputed:bool=db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE started>?1 OR admission_version<>3
                        OR (state='retryable' AND retry_at<=started AND retry_at<9223372036854775807))
+             OR EXISTS(SELECT 1 FROM attempts GROUP BY brief
+                       HAVING count(*)>4 OR count(DISTINCT operation)>2)
+             OR EXISTS(SELECT 1 FROM attempts GROUP BY brief,operation HAVING count(*)>2)
              OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET 64)
              OR EXISTS(SELECT 1 FROM retained_collections GROUP BY goal HAVING count(*)>16)
              OR EXISTS(SELECT 1 FROM retained_collections c WHERE NOT EXISTS(
@@ -372,11 +398,40 @@ impl<G: PreparedPairCustody> PreparedPairCustody for InitialHistory<'_, G> {
     }
 }
 
+// The prepared-pair VFS accepts a zero-length journal only so a newly
+// created store can start its first transaction. A funded provider needs
+// affirmative evidence of a complete inactive header on every writable open.
+struct ExistingHistory<'a, G> {
+    owner: &'a G,
+    journal: std::fs::File,
+}
+
+impl<G> ExistingHistory<'_, G> {
+    fn inactive(&self) -> bool {
+        use std::os::unix::fs::FileExt;
+        let mut header = [0; 28];
+        self.journal.read_exact_at(&mut header, 0).is_ok() && header == [0; 28]
+    }
+}
+
+impl<G: PreparedPairCustody> PreparedPairCustody for ExistingHistory<'_, G> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.owner.originals_current(at)
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        // This is the final instant before the existing pager may write. The
+        // live journal is expected to change from this point until close.
+        self.inactive() && self.owner.admit_content_writes() && self.inactive()
+    }
+}
+
 fn apply<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
     binding: &[u8; 32],
     first: Option<&Uuid>,
+    journal_ready: impl FnOnce() -> bool,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
     if !reserved(&pair.main) {
@@ -388,6 +443,7 @@ fn apply<T>(
             create(db, binding, consent)?;
             Clock::default()
         } else {
+            require(journal_ready())?;
             db.authorizer(Some(domain_read))?;
             validated(db, binding)?
         };
@@ -428,7 +484,7 @@ pub fn initialize_panta_history<T>(
         owner: guard,
         started: std::cell::Cell::new(false),
     };
-    apply(pair, &initial, binding, Some(first), change)
+    apply(pair, &initial, binding, Some(first), || true, change)
 }
 
 /// Reserve or settle against a recognized original. No fallback or migration.
@@ -438,7 +494,17 @@ pub fn write_panta_history<T>(
     binding: &[u8; 32],
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
-    apply(pair, guard, binding, None, change)
+    let Ok(handle) = pair.journal.try_clone_to_owned() else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    let held = ExistingHistory {
+        owner: guard,
+        journal: handle.into(),
+    };
+    if !held.inactive() {
+        return PreparedPairResult::CheckOriginal;
+    }
+    apply(pair, &held, binding, None, || held.inactive(), change)
 }
 
 /// Read one validated snapshot under its independent physical owner.
