@@ -112,6 +112,39 @@ class FirefoxReceiptTests(unittest.TestCase):
                 for wrong in (end - 1, end + 1):
                     self.assertIsNone(self.verify(dict(current, observations=self.result['observations'][:wrong])))
 
+    def test_permission_presentation_refusals_keep_the_exact_handoff_and_close_receipt_prefix(self):
+        steps = self.result["observations"]
+        handoff_end = steps.index("firefox-receipt-confirmed") + 1
+        close_end = steps.index("original-records-unchanged") + 1
+        handoff = dict(self.result, outcome="FAIL", observations=steps[:handoff_end],
+                       viewports=self.result["viewports"][:2], recordsSha256=None)
+        close = dict(self.result, outcome="FAIL", observations=steps[:close_end])
+        for stage in ("before-dismissal", "after-dismissal", "final"):
+            for scope in ("sole", "additional"):
+                for evidence in ("choice-shown", "presented", "hidden-retired", "hidden-unbound", "ambiguous"):
+                    detail = f"permission-{stage}-notification-{scope}-permission-{evidence}"
+                    for boundary, earned, crossed, end in (
+                            ("handoff", handoff, close, handoff_end), ("close", close, handoff, close_end)):
+                        reason = f"firefox-{boundary}-{detail}"
+                        with self.subTest(reason=reason):
+                            stopped = dict(earned, reason=reason)
+                            self.assertEqual(self.verify(stopped), stopped)
+                            self.assertFalse(check.accepted(stopped))
+                            self.assertIsNone(self.verify(dict(crossed, reason=reason)))
+                            self.assertIsNone(self.verify(dict(stopped, reason=reason + "-synthetic-detail")))
+                            self.assertIsNone(self.verify(dict(stopped, reason=reason + ":synthetic")))
+                            self.assertIsNone(self.verify(dict(stopped, outcome="PASS")))
+                            self.assertIsNone(self.verify(dict(stopped, permissionReturn=None)))
+                            self.assertIsNone(self.verify(dict(stopped, observationDetail="synthetic")))
+                            for wrong in (end - 1, end + 1):
+                                self.assertIsNone(self.verify(dict(stopped, observations=steps[:wrong])))
+
+        # Existing complete receipts and the closed historical diagnostic keep
+        # their meanings across the new diagnostic vocabulary.
+        legacy = dict(close, reason="firefox-close-permission-before-dismissal-notification-additional-permission")
+        self.assertEqual(self.verify(legacy), legacy)
+        self.assertEqual(self.verify(self.result), self.result)
+
     def test_permission_return_is_bounded_and_only_follows_the_observed_grant(self):
         self.assertEqual(self.verify({**self.result, 'permissionReturn': 'fresh-read'}),
                          {**self.result, 'permissionReturn': 'fresh-read'})

@@ -7282,7 +7282,9 @@ class FirefoxPopupControls(unittest.TestCase):
             return rows
 
         clean = surface(())
-        permission = [dict(item, path=(0, 0, 2, *item["path"][3:])) for item in native_permission()[2:]]
+        permission = [dict(item, path=(0, 0, 2, *item["path"][3:]),
+                           permission_marks_complete=True, permission_attributes="complete-unmarked")
+                      for item in native_permission()[2:]]
         active = surface(permission)
         retired = surface(dict(item, states=set(), rect=None, text="") for item in permission)
         notice = self.no_layout_notification(False)[2]
@@ -7489,7 +7491,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.snapshot = Mock(return_value=observed)
                     rows, frame, tree = session.closing_surface()
                     scope = "additional" if additional else "sole"
-                    category = "ambiguous" if fault == "foreign" else fault
+                    category = {"foreign": "ambiguous", "permission": "permission-ambiguous"}.get(fault, fault)
                     with self.failure(f"firefox-close-permission-before-dismissal-notification-{scope}-{category}"):
                         session.prequit_permission_clear(rows, frame, tree, firefox.QuitPermissionStage.BEFORE_DISMISSAL)
                     session.snapshot.assert_called_once_with()
@@ -7512,12 +7514,179 @@ class FirefoxPopupControls(unittest.TestCase):
                 boundary = "handoff" if early else "close"
                 if early:
                     self.handoff_pending(session)
-                reason = "firefox-" + boundary + "-permission-before-dismissal-notification-additional-permission"
+                reason = "firefox-" + boundary + "-permission-before-dismissal-notification-additional-permission-hidden-unbound"
                 with self.failure(reason):
                     (session.dismiss_receipt if early else session.close)()
                 session.snapshot.assert_called_once_with()
                 session.key.assert_not_called()
                 session.process.wait.assert_not_called()
+
+    def permission_notice_branch(self, frame, slot, *, root_states, choice_states=None,
+                                 choice_rect=(40, 100, 90, 30), native_path="/synthetic/unknown"):
+        parents = (*frame["ancestors"], ("frame", frame["name"]))
+        root = dict(row("", "notification", ancestors=parents, rect=(20, 45, 340, 230)),
+                    path=(*frame["path"], slot), native_path=native_path, owner=PID,
+                    states=set(root_states), empty_native=False, permission_marks_complete=True,
+                    permission_attributes="complete-marked", permission_marks=frozenset({"notification"}))
+        branch = [root]
+        if choice_states is not None:
+            # At shutdown the observer has the ordinary matched role, name,
+            # flags, placement and structural marks. It has no fresh action.
+            parents = (*parents, ("notification", root["name"]))
+            branch.append(dict(row("Allow", "button", ancestors=parents, rect=choice_rect),
+                               path=(*root["path"], 0), native_path=native_path + "/choice",
+                               owner=PID, states=set(choice_states), permission_marks_complete=True,
+                               permission_attributes="complete-unmarked"))
+        return branch
+
+    def assert_permission_notice_refuses_once(self, session, rows, category, *, early=False,
+                                            scope="additional"):
+        self.extension_structure(rows)
+        session.snapshot = Mock(return_value=rows)
+        session.click = Mock()
+        if early:
+            self.handoff_pending(session)
+        observations = tuple(session.observations)
+        self.assertFalse(session.can_read_permission_choices())
+        boundary = "handoff" if early else "close"
+        reason = f"firefox-{boundary}-permission-before-dismissal-notification-{scope}-{category}"
+        with (patch.object(firefox.time, "sleep") as pause,
+              patch.object(firefox.time, "monotonic") as clock,
+              self.failure(reason)):
+            (session.dismiss_receipt if early else session.close)()
+        session.snapshot.assert_called_once_with()
+        session.permission_snapshot.assert_not_called()
+        session.key.assert_not_called()
+        session.click.assert_not_called()
+        if early:
+            session.activate.assert_not_called()
+        else:
+            session.activate.assert_called_once_with()
+        session.request_close.assert_not_called()
+        session.process.wait.assert_not_called()
+        pause.assert_not_called()
+        clock.assert_not_called()
+        self.assertEqual(tuple(session.observations), observations)
+        self.assertFalse(session.can_read_permission_choices())
+
+    def test_permission_notice_distinguishes_a_presented_choice_from_partial_or_inactive_content(self):
+        full = {"VISIBLE", "SHOWING"}
+        enabled = {"ENABLED", "SENSITIVE", "FOCUSABLE"}
+        cases = (
+            ("choice shown", full, full | enabled, (40, 100, 90, 30), "permission-choice-shown"),
+            ("visible content", full, None, None, "permission-presented"),
+            ("active content", full | {"ACTIVE"}, None, None, "permission-presented"),
+            ("visible only", {"VISIBLE"}, {"VISIBLE"} | enabled, (40, 100, 90, 30), "permission-ambiguous"),
+            ("showing only", {"SHOWING"}, {"SHOWING"} | enabled, (40, 100, 90, 30), "permission-ambiguous"),
+            ("inconsistent child", full, {"VISIBLE"} | enabled, (40, 100, 90, 30), "permission-ambiguous"),
+            ("hidden ancestor", set(), full | enabled, (40, 100, 90, 30), "permission-ambiguous"),
+            ("missing geometry", full, full | enabled, None, "permission-ambiguous"),
+            ("clipped choice", full, full | enabled, (380, 100, 90, 30), "permission-ambiguous"),
+            ("disabled choice", full, full | {"SENSITIVE"}, (40, 100, 90, 30), "permission-presented"),
+            ("hidden choice", set(), {"ENABLED", "SENSITIVE"}, None, "permission-hidden-unbound"),
+        )
+        for case, root_states, choice_states, rect, category in cases:
+            for early in (False, True):
+                with self.subTest(case=case, early=early):
+                    session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                    original = next(row for row in empty if row["role"] == "notification")
+                    branch = self.permission_notice_branch(clean[1], 3, root_states=root_states,
+                                                           choice_states=choice_states, choice_rect=rect)
+                    self.assert_permission_notice_refuses_once(session, [*clean, original, *branch],
+                                                               category, early=early)
+
+    def test_permission_notice_refuses_overlaps_mixed_classes_and_unmatched_descendants(self):
+        full = {"VISIBLE", "SHOWING"}
+        for case in ("overlap", "mixed", "foreign", "substituted"):
+            with self.subTest(case=case):
+                session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                original = next(row for row in empty if row["role"] == "notification")
+                branch = self.permission_notice_branch(clean[1], 3, root_states=full,
+                                                       choice_states=full | {"ENABLED", "SENSITIVE"})
+                if case == "overlap":
+                    target = branch[1]
+                    branch.append(dict(target, name="Deny", path=(*branch[0]["path"], 1),
+                                       native_path="/synthetic/competing-choice"))
+                elif case == "mixed":
+                    branch.extend(self.permission_notice_branch(
+                        clean[1], 4, root_states=set(), choice_states=set(),
+                        choice_rect=None, native_path="/synthetic/another-unknown"))
+                elif case == "foreign":
+                    branch[1]["owner"] = PID + 1
+                else:
+                    # An unconfirmed presentation identity cannot supply
+                    # evidence for an otherwise convincing choice.
+                    branch[1]["states"].add("FOCUSED")
+                    branch[1]["ancestors"] = (*branch[1]["ancestors"][:-1], ("notification", "different"))
+                category = {
+                    "foreign": "ambiguous",
+                    "substituted": "firefox-close-before-native-topology",
+                }.get(case, "permission-ambiguous")
+                if case == "substituted":
+                    rows = [*clean, original, *branch]
+                    self.extension_structure(rows)
+                    session.snapshot = Mock(return_value=rows)
+                    with self.failure(category):
+                        session.close()
+                    session.snapshot.assert_called_once_with()
+                    session.request_close.assert_not_called()
+                    session.key.assert_not_called()
+                else:
+                    self.assert_permission_notice_refuses_once(session, [*clean, original, *branch], category)
+
+    def test_hidden_permission_provenance_requires_original_descendants_and_actual_departure(self):
+        for case in ("original descendants", "identical replacements", "partial replacement", "no departure"):
+            with self.subTest(case=case):
+                session, clean, empty, _, retired = self.completed_permission_close(
+                    blank=True, departure=case != "no departure")
+                if case != "no departure":
+                    self.assertIsNotNone(session.permission_departure)
+                original = next(row for row in empty if row["role"] == "notification")
+                original = dict(original, path=(0, 0, 3))
+                prior = [row for row in retired if row["path"][:3] == (0, 0, 2)]
+                unknown = dict(prior[0], native_path="/synthetic/new-wrapper")
+                descendants = prior[1:]
+                if case == "identical replacements":
+                    descendants = [dict(item, native_path=f"/synthetic/replaced/{index}")
+                                   for index, item in enumerate(descendants)]
+                elif case == "partial replacement":
+                    descendants = [*descendants[:-1], dict(descendants[-1], native_path="/synthetic/replaced")]
+                # Only the exact earlier descendants, matched to a complete
+                # positive departure, prove a connection to retired evidence.
+                # That proof cannot clear the new wrapper.
+                category = ("permission-hidden-retired" if case == "original descendants"
+                            else "permission-hidden-unbound")
+                self.assert_permission_notice_refuses_once(
+                    session, [*clean, unknown, *descendants, original], category)
+
+    def test_refined_permission_notice_reason_preserves_the_final_stage_without_another_read(self):
+        for early in (False, True):
+            with self.subTest(early=early):
+                session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                # Independent copies keep the accepted first topology stable.
+                initial = [dict(item) for item in clean]
+                current = [dict(item) for item in clean]
+                original = next(item for item in empty if item["role"] == "notification")
+                branch = self.permission_notice_branch(current[1], 3, root_states=set(),
+                                                       choice_states=set(), choice_rect=None)
+                current.extend([original, *branch])
+                self.extension_structure(current)
+                session.snapshot = Mock(side_effect=[initial, current])
+                if early:
+                    self.handoff_pending(session)
+                boundary = "handoff" if early else "close"
+                reason = f"firefox-{boundary}-permission-final-notification-additional-permission-hidden-unbound"
+                with (patch.object(firefox.time, "sleep") as pause,
+                      patch.object(firefox.time, "monotonic") as clock,
+                      self.failure(reason)):
+                    (session.dismiss_receipt if early else session.close)()
+                self.assertEqual(session.snapshot.call_args_list, [call(), call()])
+                session.permission_snapshot.assert_not_called()
+                session.key.assert_not_called()
+                session.request_close.assert_not_called()
+                session.process.wait.assert_not_called()
+                pause.assert_not_called()
+                clock.assert_not_called()
 
     def test_other_competing_permission_branches_preserve_the_observation_phase(self):
         for stage, detail in (
