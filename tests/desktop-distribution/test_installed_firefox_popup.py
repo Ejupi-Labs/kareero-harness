@@ -5399,6 +5399,80 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Return"])
         session.click_permission_offer.assert_not_called()
 
+    def native_offer_samples(self):
+        pair = firefox.PermissionPair("empty", "tree", "panel", "menu")
+        pending = firefox.PendingPermissionNames(
+            "context", "notification", (("allow", "button", ""),), pair, (("allow", "", "allow"),),
+        )
+        complete = firefox.PermissionOffer(
+            "context", "notification", (("allow", "button", "Allow"),), "target", pair,
+            (("allow", "Allow", "allow"),),
+        )
+        return (firefox.PERMISSION_NAMES_PENDING, pending), ("live", complete)
+
+    def interruptible_permission_session(self, original, samples):
+        session = self.pre_request_session(original, repeat(original))
+        del session.wait_permission_offer
+        session.preopen_focus = Mock()
+        observe_original = session.observe_permission
+        question = Mock(side_effect=samples)
+
+        def observe_permission(raw=None):
+            return question() if raw is None else observe_original(raw)
+
+        session.observe_permission = observe_permission
+        return session, question
+
+    def test_interrupted_question_reports_only_the_failed_post_return_comparison(self):
+        original = self.pre_request_view("Allow local delivery")
+        pending, complete = self.native_offer_samples()
+        changed_pending = (pending[0], pending[1]._replace(context="other-context"))
+        changed_completion = (complete[0], complete[1]._replace(notification="other-notification"))
+        absent = ("absent", None)
+        for observations, detail in (
+            ([complete, pending], "pending-after-complete"),
+            ([pending, changed_pending], "pending-conflict"),
+            ([pending, changed_completion], "first-completion-conflict"),
+            ([complete, changed_completion], "complete-mismatch"),
+            ([pending, absent], "offer-disappeared"),
+            ([complete, absent], "offer-disappeared"),
+            ([(firefox.PERMISSION_OFFER_CHANGED, None)], "offer-classified-changed"),
+            ([pending, (firefox.PERMISSION_OFFER_AMBIGUOUS, None)], None),
+        ):
+            with self.subTest(detail=detail, observations=len(observations)):
+                session, question = self.interruptible_permission_session(original, [*observations, complete, complete])
+                reason = "firefox-permission-request-" + detail if detail else firefox.PERMISSION_OFFER_AMBIGUOUS
+                with self.permission_clock(), self.failure(reason):
+                    session.grant_native_offer(original, STAMP)
+                session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+                self.assertEqual(question.call_count, len(observations))
+                self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:5]))
+                session.click_permission_offer.assert_not_called()
+
+    def test_interrupted_question_requires_successful_return_and_preserves_ordinary_delay(self):
+        original = self.pre_request_view("Allow local delivery")
+        pending, complete = self.native_offer_samples()
+        session = self.pre_request_session(original, repeat(original))
+        session.key.side_effect = CheckFailure(firefox.PERMISSION_OFFER_CHANGED)
+        with self.permission_clock(), self.failure(firefox.PERMISSION_OFFER_CHANGED):
+            session.grant_native_offer(original, STAMP)
+        session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+        session.wait_permission_offer.assert_not_called()
+        session.click_permission_offer.assert_not_called()
+
+        absent = ("absent", None)
+        unpaired = ("live", complete[1]._replace(pair=None))
+        paired_delay = [absent, pending, complete, complete]
+        unpaired_delay = [unpaired, absent, unpaired, unpaired]
+        for samples in (paired_delay, unpaired_delay):
+            session, question = self.interruptible_permission_session(original, samples)
+            with self.permission_clock():
+                session.grant_native_offer(original, STAMP)
+            self.assertEqual(question.call_count, len(samples))
+            self.assertEqual(session.observations[-1], "firefox-native-grant-observed")
+            session.click_permission_offer.assert_called_once()
+            session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+
     def test_allow_moves_once_and_rechecks_the_current_native_offer_before_click(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.active = Mock(return_value=MAIN)

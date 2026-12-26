@@ -200,6 +200,30 @@ class FirefoxReceiptTests(unittest.TestCase):
             for wrong in (end - 1, end + 1):
                 self.assertIsNone(self.verify(dict(current, observations=steps[:wrong])))
 
+    def test_interrupted_question_reasons_require_exact_failed_reviewed_prefix(self):
+        steps = self.result['observations']
+        end = steps.index('firefox-native-grant-observed')
+        for detail in ('pending-after-complete', 'pending-conflict', 'first-completion-conflict',
+                       'complete-mismatch', 'offer-disappeared', 'offer-classified-changed'):
+            with self.subTest(detail=detail):
+                reason = 'firefox-permission-request-' + detail
+                failure = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end],
+                               permissionReturn=None, viewports=self.result['viewports'][:2], recordsSha256=None)
+                self.assertEqual(self.verify(failure), failure)
+                self.assertFalse(check.accepted(failure))
+                for wrong in range(len(steps) + 1):
+                    if wrong != end:
+                        self.assertIsNone(self.verify(dict(failure, observations=steps[:wrong])))
+                for malformed in (
+                    dict(failure, observations=steps[:end - 2] + steps[end - 1:end]),
+                    dict(failure, reason=reason + ' private value'),
+                    dict(failure, permissionReturn='retained'),
+                    dict(failure, outcome='PASS'),
+                    dict(self.result, reason=reason),
+                    dict(failure, rawOffer='private value'),
+                ):
+                    self.assertIsNone(self.verify(malformed))
+
     def test_offer_diagnostics_end_after_review_and_before_grant_evidence(self):
         index = self.result['observations'].index('firefox-native-grant-observed')
         blocked = dict(self.result, outcome='FAIL', observations=self.result['observations'][:index],
