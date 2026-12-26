@@ -670,16 +670,26 @@ fn first_snapshot_publication_is_exclusive_and_readback_binds_both_actual_object
     let canonical = b"synthetic canonical snapshot bytes";
     let digest = "d".repeat(64);
     let witness = write_store_witness(&directory, nonce, &|| true).unwrap();
-    assert_eq!(fs::read(&witness_path).unwrap().as_slice(), nonce.as_bytes());
+    assert_eq!(
+        fs::read(&witness_path).unwrap().as_slice(),
+        nonce.as_bytes()
+    );
     assert!(write_store_witness(&directory, nonce, &|| true).is_err());
 
-    let complete = publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).unwrap();
+    let complete =
+        publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).unwrap();
     assert_eq!(fs::read(&snapshot_path).unwrap().as_slice(), canonical);
-    assert!(publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).is_err());
+    assert!(
+        publish_first_snapshot(&directory, &witness, nonce, &digest, canonical, &|| true).is_err()
+    );
     let stable = protected_bytes(workspace.path());
     assert!(check_first_snapshot(&directory, &complete, nonce, &digest, canonical).is_ok());
-    assert!(check_first_snapshot(&directory, &complete, nonce, &"a".repeat(64), canonical).is_err());
-    assert!(check_first_snapshot(&directory, &complete, Uuid::new_v4(), &digest, canonical).is_err());
+    assert!(
+        check_first_snapshot(&directory, &complete, nonce, &"a".repeat(64), canonical).is_err()
+    );
+    assert!(
+        check_first_snapshot(&directory, &complete, Uuid::new_v4(), &digest, canonical).is_err()
+    );
     assert_eq!(protected_bytes(workspace.path()), stable);
     for leaf in [witness_path, snapshot_path] {
         let retired = workspace.path().join("retired-original");
@@ -700,7 +710,12 @@ fn interrupted_first_publication_keeps_evidence_and_never_issues_completion() {
     use super::{INSPECTION_SNAPSHOT_FILE, INSPECTION_SNAPSHOT_WITNESS_FILE};
 
     crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
-    for boundary in ["before-witness", "witness-created", "temporary-created", "snapshot-renamed"] {
+    for boundary in [
+        "before-witness",
+        "witness-created",
+        "temporary-created",
+        "snapshot-renamed",
+    ] {
         let workspace = tempfile::tempdir().unwrap();
         let directory = fs::File::open(workspace.path()).unwrap();
         let witness_path = workspace.path().join(INSPECTION_SNAPSHOT_WITNESS_FILE);
@@ -717,7 +732,11 @@ fn interrupted_first_publication_keeps_evidence_and_never_issues_completion() {
         } else {
             let witness = write_store_witness(&directory, nonce, &|| true).unwrap();
             let outcome = publish_first_snapshot(
-                &directory, &witness, nonce, &"d".repeat(64), canonical,
+                &directory,
+                &witness,
+                nonce,
+                &"d".repeat(64),
+                canonical,
                 &|| {
                     if boundary == "temporary-created" {
                         fs::read_dir(workspace.path()).unwrap().count() == 1
@@ -734,7 +753,17 @@ fn interrupted_first_publication_keeps_evidence_and_never_issues_completion() {
                 assert!(!snapshot_path.exists());
                 assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 2);
             }
-            assert!(publish_first_snapshot(&directory, &witness, nonce, &"d".repeat(64), canonical, &|| true).is_err());
+            assert!(
+                publish_first_snapshot(
+                    &directory,
+                    &witness,
+                    nonce,
+                    &"d".repeat(64),
+                    canonical,
+                    &|| true
+                )
+                .is_err()
+            );
         }
     }
 }

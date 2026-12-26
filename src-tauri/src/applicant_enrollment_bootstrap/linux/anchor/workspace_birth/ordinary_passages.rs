@@ -10,7 +10,8 @@ use crate::{
         contract::{AdmissionRequest, Hash, Id, ReservationResult},
         native_custody::{
             PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
-            append_required_passages, publish_bound_first_child, read_required_passages, reserve_bound_first_child,
+            append_required_passages, publish_bound_first_child, read_required_passages,
+            reserve_bound_first_child,
         },
     },
 };
@@ -366,7 +367,10 @@ pub(crate) fn reserve_confirmed(
 }
 
 /// An internal, exact continuation only. The ordinary command surface cannot call this.
-#[expect(dead_code, reason = "First snapshot publication has no ordinary command or qualified caller yet")]
+#[expect(
+    dead_code,
+    reason = "First snapshot publication has no ordinary command or qualified caller yet"
+)]
 pub(crate) fn publish_confirmed_first(
     root: &Path,
     lookup: &Lookup,
@@ -402,8 +406,11 @@ pub(crate) fn publish_confirmed_first(
         observe_custody_child(&held, inspection, false)?;
         let parent = || held.current();
         let owner = held.owner(&parent);
-        let source_proof = source.prepare_first_reservation(&owner).map_err(|_| Unconfirmed)?;
-        let matched = compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
+        let source_proof = source
+            .prepare_first_reservation(&owner)
+            .map_err(|_| Unconfirmed)?;
+        let matched =
+            compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
         let mut unused = Some(());
         consent.reserve(&mut || {
             unused.take().ok_or(Unconfirmed)?;
@@ -429,9 +436,13 @@ pub(crate) fn publish_confirmed_first(
         return Uncertain;
     }
     match check(root, lookup, &|| consent.current()) {
-        Ok(record) if record.seal.identity == *original
-            && record.recorded_reservation() == Some(reservation)
-            && record.seal.current() => Confirmed,
+        Ok(record)
+            if record.seal.identity == *original
+                && record.recorded_reservation() == Some(reservation)
+                && record.seal.current() =>
+        {
+            Confirmed
+        }
         _ => Uncertain,
     }
 }

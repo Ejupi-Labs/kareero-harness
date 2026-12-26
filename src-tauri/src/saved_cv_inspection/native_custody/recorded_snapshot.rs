@@ -1,10 +1,12 @@
 //! Non-replacing first snapshot publication under the witnessed inspection child.
-use super::*;
 use super::super::super::bound_publication::Completion;
+use super::*;
 use crate::saved_cv_inspection::contract::{sha256, valid_hash};
 
-pub(in crate::saved_cv_inspection::native_custody) const WITNESS: &CStr = c"saved-cv-inspection-admission";
-pub(in crate::saved_cv_inspection::native_custody) const SNAPSHOT: &CStr = c"saved-cv-inspection.json";
+pub(in crate::saved_cv_inspection::native_custody) const WITNESS: &CStr =
+    c"saved-cv-inspection-admission";
+pub(in crate::saved_cv_inspection::native_custody) const SNAPSHOT: &CStr =
+    c"saved-cv-inspection.json";
 pub(super) const TEMPORARY: &CStr = c"saved-cv-inspection-first.tmp";
 const MAX_FIRST_SNAPSHOT: usize = 64 * 1024;
 
@@ -26,22 +28,49 @@ impl Events {
         use Events::*;
         *self = match (*self, name, mask, cookie) {
             (Empty, name, libc::IN_CREATE, 0) if name == WITNESS.to_bytes() => WitnessCreated,
-            (WitnessCreated | WitnessWritten, name, libc::IN_MODIFY, 0) if name == WITNESS.to_bytes() => WitnessWritten,
-            (WitnessWritten, name, libc::IN_CLOSE_WRITE, 0) if name == WITNESS.to_bytes() => WitnessReady,
-            (WitnessReady, name, libc::IN_CREATE, 0) if name == TEMPORARY.to_bytes() => TemporaryCreated,
-            (TemporaryCreated | TemporaryWritten, name, libc::IN_MODIFY, 0) if name == TEMPORARY.to_bytes() => TemporaryWritten,
-            (TemporaryWritten, name, libc::IN_CLOSE_WRITE, 0) if name == TEMPORARY.to_bytes() => TemporaryReady,
-            (TemporaryReady, name, libc::IN_MOVED_FROM, cookie) if cookie != 0 && name == TEMPORARY.to_bytes() => Moving(cookie),
-            (Moving(from), name, libc::IN_MOVED_TO, cookie) if cookie == from && name == SNAPSHOT.to_bytes() => Published,
+            (WitnessCreated | WitnessWritten, name, libc::IN_MODIFY, 0)
+                if name == WITNESS.to_bytes() =>
+            {
+                WitnessWritten
+            }
+            (WitnessWritten, name, libc::IN_CLOSE_WRITE, 0) if name == WITNESS.to_bytes() => {
+                WitnessReady
+            }
+            (WitnessReady, name, libc::IN_CREATE, 0) if name == TEMPORARY.to_bytes() => {
+                TemporaryCreated
+            }
+            (TemporaryCreated | TemporaryWritten, name, libc::IN_MODIFY, 0)
+                if name == TEMPORARY.to_bytes() =>
+            {
+                TemporaryWritten
+            }
+            (TemporaryWritten, name, libc::IN_CLOSE_WRITE, 0) if name == TEMPORARY.to_bytes() => {
+                TemporaryReady
+            }
+            (TemporaryReady, name, libc::IN_MOVED_FROM, cookie)
+                if cookie != 0 && name == TEMPORARY.to_bytes() =>
+            {
+                Moving(cookie)
+            }
+            (Moving(from), name, libc::IN_MOVED_TO, cookie)
+                if cookie == from && name == SNAPSHOT.to_bytes() =>
+            {
+                Published
+            }
             _ => return false,
         };
         true
     }
 
-    pub(super) fn witness_present(self) -> bool { self != Self::Empty }
+    pub(super) fn witness_present(self) -> bool {
+        self != Self::Empty
+    }
 
     pub(super) fn temporary_present(self) -> bool {
-        matches!(self, Self::TemporaryCreated | Self::TemporaryWritten | Self::TemporaryReady)
+        matches!(
+            self,
+            Self::TemporaryCreated | Self::TemporaryWritten | Self::TemporaryReady
+        )
     }
 }
 
@@ -64,7 +93,10 @@ fn watched<T>(
 }
 
 fn create(
-    directory: &File, name: &CStr, bytes: &[u8], current: &dyn Fn() -> bool,
+    directory: &File,
+    name: &CStr,
+    bytes: &[u8],
+    current: &dyn Fn() -> bool,
 ) -> Result<ObjectWitness> {
     require(current())?;
     let file = open_at(directory, name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL).checked()?;
@@ -79,16 +111,26 @@ fn create(
 }
 
 fn check_file_observed(
-    directory: &File, name: &CStr, expected: &ObjectWitness, bytes: &[u8], observe: &dyn Fn(&File) -> bool,
+    directory: &File,
+    name: &CStr,
+    expected: &ObjectWitness,
+    bytes: &[u8],
+    observe: &dyn Fn(&File) -> bool,
 ) -> Result<()> {
-    with_file(open_at(directory, name, libc::O_RDONLY).checked()?, |file| {
-        require(original(file, false)? == *expected && observe(file)
-            && file.metadata().checked()?.len() == bytes.len() as u64)?;
-        let mut read = vec![0; bytes.len() + 1];
-        let count = file.read_at(&mut read, 0).checked()?;
-        require(count == bytes.len() && &read[..count] == bytes)?;
-        named(directory, name, expected, false)
-    })
+    with_file(
+        open_at(directory, name, libc::O_RDONLY).checked()?,
+        |file| {
+            require(
+                original(file, false)? == *expected
+                    && observe(file)
+                    && file.metadata().checked()?.len() == bytes.len() as u64,
+            )?;
+            let mut read = vec![0; bytes.len() + 1];
+            let count = file.read_at(&mut read, 0).checked()?;
+            require(count == bytes.len() && &read[..count] == bytes)?;
+            named(directory, name, expected, false)
+        },
+    )
 }
 
 fn check_file(directory: &File, name: &CStr, expected: &ObjectWitness, bytes: &[u8]) -> Result<()> {
@@ -96,7 +138,9 @@ fn check_file(directory: &File, name: &CStr, expected: &ObjectWitness, bytes: &[
 }
 
 pub(in crate::saved_cv_inspection::native_custody) fn write_store_witness(
-    directory: &File, nonce: Uuid, current: &dyn Fn() -> bool,
+    directory: &File,
+    nonce: Uuid,
+    current: &dyn Fn() -> bool,
 ) -> Result<ObjectWitness> {
     require(v4(nonce))?;
     require_absent(directory, SNAPSHOT)?;
@@ -112,10 +156,19 @@ pub(in crate::saved_cv_inspection::native_custody) fn write_store_witness(
 }
 
 pub(in crate::saved_cv_inspection::native_custody) fn publish_first_snapshot(
-    directory: &File, witness: &ObjectWitness, nonce: Uuid, reservation_digest: &str,
-    bytes: &[u8], current: &dyn Fn() -> bool,
+    directory: &File,
+    witness: &ObjectWitness,
+    nonce: Uuid,
+    reservation_digest: &str,
+    bytes: &[u8],
+    current: &dyn Fn() -> bool,
 ) -> Result<Completion<ObjectWitness>> {
-    require(v4(nonce) && valid_hash(reservation_digest) && !bytes.is_empty() && bytes.len() <= MAX_FIRST_SNAPSHOT)?;
+    require(
+        v4(nonce)
+            && valid_hash(reservation_digest)
+            && !bytes.is_empty()
+            && bytes.len() <= MAX_FIRST_SNAPSHOT,
+    )?;
     check_file(directory, WITNESS, witness, nonce.as_bytes())?;
     require_absent(directory, SNAPSHOT)?;
     watched(directory, Events::WitnessReady, Events::Published, || {
@@ -123,12 +176,24 @@ pub(in crate::saved_cv_inspection::native_custody) fn publish_first_snapshot(
         require(current())?;
         named(directory, TEMPORARY, &snapshot, false)?;
         let fd = directory.as_raw_fd();
-        require(unsafe { libc::renameat2(fd, TEMPORARY.as_ptr(), fd, SNAPSHOT.as_ptr(), libc::RENAME_NOREPLACE) } == 0)?;
+        require(
+            unsafe {
+                libc::renameat2(
+                    fd,
+                    TEMPORARY.as_ptr(),
+                    fd,
+                    SNAPSHOT.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            } == 0,
+        )?;
         require(current())?;
         directory.sync_all().checked()?;
         let proof = Completion {
-            witness: witness.clone(), snapshot,
-            reservation_digest: reservation_digest.into(), snapshot_digest: sha256(bytes),
+            witness: witness.clone(),
+            snapshot,
+            reservation_digest: reservation_digest.into(),
+            snapshot_digest: sha256(bytes),
         };
         check_first_snapshot(directory, &proof, nonce, reservation_digest, bytes)?;
         require(current())?;
@@ -137,21 +202,42 @@ pub(in crate::saved_cv_inspection::native_custody) fn publish_first_snapshot(
 }
 
 pub(in crate::saved_cv_inspection::native_custody) fn check_first_snapshot(
-    directory: &File, proof: &Completion<ObjectWitness>, nonce: Uuid,
-    reservation_digest: &str, bytes: &[u8],
+    directory: &File,
+    proof: &Completion<ObjectWitness>,
+    nonce: Uuid,
+    reservation_digest: &str,
+    bytes: &[u8],
 ) -> Result<()> {
-    check_first_snapshot_observed(directory, proof, nonce, reservation_digest, bytes, &|_| true)
+    check_first_snapshot_observed(directory, proof, nonce, reservation_digest, bytes, &|_| {
+        true
+    })
 }
 
 pub(super) fn check_first_snapshot_observed(
-    directory: &File, proof: &Completion<ObjectWitness>, nonce: Uuid,
-    reservation_digest: &str, bytes: &[u8], observe: &dyn Fn(&File) -> bool,
+    directory: &File,
+    proof: &Completion<ObjectWitness>,
+    nonce: Uuid,
+    reservation_digest: &str,
+    bytes: &[u8],
+    observe: &dyn Fn(&File) -> bool,
 ) -> Result<()> {
-    require(v4(nonce) && valid_hash(reservation_digest) && !bytes.is_empty() && bytes.len() <= MAX_FIRST_SNAPSHOT
-        && proof.reservation_digest == reservation_digest && proof.snapshot_digest == sha256(bytes)
-        && proof.witness != proof.snapshot)?;
+    require(
+        v4(nonce)
+            && valid_hash(reservation_digest)
+            && !bytes.is_empty()
+            && bytes.len() <= MAX_FIRST_SNAPSHOT
+            && proof.reservation_digest == reservation_digest
+            && proof.snapshot_digest == sha256(bytes)
+            && proof.witness != proof.snapshot,
+    )?;
     require_absent(directory, TEMPORARY)?;
-    check_file_observed(directory, WITNESS, &proof.witness, nonce.as_bytes(), observe)?;
+    check_file_observed(
+        directory,
+        WITNESS,
+        &proof.witness,
+        nonce.as_bytes(),
+        observe,
+    )?;
     check_file_observed(directory, SNAPSHOT, &proof.snapshot, bytes, observe)?;
     named(directory, WITNESS, &proof.witness, false)?;
     named(directory, SNAPSHOT, &proof.snapshot, false)

@@ -1,7 +1,7 @@
 //! Exact readback and checked writes inside the ordinary inspection child.
 use super::super::{
-    PassageAppend, PassageClaim, PassageConfirmation, PassagePositions, ledger_head,
-    bound_publication, read_stored_entry,
+    PassageAppend, PassageClaim, PassageConfirmation, PassagePositions, bound_publication,
+    ledger_head, read_stored_entry,
 };
 use super::*;
 use crate::{
@@ -16,7 +16,9 @@ use crate::{
         original_export::reservation_guard::FirstReservationProof,
         saved_binding::required_passages::MatchedPassages,
     },
-    saved_cv_inspection::contract::{AdmissionReservation, PassageCommitment, ReservationResult, sha256},
+    saved_cv_inspection::contract::{
+        AdmissionReservation, PassageCommitment, ReservationResult, sha256,
+    },
 };
 use std::os::unix::fs::FileExt;
 
@@ -60,8 +62,14 @@ impl Child<'_> {
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
             require(manifest(self.provision)? == self.profile.record)?;
             let events = |mask, cookie, name: &[u8]| {
-                if self.publishing.get() && [publication::WITNESS, publication::SNAPSHOT, publication::TEMPORARY]
-                    .iter().any(|leaf| leaf.to_bytes() == name)
+                if self.publishing.get()
+                    && [
+                        publication::WITNESS,
+                        publication::SNAPSHOT,
+                        publication::TEMPORARY,
+                    ]
+                    .iter()
+                    .any(|leaf| leaf.to_bytes() == name)
                 {
                     let mut events = self.publication_events.get();
                     let accepted = events.observe(mask, cookie, name);
@@ -145,7 +153,9 @@ fn with_child<T>(
     current: &dyn Fn() -> bool,
     action: impl FnOnce(&Child<'_>) -> Result<T>,
 ) -> Result<T> {
-    with_child_for_read(workspace, path, generation, expected, current, false, action)
+    with_child_for_read(
+        workspace, path, generation, expected, current, false, action,
+    )
 }
 
 fn with_child_for_read<T>(
@@ -187,7 +197,8 @@ fn with_child_for_read<T>(
                 // this O_PATH descriptor before the actual SQLite pager is
                 // entered: the kernel reservation probe must see its usable
                 // data descriptor, not this observation-only descriptor.
-                let published = allow_recorded && record.version == passages::VERSION
+                let published = allow_recorded
+                    && record.version == passages::VERSION
                     && !super::super::leaf_absent(&root, publication::WITNESS.to_str().checked()?)
                     && !super::super::leaf_absent(&root, publication::SNAPSHOT.to_str().checked()?);
                 let child = Child {
@@ -434,35 +445,66 @@ fn read_recorded_ledger(
 ) -> Result<SettledInspection> {
     let root = child.profile.root();
     let provision = &child.profile.record;
-    let matched = matched.filter(|matched| matched.binds_saved(saved)).ok_or(CustodyUnavailable)?;
+    let matched = matched
+        .filter(|matched| matched.binds_saved(saved))
+        .ok_or(CustodyUnavailable)?;
     let mut bound = career_document_db::open_inspection_custody_read(root, LEAF)
-        .checked()?.ok_or(CustodyUnavailable)?;
+        .checked()?
+        .ok_or(CustodyUnavailable)?;
     let result = (|| {
-        require(provision.version == passages::VERSION && bound.witness.witness().checked()? == provision.ledger && intact())?;
+        require(
+            provision.version == passages::VERSION
+                && bound.witness.witness().checked()? == provision.ledger
+                && intact(),
+        )?;
         let tx = bound.db.transaction().checked()?;
         require(career_document_db::original_handle(&tx))?;
         let (count, first) = ledger_head(&tx, provision)?;
         require(count == 1)?;
-        let first = first.filter(|first| valid_id(first)).ok_or(CustodyUnavailable)?;
-        let reservation = bound_publication::recorded_reservation(&tx, &first)?;
-        require(super::super::valid_reservation(&reservation, provision)
-            && reservation.request.binding == *saved.binding() && reservation.lock == lock)?;
-        let rows = passages::read_ledger(&tx, provision.generation)?;
-        require(rows.iter().all(|row| row.lock == lock)
-            && Some(current_commitment(matched, provision.generation, &rows)?) == reservation.passage_commitment)?;
-        let completion = bound_publication::read_completion::<ObjectWitness>(&tx, provision.generation, &reservation)?
+        let first = first
+            .filter(|first| valid_id(first))
             .ok_or(CustodyUnavailable)?;
+        let reservation = bound_publication::recorded_reservation(&tx, &first)?;
+        require(
+            super::super::valid_reservation(&reservation, provision)
+                && reservation.request.binding == *saved.binding()
+                && reservation.lock == lock,
+        )?;
+        let rows = passages::read_ledger(&tx, provision.generation)?;
+        require(
+            rows.iter().all(|row| row.lock == lock)
+                && Some(current_commitment(matched, provision.generation, &rows)?)
+                    == reservation.passage_commitment,
+        )?;
+        let completion = bound_publication::read_completion::<ObjectWitness>(
+            &tx,
+            provision.generation,
+            &reservation,
+        )?
+        .ok_or(CustodyUnavailable)?;
         let snapshot = first_snapshot(&reservation)?;
         let digest = sha256(&serde_json::to_vec(&reservation).checked()?);
         publication::check_first_snapshot_observed(
-            child.directory, &completion, reservation.store_witness, &digest, &snapshot, observe,
+            child.directory,
+            &completion,
+            reservation.store_witness,
+            &digest,
+            &snapshot,
+            observe,
         )?;
-        let integrity: String = tx.query_row("PRAGMA quick_check(1)", [], |row| row.get(0)).checked()?;
+        let integrity: String = tx
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .checked()?;
         require(integrity == "ok" && career_document_db::original_handle(&tx) && intact())?;
         tx.commit().checked()?;
         career_document_db::check_read_snapshot(&bound.witness, root, LEAF).checked()?;
         bound.recheck().checked()?;
-        Ok(RecordedReservation { child: child.expected.clone(), provision: provision.clone(), reservation, completion })
+        Ok(RecordedReservation {
+            child: child.expected.clone(),
+            provision: provision.clone(),
+            reservation,
+            completion,
+        })
     })();
     let closed = bound.db.close().checked();
     let proof = result?;
@@ -480,39 +522,54 @@ pub(super) fn read_unpublished_child(
     current: &dyn Fn() -> bool,
     observe_lock: &dyn Fn(&File) -> bool,
 ) -> Result<SettledInspection> {
-    with_child_for_read(workspace, path, generation, expected, current, matched.is_some(), |child| {
-        with_file(
-            open_at(child.directory, LOCK, libc::O_RDONLY).checked()?,
-            |lock| {
-                let file = lock_identity(child, lock)?;
-                lock.try_lock().checked()?;
-                let witness = AdmissionLockWitness {
-                    file,
-                    nonce: nonce(lock)?,
-                };
-                let intact = || {
-                    child.current().is_ok()
-                        && held_flock(lock)
-                        && lock_identity(child, lock) == Ok(witness.file)
-                        && nonce(lock) == Ok(witness.nonce)
-                };
-                let result = (|| {
-                    require(observe_lock(lock) && intact())?;
-                    if child.publication_events.get() == publication::Events::Published {
-                        read_recorded_ledger(child, saved, witness, matched, &intact, observe_lock)
-                    } else {
-                        read_unpublished_ledger(child, saved, (witness, matched), None, &intact)
-                    }
-                })();
-                let held = intact();
-                let released = lock.unlock().checked();
-                let proof = result?;
-                require(held)?;
-                released?;
-                Ok(proof)
-            },
-        )
-    })
+    with_child_for_read(
+        workspace,
+        path,
+        generation,
+        expected,
+        current,
+        matched.is_some(),
+        |child| {
+            with_file(
+                open_at(child.directory, LOCK, libc::O_RDONLY).checked()?,
+                |lock| {
+                    let file = lock_identity(child, lock)?;
+                    lock.try_lock().checked()?;
+                    let witness = AdmissionLockWitness {
+                        file,
+                        nonce: nonce(lock)?,
+                    };
+                    let intact = || {
+                        child.current().is_ok()
+                            && held_flock(lock)
+                            && lock_identity(child, lock) == Ok(witness.file)
+                            && nonce(lock) == Ok(witness.nonce)
+                    };
+                    let result = (|| {
+                        require(observe_lock(lock) && intact())?;
+                        if child.publication_events.get() == publication::Events::Published {
+                            read_recorded_ledger(
+                                child,
+                                saved,
+                                witness,
+                                matched,
+                                &intact,
+                                observe_lock,
+                            )
+                        } else {
+                            read_unpublished_ledger(child, saved, (witness, matched), None, &intact)
+                        }
+                    })();
+                    let held = intact();
+                    let released = lock.unlock().checked();
+                    let proof = result?;
+                    require(held)?;
+                    released?;
+                    Ok(proof)
+                },
+            )
+        },
+    )
 }
 
 #[cfg(test)]
@@ -955,81 +1012,149 @@ pub(crate) fn publish_bound_first_child(
     current: &dyn Fn() -> bool,
 ) -> ReservationResult {
     use ReservationResult::*;
-    if !matched.binds_saved(saved) || reservation.request.binding != *saved.binding()
-        || reservation.passage_commitment.is_none() {
+    if !matched.binds_saved(saved)
+        || reservation.request.binding != *saved.binding()
+        || reservation.passage_commitment.is_none()
+    {
         return Refused;
     }
-    let Ok(snapshot) = first_snapshot(reservation) else { return Refused; };
+    let Ok(snapshot) = first_snapshot(reservation) else {
+        return Refused;
+    };
     let entered = Cell::new(false);
-    let result = with_child(owner.directory(), owner.workspace(), generation, expected, current, |child| {
-        require(child.profile.record.version == passages::VERSION)?;
-        with_lock_mode(child, false, |lock, live, _| {
-            require(lock == reservation.lock)?;
-            Ok(proof.reserve(owner, reservation, live, |intact| {
-                let profile = &child.profile.record;
-                if !super::super::valid_reservation(reservation, profile)
-                    || InspectionStore::new(child.profile.root(), None)
-                        .check_unpublished_first(saved, &ReservedAdmission {
-                            reservation: reservation.clone(), phase: ReservationPhase::Unpublished,
-                        }, lock).is_err()
-                {
-                    return Refused;
-                }
-                entered.set(true);
-                let held_commitment = |rows: &[passages::StoredPassage]| {
-                    require(rows.iter().all(|row| row.lock == lock)
-                        && Some(current_commitment(matched, generation, rows)?) == reservation.passage_commitment)
-                };
-                let retained = match write_passage_ledger(child, intact, |tx, reserved| {
-                    require(reserved())?;
-                    let (count, rows) = passage_state(tx, child, Some(lock), false)?;
-                    require(count == 1)?;
-                    held_commitment(&rows)?;
-                    bound_publication::advance(tx, generation, reservation, ReservationPhase::Unpublished)?;
-                    require(reserved())?;
-                    Ok(rows)
-                }) {
-                    Ok(rows) => rows,
-                    Err(outcome) => return outcome,
-                };
-                let retained_current = |tx: &Transaction<'_>| {
-                    let rows = passages::read_ledger(tx, generation)?;
-                    require(rows == retained)?;
-                    held_commitment(&rows)
-                };
-                child.publishing.set(true);
-                let published = (|| {
-                    let witness = publication::write_store_witness(child.directory, reservation.store_witness, intact)?;
-                    require(child.publication_events.get() == publication::Events::WitnessReady && intact())?;
-                    write_passage_ledger(child, intact, |tx, reserved| {
-                        require(reserved())?;
-                        retained_current(tx)?;
-                        bound_publication::advance(tx, generation, reservation, ReservationPhase::PublicationFenced)?;
-                        require(reserved())
-                    }).map_err(|_| CustodyUnavailable)?;
-                    let digest = sha256(&serde_json::to_vec(reservation).checked()?);
-                    let completion = publication::publish_first_snapshot(
-                        child.directory, &witness, reservation.store_witness, &digest, &snapshot, intact,
-                    )?;
-                    require(child.publication_events.get() == publication::Events::Published && intact())?;
-                    write_passage_ledger(child, intact, |tx, reserved| {
-                        require(reserved())?;
-                        retained_current(tx)?;
-                        publication::check_first_snapshot(child.directory, &completion, reservation.store_witness, &digest, &snapshot)?;
-                        bound_publication::complete(tx, generation, reservation, &completion)?;
-                        require(reserved())
-                    }).map_err(|_| CustodyUnavailable)?;
-                    match read_recorded_ledger(child, saved, lock, Some(matched), intact, &|_| true)? {
-                        SettledInspection::Recorded(record)
-                            if record.reservation == *reservation && record.completion == completion => Ok(()),
-                        _ => Err(CustodyUnavailable),
+    let result = with_child(
+        owner.directory(),
+        owner.workspace(),
+        generation,
+        expected,
+        current,
+        |child| {
+            require(child.profile.record.version == passages::VERSION)?;
+            with_lock_mode(child, false, |lock, live, _| {
+                require(lock == reservation.lock)?;
+                Ok(proof.reserve(owner, reservation, live, |intact| {
+                    let profile = &child.profile.record;
+                    if !super::super::valid_reservation(reservation, profile)
+                        || InspectionStore::new(child.profile.root(), None)
+                            .check_unpublished_first(
+                                saved,
+                                &ReservedAdmission {
+                                    reservation: reservation.clone(),
+                                    phase: ReservationPhase::Unpublished,
+                                },
+                                lock,
+                            )
+                            .is_err()
+                    {
+                        return Refused;
                     }
-                })();
-                child.publishing.set(false);
-                if published.is_ok() && intact() { Confirmed } else { Uncertain }
-            }))
-        })
-    });
+                    entered.set(true);
+                    let held_commitment = |rows: &[passages::StoredPassage]| {
+                        require(
+                            rows.iter().all(|row| row.lock == lock)
+                                && Some(current_commitment(matched, generation, rows)?)
+                                    == reservation.passage_commitment,
+                        )
+                    };
+                    let retained = match write_passage_ledger(child, intact, |tx, reserved| {
+                        require(reserved())?;
+                        let (count, rows) = passage_state(tx, child, Some(lock), false)?;
+                        require(count == 1)?;
+                        held_commitment(&rows)?;
+                        bound_publication::advance(
+                            tx,
+                            generation,
+                            reservation,
+                            ReservationPhase::Unpublished,
+                        )?;
+                        require(reserved())?;
+                        Ok(rows)
+                    }) {
+                        Ok(rows) => rows,
+                        Err(outcome) => return outcome,
+                    };
+                    let retained_current = |tx: &Transaction<'_>| {
+                        let rows = passages::read_ledger(tx, generation)?;
+                        require(rows == retained)?;
+                        held_commitment(&rows)
+                    };
+                    child.publishing.set(true);
+                    let published = (|| {
+                        let witness = publication::write_store_witness(
+                            child.directory,
+                            reservation.store_witness,
+                            intact,
+                        )?;
+                        require(
+                            child.publication_events.get() == publication::Events::WitnessReady
+                                && intact(),
+                        )?;
+                        write_passage_ledger(child, intact, |tx, reserved| {
+                            require(reserved())?;
+                            retained_current(tx)?;
+                            bound_publication::advance(
+                                tx,
+                                generation,
+                                reservation,
+                                ReservationPhase::PublicationFenced,
+                            )?;
+                            require(reserved())
+                        })
+                        .map_err(|_| CustodyUnavailable)?;
+                        let digest = sha256(&serde_json::to_vec(reservation).checked()?);
+                        let completion = publication::publish_first_snapshot(
+                            child.directory,
+                            &witness,
+                            reservation.store_witness,
+                            &digest,
+                            &snapshot,
+                            intact,
+                        )?;
+                        require(
+                            child.publication_events.get() == publication::Events::Published
+                                && intact(),
+                        )?;
+                        write_passage_ledger(child, intact, |tx, reserved| {
+                            require(reserved())?;
+                            retained_current(tx)?;
+                            publication::check_first_snapshot(
+                                child.directory,
+                                &completion,
+                                reservation.store_witness,
+                                &digest,
+                                &snapshot,
+                            )?;
+                            bound_publication::complete(tx, generation, reservation, &completion)?;
+                            require(reserved())
+                        })
+                        .map_err(|_| CustodyUnavailable)?;
+                        match read_recorded_ledger(
+                            child,
+                            saved,
+                            lock,
+                            Some(matched),
+                            intact,
+                            &|_| true,
+                        )? {
+                            SettledInspection::Recorded(record)
+                                if record.reservation == *reservation
+                                    && record.completion == completion =>
+                            {
+                                Ok(())
+                            }
+                            _ => Err(CustodyUnavailable),
+                        }
+                    })();
+                    child.publishing.set(false);
+                    if published.is_ok() && intact() {
+                        Confirmed
+                    } else {
+                        Uncertain
+                    }
+                }))
+            })
+        },
+    );
     result.unwrap_or_else(|_| if entered.get() { Uncertain } else { Refused })
 }
 

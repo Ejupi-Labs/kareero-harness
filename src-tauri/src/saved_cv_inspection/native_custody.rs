@@ -1113,15 +1113,18 @@ mod tests {
         }
     }
 
-    fn first_publication_ledger(
-    ) -> (tempfile::TempDir, Connection, ProvisionRecord, AdmissionReservation) {
+    fn first_publication_ledger() -> (
+        tempfile::TempDir,
+        Connection,
+        ProvisionRecord,
+        AdmissionReservation,
+    ) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("custody");
         let profile = InspectionProfile::provision_new(&root).unwrap().record;
         let (_held, lock) = lock(&root);
         let mut reservation = reserve_for(&draft("original"), "first-start", lock, Uuid::new_v4());
-        reservation.passage_commitment =
-            PassageCommitment::new(Uuid::new_v4(), 2, "f".repeat(64));
+        reservation.passage_commitment = PassageCommitment::new(Uuid::new_v4(), 2, "f".repeat(64));
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(&format!("{PROFILE_SCHEMA};{RESERVATION_SCHEMA};"))
             .unwrap();
@@ -1164,22 +1167,51 @@ mod tests {
         let mut legacy = original.clone();
         legacy.passage_commitment = None;
         for (old, next) in [
-            (ReservationPhase::Unpublished, ReservationPhase::PublicationFenced),
-            (ReservationPhase::PublicationFenced, ReservationPhase::SnapshotPublicationClaimed),
+            (
+                ReservationPhase::Unpublished,
+                ReservationPhase::PublicationFenced,
+            ),
+            (
+                ReservationPhase::PublicationFenced,
+                ReservationPhase::SnapshotPublicationClaimed,
+            ),
         ] {
             let before = publication_row(&db);
             let tx = db.transaction().unwrap();
-            for wrong in [&crossed, &other_lock, &stale_confirmation, &other_attempt, &wrong_configuration, &legacy] {
+            for wrong in [
+                &crossed,
+                &other_lock,
+                &stale_confirmation,
+                &other_attempt,
+                &wrong_configuration,
+                &legacy,
+            ] {
                 assert!(advance(&tx, profile.generation, wrong, old).is_err());
                 assert_eq!(publication_row(&tx), before);
             }
             assert!(advance(&tx, Uuid::new_v4(), &original, old).is_err());
-            tx.execute("UPDATE inspection_profile SET first_operation='other-start'", []).unwrap();
+            tx.execute(
+                "UPDATE inspection_profile SET first_operation='other-start'",
+                [],
+            )
+            .unwrap();
             assert!(advance(&tx, profile.generation, &original, old).is_err());
-            tx.execute("UPDATE inspection_profile SET first_operation=?1", [&original.request.operation_id]).unwrap();
-            tx.execute("UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1", ["b".repeat(64)]).unwrap();
+            tx.execute(
+                "UPDATE inspection_profile SET first_operation=?1",
+                [&original.request.operation_id],
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1",
+                ["b".repeat(64)],
+            )
+            .unwrap();
             assert!(advance(&tx, profile.generation, &original, old).is_err());
-            tx.execute("UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1", [&before.2]).unwrap();
+            tx.execute(
+                "UPDATE inspection_reservations SET digest=?1 WHERE ordinal=1",
+                [&before.2],
+            )
+            .unwrap();
             assert!(advance(&tx, profile.generation, &original, next).is_err());
             advance(&tx, profile.generation, &original, old).unwrap();
             assert!(advance(&tx, profile.generation, &original, old).is_err());
@@ -1202,14 +1234,39 @@ mod tests {
         };
         let tx = db.transaction().unwrap();
         assert!(complete(&tx, profile.generation, &original, &proof).is_err());
-        advance(&tx, profile.generation, &original, ReservationPhase::Unpublished).unwrap();
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::Unpublished,
+        )
+        .unwrap();
         assert!(complete(&tx, profile.generation, &original, &proof).is_err());
-        advance(&tx, profile.generation, &original, ReservationPhase::PublicationFenced).unwrap();
-        assert!(read_completion::<u64>(&tx, profile.generation, &original).unwrap().is_none());
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        assert!(
+            read_completion::<u64>(&tx, profile.generation, &original)
+                .unwrap()
+                .is_none()
+        );
         let claimed = publication_row(&tx);
-        let crossed = Completion { reservation_digest: "a".repeat(64), ..proof.clone() };
-        let malformed = Completion { snapshot_digest: "not-a-digest".into(), ..proof.clone() };
-        let repeated = Completion { snapshot: proof.witness, ..proof.clone() };
+        let crossed = Completion {
+            reservation_digest: "a".repeat(64),
+            ..proof.clone()
+        };
+        let malformed = Completion {
+            snapshot_digest: "not-a-digest".into(),
+            ..proof.clone()
+        };
+        let repeated = Completion {
+            snapshot: proof.witness,
+            ..proof.clone()
+        };
         for wrong in [&crossed, &malformed, &repeated] {
             assert!(complete(&tx, profile.generation, &original, wrong).is_err());
             assert_eq!(publication_row(&tx), claimed);
@@ -1225,20 +1282,55 @@ mod tests {
         let mut expected: serde_json::Value = serde_json::from_str(&claimed.1).unwrap();
         assert!(expected.get("publicationCompletion").is_none());
         expected["publicationCompletion"] = serde_json::to_value(&proof).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&completed.1).unwrap(), expected);
-        assert_eq!(read_completion(&db, profile.generation, &original).unwrap(), Some(proof));
-        assert!(read_entry(&db, "ordinal=1 AND operation=?1", &original.request.operation_id, &profile).is_err());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&completed.1).unwrap(),
+            expected
+        );
+        assert_eq!(
+            read_completion(&db, profile.generation, &original).unwrap(),
+            Some(proof)
+        );
+        assert!(
+            read_entry(
+                &db,
+                "ordinal=1 AND operation=?1",
+                &original.request.operation_id,
+                &profile
+            )
+            .is_err()
+        );
         #[cfg(target_os = "linux")]
         {
-            let profile = ProvisionRecord { version: passages::VERSION, ..profile.clone() };
-            assert!(read_stored_entry::<()>(&db, "ordinal=1 AND operation=?1", &original.request.operation_id, &profile).is_err());
+            let profile = ProvisionRecord {
+                version: passages::VERSION,
+                ..profile.clone()
+            };
+            assert!(
+                read_stored_entry::<()>(
+                    &db,
+                    "ordinal=1 AND operation=?1",
+                    &original.request.operation_id,
+                    &profile
+                )
+                .is_err()
+            );
         }
         for corrupt in [
-            format!("{},\"publicationCompletion\":null}}", claimed.1.strip_suffix('}').unwrap()),
+            format!(
+                "{},\"publicationCompletion\":null}}",
+                claimed.1.strip_suffix('}').unwrap()
+            ),
             completed.1.replace(&"d".repeat(64), "bad"),
-            completed.1.replace(&sha256(&serde_json::to_vec(&original).unwrap()), &"a".repeat(64)),
+            completed.1.replace(
+                &sha256(&serde_json::to_vec(&original).unwrap()),
+                &"a".repeat(64),
+            ),
         ] {
-            db.execute("UPDATE inspection_reservations SET payload=?1,digest=?2", params![corrupt, sha256(corrupt.as_bytes())]).unwrap();
+            db.execute(
+                "UPDATE inspection_reservations SET payload=?1,digest=?2",
+                params![corrupt, sha256(corrupt.as_bytes())],
+            )
+            .unwrap();
             assert!(read_completion::<u64>(&db, profile.generation, &original).is_err());
         }
     }
@@ -1250,17 +1342,35 @@ mod tests {
         let (_temp, mut db, profile, mut original) = first_publication_ledger();
         original.passage_commitment = None;
         let tx = db.transaction().unwrap();
-        tx.execute("DELETE FROM inspection_reservations", []).unwrap();
-        tx.execute("UPDATE inspection_profile SET reservations=0,first_operation=NULL", []).unwrap();
+        tx.execute("DELETE FROM inspection_reservations", [])
+            .unwrap();
+        tx.execute(
+            "UPDATE inspection_profile SET reservations=0,first_operation=NULL",
+            [],
+        )
+        .unwrap();
         assert!(insert_reservation(&tx, &profile, 0, &original, None::<()>).unwrap());
         let before = publication_row(&tx);
         assert!(before.1.ends_with("\"legacy\":null}"));
-        let read = read_stored_entry::<()>(&tx, "ordinal=1 AND operation=?1", &original.request.operation_id, &profile)
-            .unwrap()
-            .unwrap();
+        let read = read_stored_entry::<()>(
+            &tx,
+            "ordinal=1 AND operation=?1",
+            &original.request.operation_id,
+            &profile,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(read.value.reservation, original);
         assert_eq!(read.value.phase, ReservationPhase::Unpublished);
-        assert!(advance(&tx, profile.generation, &original, ReservationPhase::Unpublished).is_err());
+        assert!(
+            advance(
+                &tx,
+                profile.generation,
+                &original,
+                ReservationPhase::Unpublished
+            )
+            .is_err()
+        );
         assert_eq!(publication_row(&tx), before);
     }
 
@@ -1431,8 +1541,9 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
-    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child, publish_bound_first_child,
-    read_required_passages, read_settled_child, reserve_bound_first_child,
+    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
+    publish_bound_first_child, read_required_passages, read_settled_child,
+    reserve_bound_first_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

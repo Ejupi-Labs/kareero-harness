@@ -2720,7 +2720,10 @@ mod tests {
             &format!(r#""decisions":[],"reservationDigest":"{digest}""#),
         );
         assert_eq!(encoded, expected.as_bytes());
-        assert_eq!(reservation.continuation().unwrap().reservation_digest, digest);
+        assert_eq!(
+            reservation.continuation().unwrap().reservation_digest,
+            digest
+        );
 
         let mut changed_commitment = reservation.clone();
         changed_commitment.passage_commitment =
@@ -2792,7 +2795,10 @@ mod tests {
         let digest = reservation.continuation().unwrap().reservation_digest;
         let old = legacy_first_snapshot_bytes(&reservation);
         let write_owned = |path: &Path, bytes: &[u8]| {
-            open_owned(path, true, true).unwrap().write_all(bytes).unwrap();
+            open_owned(path, true, true)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
         };
         write_owned(&witness, reservation.store_witness.as_bytes());
 
@@ -2800,27 +2806,50 @@ mod tests {
         let read = store.load_snapshot().unwrap().unwrap();
         assert_eq!(serde_json::to_vec(&read).unwrap(), old.as_bytes());
 
-        let prefix = format!(r#""version":2,"admissionWitness":"{}""#, reservation.store_witness);
-        let reordered = format!(r#""admissionWitness":"{}","version":2"#, reservation.store_witness);
-        let attempt = bound.split_once(r#""attempts":["#).unwrap().1.strip_suffix("]}]}").unwrap();
+        let prefix = format!(
+            r#""version":2,"admissionWitness":"{}""#,
+            reservation.store_witness
+        );
+        let reordered = format!(
+            r#""admissionWitness":"{}","version":2"#,
+            reservation.store_witness
+        );
+        let attempt = bound
+            .split_once(r#""attempts":["#)
+            .unwrap()
+            .1
+            .strip_suffix("]}]}")
+            .unwrap();
         for changed in [
             bound.clone(),
             bound.replace(r#""stage":"admitted""#, r#""stage":"rendering""#),
-            bound.replace(&reservation.store_witness.to_string(), &Uuid::new_v4().to_string()),
+            bound.replace(
+                &reservation.store_witness.to_string(),
+                &Uuid::new_v4().to_string(),
+            ),
             bound.replace(&digest, &"0".repeat(64)),
-            bound.replace(&format!(r#""reservationDigest":"{digest}""#), r#""reservationDigest":null"#),
+            bound.replace(
+                &format!(r#""reservationDigest":"{digest}""#),
+                r#""reservationDigest":null"#,
+            ),
             bound.replacen(&prefix, &reordered, 1),
             bound.replacen(attempt, &format!("{attempt},{attempt}"), 1),
         ] {
             fs::write(&file, changed.as_bytes()).unwrap();
-            assert!(matches!(store.load_snapshot(), Err(Failure::InspectionStateUnreadable)));
+            assert!(matches!(
+                store.load_snapshot(),
+                Err(Failure::InspectionStateUnreadable)
+            ));
             assert_eq!(fs::read(&file).unwrap(), changed.as_bytes());
             assert_eq!(changed.as_bytes() == encoded, changed == bound);
         }
 
         fs::write(&file, old.as_bytes()).unwrap();
         fs::write(witness, Uuid::new_v4().as_bytes()).unwrap();
-        assert!(matches!(store.load_snapshot(), Err(Failure::InspectionStateUnreadable)));
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(Failure::InspectionStateUnreadable)
+        ));
     }
 
     fn counts(
