@@ -6,7 +6,8 @@ import re
 import sys
 
 from case_results import CASES as PARENT_CASES
-from visit_progress import GUARD_FIRST_SEQUENCE_REFUSALS, STEPS as VISIT_STEPS, last_progress
+from visit_progress import (GUARD_FIRST_SEQUENCE_REFUSALS, GUARD_FIRST_SEQUENCE_STEPS,
+                            STEPS as VISIT_STEPS, last_progress)
 
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
@@ -291,7 +292,7 @@ def supervised_result(result, executable, phase, trace, cleanup):
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
     if result["refusal"] in GUARD_FIRST_SEQUENCE_REFUSALS and (
-            phase != "OBSERVATION" or last != ("first-reservation", 2) or cleanup != "confirmed"):
+            phase != "OBSERVATION" or last not in GUARD_FIRST_SEQUENCE_STEPS or cleanup != "confirmed"):
         result = {**result, "refusal": "RESERVATION_SEQUENCE"}
     if result["outcome"] == "PASS":
         if VISIT_STEPS != EXPECTED_VISIT_STEPS or last != EXPECTED_VISIT_STEPS[-1]:

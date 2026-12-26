@@ -10,6 +10,7 @@ from contextvars import ContextVar
 import ctypes
 import fcntl
 import os
+import stat
 from pathlib import Path
 import uuid
 
@@ -17,7 +18,7 @@ import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
-from visit_progress import GUARD_FIRST_SEQUENCE_REFUSALS, VisitTimeout
+from visit_progress import GUARD_FIRST_SEQUENCE_CASES, GUARD_FIRST_SEQUENCE_REFUSALS, VisitTimeout
 
 
 COUNTS = {
@@ -51,8 +52,8 @@ _sequence_failures = ContextVar("guard_first_sequence_failures", default=None)
 
 @contextmanager
 def guard_sequence(report, route, ordinal):
-    if (report.get("schema"), report.get("case"), route, ordinal) != (
-            "linux-saved-cv-v9", "FIRST_RESERVATION", "campaign", 2):
+    if ((report.get("schema"), report.get("case")) != ("linux-saved-cv-v9", "FIRST_RESERVATION")
+            or (route, ordinal) not in GUARD_FIRST_SEQUENCE_CASES):
         yield
         return
     failures = []
@@ -719,6 +720,52 @@ def choose_passages(run, case, initial, material, chosen, generation, *, route):
     return corrected, (claim, positions, rows)
 
 
+def require_guard_processes(*actors):
+    for actor in actors:
+        actor.attest()
+    expected = {os.getpid(), *(actor.process.pid for actor in actors)}
+    require(len(expected) == len(actors) + 1 and
+            {int(entry.name) for entry in Path("/proc").iterdir() if entry.name.isdecimal()} == expected,
+            "RESERVATION_ACTOR")
+
+
+IN_CLOSE_NOWRITE = 0x10
+
+
+@contextmanager
+def watch_reopened_lock(case, previous):
+    """Observe the original nonce close before any observer read of that file."""
+    path = case.root / LOCK
+    flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        raise observe.Refusal("RESERVATION_RECORDS") from None
+
+    def verify(info):
+        require(stat.S_ISREG(info.st_mode) and
+                (info.st_dev, info.st_ino, stat.S_IMODE(info.st_mode), info.st_nlink, info.st_size) ==
+                (previous.device, previous.inode, previous.mode, previous.links, previous.size))
+
+    try:
+        verify(os.fstat(descriptor))
+        with publication.Movement(case.root / publication.DATA) as closes:
+            watch = closes.add(Path("/proc/self/fd") / str(descriptor), IN_CLOSE_NOWRITE)
+
+            def confirm():
+                try:
+                    current = path.lstat()
+                except OSError:
+                    raise observe.Refusal("RESERVATION_RECORDS") from None
+                verify(current)
+                events = closes.drain()
+                require(events and all(event == (watch, IN_CLOSE_NOWRITE, 0, b"") for event in events))
+
+            yield confirm
+    finally:
+        os.close(descriptor)
+
+
 def guard_first(run, case, route, journey):
     report = run.report
     confirmed_baseline, confirmed_rows, chosen, generation = prepared_original(run, case, route, journey)
@@ -727,11 +774,8 @@ def guard_first(run, case, route, journey):
         run, case, confirmed_baseline, confirmed_rows, chosen, generation, route=route,
     )
 
-    with publication.Movement(case.root / publication.DATA) as movement, WriterActor(run, case, 'guard-first') as writer:
+    with publication.Movement(case.root / publication.DATA) as movement, ExitStack() as writers:
         movement.watch_passive(case.root, confirmed_baseline)
-        writer.prepared()
-        case.unchanged(confirmed_baseline)
-        movement.quiet()
         with ExitStack() as actors:
             # Both process creation orders are exercised. Each actor stays at
             # its authenticated ready pause until the same winning proposal is held.
@@ -741,12 +785,26 @@ def guard_first(run, case, route, journey):
             else:
                 loser = actors.enter_context(ReservationActor(run, case, 'race-lose'))
                 winner = actors.enter_context(ReservationActor(run, case, 'reserve-recorded'))
-            winner.reply()
-            winner.paused('passages-reopened', digest)
+            require(winner.run is run and winner.case is case and winner.mode == 'reserve-recorded'
+                    and loser.run is run and loser.case is case and loser.mode == 'race-lose',
+                    'RESERVATION_ACTOR')
+            require_guard_processes(winner, loser)
+            # The competitor is still at its initial ready pause. Only the
+            # authenticated winner is released during this close observation.
+            with watch_reopened_lock(case, confirmed_baseline[LOCK]) as closed:
+                winner.reply()
+                winner.paused('passages-reopened', digest)
+                require_guard_processes(winner, loser)
+                closed()
             case.unchanged(confirmed_baseline)
             require(ledger(case, confirmed_baseline, generation, passages=passages) is None)
             observe_events(movement, case, {LOCK: CLOSE})
             report['reservationPassageReopens'] += 1
+            writer = writers.enter_context(WriterActor(run, case, 'guard-first'))
+            require(writer.run is run and writer.case is case, 'RESERVATION_ACTOR')
+            writer.prepared()
+            case.unchanged(confirmed_baseline)
+            movement.quiet()
             winner.reply()
             winner.materials('HELD')
             proof = winner.payload('reservation-before-commit', digest)
@@ -797,6 +855,7 @@ def guard_first(run, case, route, journey):
             observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, LOCK: CLOSE, JOURNAL: SIDECAR})
             report['reservationConfirmed'] += 1
             report['reservationUnpublishedRows'] += 1
+        require_guard_processes(writer)
         writer.begin('WRITER HELD store-begin')
         writer.finish()
         final, final_rows = verify_writer_result(case, committed, confirmed_rows)

@@ -16,6 +16,8 @@ STEPS = tuple((phase, ordinal) for phase, count in (
 ) for ordinal in range(1, count + 1))
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
+GUARD_FIRST_SEQUENCE_CASES = frozenset({("campaign", 2), ("panta", 4)})
+GUARD_FIRST_SEQUENCE_STEPS = frozenset(("first-reservation", ordinal) for _, ordinal in GUARD_FIRST_SEQUENCE_CASES)
 GUARD_FIRST_SEQUENCE_REFUSALS = frozenset(
     "RESERVATION_SEQUENCE_" + boundary for boundary in (
         "CHOICE_CONFIRMATION", "CHOICE_CORRECTION", "CHOICE_COMPLETION",
