@@ -15,7 +15,9 @@ import {
   type Saved,
   type Reviewed,
 } from './local-packets';
-import type { AssessmentScope, EvidenceSource, ManualEvidenceExpectation } from './local-assessments';
+import {
+  matchesManualEvidence, validEvidenceSource, type AssessmentScope, type EvidenceSource, type ManualEvidenceExpectation,
+} from './local-assessments';
 import {
   currentCapturedVersion,
   sameCapturedVersion,
@@ -71,6 +73,7 @@ export function mountApplicationPacket(
   let confirmedPendingCopy: Saved | null = null;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let enteredTitleHeading: HTMLHeadingElement | undefined;
   let manualHistoryBusyPanel: HTMLElement | undefined;
   let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
@@ -357,8 +360,8 @@ export function mountApplicationPacket(
     input.onchange = () => { if (ownsQuestion(input)) { edited(); set(input.checked); } };
     return { l: question(label, input, true), input };
   }
-  function source(s: EvidenceSource) {
-    if (s.manualObservation) return manualPreparationEvidence(doc, s);
+  function source(s: EvidenceSource, headingText?: string) {
+    if (s.manualObservation) return manualPreparationEvidence(doc, s, headingText);
     const part = el('section');
     part.append(
       el('h3', s.listingTitle),
@@ -664,7 +667,14 @@ export function mountApplicationPacket(
       target.append(label);
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
-    if (selected && !captured) target.append(source(selected.source));
+    if (selected && !captured) {
+      const evidence = selected.source;
+      const hasOriginalTitle = manual && enteredTitleHeading && enteredTitleHeading.parentElement === panel &&
+        !enteredTitleHeading.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        enteredTitleHeading.textContent === evidence.listingTitle && api.enteredJob &&
+        validEvidenceSource(evidence, scope) && matchesManualEvidence(evidence, api.enteredJob);
+      target.append(source(evidence, hasOriginalTitle ? 'Listing details' : undefined));
+    }
     const canAdd = localListing && !context.facts.length && !!selected && !!profile;
     let experience = target;
     const choices = el('div');
@@ -1302,7 +1312,12 @@ export function mountApplicationPacket(
   function historyPanel() {
     const history = el('section');
     history.className = 'packet-history';
-    history.append(el('h3', 'Saved versions'));
+    const heading = el('h3', 'Saved versions');
+    if (manual) {
+      heading.id = 'application-packet-history-heading-' + ++nextPacketLabel;
+      history.setAttribute('aria-labelledby', heading.id);
+    }
+    history.append(heading);
     const selected = captured ? selectedPacketVersion(context, entry, originalSelection) : null;
     if (entry?.origin === 'agent' && entry.packet && selected === null)
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
@@ -1738,6 +1753,7 @@ export function mountApplicationPacket(
     closeAttachmentActions?.();
     confirmation = null;
     departureFrom = null;
+    enteredTitleHeading = undefined;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', attachmentReview ? 'Review Word attachments' : 'Application packet');
@@ -1759,7 +1775,8 @@ export function mountApplicationPacket(
     if (manual && (unreadable || (!confirmedPendingCopy && (pending || freshReviewReason || (!context && !saved))))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
-        panel.append(el('h3', entry.listing.title));
+        enteredTitleHeading = el('h3', entry.listing.title);
+        panel.append(enteredTitleHeading);
         if (entry.goalTitle) panel.append(el('p', entry.goalTitle));
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }

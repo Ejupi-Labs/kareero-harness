@@ -258,6 +258,40 @@ function assertOriginalVisible(text: string | null) {
   expect(text).not.toContain(otherGoal.listingId);
 }
 
+function expectNamedSection(section: HTMLElement, name: string) {
+  expect(section.matches('section:not([role]), section[role="region"]')).toBe(true);
+  const heading = section.querySelector<HTMLElement>(':scope > h3');
+  expect(heading?.textContent).toBe(name);
+  expect(heading?.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+  expect(heading?.id).toBeTruthy();
+  expect(section.getAttribute('aria-labelledby')).toBe(heading?.id);
+  expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading?.id)).toEqual([heading]);
+}
+
+function expectEnteredSource(root: HTMLElement, name: string, item = original) {
+  const section = root.querySelector<HTMLElement>('section.manual-listing-evidence');
+  expect(section).not.toBeNull();
+  const pairs = [...section!.querySelectorAll(':scope > dl > :is(dt, dd)')].map(node => node.textContent);
+  expect(pairs).toEqual([
+    'Goal', goalFor(item).title, 'Source status', 'Source unverified · Entered manually',
+    'Original posting', item.url, 'Employer', item.employer ?? 'Employer not entered.',
+    'Entered in Kareero', item.enteredAt, 'Listing ID', item.listingId,
+  ]);
+  expect(section!.querySelector('.manual-preparation-excerpt')?.textContent)
+    .toBe(item.excerpt ?? 'No excerpt entered.');
+  expectNamedSection(section!, name);
+  return section!;
+}
+
+function expectOriginalPacketIdentity(panel: HTMLElement) {
+  const labels = [title, earlier.title, 'Entered manually · Listing ID ' + original.listingId];
+  const identity = [...panel.children].filter(node => labels.includes(node.textContent ?? ''));
+  expect(identity.map(node => [node.tagName, node.textContent]))
+    .toEqual([['H3', labels[0]], ['P', labels[1]], ['P', labels[2]]]);
+  expect([...panel.querySelectorAll('h3')].filter(node => node.textContent === title)).toEqual([identity[0]]);
+  return identity;
+}
+
 async function enter(view: View, entry: Surface, item: Entered) {
   await flush();
   if (item.goalId === earlier.id) {
@@ -346,6 +380,25 @@ it.each(surface)('confirms the first career fact in an entered application via %
   const first = f.mount();
   const back = await enter(first, entry, original);
   const editor = packet(first);
+  const packetHeading = editor.firstElementChild;
+  const packetIdentity = expectOriginalPacketIdentity(editor);
+  const listingDetails = expectEnteredSource(editor, 'Listing details');
+  const listingHeading = listingDetails.querySelector(':scope > h3');
+  const listingHeadingId = listingHeading?.id;
+
+  function expectSameEnteredPacket() {
+    const current = packet(first);
+    expect(current).toBe(editor);
+    expect(current.firstElementChild).toBe(packetHeading);
+    expectOriginalPacketIdentity(current).forEach((node, index) => expect(node).toBe(packetIdentity[index]));
+    const details = expectEnteredSource(current, 'Listing details');
+    expect(details).toBe(listingDetails);
+    expect(details.parentElement).toBe(current);
+    expect(details.querySelector(':scope > h3')).toBe(listingHeading);
+    expect(details.getAttribute('aria-labelledby')).toBe(listingHeadingId);
+  }
+
+  const opportunities = first.host.querySelector<HTMLElement>('.agent-saved');
   const add = button(editor, 'Add a career fact');
   expect([...editor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
   expect(editor.querySelector('h2')!.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -360,11 +413,17 @@ it.each(surface)('confirms the first career fact in an entered application via %
 
   await activate(add);
   const profileVisit = first.host.querySelector<HTMLElement>('.application-fact-visit')!;
+  if (entry === 'Agent') {
+    expect(opportunities?.hidden).toBe(true);
+    expect(editor.parentElement?.previousElementSibling).toBe(opportunities);
+    expect(editor.contains(profileVisit)).toBe(true);
+  }
   expect(profileVisit.textContent).toContain(earlier.title + ' · ' + title);
   expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
   expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
   type(input(profileVisit, 'What did you do?'), fact.contribution);
   await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
   assertFirstFactAnswers(first);
   expect(f.confirmedFact).toBeNull();
   expect(calls('confirm_profile_fact')).toHaveLength(0);
@@ -382,8 +441,12 @@ it.each(surface)('confirms the first career fact in an entered application via %
   expect(calls('confirm_profile_fact')).toHaveLength(1);
   expect(calls('save_application_packet')).toHaveLength(0);
   await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
   assertFirstFactAnswers(first);
   const include = input(packet(first), 'Include ' + fact.contribution) as HTMLInputElement;
+  if (entry === 'Agent') {
+    expect(opportunities?.hidden).toBe(true);
+  }
   expect(document.activeElement).toBe(include);
   expect(include.checked).toBe(false);
   expect([...packet(first).querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
@@ -653,6 +716,7 @@ it.each(surface)('recovers the original entered document save from the other ent
   const first = f.mount();
   await enter(first, firstEntry, original);
   await reviewEnteredPair(first);
+  expectEnteredSource(packet(first), title);
   await activate(button(packet(first), 'Save reviewed version'));
   expect(f.saved?.operation).toEqual(operation);
   expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
@@ -691,6 +755,7 @@ it.each(surface)('recovers the original entered document save from the other ent
   expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
   const recovered = packet(reopened);
   assertOriginalVisible(recovered.textContent);
+  expectEnteredSource(recovered, title);
   expect(recovered.querySelector('[role=status]')?.textContent).toMatch(/saved|confirmed/i);
   expect(recovered.textContent).toContain('Version 1');
   expect(recovered.textContent).toContain(savedAt);
@@ -1144,6 +1209,7 @@ for (const failed of [false, true]) {
     expect(panel.parentElement?.hasAttribute('aria-busy')).toBe(false);
     expect(panel.getAttribute('aria-busy')).toBe('true');
     expect(document.activeElement).toBe(heading);
+    const identity = expectOriginalPacketIdentity(panel);
     resume();
     await flush();
     expect(packet(view)).toBe(panel);
@@ -1151,8 +1217,38 @@ for (const failed of [false, true]) {
     expect(button(panel, failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
     expect(document.activeElement).toBe(heading);
     expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
+    expectOriginalPacketIdentity(panel).forEach((node, index) => expect(node).toBe(identity[index]));
+    expect(panel.querySelector('.packet-history')).toBeNull();
+    if (!failed) expect(expectEnteredSource(panel, 'Listing details').parentElement).toBe(panel);
+    expect(calls('get_packet_context')).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+    expect(calls('get_application_packet')).toHaveLength(0);
   });
 }
+
+it.each(['a replacement heading', 'a changed title'] as const)(
+  'keeps the entered source title when the original panel identity has %s', async change => {
+    const f = fixture();
+    const settle = f.delayContext();
+    const view = f.mount();
+    await enter(view, 'Direct', original);
+    const panel = packet(view);
+    const [job] = expectOriginalPacketIdentity(panel);
+    const back = button(panel, 'Back to listing');
+    if (change === 'a replacement heading') {
+      const unrelated = document.createElement('h3');
+      unrelated.textContent = title;
+      job.replaceWith(unrelated);
+    } else job.textContent = 'Another job';
+    settle();
+    await flush();
+    expect(packet(view)).toBe(panel);
+    expect(button(panel, 'Back to listing')).toBe(back);
+    expect(document.activeElement).toBe(panel.firstElementChild);
+    expect(expectEnteredSource(panel, title).parentElement).toBe(panel);
+    expect(calls('get_packet_context')).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+    expect(calls('get_application_packet')).toHaveLength(0);
+  },
+);
 
 describe.each(surface)('passive saved history from %s', entry => {
   const historyLabel = 'Open version 1 · ' + savedAt;
@@ -1163,6 +1259,7 @@ describe.each(surface)('passive saved history from %s', entry => {
     const history = panel.querySelector<HTMLElement>(':scope > .packet-history')!;
     expect(history).not.toBeNull();
     expect([...history.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['Saved versions']);
+    expectNamedSection(history, 'Saved versions');
     const list = history.querySelector(':scope > ol');
     expect(list?.getAttribute('role')).toBe('list');
     const rows = [...list!.children];
@@ -1193,6 +1290,7 @@ describe.each(surface)('passive saved history from %s', entry => {
     const returnToNamesake = await enter(namesake, entry, neighbor);
     expect(packet(namesake).textContent).toContain(neighbor.listingId);
     expect(packet(namesake).querySelector('.packet-history')).toBeNull();
+    expectEnteredSource(packet(namesake), 'Listing details', neighbor);
     await returnToNamesake();
     namesake.retire();
     const view = f.mount();
@@ -1209,6 +1307,8 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(document.activeElement).toBe(panel.firstElementChild);
     expect(calls('get_application_packet')).toHaveLength(0);
     expect(calls('save_application_packet')).toHaveLength(1);
+    expectOriginalPacketIdentity(panel);
+    expectEnteredSource(panel, 'Listing details');
     expectHistoryList(panel, [historyLabel]);
     await activate(version);
     expect(calls('get_application_packet')).toEqual([['get_application_packet', {
@@ -1216,6 +1316,8 @@ describe.each(surface)('passive saved history from %s', entry => {
     }]]);
     expect(packet(view).textContent).toContain(cvText);
     expect(packet(view).textContent).toContain(letterText);
+    expectEnteredSource(packet(view), title);
+    expectHistoryList(packet(view), [historyLabel]);
   });
 
   it.each(['layout scroll', 'deliberate reading', 'selected heading'] as const)('shows the exact saved version after %s with no jump', async movement => {
@@ -1233,6 +1335,7 @@ describe.each(surface)('passive saved history from %s', entry => {
     const panel = packet(view);
     const heading = panel.querySelector('h2')!;
     const back = button(panel, 'Back to listing');
+    const identity = expectOriginalPacketIdentity(panel);
     const before = new Set(panel.children);
     const mutations: MutationRecord[] = [];
     const observer = new MutationObserver(records => mutations.push(...records));
@@ -1251,6 +1354,8 @@ describe.each(surface)('passive saved history from %s', entry => {
       } else if (movement === 'selected heading') {
         selection.setBaseAndExtent(heading.firstChild!, 0, heading.firstChild!, 11);
       }
+      const focused = vi.fn();
+      view.host.addEventListener('focusin', focused);
       settle();
       await flush();
       const history = expectHistoryList(panel, [newerHistoryLabel, historyLabel]);
@@ -1258,6 +1363,8 @@ describe.each(surface)('passive saved history from %s', entry => {
       const published = [...panel.children].filter(node => !before.has(node));
       const evidence = panel.querySelector(':scope > .manual-listing-evidence');
       expect(evidence?.textContent).toContain(original.listingId);
+      expect(expectEnteredSource(panel, 'Listing details')).toBe(evidence);
+      expectOriginalPacketIdentity(panel).forEach((node, index) => expect(node).toBe(identity[index]));
       expect(published[0]).toBe(history);
       expect(published[1]).toBe(evidence);
       expect(history.parentElement).toBe(panel);
@@ -1272,6 +1379,7 @@ describe.each(surface)('passive saved history from %s', entry => {
       expect(packet(view)).toBe(panel);
       expect(panel.firstElementChild).toBe(heading);
       expect(document.activeElement).toBe(user);
+      expect(focused).not.toHaveBeenCalled();
       expect(page.scrollTop).toBe(73);
       if (user !== heading) {
         expect(selection.anchorNode).toBe(user.firstChild);
@@ -1385,6 +1493,10 @@ describe.each(surface)('passive saved history from %s', entry => {
     const f = await saveBeforeReopening();
     const view = f.mount();
     await enter(view, entry, original);
+    const panel = packet(view);
+    const before = expectHistoryList(panel, [historyLabel]);
+    const evidence = expectEnteredSource(panel, 'Listing details');
+    const back = button(panel, 'Back to listing');
     f.loseSavedVersion();
     await activate(button(packet(view), historyLabel));
     const edited = input(packet(view), 'Why are you applying?');
@@ -1397,7 +1509,15 @@ describe.each(surface)('passive saved history from %s', entry => {
       ],
       facts: [{ ...fact, revision: id(97), contribution: 'A new fact revision for a later draft.' }],
     });
-    await activate(button(packet(view), 'Load packet'));
+    const load = button(packet(view), 'Load packet');
+    await activate(load);
+    expect(packet(view)).toBe(panel);
+    const after = expectHistoryList(panel, [newerHistoryLabel, historyLabel]);
+    expect(after).not.toBe(before);
+    expect(before.isConnected).toBe(false);
+    expect(expectEnteredSource(panel, 'Listing details')).toBe(evidence);
+    expect(button(panel, 'Back to listing')).toBe(back);
+    expect(document.activeElement).toBe(load);
     expect(button(packet(view), 'Open version 2 · ' + newerSavedAt)).toBeTruthy();
     expect(button(packet(view), historyLabel)).toBeTruthy();
     expect(input(packet(view), 'Why are you applying?')).toBe(edited);
@@ -1407,6 +1527,7 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(wording.value).toBe(fact.contribution);
     expect(wording.closest('fieldset')?.querySelector('legend')?.textContent).toContain(fact.contribution);
     expect(calls('get_application_packet')).toHaveLength(1);
+    expect(calls('get_packet_context')).toHaveLength(3);
     expect(calls('preview_application_packet')).toHaveLength(1);
     expect(calls('save_application_packet')).toHaveLength(1);
   });
