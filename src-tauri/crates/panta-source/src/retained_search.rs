@@ -971,6 +971,10 @@ fn unqualified_retained_operations_leave_the_original_budget_untouched() {
 #[path = "retained_outcome_tests.rs"]
 mod retained_outcome_tests;
 
+#[cfg(test)]
+#[path = "retained_progression.rs"]
+mod retained_progression;
+
 #[cfg(any(test, target_os = "linux"))]
 #[path = "retained_outcome.rs"]
 mod retained_outcome;
