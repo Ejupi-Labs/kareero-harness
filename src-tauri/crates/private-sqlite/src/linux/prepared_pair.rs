@@ -267,11 +267,11 @@ pub fn write_prepared_pair<T>(
 fn change_pair<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
-    change: impl FnOnce(&Connection) -> Result<T, PrivateStoreUnavailable>,
+    change: impl FnOnce(&mut Connection) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
     fn transact<T>(
         mut connection: PairConnection<'_>,
-        change: impl FnOnce(&Connection) -> Result<T, PrivateStoreUnavailable>,
+        change: impl FnOnce(&mut Connection) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<PreparedPairResult<T>, PrivateStoreUnavailable> {
         let db = &mut connection.db;
         // The pager owns one existing pair with ordinary Unix locks.

@@ -225,7 +225,7 @@ fn integer(db: &Connection, sql: &str) -> Result<i64, PrivateStoreUnavailable> {
 }
 
 fn create(
-    db: &Connection,
+    db: &mut Connection,
     binding: &[u8; 32],
     first: &Uuid,
 ) -> Result<(), PrivateStoreUnavailable> {

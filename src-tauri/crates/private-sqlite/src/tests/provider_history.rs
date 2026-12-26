@@ -387,3 +387,103 @@ fn a_replaced_index_or_unexpected_table_cannot_authorize_existing_rows() {
         assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
     }
 }
+
+#[test]
+fn a_truncated_original_journal_never_allows_settlement_or_read() {
+    let (store, first) = funded();
+    let folder = store.temporary.path().join(DIRECTORY);
+    let unchanged = fs::read(folder.join(MAIN)).unwrap();
+    let journal = store.journal(true);
+    assert!(journal.metadata().unwrap().len() >= 28);
+    journal.set_len(0).unwrap();
+    journal.sync_all().unwrap();
+    assert!(cold(&store, &BINDING).is_err());
+    let called = Cell::new(false);
+    let result = write_panta_history(store.pair(&journal), &Unrelated, &BINDING, |rows| {
+        called.set(true);
+        rows.execute(
+            "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
+            params!["finished", 0, first.to_string()],
+        )?;
+        Ok(())
+    });
+    assert!(
+        !called.get(),
+        "an empty journal reached the settlement callback"
+    );
+    assert_eq!(result, PreparedPairResult::CheckOriginal);
+    assert_eq!(journal.metadata().unwrap().len(), 0);
+    assert_eq!(fs::read(folder.join(MAIN)).unwrap(), unchanged);
+}
+
+#[test]
+fn malformed_identifiers_must_not_fund_a_collection() {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    let result = initialize_panta_history(
+        store.pair(&store.journal(true)),
+        &Current::default(),
+        &BINDING,
+        &first,
+        |rows| {
+            let collection = Uuid::new_v4().to_string();
+            let brief = "x".repeat(36);
+            rows.execute("INSERT INTO retained_collections(collection,goal,brief,provider,header,created) VALUES (?1,?2,?3,'Panta',?4,?5)",
+                params![collection,Uuid::new_v4().to_string(),brief,&b"review"[..],0])?;
+            rows.execute("INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version) VALUES (?1,?2,?3,?4,'in_flight',0,3)",
+                params![first.to_string(),brief,&[4u8;32][..],0])?;
+            rows.execute("INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
+                params![collection,first.to_string(),&[5u8;32][..]])?;
+            Ok(())
+        },
+    );
+    assert_eq!(result, PreparedPairResult::RolledBack);
+    assert!(cold(&store, &BINDING).is_err());
+}
+
+#[test]
+fn unsupported_attempt_counts_and_identifiers_are_withheld_on_cold_read_and_before_a_change() {
+    for fault in ["identifier", "per-operation", "distinct", "per-brief"] {
+        let (store, _) = funded();
+        let db = Connection::open(store.temporary.path().join(DIRECTORY).join(MAIN)).unwrap();
+        db.execute_batch("PRAGMA journal_mode=PERSIST").unwrap();
+        if fault == "identifier" {
+            db.execute("UPDATE retained_collections SET goal=?1", ["0".repeat(36)])
+                .unwrap();
+        } else {
+            let brief: String = db
+                .query_row("SELECT brief FROM attempts", [], |row| row.get(0))
+                .unwrap();
+            let keys: &[u8] = match fault {
+                "per-operation" => &[4, 4],
+                "distinct" => &[5, 6],
+                "per-brief" => &[4, 5, 5, 6],
+                _ => unreachable!(),
+            };
+            for key in keys {
+                db.execute(
+                    "INSERT INTO attempts VALUES (?1,?2,?3,29,'finished',0,3)",
+                    params![Uuid::new_v4().to_string(), brief, &[*key; 32][..]],
+                )
+                .unwrap();
+            }
+        }
+        db.close().unwrap();
+        assert!(
+            cold(&store, &BINDING).is_err(),
+            "{fault} reached a cold reader"
+        );
+        let accessed = Cell::new(false);
+        let result = write_panta_history(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            &BINDING,
+            |_| {
+                accessed.set(true);
+                Ok(())
+            },
+        );
+        assert!(!accessed.get(), "{fault} exposed rows before mutation");
+        assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
+    }
+}
