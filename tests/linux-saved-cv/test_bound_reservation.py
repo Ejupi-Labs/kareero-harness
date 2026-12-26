@@ -185,7 +185,7 @@ class BoundLedgerControls(unittest.TestCase):
                                          LOCK["file"], LOCK["nonce"], digest(crossed_legacy))
 
     def test_only_three_confirmations_enter_materials_before_the_two_earlier_choices_refuse(self):
-        from bound_reservation import confirmations_ready, prior_choices_refused
+        from bound_reservation import actor_type, confirmations_ready, prior_choices_refused
 
         latest = digest(ORIGINAL)
         begin = "RESERVATION MATERIALS BEGIN"
@@ -198,7 +198,8 @@ class BoundLedgerControls(unittest.TestCase):
             # Exercise the same marker decoder as the live actor. No filesystem,
             # transaction, or actor credit is produced by a script of strings.
             stream = iter(tokens)
-            actor = first_reservation.ReservationActor.__new__(first_reservation.ReservationActor)
+            Actor = actor_type()
+            actor = Actor.__new__(Actor)
             actor.point = "ready"
             audit = []
             actor.nonempty = lambda: next(stream, "")
@@ -686,6 +687,53 @@ class BoundProcessDeadlineControls(unittest.TestCase):
         attested.assert_called_once()
         kill.assert_not_called()
         producer.process.wait.assert_not_called()
+
+    def test_panta_response_preflight_attestation_is_an_interruption_cutoff(self):
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+        from bound_receipt import STEPS
+        import ordinary_publication as publication
+
+        producer = self.bound_producer("panta")
+        failure = bound.InspectionFirstFailure("panta")
+        writer = object()
+
+        with (patch.object(bound, "only_processes", side_effect=lambda actor, _: actor.attest()),
+              patch.object(publication.Actor, "attest"),
+              patch.object(publication.time, "monotonic", return_value=130),
+              patch.object(publication.os, "killpg") as kill):
+            with self.assertRaises(bound.BoundActorDeadline), failure.at("response", protocol=True):
+                bound.interrupt_producer(producer, writer)
+        failure.capture(observe.Refusal("ORDINARY_RETIREMENT"))
+        self.assertEqual(failure.refusal(STEPS[:4]),
+                         "bound-actor-deadline-producer-panta-interruption-verify")
+        kill.assert_not_called()
+
+    def test_wrong_exit_status_precedes_the_postwait_exit_observation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        for route, status, message in (
+            ("campaign", -publication.signal.SIGKILL, "BOUND_PROTOCOL_HARNESS"),
+            ("panta", 0, "ORDINARY_RETIREMENT"),
+        ):
+            with self.subTest(route=route):
+                producer = self.bound_producer(route)
+                producer.run.args.inspection_failure = SimpleNamespace()
+                producer.process.wait.return_value = status
+                with (patch.object(publication.Actor, "attest"),
+                      patch.object(publication.time, "monotonic", return_value=129.999),
+                      patch.object(publication.os, "killpg"),
+                      patch.object(publication.observe, "exited") as observe_exit):
+                    with self.assertRaisesRegex(observe.Refusal, f"^{message}$"):
+                        if route == "panta":
+                            producer.interrupt()
+                        else:
+                            producer.retire()
+                observe_exit.assert_not_called()
 
     def test_forced_teardown_keeps_its_independent_five_seconds_after_a_command_refusal(self):
         from unittest.mock import patch
