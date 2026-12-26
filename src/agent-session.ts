@@ -268,12 +268,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     row.append(...buttons);
     return row;
   }
-  function section(title: string, id: string) {
+  function section(title: string, id: string, directName = false) {
     const result = el('section', undefined, 'agent-section');
     const headline = el('h2', title);
     headline.id = id;
     headline.tabIndex = -1;
-    result.setAttribute('aria-labelledby', id);
+    if (directName) result.setAttribute('aria-label', title);
+    else result.setAttribute('aria-labelledby', id);
     result.append(headline);
     return result;
   }
@@ -324,7 +325,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   capturedForm.addEventListener('change', syncCapturedReturn);
   capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
   if (captured) panel.append(capturedArea);
-  const saved = section('Opportunities', 'agent-opportunities');
+  const saved = section('Opportunities', 'agent-opportunities', true);
+  saved.hidden = true;
   saved.classList.add('agent-saved');
   const position = watchReadingPosition(doc);
   const searchArea = el('div', undefined, 'agent-local-search');
@@ -488,8 +490,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const work = el('div');
   panel.append(saved, conversation, work);
   host.replaceChildren(panel);
-  if (openSavedSearch) focusWorkspaceControl(terms, termsField);
-  else title.focus();
+  if (openSavedSearch) {
+    saved.hidden = false;
+    focusWorkspaceControl(terms, termsField);
+  } else title.focus();
 
   const searchKeys = new AbortController();
   const keyOptions = { capture: true, signal: searchKeys.signal };
@@ -1824,7 +1828,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         !inspection.actions.contains(origin) || origin.hidden || contents.hidden ||
         !shownVacancies().some(row => sameSummary(inspection.item, row))) return;
       const top = origin.getBoundingClientRect().top;
-      const editor = el('section', undefined, 'vacancy-search');
+      const editor = el(kind === 'packet' ? 'div' : 'section', undefined, 'vacancy-search');
       contents.hidden = true;
       preparation.show(false);
       body.append(editor);
@@ -2278,9 +2282,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       parent.append(el('p', 'The selected Browser listing could not be confirmed. Check the saved session before preparing documents.', 'supporting'));
       return parent;
     }
-    parent.append(el('p', packet?.version
+    const versionChoice = el('p', packet?.version
       ? 'Selected reviewed version ' + packet.version + ' for ' + choice.title + '.'
-      : 'Choose a reviewed version for ' + choice.title + '.', 'supporting'));
+      : 'Choose a reviewed version for ' + choice.title + '.', 'supporting');
+    parent.append(versionChoice);
     if (packet) parent.append(el('p', packet.facts.length + (packet.facts.length === 1 ? ' confirmed fact' : ' confirmed facts')));
     const key = packetViewKey(state);
     const open = button(isCaptured ? 'Prepare or reopen CV and letter' : 'Open application packet', 'open-packet', () => {
@@ -2293,6 +2298,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         leaveSession(() => options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket })));
       } else leaveSession(() => options.packet(currentChoice.id));
     }, isCaptured, isCaptured && !usable());
+    const reference = isCaptured ? browserReference(choice) : undefined;
+    if (reference) {
+      versionChoice.id = 'agent-packet-version-choice';
+      const identifier = el('p', 'Reference ' + reference, 'saved-caption');
+      identifier.id = 'agent-packet-reference';
+      parent.append(identifier);
+      open.setAttribute('aria-describedby', versionChoice.id + ' ' + identifier.id);
+    }
     parent.append(actions(open));
     if (isCaptured && campaign) parent.append(campaign);
     return parent;

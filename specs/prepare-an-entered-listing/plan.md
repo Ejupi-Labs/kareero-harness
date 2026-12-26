@@ -20,6 +20,10 @@ Add a separate main-window action for a linked, manually entered job. Check rema
 
 Follow [the interrupted Close contract](contracts/recover-document-save.md#interrupting-close-itself). Use same-directory preparation for the first packet schema and each complete closure authority. Reuse the private database and original-file checks and the existing immediate writer transaction. The first publication cannot replace an occupant. Only an existing verified closure authority may be replaced. The shared packet database stays at its original identity. Keep passive reads, existing providers and the saved document record unchanged.
 
+### Open the cover-letter question
+
+Apply the previously verified single native label and focus-context behavior to the manually entered packet fields and checkboxes. Reuse the current installed manual form observer and its independent controls, including read-only reader identity, exact label and focused ancestry checks, bounded keyboard traversal and teardown. Keep the ordinary standalone package verification and the existing [recovery contract](contracts/recover-document-save.md). Verify the [cover-letter question](installed-linux.md#open-and-answer-the-cover-letter-question) and the original reviewed documents on the exact candidate.
+
 ## Return from a first career fact
 
 Pass the current Career profile into the local editor through the goal and Agent routes. Mount its fact controls temporarily with a scoped return to this packet. Preserve its own draft and confirmation receipt across unmount. Keep the application editor and its answers in memory. Guard the return with the existing context, recovery and visit checks plus exact source and history comparison. Update only the available facts. Keep the ordinary profile and CV wording returns separate. No new storage or native command is needed. Follow the [shared return contract](contracts/confirm-a-fact-in-the-application.md).

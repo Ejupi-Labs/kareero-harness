@@ -901,7 +901,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     panel.append(child);
     content.replaceChildren(panel);
     const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
-    backControl.addEventListener('click', () => back());
+    let returnFromTool = () => back();
+    backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();
     if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
       initial: 'brief',
@@ -918,12 +919,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           || captured.vacancy.id !== scope.vacancyId) return;
       back(undefined, { origin: 'agent', review, vacancy: captured.vacancy });
     });
-    return tool.kind === 'assessment' ? mountVacancyAssessment(child, scope, () => back())
-      : mountApplicationPacket(child, scope, () => back(), undefined, item => {
-        if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
-          back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
-        }
-      }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume, profile);
+    if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
+    const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
+      if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
+        back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
+      }
+    }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, mail, tool.resume, profile, backControl);
+    returnFromTool = () => packet.requestBack(backControl);
+    return packet;
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
@@ -1371,6 +1374,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
     if (!tracked) return;
+    // The captured editor reveals these with their labels and cancels late Tab movement on user input.
+    if (target.closest('.captured-packet') && target.matches(
+      '.packet-question > input, .packet-question > textarea, [data-packet-review-control], ' +
+      '[data-packet-review-save], [data-packet-decision], .packet-document-heading')) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));

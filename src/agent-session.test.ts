@@ -156,8 +156,11 @@ describe('direct saved-search arrival in the goal session', () => {
       savedVacancySearchTerms: 'Separate model terms', terms: 'Earlier terms',
     };
     const screen = session(native, view, readChoices);
-    const focused: Element[] = [];
-    screen.host.addEventListener('focusin', event => focused.push(event.target as Element));
+    const focused: Array<{ target: Element; blockedBy: Element | null }> = [];
+    screen.host.addEventListener('focusin', event => {
+      const target = event.target as Element;
+      focused.push({ target, blockedBy: target.closest('[hidden], [inert]') });
+    });
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
       if (this.id === 'agent-saved-terms') return new DOMRect(30, 18, 200, 30);
@@ -169,7 +172,7 @@ describe('direct saved-search arrival in the goal session', () => {
       screen.mount();
       const input = terms(screen.host);
       expect(document.activeElement).toBe(input);
-      expect(focused).toEqual([input]);
+      expect(focused).toEqual([{ target: input, blockedBy: null }]);
       expect(input.closest('[hidden]')).toBeNull();
       expect(input.labels?.[0].textContent).toBe('Search terms for saved vacancies');
       expect(scroll).toHaveBeenCalledWith({ top: 66, behavior: 'instant' });
@@ -183,7 +186,7 @@ describe('direct saved-search arrival in the goal session', () => {
       choices.resolve(offline); await flush();
       reading.resolve(empty()); await flush();
       expect(document.activeElement).toBe(input);
-      expect(focused).toEqual([input]);
+      expect(focused).toEqual([{ target: input, blockedBy: null }]);
       expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
         .toEqual(['Local query changed', 2, 8, 'backward']);
       expect(screen.button('Search saved vacancies').hasAttribute('aria-disabled')).toBe(false);
@@ -322,6 +325,105 @@ describe('direct saved-search arrival in the goal session', () => {
 });
 
 describe('goal agent session through the normal desktop shell', () => {
+  it.each(['delayed success', 'failed read'] as const)(
+    'connects Opportunities hidden and keeps the same section through a %s', async initial => {
+      const first = deferred(), recovery = deferred();
+      const session = { ...empty(), plan: [
+        { id: 'search', label: 'Find opportunities', status: 'ready', detail: 'Find a saved job.' },
+      ] };
+      const native = vi.fn<Call>().mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => recovery.promise);
+      const view = setup(native);
+      const replaceChildren = Element.prototype.replaceChildren;
+      const connected: Array<{ region: HTMLElement; hidden: HTMLElement['hidden']; name: string | null }> = [];
+      const connection = vi.spyOn(Element.prototype, 'replaceChildren').mockImplementation(function (
+        this: Element, ...children: (Node | string)[]
+      ) {
+        const panel = children.find((child): child is HTMLElement =>
+          child instanceof HTMLElement && child.classList.contains('agent-session'));
+        const region = panel?.querySelector<HTMLElement>('.agent-saved');
+        const hidden = region?.hidden;
+        const name = region?.getAttribute('aria-label');
+        replaceChildren.apply(this, children);
+        if (region?.isConnected) connected.push({ region, hidden: hidden!, name: name! });
+      });
+      try {
+        await view.open();
+      } finally {
+        connection.mockRestore();
+      }
+      const region = view.root.querySelector<HTMLElement>('.agent-saved')!;
+      const heading = region.firstElementChild as HTMLHeadingElement;
+      const terms = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      const search = view.button('Search saved vacancies');
+      const check = view.button('Check session');
+      expect(connected).toEqual([{ region, hidden: true, name: 'Opportunities' }]);
+      expect(region.hidden).toBe(true);
+      expect(heading.tagName).toBe('H2');
+      expect(heading.textContent).toBe('Opportunities');
+      expect(region.getAttribute('aria-label')).toBe(heading.textContent);
+      expect(region.hasAttribute('aria-labelledby')).toBe(false);
+      expect(heading.id).toBe('agent-opportunities');
+      expect(view.root.textContent).toContain('Checking the saved session');
+
+      check.focus();
+      first.resolve(initial === 'failed read' ? null : session);
+      await flush();
+      if (initial === 'failed read') {
+        expect(region.hidden).toBe(true);
+        expect(view.root.textContent).toContain('Kareero could not check the saved session');
+        expect(native).toHaveBeenCalledTimes(1);
+        check.click();
+        await flush();
+        expect(region.hidden).toBe(true);
+        expect(native).toHaveBeenCalledTimes(2);
+        recovery.resolve(session);
+        await flush();
+      }
+      expect(region.hidden).toBe(false);
+      expect(view.root.querySelector('.agent-saved')).toBe(region);
+      expect(region.firstElementChild).toBe(heading);
+      expect(view.root.querySelector('#agent-saved-terms')).toBe(terms);
+      expect(view.button('Search saved vacancies')).toBe(search);
+      expect(document.activeElement).toBe(check);
+      const jump = view.root.querySelector<HTMLAnchorElement>('[data-agent-focus="plan-search"]')!;
+      expect(jump.getAttribute('href')).toBe('#' + heading.id);
+      expect(jump.textContent).toBe('Go to opportunities');
+      jump.click();
+      expect(document.activeElement).toBe(heading);
+      expect(native.mock.calls).toEqual(Array.from({ length: initial === 'failed read' ? 2 : 1 },
+        () => ['get_goal_agent_session', { input: { goalId } }]));
+    },
+  );
+
+  it('leaves a departed Opportunities section hidden when its original goal read arrives', async () => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce(empty(laterId));
+    const view = setup(native);
+    await view.open();
+    const departed = view.root.querySelector<HTMLElement>('.agent-saved')!;
+    expect(departed.hidden).toBe(true);
+    view.button('Back to goal').click(); await flush();
+    view.action('today').click(); await flush();
+    await view.open(laterId);
+    const current = view.root.querySelector<HTMLElement>('.agent-saved')!;
+    const terms = current.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    terms.focus();
+    pending.resolve({ ...empty(), vacancies: [manualVacancy] });
+    await flush();
+    expect(departed.isConnected).toBe(false);
+    expect(departed.hidden).toBe(true);
+    expect(view.root.querySelector('.agent-saved')).toBe(current);
+    expect(current.hidden).toBe(false);
+    expect(current.textContent).not.toContain(manualVacancy.title);
+    expect(document.activeElement).toBe(terms);
+    expect(native.mock.calls).toEqual([
+      ['get_goal_agent_session', { input: { goalId } }],
+      ['get_goal_agent_session', { input: { goalId: laterId } }],
+    ]);
+  });
+
   describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
     it.each(['returned', 'denied', 'abandoned'] as const)('opens once and retains the correct owner when %s', async outcome => {
       const delayed = deferred();
@@ -1679,6 +1781,71 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(campaign).not.toHaveBeenCalled();
     });
 
+  it.each([false, true])('describes the exact selected Browser namesake locally (other: %s)', async other => {
+    const otherReceipt = secondManualId;
+    const otherDigest = 'd'.repeat(64);
+    const namesake = { ...browser, id: 'browser:' + otherReceipt + ':' + operationId + ':' + otherDigest };
+    const selected = other ? namesake : browser;
+    const receipt = other ? otherReceipt : requestId;
+    const unselected = other ? requestId : otherReceipt;
+    const state: AgentSnapshot = {
+      ...empty(), revision: 3, context: { note: 'Keep my field work.', selectedVacancyId: selected.id, selectedVacancy: selected },
+      vacancies: [browser, namesake],
+      packet: { vacancyId: selected.id, version: 1, operationId: secondManualId, facts: [] },
+    };
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return state;
+      throw new Error('Viewing the document choices should not update a selection');
+    });
+    const view = setup(native, offline);
+    await view.open();
+    const documents = view.root.querySelector('#agent-materials')!.parentElement!;
+    const assessment = view.root.querySelector('.agent-selected-work')!;
+    for (const [label, region] of [
+      ['Check saved assessment', assessment],
+      ['Open listing assessment', assessment],
+      ['Prepare or reopen CV and letter', documents],
+    ] as const) {
+      const control = view.button(label);
+      const ids = control.getAttribute('aria-describedby')?.split(/\s+/).filter(Boolean) ?? [];
+      expect(ids.length).toBeGreaterThan(0);
+      const descriptions = ids.map(id => document.getElementById(id));
+      expect(descriptions.every(node => node && region.contains(node) && !node.closest('[hidden]'))).toBe(true);
+      const wording = descriptions.map(node => node?.textContent).join(' ');
+      expect(wording).toContain(selected.title);
+      expect(wording).toContain('Reference ' + receipt);
+      expect(wording).not.toContain(unselected);
+      expect(wording).not.toContain(operationId);
+      expect(wording).not.toContain(other ? otherDigest : listing.payloadSha256);
+      if (region === documents) expect(wording).toContain('Selected reviewed version 1');
+    }
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+
+    const oldAction = view.button('Prepare or reopen CV and letter');
+    const next = other ? browser : namesake;
+    native.mockImplementation(async command => {
+      if (command === 'update_goal_agent_session') return {
+        ...state, revision: 4, context: { ...state.context, selectedVacancyId: next.id, selectedVacancy: next },
+        packet: null,
+      };
+      throw new Error('The previous packet action must not read another listing');
+    });
+    const row = [...view.root.querySelectorAll('.agent-vacancy')]
+      .find(node => node.textContent?.includes(unselected))!;
+    const use = [...row.querySelectorAll('button')].find(node => node.textContent === 'Use ' + next.title)!;
+    use.click();
+    await flush();
+    expect(view.button('Prepare or reopen CV and letter')).not.toBe(oldAction);
+    oldAction.click();
+    await flush();
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'update_goal_agent_session']);
+    expect(native.mock.calls[1][1]).toMatchObject({ input: {
+      goalId, requestId, expectedRevision: 3, action: { kind: 'record_vacancy_search', vacancyId: next.id },
+    } });
+    expect(view.root.querySelector('#agent-materials')?.parentElement?.textContent)
+      .toContain('Choose a reviewed version for ' + next.title);
+  });
+
   async function opened(rows: AgentSnapshot['vacancies'] = [browser, manualVacancy]) {
     const forGoal = vi.fn(async (_id: string) => [listing]);
     const pending = vi.fn(async () => null);
@@ -1744,7 +1911,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       const read = deferred();
       const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
         const leave = document.createElement('button'); leave.textContent = 'Back to listing'; leave.onclick = back;
-        host.append(leave); leave.focus(); return { dispose() {} };
+        host.append(leave); leave.focus(); return { dispose() {}, requestBack: back };
       });
       const scroller = document.documentElement;
       const viewport = document.defaultView!;
@@ -1914,7 +2081,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       field.setAttribute('aria-label', 'Local application answer');
       host.append(field);
       field.focus();
-      return { dispose: retire };
+      return { dispose: retire, requestBack: back };
     });
     try {
       edit(view.root, 'agent-saved-terms', 'coastal team');
@@ -1971,7 +2138,7 @@ describe('inspecting local saved vacancies from the current session', () => {
 
   it.each(['source missing', 'result changed'] as const)('refuses preparation when the %s before the deliberate action', async changed => {
     const view = await opened();
-    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(() => ({ dispose: vi.fn() }));
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(() => ({ dispose: vi.fn(), requestBack: vi.fn() }));
     try {
       const original = view.button('View browser listing');
       original.click(); await flush();
@@ -1997,7 +2164,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const field = document.createElement('input'); host.append(field); field.focus();
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose: retire };
+      return { dispose: retire, requestBack: back };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2020,7 +2187,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const retire = vi.fn();
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose: retire };
+      return { dispose: retire, requestBack: back };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2042,7 +2209,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const dispose = vi.fn();
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose };
+      return { dispose, requestBack: back };
     });
     try {
       edit(view.root, 'agent-saved-terms', 'coastal team');
@@ -2080,7 +2247,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const dispose = vi.fn();
     const field = document.createElement('input');
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(host => {
-      host.append(field); field.focus(); return { dispose };
+      host.append(field); field.focus(); return { dispose, requestBack: vi.fn() };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2114,7 +2281,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       button.onclick = back;
       host.append(button);
       button.focus();
-      return { dispose() {} };
+      return { dispose() {}, requestBack: back };
     });
     const key = (node: Element, type: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(
       new KeyboardEvent(type, { key: 'Enter', code, repeat, bubbles: true, cancelable: true }),
@@ -2162,7 +2329,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(scope).toEqual({ goalId, vacancyId: browser.id });
       const input = document.createElement('input'); host.append(input); input.focus();
       returnFromPacket = back;
-      return { dispose: retire };
+      return { dispose: retire, requestBack: back };
     });
     try {
       await flush(); view.action('toggle-earlier-goals').click(); await flush();

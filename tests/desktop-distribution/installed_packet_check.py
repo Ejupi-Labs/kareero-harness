@@ -17,7 +17,7 @@ import sys
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
-from installed_form_reader import FIRST_FACT_READER_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES, HISTORY_FAULTS
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -73,11 +73,18 @@ FAILURES = {
     "packet-evidence-disclosure", "packet-evidence-scan", "packet-evidence-contribution",
     "packet-evidence-source", "packet-save-action", "packet-save-ready", "packet-save-timestamp",
     "reopen-packet-control", "reopen-packet-history", "reopen-packet-version", "reopen-packet-open",
+    "reopen-packet-history-unverified", "reopen-packet-history-pending",
+    "reopen-packet-history-identity", "reopen-packet-history-missing",
     "reopen-packet-ready", "reopen-packet-timestamp", "reopen-packet-receipt-mismatch",
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
 }
-FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+COLD_HISTORY_READER_FAILURES = frozenset(
+    f"reopen-packet-history-reader-{stage}{suffix}"
+    for stage in ("discovery", "movement", "final")
+    for suffix in ("", *("-" + fault for fault in HISTORY_FAULTS))
+)
+FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"} | COLD_HISTORY_READER_FAILURES)
 FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
 FAILURES.update(prefix + "-" + detail
     for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
@@ -244,6 +251,9 @@ def checked_result(data, pins, status, *, first_fact=False):
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in failures and len(steps) < len(required)
             and (data["reason"] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ["fact-draft-entered"])):
+        if (data["reason"].startswith("reopen-packet-")
+                and len(steps) != required.index("original-packet-reopened")):
+            return None
         return data
     return None
 
@@ -304,7 +314,7 @@ def prove_route(args, pins, receipt):
             receipt["viewports"].append(second.viewport)
             observed.append("second-window")
             try:
-                require(second.reopen_and_export(**options) == REOPEN, "export-unavailable")
+                require(second.reopen_and_export(saved.packet_time, **options) == REOPEN, "export-unavailable")
             finally:
                 observed.extend(second.observations)
             require(second.listing_ref == saved.listing_id

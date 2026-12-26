@@ -501,6 +501,21 @@ def retire(child):
         return False
 
 
+HISTORY_DIAGNOSTIC = "manual-history"
+HISTORY_CHILD_FAULTS = (
+    "owner", "forward-parent", "forward-parent-opportunities", "forward-parent-packet",
+    "forward-parent-versions", "forward-bridge", "label", "final-role", "final-parent",
+    "final-child-count", "final-focus", "final-reciprocal", "final-root", "final-bridge",
+)
+HISTORY_FAULTS = (*HISTORY_CHILD_FAULTS, "transport", "timeout", "decode")
+FAULT_PREFIX = b"reader-fault:"
+HISTORY_CHILD_REPLIES = {FAULT_PREFIX + reason.encode("ascii"): reason for reason in HISTORY_CHILD_FAULTS}
+
+
+class HistoryReaderFault(ValueError):
+    """Fixed private diagnostic from the first failed native operation."""
+
+
 def fresh_snapshot(window, require, category="form-reader"):
     stage = "first-fact-return-empty-reader"
     if getattr(window, "_form_diagnostic", None) != stage:
@@ -530,53 +545,78 @@ def fresh_snapshot(window, require, category="form-reader"):
 
 def read_once(window, require, category, *, deadline=None, defer=False, reviewed_client=None):
     window.active()
+    stage = getattr(window, "_form_diagnostic", None)
+    scoped = stage == HISTORY_DIAGNOSTIC
+    first_fact = stage in DIAGNOSTIC_STAGES
+    reviewed = reviewed_client is not None
     child = None
+    retirement_failed = False
     failure = None
     rows = None
+
+    def reason(detail):
+        if reviewed or first_fact:
+            return diagnostic_reason(window, category, FAULT_PREFIX + detail.encode("ascii"))
+        return category + "-" + (detail if scoped else "unavailable")
+
+    if reviewed and (scoped or first_fact):
+        require(False, reason("unclassified"))
+
     try:
         with tempfile.TemporaryFile() as output:
             try:
                 arguments = ["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
                              str(window.process.pid), window.generation]
-                if reviewed_client is not None:
+                if reviewed:
                     arguments.extend(["reviewed-word", *map(str, reviewed_client)])
+                elif scoped:
+                    arguments.append("--manual-history")
+                elif first_fact:
+                    arguments.append("--first-fact-reader")
                 child = subprocess.Popen(arguments, stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
                 timeout = 8 if deadline is None else max(0, min(8, deadline - time.monotonic()))
                 status = child.wait(timeout=timeout)
-                if status != 0:
+                if status == 0:
+                    output.seek(0)
+                    payload = output.read(MAX_REPLY + 1)
+                    try:
+                        rows = decode_rows(payload, reviewed=reviewed)
+                    except (ValueError, TypeError) as error:
+                        if reviewed and error.args in (("reader-handle-serialized",), ("reader-handle-repeated",)):
+                            failure = diagnostic_reason(window, category, failure_message(error, reviewed=True))
+                        else:
+                            failure = reason("unavailable" if scoped and payload.startswith(FAULT_PREFIX) else "decode")
+                elif reviewed or first_fact:
                     output.seek(0)
                     payload = output.read(128)
-                    if not (defer and status == 1 and payload == b"reader-fault:local-parent"):
-                        failure = diagnostic_reason(window, category, payload)
+                    if not (defer and status == 1 and payload == FAULT_PREFIX + b"local-parent"):
+                        failure = diagnostic_reason(window, category, payload if reviewed or status == 1 else b"")
                 else:
-                    output.seek(0)
-                    try:
-                        rows = decode_rows(output.read(MAX_REPLY + 1), reviewed=reviewed_client is not None)
-                    except (ValueError, TypeError) as error:
-                        payload = (failure_message(error, reviewed=True)
-                                   if reviewed_client is not None and error.args in (
-                                       ("reader-handle-serialized",), ("reader-handle-repeated",))
-                                   else b"reader-fault:decode")
-                        failure = diagnostic_reason(window, category, payload)
+                    failure = category + "-unavailable"
+                    if scoped and status == 1:
+                        output.seek(0)
+                        detail = HISTORY_CHILD_REPLIES.get(output.read(128))
+                        if detail is not None:
+                            failure = reason(detail)
             except subprocess.TimeoutExpired:
-                failure = diagnostic_reason(window, category, b"reader-fault:timeout")
+                failure = reason("timeout")
             except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-                failure = diagnostic_reason(window, category, b"reader-fault:transport")
+                failure = reason("transport")
             finally:
                 if child is not None:
-                    require(retire(child), category + ("-cleanup" if category in REVIEWED_READER_BOUNDARIES
-                                                       else "-retirement"))
+                    retirement_failed = not retire(child)
     except OSError:
-        failure = diagnostic_reason(window, category, b"reader-fault:transport")
+        failure = reason("transport")
     finally:
         window.active()
+    require(not retirement_failed, category + ("-cleanup" if category in REVIEWED_READER_BOUNDARIES else "-retirement"))
     require(failure is None, failure)
     return rows
 
 
 @contextmanager
-def form_observation(window, diagnostic=None):
-    if diagnostic is not None and diagnostic not in DIAGNOSTIC_STAGES:
+def form_observation(window, *, diagnostic=None):
+    if diagnostic is not None and diagnostic not in DIAGNOSTIC_STAGES | {HISTORY_DIAGNOSTIC}:
         raise ValueError("reader-diagnostic")
     previous = getattr(window, "_form_observation", False)
     former_diagnostic = getattr(window, "_form_diagnostic", None)
@@ -797,12 +837,32 @@ def verify_passive_receipt_save(rows, receipt, save, leaf):
 
 
 def read_form(pid, generation, *, reviewed_client=None, references=None, receipt_scope=None,
-              receipt_identity=None, receipt_save_path=None):
+              receipt_identity=None, receipt_save_path=None, history_diagnostic=False):
     import pyatspi as at
     from gi.repository import GLib
 
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
+
+    @contextmanager
+    def operation(reason):
+        try:
+            yield
+        except HistoryReaderFault:
+            raise
+        except errors:
+            if history_diagnostic:
+                raise HistoryReaderFault(reason) from None
+            raise
+
+    def reject(reason):
+        if history_diagnostic:
+            raise HistoryReaderFault(reason)
+        raise ValueError("reader-tree-forward" if reason.startswith("forward-") else "reader-tree-final")
+
     reviewed = reviewed_client is not None
+
+    if reviewed and history_diagnostic:
+        raise ValueError("reader-tree")
 
     def check_original_process():
         if reviewed:
@@ -810,7 +870,8 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         else:
             original_process(pid, generation)
 
-    check_original_process()
+    with operation("owner"):
+        check_original_process()
     if reviewed and not valid_client(reviewed_client):
         raise ValueError("reader-rectangle")
     records = []
@@ -822,6 +883,9 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
     links = []
     form_rows = []
     visited = 0
+    area = ""
+    cues = {"Opportunities": "-opportunities", "Application packet": "-packet", "Saved versions": "-versions"}
+
     scoped_nodes = {}
     receipt_path, anchored = receipt_scope if receipt_scope is not None else ((), {})
     scope_prefixes = {path[:length] for path in anchored for length in range(1, len(path) + 1)}
@@ -836,13 +900,14 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         return ValueError("reader-owner-" + detail if references is not None else "reader-owner")
 
     def check_node(node, *, owner_detail="family"):
-        node_pid = reviewed_value(node.get_process_id, "handle-process") if reviewed else node.get_process_id()
-        if reviewed and (type(node_pid) is not int or node_pid <= 1):
-            raise ValueError("reader-handle-process")
-        if node_pid not in observed:
-            if not owned(node_pid, pid):
-                raise owner_error(owner_detail)
-            observed[node_pid] = proc_identity(node_pid)
+        with operation("owner"):
+            node_pid = reviewed_value(node.get_process_id, "handle-process") if reviewed else node.get_process_id()
+            if reviewed and (type(node_pid) is not int or node_pid <= 1):
+                raise ValueError("reader-handle-process")
+            if node_pid not in observed:
+                if not owned(node_pid, pid):
+                    raise owner_error(owner_detail)
+                observed[node_pid] = proc_identity(node_pid)
 
     def reviewed_value(read, fault):
         try:
@@ -982,8 +1047,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         return rect
 
     def walk(node, parent, position, depth, path=()):
-        nonlocal bridge_candidate
-        nonlocal visited
+        nonlocal bridge_candidate, visited, area
         visited += 1
         if node is None or visited > MAX_NODES or depth > MAX_DEPTH:
             raise ValueError("reader-tree")
@@ -993,37 +1057,47 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         # Even a new observer can see cached properties from a replaced editor.
         # Refresh the owned object before reading focus, relationships or form evidence.
         node.clear_cache()
-        native_parent = node.get_parent()
-        if parent is None:
-            if native_parent is not None and native_parent != desktop:
-                raise ValueError("reader-tree")
-        elif native_parent != parent:
-            if native_parent is None:
-                raise ValueError("reader-parent-absent")
-            if node.getRoleName() != "scroll pane":
-                # Never borrow a second parent. Identify an owned local change
-                # only to let a new observer read the entire settled view.
-                process = node.get_process_id()
-                if (process == pid or parent.get_process_id() != process
-                        or native_parent.get_process_id() != process):
-                    raise ValueError("reader-parent-other")
-                if native_parent == node or node.getRoleName() in ("application", "frame", "filler", "document web"):
-                    raise ValueError("reader-parent-unavailable")
-                check_node(native_parent)
-                native_parent.clear_cache()
-                application = node.get_application()
-                if application is None or any(obj.get_application() != application for obj in (parent, native_parent)):
-                    raise ValueError("reader-parent-other")
-                if any(obj.getState().contains(at.STATE_DEFUNCT) for obj in (node, parent, native_parent)):
-                    raise ValueError("reader-parent-unavailable")
-                if proc_identity(process) != observed[process] or not owned(process, pid):
-                    raise owner_error("local-transition")
-                check_original_process()
-                raise ValueError("reader-local-parent")
-            try:
-                bridge.observe(node, parent, native_parent, position)
-            except errors:
-                raise ValueError("reader-bridge-forward") from None
+        with operation("forward-parent" + area):
+            native_parent = node.get_parent()
+            if parent is None:
+                if native_parent is not None and native_parent != desktop:
+                    reject("forward-parent" + area)
+                parent_changed = False
+            else:
+                parent_changed = native_parent != parent
+        if parent_changed:
+            if history_diagnostic:
+                reason = ("forward-parent" + area if native_parent is None or bridge.edge is not None or position != 0
+                          else "forward-bridge")
+                with operation(reason):
+                    bridge.observe(node, parent, native_parent, position)
+            else:
+                if native_parent is None:
+                    raise ValueError("reader-parent-absent")
+                if node.getRoleName() != "scroll pane":
+                    # Never borrow a second parent. Identify an owned local change
+                    # only to let a new observer read the entire settled view.
+                    process = node.get_process_id()
+                    if (process == pid or parent.get_process_id() != process
+                            or native_parent.get_process_id() != process):
+                        raise ValueError("reader-parent-other")
+                    if native_parent == node or node.getRoleName() in ("application", "frame", "filler", "document web"):
+                        raise ValueError("reader-parent-unavailable")
+                    check_node(native_parent)
+                    native_parent.clear_cache()
+                    application = node.get_application()
+                    if application is None or any(obj.get_application() != application for obj in (parent, native_parent)):
+                        raise ValueError("reader-parent-other")
+                    if any(obj.getState().contains(at.STATE_DEFUNCT) for obj in (node, parent, native_parent)):
+                        raise ValueError("reader-parent-unavailable")
+                    if proc_identity(process) != observed[process] or not owned(process, pid):
+                        raise owner_error("local-transition")
+                    check_original_process()
+                    raise ValueError("reader-local-parent")
+                try:
+                    bridge.observe(node, parent, native_parent, position)
+                except errors:
+                    raise ValueError("reader-bridge-forward") from None
         role = native_role = node.getRoleName()
         states = flags(node)
         name = normalize(node.name)
@@ -1066,6 +1140,8 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
             native_keys.add(key)
             record["native"] = key
         records.append(record)
+        if history_diagnostic and role == "heading" and "VISIBLE" in states:
+            area = cues.get(name, cues.get(record["text"], area))
         tree_nodes[node] = record["id"]
         links.append((node, native_parent, parent, position, child_count, native_role, record))
         if form_field:
@@ -1114,22 +1190,33 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         if (node.getRoleName() == record["role"]
                 and flags(node) == record["states"] and normalize(node.name) == record["name"]
                 and text(node, required=complete_text(record["role"], record["states"])) == record["text"]):
-            record["labelled_by"] = label(node)
+            with operation("label"):
+                record["labelled_by"] = label(node)
     # Revalidate the actual objects and links without a second recursive tree
     # traversal. Looking at every current focus state also detects a previously
     # unfocused object acquiring the keyboard while the labels were read.
     for node, native_parent, parent, position, child_count, native_role, record in links:
         check_node(node)
         node.clear_cache()
-        current_states = flags(node)
-        current_role = node.getRoleName()
-        if reviewed and not current_role:
-            raise ValueError("reader-role-missing")
-        if (current_role != native_role or node.get_parent() != native_parent
-                or node.childCount != child_count
-                or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
-                or parent is not None and parent.getChildAtIndex(position) != node):
-            raise ValueError("reader-tree-final")
+        with operation("final-focus"):
+            current_states = flags(node)
+        with operation("final-role"):
+            current_role = node.getRoleName()
+            if reviewed and not current_role:
+                raise ValueError("reader-role-missing")
+            if current_role != native_role:
+                reject("final-role")
+        with operation("final-parent"):
+            if node.get_parent() != native_parent:
+                reject("final-parent")
+        with operation("final-child-count"):
+            if node.childCount != child_count:
+                reject("final-child-count")
+        if set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES:
+            reject("final-focus")
+        with operation("final-reciprocal"):
+            if parent is not None and parent.getChildAtIndex(position) != node:
+                reject("final-reciprocal")
         if reviewed:
             states = set(current_states)
             required_geometry = native_role in ("frame", "document web") or {"FOCUSED", "FOCUSABLE"} <= states
@@ -1146,14 +1233,16 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
                         for relation in node.getRelationSet())):
             raise ValueError("reviewed-word-folder-binding")
         if record["labelled_by"]:
-            if (current_states != record["states"] or normalize(node.name) != record["name"]
-                    or text(node, required=complete_text(record["role"], current_states)) != record["text"]
-                    or label(node) != record["labelled_by"]):
-                raise ValueError("reader-tree-final")
-    try:
-        bridge.verify(tree_nodes)
-    except errors:
-        raise ValueError("reader-bridge-final") from None
+            with operation("label"):
+                if (current_states != record["states"] or normalize(node.name) != record["name"]
+                        or text(node, required=complete_text(record["role"], current_states)) != record["text"]
+                        or label(node) != record["labelled_by"]):
+                    reject("label")
+    with operation("final-bridge"):
+        try:
+            bridge.verify(tree_nodes)
+        except errors:
+            raise ValueError("reader-bridge-final") from None
     if references is not None:
         edge = tuple(native_handle(obj) for obj in bridge.edge) if bridge.edge is not None else ()
         verify_live_embedding(records, tree_index(records), edge, pid)
@@ -1170,8 +1259,9 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
                 or any(native_handle(anchor) != key for anchor, key in zip((host, pane), anchors))):
             raise ValueError("reader-tree-final")
         record["native"] += (BRIDGE_TAG, *anchors, 0)
-    if roots != owned_roots():
-        raise ValueError("reader-tree-final")
+    with operation("final-root"):
+        if roots != owned_roots():
+            reject("final-root")
     index = tree_index(records)
     if reviewed:
         if references is None:
@@ -1185,10 +1275,11 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
 
             verify_reviewed_document(records, index, pid, reviewed_client, live=True,
                                      passive_save=passive_save if receipt_save_path is not None else None)
-    for node_pid, identity in observed.items():
-        if proc_identity(node_pid) != identity or not owned(node_pid, pid):
-            raise owner_error("final-generation")
-    check_original_process()
+    with operation("owner"):
+        for node_pid, identity in observed.items():
+            if proc_identity(node_pid) != identity or not owned(node_pid, pid):
+                raise owner_error("final-generation")
+        check_original_process()
     return records
 
 
@@ -1398,36 +1489,51 @@ def main():
     # enforces the maximum size before writing or emitting anything.
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_REPLY, MAX_REPLY))
     arguments = sys.argv[1:]
-    if len(arguments) not in (2, 7) or not all(value.isascii() and value.isdecimal() for value in arguments[:2]):
+    if len(arguments) not in (2, 3, 7) or not all(value.isascii() and value.isdecimal() for value in arguments[:2]):
+        return 1
+    scoped = arguments[2:] == ["--manual-history"]
+    first_fact = arguments[2:] == ["--first-fact-reader"]
+    if len(arguments) == 3 and not (scoped or first_fact):
         return 1
     client = None
     if len(arguments) == 7:
-        if arguments[2] not in ("reviewed-word", "reviewed-live", "reviewed-folder") or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
+        if arguments[2] not in ("reviewed-word", "reviewed-live", "reviewed-folder") or not all(
+                re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
             return 1
         client = tuple(map(int, arguments[3:]))
         if not valid_client(client):
             return 1
+    pid, generation = int(arguments[0]), arguments[1]
     if client is not None and arguments[2] == "reviewed-live":
-        return serve_reviewed_word(int(arguments[0]), arguments[1], client)
+        return serve_reviewed_word(pid, generation, client)
     try:
         if client is not None and arguments[2] == "reviewed-folder":
             try:
-                return serve_reviewed_folder(int(arguments[0]), arguments[1], client)
+                return serve_reviewed_folder(pid, generation, client)
             except Exception as error:
                 reason = error.args[0] if len(error.args) == 1 and isinstance(error.args[0], str) else None
                 if reason in REVIEWED_FOLDER_FAILURES:
                     sys.stdout.buffer.write(reason.encode("ascii"))
                     return 1
                 raise
-        payload = json.dumps(read_form(int(arguments[0]), arguments[1], reviewed_client=client),
-                             ensure_ascii=False).encode()
+        options = {}
+        if scoped:
+            options["history_diagnostic"] = True
+        elif client is not None:
+            options["reviewed_client"] = client
+        payload = json.dumps(read_form(pid, generation, **options), ensure_ascii=False).encode()
         if len(payload) > MAX_REPLY:
             raise ValueError("reader-size")
         decode_rows(payload, reviewed=client is not None)
         sys.stdout.buffer.write(payload)
         return 0
+    except HistoryReaderFault as failed:
+        if scoped and len(failed.args) == 1 and failed.args[0] in HISTORY_CHILD_FAULTS:
+            sys.stdout.buffer.write(FAULT_PREFIX + failed.args[0].encode("ascii"))
+        return 1
     except Exception as error:
-        sys.stdout.buffer.write(failure_message(error, reviewed=client is not None))
+        if first_fact or client is not None:
+            sys.stdout.buffer.write(failure_message(error, reviewed=client is not None))
         return 1
 
 

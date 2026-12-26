@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from installed_form_reader import (folder_receipt_read, form_observation, rectangle_contains,
                                    reviewed_word_session, tree_index)
-from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
+from installed_first_fact import (empty_application, first_fact as exercise_first_fact, observe_document_pair,
+                                  require_return_evidence)
 from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
 import time
@@ -180,8 +181,14 @@ def prepare_packet(window, first: Receipt, second: Receipt, mark, *, first_fact=
     mark("packet-opened")
 
     if first_fact:
+        def returned_identity(rows, packet):
+            reason = "capture-packet-identity"
+            require_return_evidence(packet, (GOAL + " · Browser", second.title, "Captured " + second.observed_at,
+                                             "Receipt " + second.receipt_id, second.url), require, reason)
+            require(not foreign_receipt_visible(rows, first), reason)
+
         exercise_first_fact(window, lambda: packet_identity(window, second, first, "Application packet"),
-                            GOAL, second.title, CONTRIBUTION, SOURCE, MOTIVATION, mark, require)
+                            returned_identity, GOAL, second.title, CONTRIBUTION, SOURCE, MOTIVATION, mark, require)
         with form_observation(window):
             window.toggle("I confirm my revised wording matches this fact", "capture-packet-approval")
     else:
