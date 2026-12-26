@@ -653,97 +653,156 @@ async fn retained_first_review_and_departure_remain_passive_for_direct_and_agent
 
 #[tokio::test]
 async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_departure() {
+    for agent in [false, true] {
+        exercise_retained_first_dispatch(agent, None).await;
+    }
+}
+
+#[tokio::test]
+async fn retained_first_prepoll_review_changes_keep_the_original_request_and_cold_page() {
+    for agent in [false, true] {
+        for replacement in [("", true), ("surveying", true), ("", false)] {
+            exercise_retained_first_dispatch(agent, Some(replacement)).await;
+        }
+    }
+}
+
+async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str, bool)>) {
     use std::{
         io::{BufRead, BufReader, Write},
         time::Duration,
     };
-    for agent in [false, true] {
-        let f = Fixture::new();
-        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = listener.local_addr().unwrap();
-        let owner = Arc::new(Entries::default());
-        let entry = open_first_search(&f, &owner, agent);
-        let reviewed = owner
-            .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+    let f = Fixture::new();
+    fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let owner = Arc::new(Entries::default());
+    let entry = open_first_search(&f, &owner, agent);
+    let reviewed = owner
+        .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+        .unwrap()
+        .unwrap();
+    let waiting = owner
+        .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+        .unwrap();
+    assert!(
+        owner
+            .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+            .is_err()
+    );
+    if let Some((terms, retain)) = replacement {
+        let replaced = owner.review_retained_first(&f.caller, entry, first_fields(terms, retain));
+        if retain {
+            // Invalid input or the shared single in-flight admission refuses a new review.
+            assert!(replaced.is_err());
+        } else {
+            assert!(replaced.unwrap().is_none());
+        }
+    }
+    let keep_original_page = replacement.is_some();
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let socket = socket.into_std().unwrap();
+    let (arrived, request) = tokio::sync::oneshot::channel();
+    let (release, reply) = std::sync::mpsc::channel();
+    let receiver = std::thread::spawn(move || {
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n"
+        );
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        arrived.send(()).unwrap();
+        reply.recv_timeout(Duration::from_secs(3)).unwrap();
+        if keep_original_page {
+            let body = br#"{"count":null,"page_count":1,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch"}]}"#;
+            write!(&socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()).unwrap();
+            (&socket).write_all(body).unwrap();
+            return;
+        }
+        (&socket).write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .unwrap()
+        .unwrap();
+    if !keep_original_page {
+        owner.leave(&f.caller, entry).unwrap();
+    }
+    release.send(()).unwrap();
+    assert_eq!(
+        waiting.wait().await,
+        panta_source::RetainedDispatchStatus::Settled
+    );
+    receiver.join().unwrap();
+    if keep_original_page {
+        let next = owner
+            .review_retained_first(&f.caller, entry, first_fields("surveying", true))
             .unwrap()
             .unwrap();
-        let waiting = owner
-            .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
-            .unwrap();
+        assert_ne!(next.consent, reviewed.consent);
         assert!(
             owner
-                .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+                .dismiss_retained_first(&f.caller, entry, reviewed.consent)
                 .is_err()
         );
-        let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let socket = socket.into_std().unwrap();
-        let (arrived, request) = tokio::sync::oneshot::channel();
-        let (release, reply) = std::sync::mpsc::channel();
-        let receiver = std::thread::spawn(move || {
-            socket.set_nonblocking(false).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(
-                line,
-                "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n"
-            );
-            while line != "\r\n" {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            }
-            arrived.send(()).unwrap();
-            reply.recv_timeout(Duration::from_secs(3)).unwrap();
-            (&socket).write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-        });
-        tokio::time::timeout(Duration::from_secs(5), request)
-            .await
-            .unwrap()
+        owner
+            .dismiss_retained_first(&f.caller, entry, next.consent)
             .unwrap();
         owner.leave(&f.caller, entry).unwrap();
-        release.send(()).unwrap();
-        assert_eq!(
-            waiting.wait().await,
-            panta_source::RetainedDispatchStatus::Settled
-        );
-        receiver.join().unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err()
-        );
-        let cold = Entries::default();
-        let handle = open_first_search(&f, &cold, agent);
-        assert_eq!(cold.list(&f.caller, handle, || ()).unwrap().rows.len(), 1);
-        let original = cold.get(&f.caller, handle).unwrap();
-        original
-            .with_current(
-                || true,
-                |active| {
-                    let origin = active.pin_shelf()?;
-                    active.with_original_first_result(
-                        &origin,
-                        reviewed.collection,
-                        reviewed.consent,
-                        |result| {
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    let cold = Entries::default();
+    let handle = open_first_search(&f, &cold, agent);
+    assert_eq!(cold.list(&f.caller, handle, || ()).unwrap().rows.len(), 1);
+    let original = cold.get(&f.caller, handle).unwrap();
+    original
+        .with_current(
+            || true,
+            |active| {
+                let origin = active.pin_shelf()?;
+                active.with_original_first_result(
+                    &origin,
+                    reviewed.collection,
+                    reviewed.consent,
+                    |result| {
+                        if keep_original_page {
+                            assert!(matches!(
+                                result,
+                                panta_source::RetainedFirstResult::Settled {
+                                    outcome: panta_source::RetainedFirstOutcome::Page { .. },
+                                    ..
+                                }
+                            ));
+                        } else {
                             assert!(matches!(
                                 result,
                                 panta_source::RetainedFirstResult::Settled { .. }
                             ));
-                            Ok(())
-                        },
-                    )
-                },
-            )
-            .unwrap();
-    }
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
 }
 
 #[tokio::test]
