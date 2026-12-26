@@ -1321,3 +1321,43 @@ for line in sys.stdin:
                         process.wait()
                         raise
                 self.assertEqual(process.returncode, 0)
+
+
+class RecordedFailureControls(unittest.TestCase):
+    def test_recording_latches_only_the_first_observed_refusal(self):
+        import bound_receipt
+        from bound_reservation import RecordedFailure
+
+        failure = RecordedFailure("campaign")
+        for stage, message in (("held", "RESERVATION_SEQUENCE"), ("release", "BOUND_RESERVATION")):
+            with self.assertRaises(observe.Refusal):
+                with failure.at(stage, protocol=True):
+                    raise observe.Refusal(message)
+        self.assertEqual(failure.refusal(bound_receipt.STEPS[:5]), "recorded-campaign-held-protocol")
+        self.assertIsNone(failure.refusal(bound_receipt.STEPS[:6]))
+
+    def test_recording_cutoff_requires_the_actual_actor_in_the_active_phase(self):
+        import bound_receipt
+        from bound_reservation import BoundActorDeadline, RecordedFailure
+
+        actor, other = object(), object()
+        for source in (actor, other, None):
+            with self.subTest(source=source):
+                failure = RecordedFailure("panta")
+                with self.assertRaises(BoundActorDeadline):
+                    with failure.at("cold-last", protocol=True, actor=actor, role="cold-reader"):
+                        raise BoundActorDeadline("cold-reader", cutoff="read", actor=source)
+                self.assertEqual(failure.refusal(bound_receipt.STEPS[:6]),
+                                 "recorded-panta-cold-last-cold-reader-deadline-read" if source is actor else None)
+
+    def test_recording_does_not_infer_a_refusal_from_an_ambiguous_exit(self):
+        import bound_receipt
+        from bound_reservation import RecordedFailure
+
+        for error in (RuntimeError("private path"), observe.Refusal("BOUND_RESERVATION private value")):
+            with self.subTest(kind=type(error)):
+                failure = RecordedFailure("campaign")
+                with self.assertRaises(type(error)):
+                    with failure.at("winner"):
+                        raise error
+                self.assertIsNone(failure.refusal(bound_receipt.STEPS[:5]))

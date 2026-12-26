@@ -128,6 +128,48 @@ class BoundReceiptControls(unittest.TestCase):
         with self.assertRaises(observe.Refusal):
             self.verify(cleanup={**cleanup, "actorsRetired": True}, raw=encode(payload), refusal=refusal)
 
+    def test_recorded_failures_require_the_exact_route_prefix_and_bounded_receipt(self):
+        missing = dict.fromkeys(CLEAN, False)
+        for index, reason in (
+                (5, "recorded-retained-roots-check"),
+                (5, "recorded-retained-counts-check"),
+                (5, "recorded-campaign-winner-check"),
+                (5, "recorded-campaign-answer-protocol"),
+                (5, "recorded-campaign-draft-second-writer-deadline-wait"),
+                (6, "recorded-panta-interruption-check"),
+                (6, "recorded-panta-cold-last-cold-reader-deadline-read")):
+            prefix = STEPS[:index]
+            payload = {key: value for key, value in self.payload.items() if key != "counts"}
+            payload.update(outcome="INCOMPLETE", lastStep=prefix[-1], cleanup=False, refusal=reason)
+            encode = lambda item: (json.dumps(item, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+            with self.subTest(reason=reason):
+                self.assertEqual(self.verify(trace=prefix, raw=encode(payload), cleanup=missing, refusal=reason), payload)
+                for observed in (STEPS[:11 - index], (*prefix, prefix[-1])):
+                    with self.assertRaises(observe.Refusal):
+                        self.verify(trace=observed, raw=encode(payload), cleanup=missing, refusal=reason)
+                for changed in (
+                        {**payload, "detail": "/private/path"}, {**payload, "refusal": reason + "-extra"}):
+                    with self.assertRaises(observe.Refusal):
+                        self.verify(trace=prefix, raw=encode(changed), cleanup=missing, refusal=reason)
+                for cleanup, trace_reason in ((missing, None), ({**missing, "actorsRetired": True}, reason)):
+                    with self.assertRaises(observe.Refusal):
+                        self.verify(trace=prefix, raw=encode(payload), cleanup=cleanup, refusal=trace_reason)
+
+    def test_recorded_refusal_allowlist_rejects_unreachable_roles_and_checks(self):
+        from bound_receipt import eligible_refusals
+
+        for index, reason in (
+                (5, "recorded-campaign-interruption-check"),
+                (5, "recorded-campaign-winner-protocol"),
+                (5, "recorded-campaign-winner-publisher-deadline-read"),
+                (5, "recorded-campaign-draft-second-publisher-deadline-wait"),
+                (5, "recorded-campaign-held-publisher-deadline-wait"),
+                (6, "recorded-panta-answer-protocol"),
+                (6, "recorded-panta-lineage-cold-reader-deadline-verify"),
+                (6, "recorded-retained-roots-check")):
+            with self.subTest(reason=reason):
+                self.assertNotIn(reason, eligible_refusals(STEPS[:index]))
+
     def test_inspection_first_producer_refusals_have_only_reachable_phases_and_cutoffs(self):
         from bound_receipt import eligible_refusals
 
