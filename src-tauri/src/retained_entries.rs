@@ -166,3 +166,33 @@ pub(crate) async fn list_retained_panta_collections(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+// Test-first comparison using the existing shelf boundary without classification.
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetainedEligibility {
+    Fresh,
+    Protected,
+    Ordinary,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Entries {
+    fn compute_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+    ) -> Result<ComputedShelf, Unavailable> {
+        self.list(caller, handle, || ())
+    }
+
+    fn release_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        pending: ComputedShelf,
+    ) -> Result<RetainedEligibility, Unavailable> {
+        self.release_list(caller, handle, pending)?;
+        Ok(RetainedEligibility::Ordinary)
+    }
+}

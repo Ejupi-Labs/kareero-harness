@@ -311,3 +311,41 @@ async fn removal_by_another_owner_or_changed_scope_rejects_both_kinds_of_retaine
         no_more_reads(&page).await;
     }
 }
+
+#[tokio::test]
+async fn retained_eligibility_validates_the_original_protected_pair_without_sending() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let page = first_page(&f, agent).await;
+        let probe = || {
+            page.owner
+                .compute_retained_eligibility(&f.caller, page.entry)
+                .and_then(|pending| {
+                    page.owner
+                        .release_retained_eligibility(&f.caller, page.entry, pending)
+                })
+        };
+        let before = original_files(&f.caller.profile);
+        assert_eq!(probe().unwrap(), RetainedEligibility::Protected);
+        assert_eq!(original_files(&f.caller.profile), before);
+
+        let pending = page
+            .owner
+            .compute_retained_eligibility(&f.caller, page.entry)
+            .unwrap();
+        let provider = f.caller.profile.join("swiss-listing-access");
+        let displaced = f._temp.path().join("protected-provider");
+        fs::rename(&provider, &displaced).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
+        assert!(probe().is_err());
+        fs::remove_dir(&provider).unwrap();
+        fs::rename(&displaced, &provider).unwrap();
+        assert!(
+            page.owner
+                .release_retained_eligibility(&f.caller, page.entry, pending)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), before);
+        no_more_reads(&page).await;
+    }
+}
