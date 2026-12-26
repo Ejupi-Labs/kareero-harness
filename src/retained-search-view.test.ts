@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RetainedSearchEntry, type RetainedHeader } from './retained-search-entry';
 import { createRetainedSearchRequests, type RetainedFirst, type RetainedResult, type RetainedSearchRequests } from './retained-search-requests';
 import type { RetainedSearchActions } from './retained-search-actions';
+import type { RetainedDestinationChecks } from './retained-destination-checks';
 import { briefFields, createVacancyAdapter, type VacancyBrief } from './vacancy-reads';
 import { mountVacancySearch } from './vacancy-search';
 
@@ -43,7 +44,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function mounted(area: typeof areas[number], override: Partial<RetainedSearchRequests> = {}, rowActions?: RetainedSearchActions) {
+function mounted(area: typeof areas[number], override: Partial<RetainedSearchRequests> = {}, rowActions?: RetainedSearchActions,
+  destinationChecks?: RetainedDestinationChecks) {
   const ordinary = vi.fn(async (command: string) => {
     if (command === 'list_goal_vacancies') return { vacancies: [] };
     if (command === 'prepare_vacancy_read') return {
@@ -64,7 +66,7 @@ function mounted(area: typeof areas[number], override: Partial<RetainedSearchReq
   const entry = new RetainedSearchEntry(async () => null, id(1), Promise.resolve(id(77)));
   const agent = area === 'Agent' ? { initial: 'brief' as const, onUseSaved: vi.fn() } : undefined;
   const screen = mountVacancySearch(host, id(1), createVacancyAdapter(ordinary), agent, undefined, entry,
-    { requests: tracked, rowActions, goalTitle: 'A new role by the river' });
+    { requests: tracked, rowActions, destinationChecks, goalTitle: 'A new role by the river' });
   close.push(screen.dispose);
   const visible = (el: HTMLElement) => !el.closest('[hidden]');
   const buttons = (name: string) => [...host.querySelectorAll('button')].filter(el => visible(el) && el.textContent === name);
@@ -557,4 +559,54 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(v.host.textContent).not.toContain('River Works');
     expect(v.confirm).not.toHaveBeenCalled();
   });
+});
+
+it.each(areas)('keeps the newer destination outcome during a late %s library response', async area => {
+  const operation = id(86);
+  const consent = id(87);
+  for (const failed of [false, true]) {
+    let finish!: (value: RetainedHeader[]) => void;
+    let refuse!: (error: Error) => void;
+    const library = new Promise<RetainedHeader[]>((resolve, reject) => { finish = resolve; refuse = reject; });
+    const kind = failed ? 'keepSource' as const : 'saveMatch' as const;
+    const result = failed ? 'sourceKept' as const : 'saved' as const;
+    const api: RetainedDestinationChecks = {
+      list: vi.fn(async () => [{ operation, kind }]),
+      check: vi.fn(async () => result),
+      review: vi.fn(async () => ({ operation, consent, status: result })),
+      ack: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+    };
+    const screen = mounted(area, {
+      history: async () => { if (failed) throw new Error('Provider history unavailable'); return 'ordinary'; },
+      list: () => library,
+    }, undefined, api);
+    await flush();
+    screen.press('Retained Panta searches');
+    await flush();
+    screen.press('Check saved items');
+    await flush();
+    screen.press('Check');
+    await flush();
+    expect(api.check).toHaveBeenCalledExactlyOnceWith(operation);
+    expect(screen.host.querySelector('li')?.textContent).toContain(failed ? 'still kept' : 'currently saved');
+    if (failed) {
+      screen.press('Remove check reference');
+      await flush();
+      screen.press('Keep check reference');
+      await flush();
+      expect(api.cancel).toHaveBeenCalledExactlyOnceWith(operation, consent);
+    }
+    const messages = () => [...screen.host.querySelectorAll('[role=status]')].map(node => node.textContent);
+    expect(messages().join(' ')).toContain(failed ? 'Removal cancelled' : operation);
+    const previous = messages();
+    if (failed) refuse(new Error('Provider history unavailable'));
+    else finish([]);
+    await flush();
+    expect(messages()).toEqual(previous);
+    expect(screen.mainText()).toContain(failed ? 'could not check the retained searches' : 'No searches kept');
+    expect(screen.open).not.toHaveBeenCalled();
+    expect(screen.confirm).not.toHaveBeenCalled();
+    screen.dispose();
+    screen.host.remove();
+  }
 });

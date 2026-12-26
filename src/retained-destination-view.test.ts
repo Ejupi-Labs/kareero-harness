@@ -152,3 +152,26 @@ it('keeps focus with later reading and cancels only the earned reference choice'
   expect(button('Confirm removal of check reference')).toBeUndefined();
   mounted.dispose();
 });
+
+it.each(['close', 'dispose'])('cancels the exact late acknowledgement review after %s without restoring UI', async exit => {
+  const { api, status, outside, mounted } = fixture();
+  button('Check saved items').click();
+  await tick();
+  button('Check').click();
+  await tick();
+  let resolve!: (value: Awaited<ReturnType<RetainedDestinationChecks['review']>>) => void;
+  api.review.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  button('Remove check reference').click();
+  if (exit === 'close') button('Check saved items').click();
+  else mounted.dispose();
+  outside.focus();
+  const prior = status.textContent;
+  resolve({ operation, consent, status: 'sourceRemoved' });
+  await tick();
+  expect(api.cancel).toHaveBeenCalledExactlyOnceWith(operation, consent);
+  expect(api.ack).not.toHaveBeenCalled();
+  expect(button('Confirm removal of check reference')).toBeUndefined();
+  expect(status.textContent).toBe(prior);
+  expect(document.activeElement).toBe(outside);
+  mounted.dispose();
+});
