@@ -281,6 +281,14 @@ class InstalledPacketReceiptTests(unittest.TestCase):
             "reopen-packet-history-reader-final", "reopen-packet-ready", "reopen-packet-timestamp",
             "reopen-packet-receipt-mismatch",
         }
+        details = (
+            "owner", "forward-parent", "forward-parent-opportunities", "forward-parent-packet",
+            "forward-parent-versions", "forward-bridge", "label", "final-role", "final-parent",
+            "final-child-count", "final-focus", "final-reciprocal", "final-root", "final-bridge",
+            "transport", "timeout", "decode",
+        )
+        reasons.update(f"reopen-packet-history-reader-{phase}-{detail}"
+                       for phase in ("discovery", "movement", "final") for detail in details)
         self.assertEqual({reason for reason in check.FAILURES if reason.startswith("reopen-packet-")}, reasons)
         for first_fact in (False, True):
             steps = check.FIRST_FACT_STEPS if first_fact else check.STEPS
