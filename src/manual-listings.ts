@@ -1,7 +1,7 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { packetAdapter } from './local-packets';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, preventRepeatedPacketOpen } from './application-packet';
 import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
@@ -582,6 +582,7 @@ export function mountGoalManualListings(
       ['Assess for this goal', 'assessment'], ['Prepare application packet', 'packet'],
     ] as const) {
       const action = button(doc, label, () => prepare(item, action, kind));
+      if (kind === 'packet') action.addEventListener('keydown', preventRepeatedPacketOpen);
       action.setAttribute('aria-label', label + ' for ' + item.title + ', entered manually, listing ' + item.listingId);
       actions.append(action);
     }

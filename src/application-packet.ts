@@ -38,6 +38,11 @@ const hiddenPacketAncestor = '[hidden], [inert], [aria-hidden="true"], details:n
 const matchesSavedRow = (value: Saved, row: HistoryItem) =>
   value.operation.operationId === row.operationId && value.version === row.version && value.savedAt === row.savedAt;
 
+export function preventRepeatedPacketOpen(event: KeyboardEvent) {
+  // Discard can restore Prepare before the Return that activated it is released.
+  if (event.key === 'Enter' && event.repeat && !event.isComposing) event.preventDefault();
+}
+
 export function mountApplicationPacket(
   host: HTMLElement,
   scope: AssessmentScope,
