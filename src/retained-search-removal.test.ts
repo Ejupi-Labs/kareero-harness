@@ -127,6 +127,40 @@ describe('deliberate retained removal', () => {
     } finally { view.dispose(); }
   });
 
+  it('reports a direct positive removal without a Check or a second write', async () => {
+    const view = mount();
+    try {
+      const trigger = view.button('Forget retained search');
+      trigger.click();
+      await tick();
+      view.removed.mockImplementation(() => expect(trigger.isConnected).toBe(true));
+      view.button('Confirm removal').click();
+      await tick();
+      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger);
+      expect(view.api.confirmForget).toHaveBeenCalledTimes(1);
+      expect(view.api.checkForget).not.toHaveBeenCalled();
+      expect(view.hold.mock.calls).toEqual([[true]]);
+      expect(view.area.querySelector('button')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('honors a later focus choice when Cancel succeeds in the same display', async () => {
+    const view = mount();
+    try {
+      const trigger = view.button('Forget retained search');
+      trigger.focus();
+      trigger.click();
+      await tick();
+      const cancel = view.button('Cancel');
+      cancel.focus();
+      cancel.click();
+      view.elsewhere.focus();
+      await tick();
+      expect(document.activeElement).toBe(view.elsewhere);
+      expect(view.hold.mock.calls).toEqual([[true], [false]]);
+    } finally { view.dispose(); }
+  });
+
   it('keeps the write veto on a failed Cancel and does not steal focus on a late Check', async () => {
     const view = mount();
     try {
