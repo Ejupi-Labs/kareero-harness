@@ -1126,7 +1126,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (!alive || listingInspection !== inspection || inspection.preparation ||
         !contents.contains(origin) || contents.hidden ||
         !shownVacancies().some(row => sameSummary(inspection.item, row))) return;
-      const editor = el('section', undefined, 'vacancy-search');
+      const editor = el(kind === 'packet' ? 'div' : 'section', undefined, 'vacancy-search');
       contents.hidden = true;
       body.append(editor);
       const scope = { goalId: goal.id, vacancyId: 'manual:' + listing.listingId };

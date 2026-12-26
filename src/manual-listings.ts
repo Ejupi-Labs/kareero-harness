@@ -550,7 +550,7 @@ export function mountGoalManualListings(
   function prepare(item: ManualListing, action: HTMLButtonElement, kind: 'assessment' | 'packet') {
     if (!live || busy || preparation || !group.open || !list.contains(action) ||
       item.goalId !== goalId || !seen.has(item.listingId)) return;
-    const editor = node(doc, 'section');
+    const editor = node(doc, kind === 'packet' ? 'div' : 'section');
     editor.className = 'vacancy-search';
     list.hidden = controls.hidden = true;
     body.append(editor);
