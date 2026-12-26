@@ -192,6 +192,10 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     expect(motivation.value).toBe(words);
     expect(approval.checked).toBe(true);
     button(packet, 'Back to listing').click();
+    expect(document.activeElement).toBe(button(packet, 'Keep editing'));
+    expect(motivation.value).toBe(words);
+    expect(approval.checked).toBe(true);
+    button(packet, 'Discard edits and go back').click();
     expect(document.activeElement).toBe(origin);
     expect(invoke.mock.calls.filter(([name]) => name === 'get_packet_context')).toEqual([['get_packet_context', { input: scope }]]);
   } finally { scroll.mockRestore(); mounted.dispose(); }
@@ -560,6 +564,11 @@ describe('manual application workspace from the saved Agent listing', () => {
 
       write(answer(packet), draft);
       button(packet, 'Back to listing').click(); await settle();
+      expect(editor(view.host)).toBe(packet);
+      expect(opportunities.hidden).toBe(true);
+      expect(document.activeElement).toBe(button(packet, 'Keep editing'));
+      expect(answer(packet).value).toBe(draft);
+      button(packet, 'Discard edits and go back').click();
       expect(editor(view.host)).toBeNull();
       expect(opportunities.hidden).toBe(false);
       expect(document.activeElement).toBe(prepare);

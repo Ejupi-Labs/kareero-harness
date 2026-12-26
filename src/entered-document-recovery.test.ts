@@ -834,6 +834,211 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
   });
 });
 
+describe.each(surface)('keeping manual edits on Back from %s', entry => {
+  function prepareOrigin(view: View) {
+    const origin = view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+    );
+    expect(origin).not.toBeNull();
+    return origin!;
+  }
+
+  it('keeps the edited form on cancel and rejects a choice made before a later edit', async () => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    const answer = input(panel, 'Why are you applying?');
+    type(answer, motivation);
+    answer.setSelectionRange(2, 11, 'backward');
+    const before = native.mock.calls.length;
+    await activate(back);
+    expect(packet(view)).toBe(panel);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    const firstKeep = button(panel, 'Keep editing');
+    const firstDiscard = button(panel, 'Discard edits and go back');
+    expect(document.activeElement).toBe(firstKeep);
+    expect(firstKeep.closest('.packet-confirm')?.textContent).toMatch(/will discard your unsaved edits/i);
+    expect(back.nextElementSibling).toBe(firstKeep.closest('.packet-confirm'));
+    await activate(firstKeep);
+    expect(document.activeElement).toBe(back);
+    expect(input(panel, 'Why are you applying?')).toBe(answer);
+    expect([answer.value, answer.selectionStart, answer.selectionEnd, answer.selectionDirection])
+      .toEqual([motivation, 2, 11, 'backward']);
+    firstDiscard.click();
+    expect(packet(view)).toBe(panel);
+    expect(panel.querySelector('.packet-confirm')).toBeNull();
+
+    await activate(back);
+    const obsolete = button(panel, 'Discard edits and go back');
+    type(answer, 'The applicant edited this answer after the decision.');
+    obsolete.click();
+    expect(packet(view)).toBe(panel);
+    expect(panel.querySelector('.packet-confirm')).toBeNull();
+    expect(document.activeElement).toBe(answer);
+    expect(answer.value).toBe('The applicant edited this answer after the decision.');
+    await activate(back);
+    expect(button(panel, 'Discard edits and go back')).not.toBe(obsolete);
+    await activate(button(panel, 'Discard edits and go back'));
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(origin.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(origin);
+    if (entry === 'Agent') {
+      expect(view.host.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe(title);
+      await activate(button(view.host, 'Back to saved results'));
+      expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('saved-listing-manual:' + original.listingId);
+    }
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it.each(['Enter', ' '] as const)('keeps the reviewed pair and blocks a held %j from approving departure', async key => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    const read = button(panel, 'Read cover letter');
+    const documentHeading = [...panel.querySelectorAll('h3')].find(node => node.textContent === 'Cover letter')!;
+    const text = documentHeading.nextElementSibling!.firstChild!;
+    const selection = document.getSelection()!;
+    const before = native.mock.calls.length;
+    const press = (node: HTMLElement, type: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key, code: key === ' ' ? 'Space' : 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    try {
+      back.focus();
+      selection.setBaseAndExtent(text, 12, text, 0);
+      expect(press(back, 'keydown')).toBe(true);
+      // The DOM fixture does not synthesize a click. For Space this also
+      // exercises activating Back with a pointer while the key stays held.
+      back.click();
+      await flush();
+      const keep = button(panel, 'Keep editing');
+      const discard = button(panel, 'Discard edits and go back');
+      expect(document.activeElement).toBe(keep);
+      expect(press(discard, 'keydown', true)).toBe(false);
+      expect(press(discard, 'keyup')).toBe(false);
+      expect(packet(view)).toBe(panel);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.toString()).toBe(motivation.slice(0, 12));
+      keep.click();
+      await flush();
+      expect(document.activeElement).toBe(back);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.anchorOffset).toBe(12);
+      expect(selection.focusOffset).toBe(0);
+      expect(button(panel, 'Read cover letter')).toBe(read);
+      expect(panel.textContent).toContain(cvText);
+      expect(panel.textContent).toContain(letterText);
+      expect(button(panel, 'Save reviewed version')).toBeTruthy();
+      expect(native.mock.calls.slice(before)).toEqual([]);
+    } finally {
+      selection.removeAllRanges();
+    }
+    await activate(back);
+    await activate(button(panel, 'Discard edits and go back'));
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(document.activeElement).toBe(prepareOrigin(view));
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it('does not let a hidden or replaced Back decision depart', async () => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    type(input(panel, 'Why are you applying?'), motivation);
+    const before = native.mock.calls.length;
+    await activate(back);
+    const hiddenChoice = button(panel, 'Discard edits and go back');
+    panel.hidden = true;
+    hiddenChoice.click();
+    expect(panel.isConnected).toBe(true);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    panel.hidden = false;
+    hiddenChoice.click();
+    expect(panel.isConnected).toBe(true);
+    await activate(back);
+    const stale = button(panel, 'Discard edits and go back');
+    back.replaceWith(back.cloneNode(true));
+    stale.click();
+    expect(packet(view)).toBe(panel);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it('keeps the Back decision and focus while a late history refresh settles', async () => {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const beforeClose = f.mount();
+    await enter(beforeClose, entry, original);
+    await reviewEnteredPair(beforeClose);
+    await activate(button(packet(beforeClose), 'Save reviewed version'));
+    beforeClose.retire();
+    f.loseSavedVersion();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    await activate(button(panel, 'Open version 1 · ' + savedAt));
+    const answer = input(panel, 'Why are you applying?');
+    type(answer, motivation);
+    f.retainNewerVersion();
+    const settle = f.delayContext();
+    const before = native.mock.calls.length;
+    await activate(button(panel, 'Load packet'));
+    const back = button(panel, 'Back to listing');
+    await activate(back);
+    const keep = button(panel, 'Keep editing');
+    expect(document.activeElement).toBe(keep);
+    settle();
+    await flush();
+    expect(packet(view)).toBe(panel);
+    expect(button(panel, 'Keep editing')).toBe(keep);
+    expect(document.activeElement).toBe(keep);
+    expect(button(panel, 'Open version 2 · ' + newerSavedAt)).toBeTruthy();
+    await activate(keep);
+    expect(document.activeElement).toBe(back);
+    expect(answer.value).toBe(motivation);
+    expect(native.mock.calls.slice(before)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+  });
+
+  it('leaves a pending save through ordinary Back and deliberately checks the exact operation on return', async () => {
+    let acknowledge!: () => void;
+    const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const before = native.mock.calls.length;
+    expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+    await back();
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(origin.closest('[hidden]')).toBeNull();
+    expect(native.mock.calls.slice(before)).toEqual([]);
+    acknowledge();
+    await flush();
+    expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+    view.retire();
+
+    const returned = f.mount();
+    await enter(returned, entry, original);
+    const check = button(packet(returned), 'Check this save');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    const returning = native.mock.calls.length;
+    await activate(check);
+    expect(button(packet(returned), 'Export Word documents')).toBeTruthy();
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    expect(native.mock.calls.slice(returning)).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('save_application_packet')).toHaveLength(1);
+  });
+});
+
 it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
   let acknowledge!: () => void;
   const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
