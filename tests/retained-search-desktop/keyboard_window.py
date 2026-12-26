@@ -291,13 +291,17 @@ class KeyboardWindow:
             raise JourneyFailure("control")
         return row
 
-    def activate(self, target: Target, *, before_return: Callable[[], None] | None = None) -> None:
+    def activate(
+        self, target: Target, *, scope_guard: Callable[[], None] | None = None, confirm: bool = False,
+    ) -> None:
         if target.role != "button":
             raise JourneyFailure("control")
         row = self._reach(target)
-        if before_return is not None:
-            before_return()
+        if scope_guard is not None:
+            scope_guard()
         self._recheck(target, row)
+        if confirm:
+            self.before_confirm()
         self._driver.key("Return")
 
     def enter(self, target: Target, value: str) -> None:

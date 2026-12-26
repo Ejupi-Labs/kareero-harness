@@ -27,7 +27,7 @@ _PHASE_TAGS = frozenset(("setup", *_PHASES, "finalize"))
 _REASONS = frozenset({
     "scope", "network", "profile", "launcher", "launch", "receiver", "poll", "driver",
     "confirmation", "cold-cut", "retirement", "image", "process", "window", "foreground",
-    "geometry", "native", "input", "command", "control", "observation", "cut", "phase",
+    "geometry", "native", "input", "command", "control", "observation", "cut", "phase", "references",
 })
 
 
@@ -241,7 +241,7 @@ def _visit(launcher, image, digest, phase, origin, previous, receiver):
             armed = True
 
         with _step(phase, "driver"):
-            run_visit(KeyboardWindow(desktop, before_confirm), phase, origin, previous)
+            visible_references = run_visit(KeyboardWindow(desktop, before_confirm), phase, origin, previous)
         _need(armed == (phase == "kept"), phase, "confirmation")
         with _step(phase, "retirement"):
             desktop.close()
@@ -251,6 +251,7 @@ def _visit(launcher, image, digest, phase, origin, previous, receiver):
             counter_pending = False  # finish owns its shutdown even on refusal
             observed = counter.finish()
             _need(type(observed) is int and observed == int(armed), phase, "poll")
+        return visible_references
     finally:
         try:
             if process is not None and not retired:
@@ -285,10 +286,17 @@ def run_session(launcher: Path, image: Path, binary_sha256: str, root: Path, ori
             with _step(phase, "profile"):
                 history = _hidden_history(root) if phase == "acknowledged" else nullcontext()
                 with history:
-                    _visit(launcher, image, binary_sha256, phase, origin, previous, receiver)
+                    seen = _visit(launcher, image, binary_sha256, phase, origin, previous, receiver)
             with _step(phase, "cold-cut"):
-                previous = read_cut(root, phase, origin, previous)
-                _need(previous.phase == phase and previous.origin == origin, phase, "cold-cut")
+                current = read_cut(root, phase, origin, previous)
+                _need(current.phase == phase and current.origin == origin, phase, "cold-cut")
+                if phase == "kept":
+                    references = (current.saved_operation, current.source_operation)
+                    _need(all(isinstance(value, str) for value in references)
+                          and type(seen) is tuple and seen == references, phase, "references")
+                else:
+                    _need(seen is None, phase, "references")
+                previous = current
         phase = "finalize"
         with _step(phase, "network"):
             _need(_network_stamp() == namespace, phase, "network")
