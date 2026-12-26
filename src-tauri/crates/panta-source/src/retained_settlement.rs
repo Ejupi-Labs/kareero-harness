@@ -25,6 +25,7 @@ pub use super::retained_outcome::{
 /// handoff or result must keep its charge unresolved and never call settlement.
 pub(crate) enum FirstSettlement {
     WithdrawnBeforeHandoff,
+    RemovedBeforePoll(RemovedBeforePoll),
     DispatchedFailure(ReadFailure),
     ResponseFailure {
         failure: ProviderFailure,
@@ -34,6 +35,16 @@ pub(crate) enum FirstSettlement {
         page: PageRead,
         request_id: Option<String>,
     },
+}
+
+/// A private proof bound to this exact charge by the protected snapshot.
+pub(crate) struct RemovedBeforePoll {
+    marker: [u8; 53],
+}
+
+pub(crate) enum FirstSendRead {
+    Live,
+    RemovedBeforePoll(RemovedBeforePoll),
 }
 
 /// A passive local answer. It carries no authority to dispatch or disclose.
@@ -715,6 +726,7 @@ fn settled_outcome(
     use RetainedFirstOutcome as Outcome;
     let (failure, request_id, settlement) = match evidence {
         FirstSettlement::WithdrawnBeforeHandoff => (Failure::Withdrawn, None, Settlement::Finished),
+        FirstSettlement::RemovedBeforePoll(_) => return Err(UNAVAILABLE),
         FirstSettlement::DispatchedFailure(failure) => {
             let delay = RetryDelay::Seconds(10);
             (
@@ -800,17 +812,28 @@ fn in_flight_link(
     Ok(first)
 }
 
-pub(crate) fn verify_first_in_flight(
+pub(crate) fn checked_first_send(
     rows: &Rows<'_>,
     store: [u8; 32],
     charge: &FirstCharge,
     now: i64,
-) -> Result<(), AccessError> {
+) -> Result<FirstSendRead, AccessError> {
+    if let Some(removed) =
+        removed_link(rows, store, charge.goal, charge.collection, charge.consent)?
+    {
+        verify_removed_charge(&removed, charge)?;
+        if !removed.in_flight || now < removed.last_clock || now < removed.provider_hold {
+            return Err(UNAVAILABLE);
+        }
+        return Ok(FirstSendRead::RemovedBeforePoll(RemovedBeforePoll {
+            marker: removed.marker,
+        }));
+    }
     let first = in_flight_link(rows, store, charge)?;
     if now < first.last_clock || now < first.provider_hold {
         return Err(UNAVAILABLE);
     }
-    Ok(())
+    Ok(FirstSendRead::Live)
 }
 
 fn verify_page_receipt(
@@ -849,6 +872,11 @@ fn exact_removed_charge(
 ) -> Result<RemovedLink, AccessError> {
     let removed = removed_link(rows, store, charge.goal, charge.collection, charge.consent)?
         .ok_or(UNAVAILABLE)?;
+    verify_removed_charge(&removed, charge)?;
+    Ok(removed)
+}
+
+fn verify_removed_charge(removed: &RemovedLink, charge: &FirstCharge) -> Result<(), AccessError> {
     let brief = serde_json::to_vec(&Header::from_brief(&charge.brief)).map_err(|_| UNAVAILABLE)?;
     let checked_origin = start_origin(
         charge.collection,
@@ -867,7 +895,7 @@ fn exact_removed_charge(
     {
         return Err(UNAVAILABLE);
     }
-    Ok(removed)
+    Ok(())
 }
 
 pub(crate) fn prepare_removed_settlement(
@@ -881,6 +909,15 @@ pub(crate) fn prepare_removed_settlement(
     if !removed.in_flight || observed < removed.last_clock {
         return Err(UNAVAILABLE);
     }
+    let evidence = match evidence {
+        FirstSettlement::RemovedBeforePoll(proof) if proof.marker == removed.marker => {
+            FirstSettlement::WithdrawnBeforeHandoff
+        }
+        FirstSettlement::RemovedBeforePoll(_) | FirstSettlement::WithdrawnBeforeHandoff => {
+            return Err(UNAVAILABLE);
+        }
+        evidence => evidence,
+    };
     let (outcome, settlement) = settled_outcome(evidence, observed, &charge.operation)?;
     verify_page_receipt(&outcome, charge.started, observed)?;
     let (retry_at, hold_until, accounting) = match settlement {

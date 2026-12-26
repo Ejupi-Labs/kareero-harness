@@ -2,7 +2,7 @@
 use super::{retained_dispatch::with_handoff_test_hooks, *};
 use crate::transport::RETAINED_TEST_TIME_ADVANCE;
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tempfile::tempdir;
 use time::OffsetDateTime;
@@ -122,6 +122,8 @@ async fn exact_removed_first_charge_with_current_authority_records_zero_poll_wit
 async fn generic_or_disputed_removed_decisions_are_not_withdrawal() {
     for fault in [
         "generic",
+        "marker",
+        "link",
         "stamp",
         "opt-out",
         "clock",
@@ -138,22 +140,72 @@ async fn generic_or_disputed_removed_decisions_are_not_withdrawal() {
         let ledger = dir
             .path()
             .join("swiss-listing-access/request-budget-v3.sqlite3");
-        if fault == "clock" || fault == "hold" {
+        if matches!(fault, "clock" | "hold" | "marker" | "link") {
             let db = rusqlite::Connection::open(&ledger).unwrap();
             db.execute_batch("PRAGMA journal_mode=PERSIST; BEGIN EXCLUSIVE")
                 .unwrap();
-            let statement = if fault == "clock" {
-                "UPDATE provider SET last_clock=?1 WHERE singleton=1"
-            } else {
-                "UPDATE provider SET hold_until=?1 WHERE singleton=1"
-            };
-            assert_eq!(db.execute(statement, [clock() + 60_000]).unwrap(), 1);
+            match fault {
+                "marker" => {
+                    let mut marker: Vec<u8> = db
+                        .query_row(
+                            "SELECT header FROM retained_collections WHERE removed=1",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    marker[52] ^= 1;
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE retained_collections SET header=?1 WHERE removed=1",
+                            [marker]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+                "link" => {
+                    assert_eq!(
+                        db.execute(
+                            "DELETE FROM collection_attempts WHERE consent=?1",
+                            [charge.consent.to_string()]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+                "clock" => {
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE provider SET last_clock=?1 WHERE singleton=1",
+                            [clock() + 60_000]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+                "hold" => {
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE provider SET hold_until=?1 WHERE singleton=1",
+                            [clock() + 60_000]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+                _ => unreachable!(),
+            }
             db.execute_batch("COMMIT").unwrap();
         }
         let bytes = std::fs::read(&ledger).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let polls = Arc::new(AtomicUsize::new(0));
+        let after_read = Arc::new(AtomicBool::new(false));
+        let callback_seen = Arc::clone(&after_read);
+        let read_refused = Arc::new(AtomicBool::new(false));
+        let callback_refused = Arc::clone(&read_refused);
+        let journaled_main = ledger.clone();
         let profile = dir.path().to_owned();
         let result = charge
             .launch_first_observed_fixture(
@@ -172,8 +224,17 @@ async fn generic_or_disputed_removed_decisions_are_not_withdrawal() {
                         original_stamp
                     };
                     let decision = with_handoff_test_hooks(
-                        || {},
-                        fault == "close",
+                        move || {
+                            if fault == "close" {
+                                // The original snapshot was positive. Make its
+                                // final physical requalification dispute custody.
+                                let displaced = journaled_main.with_extension("displaced");
+                                std::fs::rename(&journaled_main, &displaced).unwrap();
+                                std::fs::rename(displaced, &journaled_main).unwrap();
+                                callback_seen.store(true, Ordering::Release);
+                            }
+                        },
+                        false,
                         || {
                             RetainedSearches::new(&profile).with_current_goal(
                                 goal,
@@ -192,6 +253,7 @@ async fn generic_or_disputed_removed_decisions_are_not_withdrawal() {
                         },
                     );
                     RETAINED_TEST_TIME_ADVANCE.set(Duration::ZERO);
+                    callback_refused.store(decision.is_err(), Ordering::Release);
                     if fault == "owner" {
                         assert!(decision.is_ok());
                         HandoffDecision::Withdrawn
@@ -204,6 +266,10 @@ async fn generic_or_disputed_removed_decisions_are_not_withdrawal() {
             .wait()
             .await;
         assert_eq!(result, RetainedDispatchStatus::Uncertain, "{fault}");
+        if fault == "close" {
+            assert!(after_read.load(Ordering::Acquire));
+            assert!(read_refused.load(Ordering::Acquire));
+        }
         assert_eq!(polls.load(Ordering::Acquire), 0, "{fault}");
         assert_eq!(
             listener.accept().unwrap_err().kind(),

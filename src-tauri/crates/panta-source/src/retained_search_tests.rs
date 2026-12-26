@@ -1614,16 +1614,20 @@ fn forgetting_the_exact_first_result_keeps_accounting_in_both_settlement_orders(
                     .unwrap(),
                 RetainedForgetStatus::Confirmed
             );
-            assert!(
-                charge
-                    .history
-                    .with_retained_send_read(
-                        &charge.charge,
-                        || Ok(START + 1),
-                        || { panic!("removed charge cannot start transport") }
-                    )
-                    .is_err()
-            );
+            assert!(matches!(
+                charge.history.with_retained_send_read(
+                    &charge.charge,
+                    || Ok(START + 1),
+                    |decision| {
+                        assert!(matches!(
+                            decision,
+                            super::retained_settlement::FirstSendRead::RemovedBeforePoll(_)
+                        ));
+                        Ok(())
+                    }
+                ),
+                Ok(super::retained_settlement::FirstSendRead::RemovedBeforePoll(_))
+            ));
             settle().unwrap();
         }
         let mut reopened = RetainedSearches::new(dir.path());
@@ -1901,7 +1905,7 @@ fn damage_to_a_fixed_removal_receipt_cannot_prove_a_removal_or_dispatch_a_charge
             .with_retained_send_read(
                 &charge.charge,
                 || Ok(START + 1),
-                || { panic!("damaged removal cannot start transport") }
+                |_| { panic!("damaged removal cannot start transport") }
             )
             .is_err()
     );

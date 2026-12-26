@@ -1,5 +1,7 @@
 //! One-shot native ownership of the original retained first request.
-use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement};
+use super::{
+    ChargedSearchStart, CurrentRetainedGoal, FirstSettlement, retained_settlement::FirstSendRead,
+};
 use crate::{
     AccessError, ReadData, ReadFailure,
     transport::{PreparedSend, RetainedDestination, StartedSend},
@@ -22,13 +24,13 @@ thread_local! {
 #[cfg(test)]
 struct HandoffTestHooks {
     before: Option<Box<dyn FnOnce()>>,
-    refuse_after_poll: bool,
+    refuse_after_decision: bool,
 }
 
 #[cfg(test)]
 pub(super) fn with_handoff_test_hooks<T>(
     before: impl FnOnce() + 'static,
-    refuse_after_poll: bool,
+    refuse_after_decision: bool,
     action: impl FnOnce() -> T,
 ) -> T {
     struct Reset;
@@ -42,7 +44,7 @@ pub(super) fn with_handoff_test_hooks<T>(
             hooks
                 .replace(Some(HandoffTestHooks {
                     before: Some(Box::new(before)),
-                    refuse_after_poll,
+                    refuse_after_decision,
                 }))
                 .is_none()
         );
@@ -60,12 +62,12 @@ fn before_first_poll() {
 }
 
 #[cfg(test)]
-fn after_first_poll() -> Result<(), AccessError> {
+fn after_protected_decision() -> Result<(), AccessError> {
     HANDOFF_TEST_HOOKS.with(|hooks| {
         if hooks
             .borrow()
             .as_ref()
-            .is_some_and(|hooks| hooks.refuse_after_poll)
+            .is_some_and(|hooks| hooks.refuse_after_decision)
         {
             Err(super::UNAVAILABLE)
         } else {
@@ -202,7 +204,7 @@ impl ChargedSearchStart {
         prepared: &PreparedSend,
         cx: &mut std::task::Context<'_>,
         started: &mut Option<StartedSend>,
-    ) -> Result<(), AccessError> {
+    ) -> Result<FirstSendRead, AccessError> {
         let charge = self.verified_charge()?;
         if !opted_in
             || current.goal != charge.goal
@@ -214,24 +216,36 @@ impl ChargedSearchStart {
             return Err(AccessError::NoCurrentReview);
         }
         self.history.verify_profile(&current.searches.profile)?;
-        self.history.with_retained_send_read(
+        let decision = self.history.with_retained_send_read(
             charge,
             || wall_clock().ok_or(AccessError::ClockChanged),
-            || {
+            |decision| {
                 #[cfg(test)]
                 before_first_poll();
-                // Store ownership before closing the original read, whose
-                // final custody validation can still fail after the poll.
-                *started = Some(
-                    prepared
-                        .start(cx)
-                        .map_err(|_| AccessError::UnsettledAttempt)?,
-                );
+                match decision {
+                    FirstSendRead::Live => {
+                        // Store ownership before closing the original read, whose
+                        // final custody validation can still fail after the poll.
+                        *started = Some(
+                            prepared
+                                .start(cx)
+                                .map_err(|_| AccessError::UnsettledAttempt)?,
+                        );
+                    }
+                    FirstSendRead::RemovedBeforePoll(_) if !prepared.still_current() => {
+                        return Err(AccessError::UnsettledAttempt);
+                    }
+                    FirstSendRead::RemovedBeforePoll(_) => {}
+                }
                 #[cfg(test)]
-                after_first_poll()?;
+                after_protected_decision()?;
                 Ok(())
             },
-        )
+        )?;
+        if matches!(decision, FirstSendRead::RemovedBeforePoll(_)) && !prepared.still_current() {
+            return Err(AccessError::UnsettledAttempt);
+        }
+        Ok(decision)
     }
 }
 
@@ -249,7 +263,7 @@ async fn run(
     let (started, attempted, read_accepted, contradiction, decision) = poll_fn(|cx| {
         let mut started = None;
         let mut attempted = false;
-        let mut read_accepted = false;
+        let mut read_accepted = None;
         let mut contradiction = false;
         let mut poll = |current: &CurrentRetainedGoal<'_>, stamp: &RetainedEntryStamp, opted_in| {
             if attempted {
@@ -257,8 +271,8 @@ async fn run(
                 return Err(AccessError::AlreadyAttempted);
             }
             attempted = true;
-            charge.start_send(current, stamp, opted_in, &prepared, cx, &mut started)?;
-            read_accepted = true;
+            read_accepted =
+                Some(charge.start_send(current, stamp, opted_in, &prepared, cx, &mut started)?);
             Ok(())
         };
         let decision = authorize.take().and_then(|authorize| {
@@ -271,38 +285,57 @@ async fn run(
     })
     .await;
 
-    let (evidence, report_settled) = if let Some(send) = started {
-        let evidence = match send.finish().await {
-            Ok(reply) => match charge.charge.operation.decode(&reply) {
-                Ok(ReadData::Page(page)) => FirstSettlement::Page {
-                    page,
-                    request_id: reply.request_id,
-                },
-                Err(ReadFailure::Source(failure)) => FirstSettlement::ResponseFailure {
+    let authorized = decision == Some(HandoffDecision::Authorized) && !contradiction;
+    let (evidence, report_settled, received_at) = if let Some(send) = started {
+        let (evidence, received_at) = match send.finish().await {
+            Ok(reply) => {
+                let Some(received_at) = millis(reply.received_at) else {
+                    return RetainedDispatchStatus::Uncertain;
+                };
+                let evidence = match charge.charge.operation.decode(&reply) {
+                    Ok(ReadData::Page(page)) => FirstSettlement::Page {
+                        page,
+                        request_id: reply.request_id,
+                    },
+                    Err(ReadFailure::Source(failure)) => FirstSettlement::ResponseFailure {
+                        failure,
+                        request_id: reply.request_id,
+                    },
+                    _ => return RetainedDispatchStatus::Uncertain,
+                };
+                (evidence, Some(received_at))
+            }
+            Err(ReadFailure::Source(failure)) => (
+                FirstSettlement::ResponseFailure {
                     failure,
-                    request_id: reply.request_id,
+                    request_id: None,
                 },
-                _ => return RetainedDispatchStatus::Uncertain,
-            },
-            Err(ReadFailure::Source(failure)) => FirstSettlement::ResponseFailure {
-                failure,
-                request_id: None,
-            },
-            Err(failure) => FirstSettlement::DispatchedFailure(failure),
+                None,
+            ),
+            Err(failure) => (FirstSettlement::DispatchedFailure(failure), None),
         };
         (
             evidence,
-            read_accepted && decision == Some(HandoffDecision::Authorized) && !contradiction,
+            authorized && matches!(read_accepted, Some(FirstSendRead::Live)),
+            received_at,
         )
+    } else if let Some(FirstSendRead::RemovedBeforePoll(proof)) = read_accepted
+        && authorized
+    {
+        (FirstSettlement::RemovedBeforePoll(proof), true, None)
     } else if !attempted && decision == Some(HandoffDecision::Withdrawn) {
-        (FirstSettlement::WithdrawnBeforeHandoff, true)
+        (FirstSettlement::WithdrawnBeforeHandoff, true, None)
     } else {
         return RetainedDispatchStatus::Uncertain;
     };
 
-    let Some(now) = wall_clock() else {
+    let Some(wall_now) = wall_clock() else {
         return RetainedDispatchStatus::Uncertain;
     };
+    let now = received_at.unwrap_or(wall_now);
+    if now > wall_now {
+        return RetainedDispatchStatus::Uncertain;
+    }
     if charge.settle_first(evidence, now).is_ok() && report_settled {
         RetainedDispatchStatus::Settled
     } else {
@@ -311,10 +344,9 @@ async fn run(
 }
 
 fn wall_clock() -> Option<i64> {
-    i64::try_from(
-        OffsetDateTime::now_utc()
-            .unix_timestamp_nanos()
-            .div_euclid(1_000_000),
-    )
-    .ok()
+    millis(OffsetDateTime::now_utc())
+}
+
+fn millis(time: OffsetDateTime) -> Option<i64> {
+    i64::try_from(time.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
 }
