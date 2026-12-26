@@ -61,7 +61,7 @@
 @container (min-width: 25rem) {
   .panta-fields .selected-filter { display: none; }
 }
-.panta-fields + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
+.saved-panta-criteria + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
 .panta-review > p { max-width: 70ch; }
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }

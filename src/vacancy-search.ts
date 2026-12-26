@@ -544,7 +544,6 @@ export function mountVacancySearch(
     const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
-    suggestions.style.marginBlockStart = '1.25rem';
     const currentValues = (): VacancyBrief => ({ terms: terms.value, canton: region.control.value || null,
       location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked });
     const ownsForm = () => alive && screen === 'brief' && !busy && body.contains(form);
