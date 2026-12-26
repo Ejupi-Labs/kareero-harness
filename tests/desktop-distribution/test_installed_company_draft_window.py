@@ -638,7 +638,24 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     self.native_note_visit(stage, fault, route="structural", traverse=True, wrapped=True,
                                            stock_describe=True)
 
-    def native_note_visit(self, stage, fault, *, route="form", traverse=False, wrapped=False, stock_describe=False):
+    def test_stock_description_refuses_a_second_editable_with_the_same_native_note_label(self):
+        for stage in ("first", "recheck", "save"):
+            with self.subTest(stage=stage):
+                self.native_note_visit(stage, "second editable with the note label", route="structural",
+                                       traverse=True, wrapped=True, stock_describe=True)
+
+    def test_stock_description_refuses_a_competing_editable_in_the_same_note_form(self):
+        for stage in ("first", "recheck", "save"):
+            with self.subTest(stage=stage):
+                self.native_note_visit(stage, "second named editable", route="structural",
+                                       traverse=True, wrapped=True, stock_describe=True)
+
+    def test_stock_description_allows_a_named_unrelated_editable_outside_the_note(self):
+        self.native_note_visit("first", "exact", route="structural", traverse=True, wrapped=True,
+                               stock_describe=True, unrelated_editor=True)
+
+    def native_note_visit(self, stage, fault, *, route="form", traverse=False, wrapped=False, stock_describe=False,
+                          unrelated_editor=False):
         company = driver.company_heading(driver.ORIGINAL)
         privacy_text = driver.NOTE_PRIVACY
         context = company + " " + privacy_text
@@ -696,11 +713,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
         other_label = native("label", "", "Your private note")
         foreign_label = native("label", "", "Your private note", owner=8)
         field = native("entry", "Your private note")
+        sibling = native("entry", "Unrelated reference" if unrelated_editor or fault == "second named editable" else "")
+        if fault == "second editable with the note label":
+            sibling.getRelationSet.return_value = [link(78, label)]
         save, cancel = native("push button", "Save note"), native("push button", "Cancel")
         edit = stage == "edit"
         add = native("push button", "Edit note" if edit else "Add note")
         empty = native("paragraph", driver.NOTE if edit else "No private note saved.")
-        children(root, title, note)
+        children(root, title, note, *((sibling,) if unrelated_editor else ()))
         children(note, heading, employer, privacy, empty, add)
         if fault == "nonstandard original slots":
             children(note, heading, intervening, employer, privacy, empty, add)
@@ -721,7 +741,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 projected["states"].discard("VISIBLE")
             if item is focused:
                 projected["states"].update({"FOCUSED", "FOCUSABLE"})
-            if item is field:
+            if item in (field, sibling):
                 projected["states"].add("EDITABLE")
                 projected["description"] = item.description
             if item in (form, other_form):
@@ -771,7 +791,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     children(active_form, active_label, field)
                     children(note, heading, employer, shown_privacy, active_form, save, cancel)
                 else:
-                    children(active_form, active_label, field, save, cancel)
+                    extra_editors = (sibling,) if damage in (
+                        "second editable with the note label", "second named editable") else ()
+                    children(active_form, active_label, field, save, cancel, *extra_editors)
                     extra = (other_form,) if damage == "duplicate form" else ()
                     children(note, heading, employer, shown_privacy, active_form, *extra)
                 if (wrapped or damage == "replaced slot wrapper") and damage != "outside actions":
