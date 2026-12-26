@@ -297,27 +297,122 @@ class FirefoxTransferTests(unittest.TestCase):
         window.click.assert_called_once_with('Choose a goal', 'inbox-link')
         window.return_focus.assert_not_called()
 
+    def linked_packet_rows(self, stamp, receipt, *, opened=False):
+        visit = self.visit
+        details = [record(visit.ADDRESS, role='paragraph'), record(visit.EXCERPT, role='paragraph')] if opened else []
+        return [record('Application packet', role='heading'), record(visit.GOAL + ' · Browser', role='paragraph'),
+                record(visit.TITLE, role='heading'), record(visit.EMPLOYER, role='paragraph'),
+                record('Captured ' + stamp, role='paragraph'), record('Receipt', role='paragraph'),
+                record(receipt, role='text'), record('Original listing', role='button'), *details,
+                record('Add a career fact'), record('Back to listing')]
+
     def test_qualified_editor_binds_the_exact_cold_receipt_owner_and_original_details(self):
         visit = self.visit
         stamp = '2026-04-20T08:30:45.123Z'
         receipt = '123e4567-e89b-42d3-a456-426614174001'
-        rows = [record('Application packet', role='heading'), record(visit.GOAL + ' · Browser', role='paragraph'),
-                record(visit.TITLE, role='heading'), record(visit.EMPLOYER + ' · Captured', role='paragraph'),
-                record(stamp, role='text'), record('Receipt', role='paragraph'), record(receipt, role='text'),
-                record('Add a career fact'), record('Back to listing')]
-        details = [record(visit.ADDRESS, role='paragraph'), record(visit.EXCERPT, role='paragraph')]
+        other_receipt = record('123e4567-e89b-42d3-a456-426614174002', role='text')
         with patch.dict(sys.modules, {'installed_desktop_window': self.native_driver()}):
-            self.assertTrue(visit.linked_editor_ready(rows, stamp, receipt))
-            self.assertTrue(visit.linked_editor_ready([*rows[:-2], *details, *rows[-2:]], stamp, receipt, opened=True))
-            for wrong in ([*rows[:1], record(visit.OTHER_GOAL + ' · Browser', role='paragraph'), *rows[2:]],
-                          [*rows[:4], record('2026-04-20T08:30:46.123Z', role='text'), *rows[5:]],
-                          [*rows[:6], record('123e4567-e89b-42d3-a456-426614174002', role='text'), *rows[7:]],
-                          [*rows[:7], record('123e4567-e89b-42d3-a456-426614174002', role='text'), *rows[7:]],
-                          [*rows[:-1], record('Back to listing', states=ENABLED), rows[-1]],
-                          [rows[0], *rows]):
-                self.assertFalse(visit.linked_editor_ready(wrong, stamp, receipt))
-            for modified in ([], [details[0]], [record(visit.ADDRESS + '?other', role='paragraph'), details[1]]):
-                self.assertFalse(visit.linked_editor_ready([*rows[:-2], *modified, *rows[-2:]], stamp, receipt, opened=True))
+            for opened in (False, True):
+                rows = self.linked_packet_rows(stamp, receipt, opened=opened)
+                with self.subTest(opened=opened):
+                    self.assertTrue(visit.linked_editor_ready(rows, stamp, receipt, opened=opened))
+                    for wrong in ([*rows[:1], record(visit.OTHER_GOAL + ' · Browser', role='paragraph'), *rows[2:]],
+                                  [*rows[:3], record('Another employer', role='paragraph'), *rows[4:]],
+                                  [*rows[:6], other_receipt, *rows[7:]], [*rows[:7], other_receipt, *rows[7:]],
+                                  [*rows[:-1], record('Back to listing', states=ENABLED), rows[-1]], [rows[0], *rows]):
+                        self.assertFalse(visit.linked_editor_ready(wrong, stamp, receipt, opened=opened))
+            rows = self.linked_packet_rows(stamp, receipt, opened=True)
+            for changed in ([], [rows[8]], [record(visit.ADDRESS + '?other', role='paragraph'), rows[9]]):
+                self.assertFalse(visit.linked_editor_ready([*rows[:8], *changed, *rows[10:]], stamp, receipt, opened=True))
+
+    def test_linked_packet_requires_one_exact_visible_capture_phrase_in_its_own_scope(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        receipt = '123e4567-e89b-42d3-a456-426614174001'
+        stale = record('Captured 2026-04-20T08:30:46.123Z', role='paragraph')
+        with patch.dict(sys.modules, {'installed_desktop_window': self.native_driver()}):
+            for opened in (False, True):
+                rows = self.linked_packet_rows(stamp, receipt, opened=opened)
+                employer, phrase = rows[3:5]
+                repeated = [employer, {**phrase, 'text': phrase['name']}, record(phrase['name'], role='text')]
+                visible_cases = {
+                    'same visible phrase projected twice': [*rows[:3], *repeated, *rows[5:]],
+                    'conflicting phrase hidden': [*rows[:5], {**stale, 'states': ENABLED - {'VISIBLE', 'SHOWING'}},
+                                                  *rows[5:]],
+                    'conflicting phrase outside this packet': [stale, *rows, stale],
+                }
+                for condition, candidate in visible_cases.items():
+                    with self.subTest(opened=opened, condition=condition):
+                        self.assertTrue(visit.linked_editor_ready(candidate, stamp, receipt, opened=opened))
+                failures = {
+                    'old combined caption and detached value': [
+                        record(visit.EMPLOYER + ' · Captured', role='paragraph'), record(stamp, role='text')],
+                    'detached caption and value': [
+                        employer, record('Captured', role='paragraph'), record(stamp, role='text')],
+                    'bare timestamp': [employer, record(stamp, role='text')],
+                    'dropped phrase': [employer],
+                    'hidden phrase': [employer, {**phrase, 'states': ENABLED - {'VISIBLE', 'SHOWING'}}],
+                    'stale phrase': [employer, stale],
+                    'phrase precedes employer': [phrase, employer],
+                    'conflicting phrase before the exact phrase': [employer, stale, phrase],
+                    'conflicting phrase after the exact phrase': [employer, phrase, stale],
+                }
+                for condition, byline in failures.items():
+                    with self.subTest(opened=opened, condition=condition):
+                        self.assertFalse(visit.linked_editor_ready([*rows[:3], *byline, *rows[5:]],
+                                                                 stamp, receipt, opened=opened))
+                for condition, outside in (
+                    ('phrase before packet', [phrase, *rows[:4], *rows[5:]]),
+                    ('phrase beyond Back', [*rows[:4], *rows[5:], phrase]),
+                    ('employer beyond Back', [*rows[:3], *rows[4:], employer]),
+                ):
+                    with self.subTest(opened=opened, condition=condition):
+                        self.assertFalse(visit.linked_editor_ready(outside, stamp, receipt, opened=opened))
+
+    def test_linked_application_stops_at_the_first_disagreement_with_the_receipt_time(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        stale_stamp = '2026-04-20T08:30:46.123Z'
+        original = visit.ObservedListing('123e4567-e89b-42d3-a456-426614174001', 'a' * 64)
+        reason = 'firefox-original-editor'
+        for stage in ('entry', 'after disclosure', 'both exact'):
+            with self.subTest(stage=stage):
+                window, mark, blank, focus = Mock(), Mock(), Mock(), Mock()
+                before = self.linked_packet_rows(stale_stamp if stage == 'entry' else stamp, original.receipt_id)
+                after = self.linked_packet_rows(stale_stamp if stage == 'after disclosure' else stamp,
+                                                original.receipt_id, opened=True)
+                window.wait.side_effect = lambda predicate, failure: visit.require(predicate(before), failure)
+                window.snapshot.return_value = after
+                with patch.dict(sys.modules, {
+                    'installed_desktop_window': self.native_driver(),
+                    'installed_inbox_window': SimpleNamespace(LINKED=inbox_window.LINKED, linked_focus=focus),
+                    'installed_first_fact': SimpleNamespace(empty_application=blank),
+                }):
+                    if stage == 'both exact':
+                        visit.open_linked_application(window, stamp, original, mark)
+                    else:
+                        with self.assertRaisesRegex(check.CheckFailure, '^' + reason + '$'):
+                            visit.open_linked_application(window, stamp, original, mark)
+                self.assertEqual(window.key.call_args_list, [call('Shift+Tab', 'firefox-prepare-focus'),
+                                                             call('Return', reason)])
+                if stage == 'entry':
+                    window.disclose.assert_not_called()
+                    window.observe.assert_not_called()
+                    blank.assert_not_called()
+                    window.snapshot.assert_not_called()
+                else:
+                    window.disclose.assert_called_once_with('Original listing', reason)
+                    window.observe.assert_called_once_with(visit.ADDRESS, visit.EXCERPT, reason=reason)
+                    blank.assert_called_once_with(window, visit.require, check_answers=True, reason=reason)
+                    window.snapshot.assert_called_once_with()
+                if stage == 'both exact':
+                    window.click.assert_called_once_with('Back to listing', 'firefox-listing-return')
+                    self.assertEqual(mark.call_args_list, [call('firefox-prepare-focused'),
+                                                          call('firefox-original-editor-opened'),
+                                                          call('firefox-listing-returned')])
+                else:
+                    window.click.assert_not_called()
+                    mark.assert_called_once_with('firefox-prepare-focused')
 
     def test_original_return_requires_one_odoo_action_under_the_earlier_goal(self):
         visit = self.visit
