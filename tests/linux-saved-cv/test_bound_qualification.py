@@ -93,11 +93,12 @@ class BoundQualificationTests(unittest.TestCase):
                         "cargo metadata", "--locked --package kareero --lib --no-run", "select_artifact.py",
                         "stage_helper scope.sh", "stage_helper scope_helpers.sh", "bound-source",
                         "bound_reservation.py", "bound_receipt.py", "finish_bound_visit.py",
-                        "--kill-after=5s 14m", "--mount --net --pid --fork --kill-child --ipc",
+                        "--kill-after=5s 26m", "--mount --net --pid --fork --kill-child --ipc",
                         'sudo -n /usr/bin/test ! -e "/proc/$host_init"', "findmnt", "sha256sum"):
             self.assertIn(literal, runner)
         for forbidden in ("reorder_", "writer-images", "earlier-writer", "current-writer", "later_word_save.py"):
             self.assertNotIn(forbidden, runner)
+        self.assertNotIn("--kill-after=5s 14m", runner)
 
     def inputs(self, preceding, role):
         return self.refusal_inputs(preceding, "bound-actor-deadline-" + role, status=1)
@@ -236,7 +237,7 @@ class BoundQualificationTests(unittest.TestCase):
                             self.assertNotIn("counts", result)
                             self.assertFalse(result["cleanup"])
 
-    def run_observer(self, run):
+    def run_observer(self, run=None):
         from contextlib import redirect_stderr, redirect_stdout
         from io import BytesIO, StringIO
         from unittest.mock import patch
@@ -249,7 +250,7 @@ class BoundQualificationTests(unittest.TestCase):
                 "--gate", "/synthetic/gate", "--uid", "61001", "--gid", "61001", "--digest", IMAGE]
         with (redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as trace,
               patch.object(sys, "argv", argv), patch.object(Path, "open", return_value=BytesIO(source)),
-              patch.object(bound, "run", run)):
+              patch.object(bound, "run", bound.run if run is None else run)):
             status = bound.main()
         return dict(status=status, raw=output.getvalue().encode(), trace=trace.getvalue().encode())
 
@@ -263,7 +264,7 @@ class BoundQualificationTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 timer = MagicMock(deadline=100, timed_out=False)
 
-                def run(args, observed, mark, deadline):
+                def run(args, observed, mark, deadline, renew=None):
                     for step in STEPS[:3]:
                         mark(step)
                     actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
@@ -299,13 +300,17 @@ class BoundQualificationTests(unittest.TestCase):
         ):
             with self.subTest(failure=failure, moment=moment):
                 now = 10.0
+                renewed = False
 
-                def run(args, observed, mark, deadline):
-                    nonlocal now
+                def run(args, observed, mark, deadline, renew=None):
+                    nonlocal now, renewed
                     self.assertEqual(deadline, 730_000_000_000)
                     now = before
                     for step in STEPS[:count]:
                         mark(step)
+                        if failure == "success" and step == STEPS[2] and renew is not None:
+                            renew()
+                            renewed = True
                     if failure == "inspection-unwind":
                         args.inspection_failure = bound.InspectionFirstFailure("campaign")
                         try:
@@ -314,7 +319,7 @@ class BoundQualificationTests(unittest.TestCase):
                         finally:
                             now = moment
                             raise RuntimeError("private unwind failure")
-                    now = moment
+                    now = before + 720 - (cutoff - moment) if renewed else moment
                     if failure == "actor":
                         raise bound.BoundActorDeadline("producer", route="campaign", phase="commit", cutoff="command")
                     if failure == "unlatched-exception":
@@ -326,8 +331,11 @@ class BoundQualificationTests(unittest.TestCase):
                 with (patch.object(progress.time, "monotonic", side_effect=lambda: now),
                       patch.object(progress.signal, "setitimer") as timer):
                     result = self.run_observer(run)
-                self.assertEqual(timer.call_args_list, [call(progress.signal.ITIMER_REAL, 720.0),
-                                                         call(progress.signal.ITIMER_REAL, 0)])
+                self.assertEqual(len(timer.call_args_list), 3 if renewed else 2)
+                for arm in timer.call_args_list[:-1]:
+                    self.assertEqual(arm.args[0], progress.signal.ITIMER_REAL)
+                    self.assertAlmostEqual(arm.args[1], 720.0)
+                self.assertEqual(timer.call_args_list[-1], call(progress.signal.ITIMER_REAL, 0))
                 if reason is not None:
                     expected, receipt = self.refusal_inputs(count, reason, status=status)
                     self.assertEqual(result, expected)
@@ -356,7 +364,7 @@ class BoundQualificationTests(unittest.TestCase):
             with self.subTest(unwind=unwind):
                 now = 10
 
-                def run(args, observed, mark, deadline):
+                def run(args, observed, mark, deadline, renew=None):
                     nonlocal now
                     now = 725
                     for step in STEPS[:3]:
@@ -400,7 +408,7 @@ class BoundQualificationTests(unittest.TestCase):
         import bound_reservation as bound
         import visit_progress as progress
 
-        def run(args, observed, mark, deadline):
+        def run(args, observed, mark, deadline, renew=None):
             for step in STEPS[:3]:
                 mark(step)
             actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
@@ -418,6 +426,274 @@ class BoundQualificationTests(unittest.TestCase):
         self.assertEqual(result, expected)
         self.assertEqual(self.result(**result), receipt)
         self.assertEqual(self.incomplete(**result, cleanup="unconfirmed"), STEPS[2])
+
+    def run_midpoint_visit(self, *, change=None, midpoint=729.5, terminal=1449.499, interrupt=False):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+        import visit_progress as progress
+
+        now = 10.0
+        visits, preparations, checks = [], [], []
+        image, namespaces = (8, 84), {"mnt": "synthetic original"}
+        actual = {}
+        earlier = None
+        timer_calls = []
+        setitimer = progress.signal.setitimer
+
+        def arm(which, seconds):
+            timer_calls.append((which, seconds))
+            if interrupt and not seconds:
+                setitimer(which, 0)
+
+        def principal():
+            checks.append(("principal", len(visits)))
+            if len(visits) == 2 and change == "principal":
+                raise bound.observe.Refusal("ORDINARY_GATE")
+
+        def no_actors():
+            checks.append(("retired", len(visits)))
+            if len(visits) == 2 and change == "active actor":
+                raise bound.observe.Refusal("ORDINARY_RETIREMENT")
+
+        def installed(executable, executable_digest):
+            nonlocal now
+            self.assertEqual((executable, executable_digest), (Path("/synthetic/image"), IMAGE))
+            checks.append(("image", len(visits)))
+            if len(visits) == 2:
+                now = midpoint
+                if change == "image":
+                    return (8, 85)
+            if len(visits) == 4:
+                now = terminal
+            return image
+
+        def verify_retained(home, uid, earlier_roots, names, specimen_count):
+            self.assertEqual((home, uid, earlier_roots), (Path("/synthetic"), 61001, {}))
+            checks.append(("retained", specimen_count))
+            expected = set(actual)
+            if len(visits) == 2 and change == "unexpected root on disk":
+                expected.add("synthetic additional root")
+            bound.observe.require(type(names) is set and names == expected and len(names) == specimen_count,
+                                  "ORDINARY_STATE")
+
+        def physical(root, uid, *, physical=False):
+            self.assertEqual((root.parent, uid, physical), (Path("/synthetic"), 61001, True))
+            checks.append(("physical", len(visits)))
+            current = actual[root.name]
+            if len(visits) == 2 and change == "altered physical contents":
+                return {**current, bound.observe.MATERIALS: current[bound.observe.MATERIALS]._replace(sha256="d" * 64)}
+            return current.copy()
+
+        def add_preparation(ordinal):
+            for family in (publication.PUBLISHED_SAVE_COUNTS, publication.INSPECTION_COUNTS):
+                for key, count in family.items():
+                    native.report[key] += count // 4
+            native.report["inspectionSuppressedReplies"] += int(ordinal % 2 == 0)
+            native.report["inspectionReplayRefusals"] += int(ordinal % 2 == 1)
+
+        def prepare(route, journeys):
+            nonlocal earlier
+            preparations.append(route)
+            checks.append(("prepare", len(visits)))
+            earlier = journeys
+            ordinal = len(preparations)
+            key = f"00000000-0000-4000-8000-{ordinal:012x}"
+            generation = f"00000000-0000-4000-8000-{100 + ordinal:012x}"
+            root = Path("/synthetic") / (bound.observe.PUBLICATION_PREFIX + key)
+            entries = tuple(bound.observe.Entry(leaf < 2, 8, 100 * ordinal + leaf, 0o700 if leaf < 2 else 0o600,
+                                                1, 0 if leaf < 2 else 1, IMAGE, (8, ordinal, leaf))
+                            for leaf in range(3))
+            inventory = dict(zip(("", bound.observe.WORKSPACE, bound.observe.MATERIALS), entries))
+            provision = encode({"generation": generation})
+            inventory[publication.INSPECTION_PROVISION] = bound.observe.Entry(
+                False, 8, 100 * ordinal + 3, 0o600, 1, len(provision), bound.observe.digest(provision), (8, ordinal, 3))
+            journey = bound.observe.Journey((8, 100 * ordinal + 1), (8, 100 * ordinal + 2),
+                                           f"goal-{ordinal}", f"draft-{ordinal}",
+                                           *[tuple(f"{kind}-{ordinal}-{n}" for n in range(4))
+                                             for kind in ("operation", "version", "token")])
+            journeys.append(journey)
+            native.inspection_generations.add(generation)
+            native.specimen_identities.add(publication.identity(entries[0]))
+            actual[root.name] = inventory.copy()
+            add_preparation(ordinal)
+
+            def read(leaf, limit):
+                self.assertEqual(leaf, publication.INSPECTION_PROVISION)
+                self.assertGreaterEqual(limit, len(provision))
+                return provision
+
+            return SimpleNamespace(root=root, last=inventory.copy(), read=read), journey
+
+        def compete(owned, case, route, order, journey, deadline):
+            nonlocal now
+            self.assertIs(owned, native)
+            self.assertIs(journey, earlier[-1])
+            visits.append((route, order, deadline))
+            first = order == "writer-first"
+            native.report["boundActors"] += 3 if first else 4
+            native.report["reservationWriterActors"] += 2 if first else 1
+            native.report["confirmations"] += 3
+            if first:
+                native.report["busyRefusals"] += 1
+                native.report["uninspectedReads"] += 2
+            else:
+                native.report["competingRefusals"] += 1
+                native.report["blockedWritersCompleted"] += 1
+                native.report["durableWinners"] += 1
+                native.report["reservedReads"] += 2
+                native.report["plannedInterruptions"] += int(route == "panta")
+            for number in range(11):
+                native.identities.add((100 * len(visits) + number, 200 * len(visits) + number))
+            native.retained[case.root.name] = case.last
+            if len(visits) == 2:
+                now = midpoint - 1
+                if change == "missing journey":
+                    earlier.pop()
+                elif change == "repeated journey":
+                    earlier[-1] = earlier[0]
+                elif change == "crossed journeys":
+                    earlier.reverse()
+                elif change == "missing generation":
+                    native.inspection_generations.pop()
+                elif change == "crossed originals":
+                    left, right = native.retained
+                    native.retained[left], native.retained[right] = native.retained[right], native.retained[left]
+                elif change == "missing original":
+                    native.retained.pop(case.root.name)
+                elif change == "missing actor":
+                    native.identities.pop()
+                elif change in native.report:
+                    native.report[change] += 1
+            if len(visits) == 3 and change == "late unwind":
+                owned.args.inspection_failure.stage("commit", protocol=True)
+                try:
+                    raise bound.BoundActorDeadline("producer", route="campaign", phase="commit", cutoff="command")
+                finally:
+                    now = terminal
+                    raise bound.observe.Refusal("ORDINARY_RETIREMENT")
+            if len(visits) == 3 and interrupt:
+                import os
+
+                now = terminal
+                actor = bound.actor_type()(native, case, route, "bound-inspection-first")
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb"):
+                    actor.process = SimpleNamespace(stdout=reader)
+                    actor.deadline = now + 0.5
+                    if len(timer_calls) == 2:
+                        setitimer(progress.signal.ITIMER_REAL, 0.1)
+                    try:
+                        actor.read_more()
+                    except progress.VisitTimeout:
+                        checks.append(("blocking read interrupted", len(visits)))
+                        raise
+                self.fail("the second visit deadline did not interrupt the read")
+
+        native = SimpleNamespace(principal=principal, no_actors=no_actors, prepare_inspection=prepare,
+                                 identities=set(), specimen_identities=set(), retained={})
+
+        def create(args, checked_image, checked_namespaces, observed, _progress):
+            self.assertEqual((checked_image, checked_namespaces), (image, namespaces))
+            native.args, native.report, native.image, native.namespaces = args, observed, checked_image, checked_namespaces
+            return native
+
+        with (patch.object(progress.time, "monotonic", side_effect=lambda: now),
+              patch.object(progress.signal, "setitimer", side_effect=arm),
+              patch.object(bound.observe, "isolation", return_value=namespaces) as isolate,
+              patch.object(bound.observe, "installed_image", installed),
+              patch.object(bound.observe, "verify_retained", verify_retained),
+              patch.object(bound.observe, "snapshot", physical),
+              patch.object(publication, "Run", create), patch.object(bound, "run_case", compete)):
+            result = self.run_observer()
+        isolate.assert_called_once()
+        return result, visits, preparations, checks, timer_calls
+
+    def test_only_the_fully_verified_midpoint_starts_one_fresh_allowance_for_both_cases(self):
+        result, visits, preparations, checks, arms = self.run_midpoint_visit()
+        self.assertEqual(preparations, ["campaign", "panta", "campaign", "panta"])
+        self.assertEqual(visits, [("campaign", "writer-first", 730_000_000_000),
+                                  ("panta", "writer-first", 730_000_000_000),
+                                  ("campaign", "inspection-first", 1_449_500_000_000),
+                                  ("panta", "inspection-first", 1_449_500_000_000)])
+        self.assertEqual([seconds for _, seconds in arms], [720, 720, 0])
+        third_preparation = checks.index(("prepare", 2))
+        for check in ("principal", "retired", "retained", "physical", "image"):
+            self.assertIn((check, 2), checks[:third_preparation])
+        self.assertEqual(checks[:third_preparation].count(("physical", 2)), 2)
+        self.assertEqual(result, dict(status=0, raw=encode(PASS), trace=TRACE))
+        self.assertEqual(self.result(**result), PASS)
+
+    def test_missing_crossed_or_live_midpoint_evidence_refuses_before_inspection_first(self):
+        import ordinary_publication as publication
+
+        for change in (*publication.PUBLISHED_SAVE_COUNTS, *publication.INSPECTION_COUNTS,
+                       "principal", "active actor", "image", "unexpected root on disk",
+                       "altered physical contents", "missing journey", "repeated journey", "crossed journeys",
+                       "missing generation", "crossed originals", "missing original", "missing actor",
+                       "boundActors", "reservationWriterActors", "confirmations", "busyRefusals",
+                       "uninspectedReads", "plannedInterruptions", "competingRefusals", "blockedWritersCompleted",
+                       "durableWinners", "reservedReads"):
+            with self.subTest(change=change):
+                result, visits, preparations, _, arms = self.run_midpoint_visit(change=change)
+                self.assertEqual(preparations, ["campaign", "panta"])
+                self.assertEqual(len(visits), 2)
+                self.assertEqual([seconds for _, seconds in arms], [720, 0])
+                self.assertEqual(result["status"], 1)
+                self.assertEqual(self.incomplete(**result), STEPS[2])
+                self.assertEqual(json.loads(result["raw"]), self.result(**result))
+
+    def test_equality_at_either_cutoff_and_late_unwind_use_the_group_refusal(self):
+        for parameters, prefix, expected_arms, prepared in (
+            (dict(midpoint=730.0), 3, [720, 0], 2),
+            (dict(terminal=1449.5), 5, [720, 720, 0], 4),
+            (dict(terminal=1449.5, change="late unwind"), 3, [720, 720, 0], 3),
+        ):
+            with self.subTest(parameters=parameters):
+                result, _, preparations, _, arms = self.run_midpoint_visit(**parameters)
+                expected, receipt = self.refusal_inputs(prefix, "bound-visit-deadline", status=124)
+                self.assertEqual(result, expected)
+                self.assertEqual(self.result(**result), receipt)
+                self.assertEqual([seconds for _, seconds in arms], expected_arms)
+                self.assertEqual(len(preparations), prepared)
+                self.assertEqual(self.incomplete(**result, cleanup="unconfirmed"), STEPS[prefix - 1])
+
+    def test_the_second_group_alarm_interrupts_a_real_actor_read(self):
+        result, visits, _, checks, arms = self.run_midpoint_visit(terminal=1449.5, interrupt=True)
+        self.assertIn(("blocking read interrupted", 3), checks)
+        self.assertEqual(visits[-1], ("campaign", "inspection-first", 1_449_500_000_000))
+        self.assertEqual([seconds for _, seconds in arms], [720, 720, 0])
+        expected, receipt = self.refusal_inputs(3, "bound-visit-deadline", status=124)
+        self.assertEqual(result, expected)
+        self.assertEqual(self.result(**result), receipt)
+
+    def test_a_missing_early_or_repeated_grant_cannot_advance_past_its_prefix(self):
+        from unittest.mock import patch
+
+        import visit_progress as progress
+
+        for action, prefix in (("missing", 3), ("early", 2), ("repeated", 3)):
+            with self.subTest(action=action):
+                def run(args, observed, mark, deadline, renew=None):
+                    for step in STEPS[:prefix]:
+                        mark(step)
+                    if action != "missing" and renew is not None:
+                        renew()
+                        if action == "repeated":
+                            renew()
+                    for step in STEPS[prefix:]:
+                        mark(step)
+                    observed.update(COUNTS)
+
+                with (patch.object(progress.time, "monotonic", return_value=10.0),
+                      patch.object(progress.signal, "setitimer") as timer):
+                    result = self.run_observer(run)
+                self.assertEqual(result["status"], 1)
+                self.assertEqual(result["trace"], b"".join(TRACE.splitlines(keepends=True)[:prefix]))
+                self.assertEqual(self.incomplete(**result), STEPS[prefix - 1])
+                self.assertEqual(len(timer.call_args_list), 3 if action == "repeated" else 2)
 
     def test_guard_first_failure_requires_matching_route_stage_and_both_retired_streams(self):
         lines = TRACE.splitlines(keepends=True)
