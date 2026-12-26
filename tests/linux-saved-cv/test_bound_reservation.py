@@ -461,6 +461,33 @@ class BoundProcessDeadlineControls(unittest.TestCase):
             pass
         self.assertIsNone(failure.category)
 
+    def test_prior_choice_stream_must_reach_each_refusal_and_the_current_request(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import bound_reservation as bound
+
+        checkpoints = ("INSPECTION stale-refused -", "INSPECTION sibling-refused -")
+        for route in ("campaign", "panta"):
+            for count in range(3):
+                with self.subTest(route=route, confirmed=count):
+                    failure = bound.InspectionFirstFailure(route)
+                    run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic"), inspection_failure=failure))
+                    case = SimpleNamespace(root=Path("/synthetic/case"))
+                    producer = bound.actor_type()(run, case, route, "bound-inspection-first")
+                    producer.reply = Mock()
+                    producer.attest = Mock()
+                    producer.buffer = bytearray("".join(line + "\n" for line in checkpoints[:count]), "ascii")
+                    producer.eof = True
+                    unchanged = Mock()
+                    with self.assertRaisesRegex(observe.Refusal, "^BOUND_PROTOCOL_EOF$"):
+                        with failure.at("confirmed-readings"):
+                            bound.prior_choices_refused(producer, digest(ORIGINAL), unchanged)
+                    self.assertEqual(unchanged.call_count, count)
+                    self.assertEqual(producer.reply.call_count, count + 1)
+                    self.assertEqual(failure.category, f"inspection-first-{route}-confirmed-readings-protocol")
+
     def test_unexpected_materials_response_is_attributed_before_the_proposal(self):
         from pathlib import Path
         from types import SimpleNamespace
