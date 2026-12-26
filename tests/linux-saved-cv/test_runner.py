@@ -116,6 +116,35 @@ class CargoArtifactTests(unittest.TestCase):
         self.assertEqual(path, self.artifact)
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
+    def test_current_v9_profile_is_required_without_changing_the_default_selector(self):
+        from select_artifact import select_v9_artifact
+
+        profile = {"test": True, "opt_level": "1", "debug_assertions": True}
+        def v9(record):
+            records = [json.dumps(item) for item in (record, self.finished)]
+            return select_v9_artifact(self.metadata, records, self.manifest, self.target)
+
+        record = {**self.record, "profile": profile}
+        self.assertEqual(v9(record)[0], self.artifact)
+        self.assertEqual(self.select([self.record, self.finished])[0], self.artifact)
+        for changes in ({"opt_level": "0"}, {"opt_level": 1}, {"test": False}, {"debug_assertions": False}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                v9({**record, "profile": {**profile, **changes}})
+        with self.assertRaises(ValueError):
+            v9(self.record)
+        with self.assertRaises(ValueError):
+            v9({**record, "executable": str(self.artifact.parent / "historical-writer")})
+
+    def test_only_v9_current_build_supplies_exact_invocation_scoped_profile(self):
+        wrapper = Path(__file__).with_name("qualify.sh").read_text()
+        current = wrapper.split("phase=BUILD", 1)[1].split("# Only an archived test build", 1)[0]
+        for flag in ("opt-level=1", "debug-assertions=true", "overflow-checks=true"):
+            token = f"--config 'profile.test.package.kareero.{flag}'"
+            self.assertIn(token, current)
+            self.assertEqual(wrapper.count(token), 1)
+        self.assertIn("--v9-current", current)
+        self.assertNotIn("--v9-current", Path(__file__).with_name("qualify_bound.sh").read_text())
+
     def test_missing_duplicate_unexpected_and_incomplete_build_refuse(self):
         bad_target = {**self.record, "target": {**self.record["target"], "name": "kareero"}}
         for records in (

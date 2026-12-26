@@ -179,6 +179,47 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
             actor.grant_choice_correction("campaign")
         self.assertEqual(actor.deadline, 220)
 
+    def test_only_the_actual_guard_first_chooser_cutoff_gets_a_precise_checkpoint(self):
+        from visit_progress import STEPS
+
+        base = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
+        for route, ordinal in (("campaign", 2), ("panta", 4)):
+            for stage in ("FIRST_PROOF", "CORRECTION", "CORRECTED"):
+                with self.subTest(route=route, stage=stage):
+                    actor = self.launch()
+                    actor.run.progress.position = STEPS.index(("first-reservation", ordinal)) + 1
+                    with self.assertRaisesRegex(observe.Refusal, f"^{base}_{stage}$"), \
+                            first.guard_sequence(actor.run.report, route, ordinal):
+                        actor.bind_choice_progress(route)
+                        self.first_marker(actor, 139)
+                        if stage == "FIRST_PROOF":
+                            with patch.object(publication.time, "monotonic", return_value=220):
+                                actor.grant_choice_correction(route)
+                        with patch.object(publication.time, "monotonic", return_value=150):
+                            actor.grant_choice_correction(route)
+                        if stage == "CORRECTED":
+                            self.first_marker(actor, 230, point="passages-corrected")
+                        actor.buffer.clear()
+                        selector = Mock()
+                        selector.__enter__ = Mock(return_value=selector)
+                        selector.__exit__ = Mock(return_value=False)
+                        selector.select.return_value = []
+                        with patch.object(publication.time, "monotonic", return_value=279), \
+                                patch.object(publication.selectors, "DefaultSelector", return_value=selector):
+                            actor.line()
+
+    def test_wrong_progress_and_non_deadline_keep_existing_refusal(self):
+        from visit_progress import STEPS
+
+        actor = self.launch()
+        actor.run.progress.position = STEPS.index(("first-reservation", 4)) + 1
+        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE$"), \
+                first.guard_sequence(actor.run.report, "campaign", 2):
+            actor.bind_choice_progress("campaign")
+            self.first_marker(actor, 139)
+            with patch.object(publication.time, "monotonic", return_value=220):
+                actor.grant_choice_correction("campaign")
+
     def test_wrong_role_route_scope_or_first_marker_never_grants(self):
         for mode, scope, route, point in (
             ("choose-passages", {}, "unknown", "passages-confirmed"),
