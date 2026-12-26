@@ -73,6 +73,59 @@ class ClosedProfileTests(unittest.TestCase):
                 with self.assertRaises(ProfileFailure):
                     read_cut(root, "preview", "opportunities")
 
+    def test_exact_private_webkit_runtime_inventory_leaves_preview_unchanged(self):
+        root = self.profile()
+        original = (root / "goals.sqlite3").read_bytes()
+        directories = {"storage", "mediakeys", "WebKitCache", "CacheStorage"}
+        for name in directories:
+            (root / name).mkdir(mode=0o700)
+        hsts = root / "hsts-storage.sqlite"
+        hsts.write_bytes(b"opaque browser state")
+        hsts.chmod(0o600)
+        cut = read_cut(root, "preview", "opportunities")
+        self.assertEqual((cut.phase, cut.origin), ("preview", "opportunities"))
+        self.assertIsNone(cut.saved_operation)
+        self.assertIsNone(cut.source_operation)
+        self.assertEqual({path.name for path in root.iterdir()}, directories | {hsts.name, "goals.sqlite3"})
+        self.assertEqual(hsts.read_bytes(), b"opaque browser state")
+        self.assertEqual((root / "goals.sqlite3").read_bytes(), original)
+
+    def test_runtime_names_do_not_admit_links_wrong_types_modes_or_unknown_neighbors(self):
+        for defect in ("directory-link", "file-link", "hard-link", "wrong-directory", "wrong-file",
+                       "public-directory", "public-file", "unknown", "hsts-sidecar"):
+            with self.subTest(defect=defect):
+                root = self.profile()
+                storage = root / "storage"
+                hsts = root / "hsts-storage.sqlite"
+                if defect == "directory-link":
+                    other = Path(tempfile.mkdtemp(dir=root.parent))
+                    self.addCleanup(other.rmdir)
+                    storage.symlink_to(other, target_is_directory=True)
+                elif defect == "file-link":
+                    hsts.symlink_to(root / "goals.sqlite3")
+                elif defect == "hard-link":
+                    storage.mkdir(mode=0o700)
+                    seed = storage / "cache"
+                    seed.touch(mode=0o600)
+                    os.link(seed, hsts)
+                elif defect == "wrong-directory":
+                    storage.touch(mode=0o600)
+                elif defect == "wrong-file":
+                    hsts.mkdir(mode=0o700)
+                elif defect == "public-directory":
+                    storage.mkdir(mode=0o700)
+                    storage.chmod(0o755)
+                elif defect == "public-file":
+                    hsts.touch(mode=0o600)
+                    hsts.chmod(0o644)
+                elif defect == "unknown":
+                    (root / "unknown-cache").mkdir(mode=0o700)
+                else:
+                    hsts.touch(mode=0o600)
+                    (root / "hsts-storage.sqlite-wal").touch(mode=0o600)
+                with self.assertRaises(ProfileFailure):
+                    read_cut(root, "preview", "agent")
+
     def test_order_and_original_profile_are_mandatory(self):
         original = self.profile()
         replacement = self.profile()

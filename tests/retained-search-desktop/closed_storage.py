@@ -18,6 +18,8 @@ VACANCY = "goal-vacancies.sqlite3"
 SOURCE = "pending-panta-sources-v2.sqlite3"
 RECOVERY = "retained-row-recovery"
 RECORD_SIZE = 281
+_RUNTIME_DIRECTORIES = frozenset({"storage", "mediakeys", "WebKitCache", "CacheStorage"})
+_RUNTIME_NAMES = _RUNTIME_DIRECTORIES | {"hsts-storage.sqlite"}
 _LIMIT = 2 * 1024 * 1024
 
 
@@ -116,6 +118,26 @@ def _special(stack, fd, name, owner):
     return child, original
 
 
+def _runtime_entry(stack, root, name, root_meta):
+    # These are observed WebKit roots, not application stores. Qualify their
+    # entries without opening runtime contents or putting them in a cut.
+    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+    stack.callback(os.close, fd)
+    original = os.fstat(fd)
+    if name in _RUNTIME_DIRECTORIES:
+        shape = stat.S_ISDIR(original.st_mode) and original.st_nlink >= 2
+        mode = 0o700
+    else:
+        shape = stat.S_ISREG(original.st_mode) and original.st_nlink == 1
+        mode = 0o600
+    need(
+        shape and original.st_uid == root_meta.st_uid and original.st_dev == root_meta.st_dev
+        and stat.S_IMODE(original.st_mode) == mode,
+        "unsafe-profile-file",
+    )
+    return fd, original
+
+
 def capture(path, phase):
     with ExitStack() as stack:
         root, ancestry = _ancestry(stack, path)
@@ -123,7 +145,12 @@ def capture(path, phase):
         owner = root_meta.st_uid
         need(root_meta.st_mode & 0o022 == 0, "unsafe-profile-file")
         names = {GOAL} if phase == "preview" else {GOAL, PROVIDER_DIR, RECOVERY, VACANCY, SOURCE}
-        need(_names(root, len(names)) == names, "unexpected-inventory")
+        found = _names(root, len(names) + len(_RUNTIME_NAMES))
+        need(found - _RUNTIME_NAMES == names, "unexpected-inventory")
+        runtime = {
+            name: _runtime_entry(stack, root, name, root_meta)
+            for name in sorted(found & _RUNTIME_NAMES)
+        }
         directories = {}
         files = {}
         stamps = {}
@@ -146,7 +173,7 @@ def capture(path, phase):
         for (directory, leaf), original in stamps.items():
             parent = root if directory is None else directories[directory][0]
             need(fingerprint(os.stat(leaf, dir_fd=parent, follow_symlinks=False)) == original, "profile-changed")
-        for name, (child, original) in directories.items():
+        for name, (child, original) in (runtime | directories).items():
             latest = os.stat(name, dir_fd=root, follow_symlinks=False)
             need(fingerprint(os.fstat(child)) == fingerprint(original) == fingerprint(latest), "profile-changed")
         _, current = _ancestry(stack, path)
