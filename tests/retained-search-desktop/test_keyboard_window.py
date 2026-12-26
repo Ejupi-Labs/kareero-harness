@@ -51,6 +51,62 @@ class NativeKeyboardTests(unittest.TestCase):
     def window(self, driver, boundary=lambda: None):
         return KeyboardWindow(driver, boundary, observation_timeout=0, tab_limit=4)
 
+    def test_create_a_goal_accepts_either_native_button_role_exactly_once(self):
+        target = Target("button", "Create a goal")
+        for native in ("button", "push button"):
+            with self.subTest(native=native):
+                start = row((0,), "heading", "Today", focused=True)
+                action = row((1,), native, target.name)
+                driver = Driver(start, action)
+
+                def advance():
+                    start["states"].discard("FOCUSED")
+                    action["states"].add("FOCUSED")
+
+                driver.after_tab = advance
+                self.window(driver).activate(target)
+                self.assertEqual(driver.keys, ["Tab", "Return"])
+
+    def test_create_a_goal_rejects_mixed_rivals_and_role_lookalikes(self):
+        target = Target("button", "Create a goal")
+        original = row((0,), "push button", target.name, focused=True)
+        for native in ("label", "push button menu", "toggle button", "menu item", "panel", "text"):
+            with self.subTest(native=native):
+                driver = Driver(row((0,), native, target.name, focused=True, xml_roles="button"))
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).activate(target)
+                self.assertEqual(driver.keys, [])
+        rival = row((1,), "button", target.name)
+        driver = Driver(original, rival)
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).activate(target)
+        self.assertEqual(driver.keys, [])
+
+    def test_current_native_button_must_belong_to_the_original_visible_owner(self):
+        owner = Target("region", "Today")
+        target = Target("button", "Create a goal", (owner,))
+        for condition in ("hidden", "disabled", "clipped", "blurred", "crossed", "unreadable"):
+            with self.subTest(condition=condition):
+                parent = row((0,), "section", labelled_by="Today", xml_roles="region")
+                action = row((0, 0), "button", target.name, focused=True)
+                driver = Driver(parent, action)
+
+                def change():
+                    if condition == "crossed":
+                        parent["labelled_by"] = "Another goal"
+                    elif condition == "clipped":
+                        action["rect"] = (95, 10, 40, 20)
+                    elif condition == "unreadable":
+                        driver.rows.clear()
+                    else:
+                        state = {"hidden": "SHOWING", "disabled": "ENABLED", "blurred": "FOCUSED"}
+                        action["states"].remove(state[condition])
+
+                with self.assertRaises(JourneyFailure) as failure:
+                    self.window(driver).activate(target, scope_guard=change)
+                self.assertEqual(failure.exception.detail, "recheck")
+                self.assertEqual(driver.keys, [])
+
     def test_observation_failures_classify_the_same_acquired_frame(self):
         target = Target("heading", "expected")
         match = row((0,), "heading", "expected")
