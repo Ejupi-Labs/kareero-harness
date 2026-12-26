@@ -1626,6 +1626,37 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.check_original_save_slot('labelled', True, fault)
 
+    def test_exact_note_inventory_refuses_a_broken_bridge_but_permits_no_text_interface(self):
+        for fault in ('unsupported', 'query', 'content'):
+            with self.subTest(fault=fault):
+                app, api, _, note, panel, _ = self.native_tree()
+                app._word_draft_note_result = None
+                stock = stock_applicant_window(api.pyatspi)
+                for state in (*stock.STATES, 'BUSY'):
+                    setattr(api.pyatspi, 'STATE_' + state, state)
+                for native, role, name in ((note, 'landmark', driver.NOTE_REGION), (panel, 'panel', '')):
+                    native.name = name
+                    native.getRoleName.return_value = role
+                    native.getState.return_value.contains.side_effect = lambda state: state in ('VISIBLE', 'SHOWING')
+                    native.queryText.side_effect = NotImplementedError
+                    native.getRelationSet.return_value = []
+                if fault == 'query':
+                    panel.queryText.side_effect = RuntimeError('bridge')
+                elif fault == 'content':
+                    panel.queryText.side_effect = None
+                    panel.queryText.return_value.characterCount = 1
+                    panel.queryText.return_value.getText.side_effect = RuntimeError('bridge')
+                with (patch.dict(sys.modules, {'installed_applicant_window': stock}), driver.exact_inventory(app)):
+                    if fault == 'unsupported':
+                        tree = driver.snapshot(app)
+                        self.assertEqual(tree[-1]['observed_name'], '')
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-tree$') as refusal:
+                            driver.snapshot(app)
+                        self.assertEqual(refusal.exception.invariant, 'read')
+                panel.queryText.assert_called_once_with()
+                app.key.assert_not_called()
+
     def test_stock_note_capture_distinguishes_missing_name_without_rereading_it(self):
         app, desktop, _, _, _, node = self.native_tree()
         stock = stock_applicant_window(desktop.pyatspi)
