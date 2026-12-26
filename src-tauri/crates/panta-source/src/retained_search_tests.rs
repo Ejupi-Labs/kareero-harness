@@ -1261,15 +1261,34 @@ fn first_settlement_rejects_an_earlier_clock_and_rejoins_exact_committed_evidenc
     let charged = searches
         .reserve_start(review.consent, START, |_| Ok(()))
         .unwrap();
+    {
+        let db = Connection::open(
+            dir.path()
+                .join("swiss-listing-access/request-budget-v3.sqlite3"),
+        )
+        .unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "persist");
+        assert_eq!(
+            db.execute(
+                "UPDATE provider SET last_clock=?1 WHERE singleton=1",
+                [START + 1]
+            )
+            .unwrap(),
+            1
+        );
+    }
     let before = files(dir.path());
     assert!(
         charged
-            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START - 1)
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
             .is_err()
     );
     assert_eq!(files(dir.path()), before);
     charged
-        .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
+        .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START + 1)
         .unwrap();
 
     let original = protected_reader(dir.path()).unwrap().unwrap();
@@ -1403,4 +1422,47 @@ fn damaged_foreign_outcome_does_not_poison_a_shelf_or_authorize_accounting() {
         Err(UNAVAILABLE)
     );
     assert_eq!(files(dir.path()), before);
+}
+
+#[test]
+fn cloned_charge_has_only_one_durable_terminal_transition() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let review = opt_in(&mut searches, selected, START);
+    let charged = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    let duplicate = charged.clone();
+    let start = Barrier::new(2);
+    let (a, b) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            start.wait();
+            charged.settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
+        });
+        start.wait();
+        let other = duplicate.settle_first(FirstSettlement::WithdrawnBeforeHandoff, START);
+        (worker.join().unwrap(), other)
+    });
+    assert!(!(a.is_ok() && b.is_ok()));
+    let result = searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                current.with_original_first_result(&origin, review.collection, review.consent, Ok)
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        result,
+        RetainedFirstResult::Settled {
+            observed: START,
+            outcome: RetainedFirstOutcome::Failure {
+                failure: RetainedFirstFailure::Withdrawn,
+                request_id: None
+            },
+        }
+    ));
 }

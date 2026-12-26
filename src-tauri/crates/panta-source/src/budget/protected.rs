@@ -5,7 +5,8 @@ use crate::{
     retained_search::{
         RetainedAdmission,
         retained_settlement::{
-            FirstCharge, FirstSettlement, settle_first_rows, validate_links, verify_first_settled,
+            FirstCharge, FirstSettlement, settle_first_rows, validate_first_structure,
+            validate_links, verify_first_settled,
         },
     },
 };
@@ -93,9 +94,19 @@ impl ProtectedBudget {
             &self.binding(),
             |rows| {
                 let rows = Rows::Protected(rows);
-                Ok(validate_links(&rows, self.binding()).and_then(|()| read(&rows)))
+                Ok(validate_first_structure(&rows).and_then(|()| read(&rows)))
             },
         )?
+    }
+
+    fn read_accounting<T>(
+        &self,
+        read: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        self.read(|rows| {
+            validate_links(rows, self.binding())?;
+            read(rows)
+        })
     }
 
     pub(crate) fn check_start(
@@ -105,17 +116,17 @@ impl ProtectedBudget {
         now: i64,
         capacity: impl FnOnce(&Rows<'_>) -> Result<(), AccessError>,
     ) -> Result<(), AccessError> {
-        self.read(|rows| {
+        self.read_accounting(|rows| {
             check_admission(rows, brief, operation, AttemptKind::Initial, now)?;
             capacity(rows)
         })
     }
 
-    fn write(
+    fn write<T>(
         &self,
         initialize: Option<Uuid>,
-        change: impl FnOnce(&Rows<'_>) -> Result<(), AccessError>,
-    ) -> Result<(), AccessError> {
+        change: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         self.verify()?;
         if !self.writable {
             return Err(UNAVAILABLE);
@@ -129,8 +140,9 @@ impl ProtectedBudget {
                 if initialize.is_none() {
                     validate_links(&rows, binding)?;
                 }
-                change(&rows)?;
-                validate_links(&rows, binding)
+                let value = change(&rows)?;
+                validate_links(&rows, binding)?;
+                Ok(value)
             })()
             .map_err(|error| {
                 refusal = Some(error);
@@ -143,7 +155,7 @@ impl ProtectedBudget {
             write_panta_history(pair, &self.history, &binding, change)
         };
         match result {
-            PreparedPairResult::CommittedCandidate(()) => self.verify(),
+            PreparedPairResult::CommittedCandidate(value) => self.verify().map(|()| value),
             PreparedPairResult::RolledBack => Err(refusal.unwrap_or(UNAVAILABLE)),
             PreparedPairResult::CheckOriginal => {
                 self.disputed.store(true, Ordering::Release);
@@ -209,7 +221,7 @@ impl ProtectedBudget {
         brief: Uuid,
         operation: &[u8; 32],
     ) -> Result<(), AccessError> {
-        self.read(|rows| {
+        self.read_accounting(|rows| {
             let committed: bool = rows.query_row(
                 "SELECT EXISTS(SELECT 1 FROM attempts WHERE consent=?1 AND brief=?2 AND operation=?3
                     AND state='in_flight' AND admission_version=3
@@ -231,10 +243,10 @@ impl ProtectedBudget {
         now: i64,
     ) -> Result<(), AccessError> {
         let binding = self.binding();
-        self.write(None, |rows| {
+        let expected = self.write(None, |rows| {
             settle_first_rows(rows, binding, charge, evidence, now)
         })?;
-        self.read(|rows| verify_first_settled(rows, binding, charge))
+        self.read(|rows| verify_first_settled(rows, binding, charge, expected))
     }
 
     pub(crate) fn settle(

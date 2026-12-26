@@ -40,6 +40,7 @@ pub enum RetainedFirstResult {
     },
 }
 
+#[derive(Clone)]
 pub(crate) struct FirstCharge {
     pub consent: Uuid,
     pub goal: Uuid,
@@ -87,11 +88,13 @@ impl CurrentRetainedGoal<'_> {
         };
         history.verify_profile(&self.searches.profile)?;
         history.read(|rows| {
-            let first = first_link(rows, history.binding(), consent)?
-                .ok_or(AccessError::NoCurrentReview)?;
-            if first.goal != self.goal || first.collection != collection {
-                return Err(AccessError::NoCurrentReview);
-            }
+            let first = first_link(
+                rows,
+                history.binding(),
+                consent,
+                Some((self.goal, collection)),
+            )?
+            .ok_or(AccessError::NoCurrentReview)?;
             project(first.result)
         })
     }
@@ -108,6 +111,7 @@ struct FirstLink {
     started: i64,
     last_clock: i64,
     result: RetainedFirstResult,
+    commit: Option<FirstCommit>,
 }
 
 const SELECT_FIRST: &str = "SELECT
@@ -126,16 +130,23 @@ const SELECT_FIRST: &str = "SELECT
     CASE WHEN length(o.digest)=32 THEN o.digest END
     FROM collection_attempts l JOIN retained_collections c ON c.collection=l.collection
     JOIN attempts a ON a.consent=l.consent JOIN provider p ON p.singleton=1
-    LEFT JOIN retained_outcomes o ON o.consent=l.consent WHERE l.consent=?1";
+    LEFT JOIN retained_outcomes o ON o.consent=l.consent WHERE l.consent=?1
+      AND (?2 IS NULL OR (c.goal=?2 AND c.collection=?3))";
 
 fn first_link(
     rows: &Rows<'_>,
     store: [u8; 32],
     consent: Uuid,
+    scope: Option<(Uuid, Uuid)>,
 ) -> Result<Option<FirstLink>, AccessError> {
-    rows.query_row(SELECT_FIRST, [consent.to_string()], |row| {
-        Ok(read_link(row, store, consent))
-    })
+    let (goal, collection) = scope.map_or((None, None), |(goal, collection)| {
+        (Some(goal.to_string()), Some(collection.to_string()))
+    });
+    rows.query_row(
+        SELECT_FIRST,
+        params![consent.to_string(), goal, collection],
+        |row| Ok(read_link(row, store, consent)),
+    )
     .optional()?
     .transpose()
 }
@@ -182,8 +193,8 @@ fn read_link(
     let retry_at: i64 = row.get(13)?;
     let hold: i64 = row.get(15)?;
     let has_outcome: bool = row.get(16)?;
-    let result = if state == "in_flight" && !has_outcome && retry_at == 0 {
-        RetainedFirstResult::InFlight
+    let (result, commit) = if state == "in_flight" && !has_outcome && retry_at == 0 {
+        (RetainedFirstResult::InFlight, None)
     } else {
         if !has_outcome || row.get::<_, i64>(17)? != 1 {
             return Err(UNAVAILABLE);
@@ -230,7 +241,10 @@ fn read_link(
         if state != expected_state || retry_at != deadline || (provider_wide && hold < deadline) {
             return Err(UNAVAILABLE);
         }
-        RetainedFirstResult::Settled { observed, outcome }
+        (
+            RetainedFirstResult::Settled { observed, outcome },
+            Some(FirstCommit { observed, digest }),
+        )
     };
     Ok(FirstLink {
         goal,
@@ -243,26 +257,41 @@ fn read_link(
         started,
         last_clock,
         result,
+        commit,
     })
+}
+
+/// Check the first-only state layout without reading any outcome payload.
+pub(crate) fn validate_first_structure(rows: &Rows<'_>) -> Result<(), AccessError> {
+    let invalid: bool = rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collection_attempts l
+         JOIN attempts a ON a.consent=l.consent
+         LEFT JOIN retained_outcomes o ON o.consent=l.consent
+         WHERE l.ordinal<>1 OR (a.state='in_flight')<>(o.consent IS NULL))",
+        [],
+        |row| row.get(0),
+    )?;
+    if invalid {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
 }
 
 /// Validate every retained link under an ordinary or retained protected access.
 /// The first-only format permits exactly one link per live collection.
 pub(crate) fn validate_links(rows: &Rows<'_>, store: [u8; 32]) -> Result<(), AccessError> {
-    let count: i64 = rows.query_row(
-        "SELECT count(*) FROM (SELECT 1 FROM collection_attempts LIMIT 65)",
-        [],
-        |row| row.get(0),
-    )?;
-    if !(0..=MAX_PROFILE_COLLECTIONS).contains(&count) {
-        return Err(UNAVAILABLE);
-    }
-    for offset in 0..count {
-        let consent = rows.query_row(
-            "SELECT CASE WHEN length(CAST(consent AS BLOB))=36 THEN consent END FROM collection_attempts ORDER BY consent LIMIT 1 OFFSET ?1",
-            [offset], |row| row.get::<_, String>(0),
-        )?;
-        first_link(rows, store, uuid(&consent)?)?.ok_or(UNAVAILABLE)?;
+    let mut previous = None;
+    for count in 0..=MAX_PROFILE_COLLECTIONS {
+        let next = rows.query_row(
+            "SELECT CASE WHEN length(CAST(consent AS BLOB))=36 THEN consent END FROM collection_attempts WHERE (?1 IS NULL OR consent>?1) ORDER BY consent LIMIT 1",
+            [&previous], |row| row.get::<_, String>(0),
+        ).optional()?;
+        let Some(consent) = next else { return Ok(()) };
+        if count == MAX_PROFILE_COLLECTIONS {
+            return Err(UNAVAILABLE);
+        }
+        first_link(rows, store, uuid(&consent)?, None)?.ok_or(UNAVAILABLE)?;
+        previous = Some(consent);
     }
     Ok(())
 }
@@ -326,16 +355,28 @@ fn settled_outcome(
     ))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct FirstCommit {
+    pub observed: i64,
+    pub digest: [u8; 32],
+}
+
 pub(crate) fn settle_first_rows(
     rows: &Rows<'_>,
     store: [u8; 32],
     charge: &FirstCharge,
     evidence: FirstSettlement,
     now: i64,
-) -> Result<(), AccessError> {
-    let first = first_link(rows, store, charge.consent)?.ok_or(UNAVAILABLE)?;
+) -> Result<FirstCommit, AccessError> {
+    let first = first_link(
+        rows,
+        store,
+        charge.consent,
+        Some((charge.goal, charge.collection)),
+    )?
+    .ok_or(UNAVAILABLE)?;
     let exact = charge.operation.reviewed_identity();
-    if now < 0
+    if now < first.last_clock
         || !matches!(first.result, RetainedFirstResult::InFlight)
         || (first.goal, first.collection, first.brief_id, first.started)
             != (
@@ -351,7 +392,7 @@ pub(crate) fn settle_first_rows(
     {
         return Err(UNAVAILABLE);
     }
-    let observed = now.max(first.last_clock);
+    let observed = now;
     let binding = Binding {
         store,
         goal: first.goal,
@@ -411,7 +452,11 @@ pub(crate) fn settle_first_rows(
     {
         return Err(UNAVAILABLE);
     }
-    settle_rows(rows, charge.consent, settlement, observed)
+    settle_rows(rows, charge.consent, settlement, observed)?;
+    Ok(FirstCommit {
+        observed,
+        digest: encoded.digest,
+    })
 }
 
 /// The completed transaction must also be readable after the writer closed.
@@ -419,8 +464,15 @@ pub(crate) fn verify_first_settled(
     rows: &Rows<'_>,
     store: [u8; 32],
     charge: &FirstCharge,
+    expected: FirstCommit,
 ) -> Result<(), AccessError> {
-    let first = first_link(rows, store, charge.consent)?.ok_or(UNAVAILABLE)?;
+    let first = first_link(
+        rows,
+        store,
+        charge.consent,
+        Some((charge.goal, charge.collection)),
+    )?
+    .ok_or(UNAVAILABLE)?;
     if (first.goal, first.collection, first.brief_id, first.started)
         != (
             charge.goal,
@@ -429,7 +481,7 @@ pub(crate) fn verify_first_settled(
             charge.started,
         )
         || first.brief != charge.brief
-        || !matches!(first.result, RetainedFirstResult::Settled { .. })
+        || first.commit != Some(expected)
     {
         return Err(UNAVAILABLE);
     }
