@@ -18,6 +18,7 @@ on:
           - linux-recovery-arm64
           - windows-installed-data
           - offline-observations
+          - installed-retained-search
 
 permissions:
   contents: read
@@ -446,3 +447,49 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests/historical-desktop/startup -p 'test_*.py'
           node --test tests/historical-desktop/inbox/paired-popup-witness.seam.mjs tests/linux-desktop/switch-goals.seam.mjs
+
+  installed-retained-search:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/retain-the-first-response-on-the-original-search-budget' &&
+      github.run_attempt == 1 && inputs.check == 'installed-retained-search'
+    name: Installed Linux retained search qualification
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CHECK_ENVIRONMENT: ${{ runner.environment }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Check controlled inputs and refusals before building
+        run: |
+          set -eu
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          bash -n tests/retained-search-desktop/run_account.sh
+          python3 -B -m unittest discover -s tests/retained-search-desktop -p 'test_*.py'
+      - name: Install ordinary Linux build and session dependencies
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config \
+            libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox \
+            libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Verify the original package and both isolated returns
+        run: |
+          set -eu
+          umask 077
+          python3 -B tests/retained-search-desktop/controlled_build.py
