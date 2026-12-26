@@ -50,6 +50,9 @@ PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE
 NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
+    | frozenset(f'company-draft-private-note-{step}-{fault}' for step in ('add', 'editing')
+                for fault in ('company-heading', 'company-caption', 'note-heading', 'employer', 'privacy'))
+    | {'company-draft-private-note-editing-description'}
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
 )
@@ -152,7 +155,7 @@ def present(tree, value):
     return any(value in values(row) and 'VISIBLE' in row['states'] for row in tree)
 
 
-def scoped_control(tree, heading, label, roles=BUTTONS):
+def scoped_control(tree, heading, label, roles=BUTTONS, *, description_stage='control'):
     branch = scope(tree, heading, 'control') if heading else tree
     selected = only((row for row in branch if row['role'] in roles and row['name'] == label
                      and 'VISIBLE' in row['states']), 'control')
@@ -160,13 +163,14 @@ def scoped_control(tree, heading, label, roles=BUTTONS):
     if isinstance(heading, tuple) and heading[1] == NOTE_REGION and roles == ENTRIES:
         company, _ = heading
         description = company + ' ' + NOTE_PRIVACY
-        need('EDITABLE' in selected['states'] and selected.get('description') == description, 'control')
+        need('EDITABLE' in selected['states'], 'control')
+        need(selected.get('description') == description, description_stage)
         if 'identity' in selected:
-            targets = selected['note_description_targets']
+            targets = selected.get('note_description_targets', ())
             local = [row for target in targets for row in branch
                      if row['identity'] == target and 'VISIBLE' in row['states']]
             need(len(targets) == len(local) == 2 and
-                 [values(row) for row in local] == [{company}, {NOTE_PRIVACY}], 'control')
+                 [values(row) for row in local] == [{company}, {NOTE_PRIVACY}], description_stage)
     return selected
 
 
@@ -542,7 +546,11 @@ def keyboard(app):
 
 
 def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
+    note_add = label == 'Add note' and isinstance(heading, tuple) and heading[1] == NOTE_REGION
+
     def lookup(tree):
+        if note_add:
+            private_note_editor_anchors(tree, heading)
         if heading and not isinstance(heading, tuple) and not any(row['role'] == 'heading' and heading in values(row)
                                and 'VISIBLE' in row['states'] for row in tree):
             return None
@@ -556,6 +564,8 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
     for _ in range(60):
         need(time.monotonic() < deadline, 'focus')
         tree = snapshot(app, visit=visit, surface=surface)
+        if note_add:
+            private_note_editor_anchors(tree, heading)
         current = scoped_control(tree, heading, label, roles)
         need(current['identity'] == before['identity'], 'focus')
         if 'FOCUSED' in current['states']:
@@ -914,26 +924,59 @@ def opened_note_evidence(app, panel, stage, *words):
          and 'BUSY' not in region['states'] and all(present(branch, word) for word in words), stage)
 
 
-def open_empty_note_editor(app, panel):
+def private_note_editor_anchors(tree, panel, previous=None):
     company_name, _ = panel
+    bound = []
 
-    def anchors(tree):
-        company, note = note_binding(tree, panel, 'control')
-        branch = [row for row in tree if inside(row, note['path'])]
-        company_title = only((row for row in tree if row['role'] == 'heading'
-                              and values(row) == {company_name} and 'VISIBLE' in row['states']), 'control')
-        note_title = only((row for row in branch if row['path'] == (*note['path'], 0)
-                           and row['role'] == 'heading' and values(row) == {NOTE_REGION}
-                           and 'VISIBLE' in row['states']), 'control')
-        descriptions = tuple(only((row for row in branch if row['role'] == 'paragraph'
-                                   and values(row) == {text} and ENABLED <= row['states']
-                                   and row['path'][:-1] == note['path']), 'control')
-                             for text in (company_name, NOTE_PRIVACY))
-        bound = tuple(native_binding(row, 'control') for row in
-                      (company, note, company_title, note_title, *descriptions))
-        need(len({identity for identity, _ in bound}) == len(bound), 'control')
-        return note, branch, bound
+    def hold(row, stage):
+        identity = native_binding(row, stage) if row is not None else None
+        if previous is not None:
+            need(identity == previous[len(bound)], stage)
+        bound.append(identity)
 
+    def region(label, branch):
+        return only((row for row in branch if row['role'] in NAMED_REGIONS and row['name'] == label
+                     and 'VISIBLE' in row['states']), 'control')
+
+    company = region(COMPANY_REGION, tree)
+    need('BUSY' not in company['states'], 'control')
+    company_rows = [row for row in tree if inside(row, company['path'])]
+    note = region(NOTE_REGION, tree)
+    need(note in company_rows, 'control')
+    branch = [row for row in company_rows if inside(row, note['path'])]
+    hold(company, 'control')
+    hold(note, 'control')
+
+    heading = only((row for row in tree if row['role'] == 'heading'
+                    and company_name in values(row) and 'VISIBLE' in row['states']), 'company-heading')
+    name, separator, label = company_name.partition(' · ')
+    need(separator and heading in company_rows and heading['name'] == company_name
+         and heading['text'] in ('', company_name, name), 'company-heading')
+    hold(heading, 'company-heading')
+    caption = None
+    if heading['text'] == name:
+        caption = only((row for row in company_rows if label in values(row)
+                        and 'VISIBLE' in row['states']), 'company-caption')
+        slot = (*heading['path'][:-1], heading['path'][-1] + 1)
+        need(caption['role'] == 'paragraph' and values(caption) == {label} and caption['path'] == slot,
+             'company-caption')
+    hold(caption, 'company-caption')
+
+    note_title = only((row for row in branch if row['path'] == (*note['path'], 0)
+                       and row['role'] == 'heading' and values(row) == {NOTE_REGION}
+                       and 'VISIBLE' in row['states']), 'note-heading')
+    hold(note_title, 'note-heading')
+    for text, stage in ((company_name, 'employer'), (NOTE_PRIVACY, 'privacy')):
+        description = only((row for row in branch if row['role'] == 'paragraph'
+                            and values(row) == {text} and ENABLED <= row['states']
+                            and row['path'][:-1] == note['path']), stage)
+        hold(description, stage)
+    identities = [item[0] for item in bound if item is not None]
+    need(len(set(identities)) == len(identities), 'control')
+    return note, branch, tuple(bound)
+
+
+def open_empty_note_editor(app, panel):
     def keyboard_controls(tree):
         return [row for row in tree if 'FOCUSED' in row['states']
                 and ('FOCUSABLE' in row['states'] or row['role'] in BUTTONS + ENTRIES + SELECTS)]
@@ -945,7 +988,7 @@ def open_empty_note_editor(app, panel):
 
     def start():
         add, tree = focus(app, panel, 'Add note')
-        note, branch, bound = anchors(tree)
+        note, branch, bound = private_note_editor_anchors(tree, panel)
         need('BUSY' not in note['states'] and add is scoped_control(tree, panel, 'Add note')
              and present(branch, 'No private note saved.'), 'control')
         native_binding(add, 'control')
@@ -964,8 +1007,7 @@ def open_empty_note_editor(app, panel):
             need(time.monotonic() < deadline, 'focus')
             tree = snapshot(app)
             need(time.monotonic() < deadline, 'focus')
-            note, branch, current = anchors(tree)
-            need(current == bound, 'control')
+            note, branch, _ = private_note_editor_anchors(tree, panel, bound)
             if allow_pending and (branch == before or 'BUSY' in note['states']):
                 waiting = [(native_binding(row, 'control'), row['name'])
                            for row in branch if row['role'] in BUTTONS]
@@ -976,16 +1018,17 @@ def open_empty_note_editor(app, panel):
                 return None
             need('BUSY' not in note['states'], 'control')
             need(not any(row['name'] == 'Add note' for row in branch), 'control')
-            field = scoped_control(tree, panel, 'Your private note', ENTRIES)
+            field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_stage='description')
             need(tuple(field.get('note_description_targets', ())) == tuple(
-                identity for identity, _ in bound[-2:]), 'control')
+                identity for identity, _ in bound[-2:]), 'description')
             need(field.get('raw_note') == '', 'text')
             save = scoped_control(tree, panel, 'Save note')
             cancel = scoped_control(tree, panel, 'Cancel')
             need([row for row in branch if row['role'] in BUTTONS] == [save, cancel], 'control')
             focused(tree, field)
             proof = tuple(native_binding(row, 'control') for row in (field, save, cancel))
-            need(len({identity for identity, _ in (*bound, *proof)}) == len(bound) + len(proof), 'control')
+            identities = [item[0] for item in (*bound, *proof) if item is not None]
+            need(len(set(identities)) == len(identities), 'control')
             need(time.monotonic() < deadline, 'focus')
             return field, proof
 
