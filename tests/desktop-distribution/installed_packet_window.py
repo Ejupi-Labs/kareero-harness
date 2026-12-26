@@ -15,7 +15,7 @@ from gi.repository import GLib
 
 from installed_packet_check import (
     ADDRESS, CONTRIBUTION, EMPLOYER, EXCERPT, GOAL, MOTIVATION, SOURCE, TITLE,
-    CheckFailure, require, sha,
+    CheckFailure, MANUAL_LISTING_BINDING_DETAILS, require, sha,
 )
 
 
@@ -434,10 +434,12 @@ def manual_text_row(row, children, *, compare_parent=True):
     return None
 
 
-def manual_pair(rows, label, children):
+def manual_pair(rows, label, children, *, missing_term=None):
     terms = [(i, text) for i, row in enumerate(rows) if row["role"] == "description term"
              and (text := manual_text_row(row, children)) is not None and text_values(text) == {label}]
     if len(terms) != 1:
+        if not terms and missing_term is not None:
+            missing_term()
         return None, len(terms) > 1
     i, text = terms[0]
     if "VISIBLE" not in (rows[i]["states"] & text["states"]):
@@ -460,7 +462,7 @@ def manual_path_collapsed(row, index):
     return False
 
 
-def manual_article_sample(rows, reference):
+def manual_article_sample(rows, reference, *, diagnose=None):
     """Return a bound article, None for unavailable evidence or False for a disagreement."""
     index = tree_index(rows)
     children = {}
@@ -470,74 +472,111 @@ def manual_article_sample(rows, reference):
     base = f"Assess for this goal for {TITLE}, entered manually, listing "
     label = base + reference
     named_actions = [row for row in rows if row["role"] in BUTTONS and row["name"] == label]
+    exact = bool(named_actions)
+
+    def rejected(detail, result=None):
+        if diagnose is not None and (exact or result is False or detail == "action-absent"):
+            diagnose(detail, result is False)
+        return result
+
     if len(named_actions) > 1:
-        return False
+        return rejected("action-ambiguous", False)
     if not named_actions:
         # A foreign card alone proves nothing. An alternate action on the
         # article whose own ID still matches is a positive disagreement.
         named_actions = [row for row in rows if row["role"] in BUTTONS and row["name"].startswith(base)
                          and re.fullmatch(LISTING_ID, row["name"][len(base):])]
-    if len(named_actions) != 1 or "VISIBLE" not in named_actions[0]["states"]:
+    if len(named_actions) != 1:
+        if not named_actions and any(row["role"] == "article" and "VISIBLE" in row["states"] for row in rows):
+            return rejected("action-absent")
         return None
+    if "VISIBLE" not in named_actions[0]["states"]:
+        return rejected("node-state")
     action = named_actions[0]
     parent = index.get(action["parent"])
-    if parent is None or "VISIBLE" not in parent["states"] or manual_path_collapsed(action, index):
-        return None
+    if parent is None:
+        return rejected("owner-missing")
+    if "VISIBLE" not in parent["states"] or manual_path_collapsed(action, index):
+        return rejected("node-state")
     if (parent["role"] == "article" or any(row["role"] in ("heading", "description list")
                                           for row in children.get(parent["id"], ()))):
-        return False if action["name"] == label else None
+        return rejected("owner-flattened", False if exact else None)
 
     articles = []
+    alternate = []
     # WebKit may flatten the action wrapper into the row. Otherwise only
     # the wrapper's direct siblings can be the article that owns the action.
     for owner in (parent, index.get(parent["parent"])):
         if owner is None or "VISIBLE" not in owner["states"]:
             continue
         for article in children.get(owner["id"], ()):
-            if (article["id"] == parent["id"] or article["role"] not in ("article", "section", "panel")
-                    or "VISIBLE" not in article["states"]):
+            if article["id"] == parent["id"] or "VISIBLE" not in article["states"]:
                 continue
             body = children.get(article["id"], ())
+            if article["role"] not in ("article", "section", "panel"):
+                if exact and article["role"] in ("group", "list item"):
+                    roles = [row["role"] for row in body if "VISIBLE" in row["states"]]
+                    if roles.count("heading") == 1 and roles.count("description list") == 1:
+                        alternate.append(article)
+                continue
             headings = [row for row in body if row["role"] == "heading"]
             lists = [row for row in body if row["role"] == "description list"]
             if headings or lists:
-                articles.append((headings, lists))
+                articles.append((headings, lists, body))
     if len(articles) > 1:
-        return False if action["name"] == label else None
+        return rejected("article-ambiguous", False if exact else None)
     if not articles:
-        return None
-    headings, lists = articles[0]
+        if len(alternate) > 1:
+            return rejected("article-ambiguous")
+        return rejected("article-alternate" if alternate else "article-missing")
+    headings, lists, body = articles[0]
     if len(headings) > 1 or len(lists) > 1:
-        return False if action["name"] == label else None
-    if (not headings or not lists or "VISIBLE" not in lists[0]["states"]
-            or manual_path_collapsed(lists[0], index) or "COLLAPSED" in headings[0]["states"]):
-        return None
+        return rejected("article-structure", False if exact else None)
+    if not headings:
+        return rejected("heading-missing")
+    if not lists:
+        alternate_lists = [row for row in body if row["role"] in ("group", "list", "section")
+                           and "VISIBLE" in row["states"]
+                           and any(term["role"] == "description term" and "VISIBLE" in term["states"]
+                                   and text_values(term) == {"Listing ID"} for term in children.get(row["id"], ()))]
+        if len(alternate_lists) > 1:
+            return rejected("article-structure")
+        return rejected("description-alternate" if alternate_lists else "description-missing")
+    if ("VISIBLE" not in lists[0]["states"] or manual_path_collapsed(lists[0], index)
+            or "COLLAPSED" in headings[0]["states"]):
+        return rejected("article-state")
 
     heading = headings[0]
     displayed_heading = manual_text_row(heading, children)
     if displayed_heading is None or not text_values(displayed_heading):
-        return None
+        return rejected("displayed-text")
     listing_facts = children.get(lists[0]["id"], ())
-    identifier, duplicate = manual_pair(listing_facts, "Listing ID", children)
+    term_missing = False
+
+    def missing_term():
+        nonlocal term_missing
+        term_missing = True
+
+    identifier, duplicate = manual_pair(listing_facts, "Listing ID", children, missing_term=missing_term)
     if duplicate:
-        return False if action["name"] == label else None
+        return rejected("reference-pair", False if exact else None)
     if identifier is None or identifier["role"] != "description value":
-        return None
+        return rejected("reference-term" if term_missing else "reference-pair")
     displayed_id = manual_text_row(identifier, children)
     if displayed_id is None or not text_values(displayed_id):
-        return None
-    if action["name"] != label:
-        return False if text_values(displayed_id) == {reference} else None
+        return rejected("displayed-text")
+    if not exact:
+        return rejected("identity", False) if text_values(displayed_id) == {reference} else None
     if text_values(displayed_heading) != {TITLE} or text_values(displayed_id) != {reference}:
-        return False
+        return rejected("identity", False)
     if "VISIBLE" not in (heading["states"] & displayed_heading["states"]
                          & identifier["states"] & displayed_id["states"]):
-        return None
+        return rejected("article-state")
     for row in rows:
         if row["id"] != identifier["id"] and row["role"] == "description value":
             displayed = manual_text_row(row, children)
             if displayed is not None and text_values(displayed) == {reference}:
-                return False
+                return rejected("identity", False)
     return heading, displayed_heading, action, listing_facts, children
 
 
@@ -576,17 +615,29 @@ class ManualListingEvidence:
         self.bound = False
         self.unbound = False
         self.identity_conflict = False
+        self.binding_conflict = None
+        self.binding_boundary = None
         self.incomplete = False
         self.previous = None
         self.stationary = False
         self.anchors = None
 
+    def binding_diagnostic(self, detail, conflict):
+        if conflict and self.binding_conflict is None:
+            self.binding_conflict = detail
+        if (self.binding_boundary is None or
+                MANUAL_LISTING_BINDING_DETAILS.index(detail) >
+                MANUAL_LISTING_BINDING_DETAILS.index(self.binding_boundary)):
+            self.binding_boundary = detail
+
     def collect(self, rows, viewport):
         self.anchors = None
         try:
-            article = manual_article_sample(rows, self.reference)
+            article = manual_article_sample(rows, self.reference, diagnose=self.binding_diagnostic)
         except (TypeError, ValueError):
             self.incomplete = True
+            if rows:
+                self.binding_diagnostic("ancestry", False)
             return
         if article is False:
             self.identity_conflict = True
@@ -651,7 +702,8 @@ class ManualListingEvidence:
 
     def public_reason(self, diagnostic):
         if not self.bound or self.identity_conflict:
-            return "listing-evidence-binding"
+            detail = self.binding_conflict if self.identity_conflict else self.binding_boundary
+            return "listing-evidence-binding" if detail is None else f"listing-evidence-binding-{detail}"
         for field, expected in MANUAL_LISTING_FIELDS:
             if expected not in self.seen:
                 suffix = "-" + diagnostic[1] if diagnostic and diagnostic[0] == field else ""

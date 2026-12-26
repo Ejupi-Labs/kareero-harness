@@ -43,7 +43,16 @@ STEPS = (("ordinary-account", "installed-package", "empty-workspace", "first-win
          + ("first-window-closed", "review-verified", "second-window") + REOPEN
          + ("second-window-closed", "original-records-unchanged", "both-exports-match", "scope-retired"))
 MANUAL_SHELF_PREFIX = STEPS[:STEPS.index("manual-listing-opened")]
+# Ordered from the earliest observable boundary to the strongest binding evidence.
+MANUAL_LISTING_BINDING_DETAILS = (
+    "ancestry", "action-absent", "action-ambiguous", "owner-missing", "node-state", "owner-flattened",
+    "article-missing", "article-alternate", "article-ambiguous", "article-structure", "heading-missing",
+    "description-missing", "description-alternate", "article-state", "reference-term", "reference-pair",
+    "displayed-text", "identity",
+)
 MANUAL_LISTING_EVIDENCE_FAILURES = {"listing-evidence-binding"} | {
+    f"listing-evidence-binding-{detail}" for detail in MANUAL_LISTING_BINDING_DETAILS
+} | {
     f"listing-evidence-{field}{suffix}"
     for field in ("title", "employer", "address", "excerpt", "source-status", "entry-method")
     for suffix in ("", "-role", "-bounds-unavailable", "-clipped", "-outside", "-sampling", "-motion-unobserved")
@@ -249,8 +258,7 @@ def checked_result(data, pins, status):
         return data if steps == list(STEPS) and data["reason"] == "complete" else None
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in FAILURES and len(steps) < len(STEPS)):
-        if (data["reason"] in MANUAL_SHELF_FAILURES
-                and len(steps) != len(MANUAL_SHELF_PREFIX)):
+        if data["reason"] in MANUAL_SHELF_FAILURES and tuple(steps) != MANUAL_SHELF_PREFIX:
             return None
         if (data["reason"] in COLD_HISTORY_READER_FAILURES
                 and len(steps) != STEPS.index("original-packet-reopened")):
