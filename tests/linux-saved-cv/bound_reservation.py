@@ -564,6 +564,20 @@ def publication_events(movement, case, *, ledger_changed=False, witness=False, s
                 and target == (publication.IN_MOVED_TO, source[1], recorded.SNAPSHOT.encode()))
 
 
+def require_publication_ledger(actor, case, inventory, stage):
+    """Match the live writer before the fence and require release at each commit."""
+    import first_reservation as first
+
+    require(first.JOURNAL not in inventory)
+    entry = inventory[first.LEDGER]
+    if stage in ("publication-held", "publication-refused"):
+        first.require_actor_inode(actor, case, first.LEDGER, entry)
+    else:
+        require(stage in ("publication-fenced", "publication-witnessed",
+                          "publication-claimed", "publication-completed"))
+        require(first.reserved_owner(case.root / first.LEDGER, entry) is None)
+
+
 def run_recorded_case(run, case, route, journey, candidate, deadline):
     from contextlib import ExitStack
 
@@ -608,12 +622,12 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         require(first.materials_rows(case) == original_material)
         return rows
 
-    def still_held(actor, inventory):
+    def still_held(actor, inventory, stage):
         for leaf in ("configuration", publication.DATA):
             first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
         first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
         first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
-        require(first.JOURNAL not in inventory and first.reserved_owner(case.root / first.LEDGER, inventory[first.LEDGER]) is None)
+        require_publication_ledger(actor, case, inventory, stage)
 
     def complete(inventory):
         head, rows = retained(inventory)
@@ -644,13 +658,13 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         publisher.materials("HELD")
         publisher.payload("publication-held", binding_digest, proof)
         case.unchanged(original)
-        still_held(publisher, original)
+        still_held(publisher, original, "publication-held")
         phase(original, 0)
         boundary("publication-held", publisher, held=True, phase=0)
         publication_events(movement, case)
         contender.reply()
         contender.paused("publication-refused")
-        still_held(publisher, original)
+        still_held(publisher, original, "publication-refused")
         case.unchanged(original)
         phase(original, 0)
         events.append({"step": "publication-refused", "process": actor_identity(contender),
@@ -664,7 +678,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         publisher.payload("publication-fenced", binding_digest, proof)
         fenced = case.snapshot()
         first.unchanged_files(original, fenced, changed=(first.LEDGER,))
-        still_held(publisher, fenced)
+        still_held(publisher, fenced, "publication-fenced")
         phase(fenced, 1)
         publication_events(movement, case, ledger_changed=True)
         boundary("publication-fenced", publisher, held=True, phase=1)
@@ -673,7 +687,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         publisher.payload("publication-witnessed", binding_digest, proof)
         witnessed = case.snapshot()
         first.unchanged_files(fenced, witnessed, added=(witness_leaf,))
-        still_held(publisher, witnessed)
+        still_held(publisher, witnessed, "publication-witnessed")
         phase(witnessed, 1)
         require(case.read(witness_leaf, 16) == bytes.fromhex(reservation["store_witness"].replace("-", "")))
         publication_events(movement, case, witness=True)
@@ -683,7 +697,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         publisher.payload("publication-claimed", binding_digest, proof)
         claimed = case.snapshot()
         first.unchanged_files(witnessed, claimed, changed=(first.LEDGER,))
-        still_held(publisher, claimed)
+        still_held(publisher, claimed, "publication-claimed")
         phase(claimed, 2)
         publication_events(movement, case, ledger_changed=True)
         boundary("publication-claimed", publisher, held=True, phase=2, witness=True)
@@ -692,7 +706,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         publisher.payload("publication-completed", binding_digest, proof)
         published = case.snapshot()
         first.unchanged_files(claimed, published, changed=(first.LEDGER,), added=(snapshot_leaf,))
-        still_held(publisher, published)
+        still_held(publisher, published, "publication-completed")
         snapshot_digest = complete(published)
         publication_events(movement, case, ledger_changed=True, snapshot=True)
         boundary("publication-completed", publisher, held=True, phase=2, witness=True, snapshot=True,
