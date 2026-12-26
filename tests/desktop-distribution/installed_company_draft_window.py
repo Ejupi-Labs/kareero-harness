@@ -646,6 +646,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             row['raw_note'] = raw_note_value(desktop, node)
         elif (strict_inventory and not readiness and not save_inventory and not save_observation
               and in_note and row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
+              and 'EDITABLE' not in row['states'] and row['name'] != 'Your private note'
               and NOTE in values(row)):
             # Use this same native inventory. Keep editor relation capture enabled.
             row['raw_note'] = raw_note_value(desktop, node)
