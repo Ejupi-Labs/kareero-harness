@@ -603,6 +603,74 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 self.refused(self.driver([rows] * 24))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
 
+    def test_reference_term_carriers_explain_only_a_same_frame_refusal(self):
+        for fault, detail in (
+            ("alternate", "alternate-adjacent"),
+            ("child", "child-adjacent"),
+            ("wrapped", "nested-grouped"),
+            ("split", "split-adjacent"),
+            ("decorated", "decorated-adjacent"),
+            ("disagreement", "disagreement-adjacent"),
+            ("outside", "alternate-outside"),
+            ("different", "disputed"),
+            ("duplicate", "disputed"),
+        ):
+            with self.subTest(fault=fault):
+                rows = self.reference_term_frame(fault)
+                self.refused(self.driver([rows] * 24))
+                self.assertEqual(self.refusal.manual_listing_public_reason,
+                                 "listing-evidence-binding-reference-term-" + detail)
+
+    def reference_term_frame(self, fault):
+        rows = self.article()
+        term, value = (next(row for row in rows if row["id"] == key) for key in (19, 20))
+
+        def leaf(key, parent, depth, text, role="static"):
+            return dict(record(text, role), id=key, parent=parent, depth=depth)
+
+        if fault == "wrapped":
+            rows.insert(rows.index(term), leaf(23, 6, 6, "", "group"))
+            term.update(parent=23, depth=7)
+            value.update(parent=23, depth=7)
+        elif fault in ("child", "split", "disagreement"):
+            term["name"] = "Outdated caption" if fault == "disagreement" else ""
+            if fault == "child":
+                term["role"] = "section"
+            if fault == "split":
+                rows.extend((leaf(23, 19, 7, "Listing"), leaf(24, 19, 7, "ID")))
+            else:
+                rows.append(leaf(23, 19, 7, "Listing ID"))
+        elif fault == "decorated":
+            term["name"] = "\ufffc Lis ting ID"
+        else:
+            term["role"] = "static"
+            if fault == "outside":
+                rows.remove(value)
+                rows.insert(rows.index(term) - 2, value)
+            elif fault == "different":
+                value["name"] = CROSSED_LISTING
+            elif fault == "duplicate":
+                rows.append(dict(value, id=23))
+        return rows
+
+    def test_reference_term_detail_disagrees_across_frames_and_yields_to_stronger_binding(self):
+        first = self.reference_term_frame("alternate")
+        later = self.reference_term_frame("wrapped")
+        self.refused(self.driver([first, later] + [[]] * 22))
+        self.assertEqual(self.refusal.manual_listing_public_reason,
+                         "listing-evidence-binding-reference-term-conflict")
+        pair = self.article({"reference": {"role": "label"}})
+        self.refused(self.driver([first, later, pair] + [[]] * 21))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-reference-pair")
+        wrong = self.article(reference=CROSSED_LISTING)
+        self.refused(self.driver([first, wrong] + [[]] * 22))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-identity")
+        for heading in ({"name": "Other title"}, {"states": ENABLED - {"VISIBLE"}}):
+            frame = self.reference_term_frame("alternate")
+            next(row for row in frame if row["id"] == 5).update(heading)
+            self.refused(self.driver([frame] * 24))
+            self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-reference-term")
+
     def test_binding_keeps_first_conflict_after_a_later_healthy_sample(self):
         first = self.article(reference=CROSSED_LISTING)
         later = self.article()
