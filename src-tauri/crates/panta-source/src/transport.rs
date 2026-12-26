@@ -7,6 +7,13 @@ use url::Url;
 use crate::{ErrorBodyState, ErrorDiagnostic, ReadFailure, Response, error_diagnostic};
 
 const DEADLINE: Duration = Duration::from_secs(8);
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    pub(crate) static RETAINED_TEST_TIME_ADVANCE: std::cell::Cell<Duration> = const {
+        std::cell::Cell::new(Duration::ZERO)
+    };
+}
+
 const ERROR_BODY_LIMIT: usize = 4096;
 const ERROR_BODY_BUDGET: Duration = Duration::from_millis(100);
 pub(crate) const MAX_BYTES: usize = 512 * 1024;
@@ -115,7 +122,7 @@ async fn get_with_deadline(
         .await
         .map_err(|_| ReadFailure::Timeout)?
         .map_err(classify_error)?;
-    read_response(response, until).await
+    read_response(response, until, false).await
 }
 
 fn send_request(
@@ -158,6 +165,7 @@ mod retained_send {
     pub(crate) struct PreparedSend {
         client: Client,
         url: Url,
+        until: tokio::time::Instant,
         #[cfg(any(test, feature = "fixture-responses"))]
         first_polls: Option<Arc<AtomicUsize>>,
     }
@@ -170,10 +178,12 @@ mod retained_send {
             destination: &Destination,
         ) -> Result<Self, ReadFailure> {
             let original = provider_url(reviewed)?;
+            let until = tokio::time::Instant::now() + DEADLINE;
             match destination {
                 Destination::Provider => Ok(Self {
                     client: client()?,
                     url: original,
+                    until,
                     #[cfg(any(test, feature = "fixture-responses"))]
                     first_polls: None,
                 }),
@@ -195,6 +205,7 @@ mod retained_send {
                     Ok(Self {
                         client,
                         url,
+                        until,
                         first_polls: first_polls.clone(),
                     })
                 }
@@ -203,20 +214,56 @@ mod retained_send {
 
         /// Invoked only inside the native authority callback. Construct and poll
         /// the actual request together, preserving that future for the wait.
-        pub(crate) fn start(&self, cx: &mut Context<'_>) -> StartedSend {
-            let until = tokio::time::Instant::now() + DEADLINE;
+        pub(crate) fn start(&self, cx: &mut Context<'_>) -> Result<StartedSend, ReadFailure> {
+            if retained_now() >= self.until {
+                return Err(ReadFailure::Timeout);
+            }
             let mut future: SendFuture = Box::pin(send_request(&self.client, self.url.clone()));
+            if retained_now() >= self.until {
+                return Err(ReadFailure::Timeout);
+            }
             let first = future.as_mut().poll(cx);
             #[cfg(any(test, feature = "fixture-responses"))]
             if let Some(first_polls) = &self.first_polls {
                 first_polls.fetch_add(1, Ordering::Release);
             }
-            StartedSend {
+            Ok(StartedSend {
                 future,
                 first,
-                until,
-            }
+                until: self.until,
+            })
         }
+    }
+
+    fn retained_now() -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
+        #[cfg(test)]
+        let now = now + RETAINED_TEST_TIME_ADVANCE.get();
+        now
+    }
+
+    pub(super) async fn retained_timeout<T>(
+        until: tokio::time::Instant,
+        future: impl Future<Output = T>,
+    ) -> Result<T, ReadFailure> {
+        let mut future = std::pin::pin!(future);
+        tokio::time::timeout_at(
+            until,
+            std::future::poll_fn(|cx| {
+                if retained_now() >= until {
+                    return Poll::Ready(Err(ReadFailure::Timeout));
+                }
+                future.as_mut().poll(cx).map(|value| {
+                    if retained_now() >= until {
+                        Err(ReadFailure::Timeout)
+                    } else {
+                        Ok(value)
+                    }
+                })
+            }),
+        )
+        .await
+        .map_err(|_| ReadFailure::Timeout)?
     }
 
     pub(crate) struct StartedSend {
@@ -227,14 +274,15 @@ mod retained_send {
 
     impl StartedSend {
         pub(crate) async fn finish(self) -> Result<Reply, ReadFailure> {
-            let response = match self.first {
-                Poll::Ready(value) => value,
-                Poll::Pending => tokio::time::timeout_at(self.until, self.future)
-                    .await
-                    .map_err(|_| ReadFailure::Timeout)?,
-            }
+            let response = retained_timeout(self.until, async {
+                match self.first {
+                    Poll::Ready(value) => value,
+                    Poll::Pending => self.future.await,
+                }
+            })
+            .await?
             .map_err(classify_error)?;
-            read_response(response, self.until).await
+            read_response(response, self.until, true).await
         }
     }
 }
@@ -245,7 +293,10 @@ pub(crate) use retained_send::{Destination as RetainedDestination, PreparedSend,
 async fn read_response(
     mut response: reqwest::Response,
     until: tokio::time::Instant,
+    retained: bool,
 ) -> Result<Reply, ReadFailure> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = retained;
     let received_at = OffsetDateTime::now_utc();
     let headers = response.headers();
     let status = response.status().as_u16();
@@ -276,11 +327,23 @@ async fn read_response(
         {
             return Err(ReadFailure::Source(crate::ProviderFailure::InvalidResponse));
         }
-        while let Some(chunk) = tokio::time::timeout_at(until, response.chunk())
-            .await
-            .map_err(|_| ReadFailure::Timeout)?
-            .map_err(classify_error)?
-        {
+        loop {
+            let chunk = response.chunk();
+            #[cfg(target_os = "linux")]
+            let chunk = if retained {
+                retained_send::retained_timeout(until, chunk).await?
+            } else {
+                tokio::time::timeout_at(until, chunk)
+                    .await
+                    .map_err(|_| ReadFailure::Timeout)?
+            };
+            #[cfg(not(target_os = "linux"))]
+            let chunk = tokio::time::timeout_at(until, chunk)
+                .await
+                .map_err(|_| ReadFailure::Timeout)?;
+            let Some(chunk) = chunk.map_err(classify_error)? else {
+                break;
+            };
             if chunk.len() > MAX_BYTES - body.len() {
                 return Err(ReadFailure::Source(crate::ProviderFailure::InvalidResponse));
             }
@@ -300,10 +363,16 @@ async fn read_response(
             ErrorDiagnostic::unavailable(ErrorBodyState::TooLarge)
         } else {
             let end = until.min(tokio::time::Instant::now() + ERROR_BODY_BUDGET);
-            match tokio::time::timeout_at(end, collect_error_body(&mut response)).await {
-                Ok(diagnostic) => diagnostic,
-                Err(_) => ErrorDiagnostic::unavailable(ErrorBodyState::TimedOut),
-            }
+            let body = collect_error_body(&mut response);
+            #[cfg(target_os = "linux")]
+            let diagnostic = if retained {
+                retained_send::retained_timeout(end, body).await.ok()
+            } else {
+                tokio::time::timeout_at(end, body).await.ok()
+            };
+            #[cfg(not(target_os = "linux"))]
+            let diagnostic = tokio::time::timeout_at(end, body).await.ok();
+            diagnostic.unwrap_or_else(|| ErrorDiagnostic::unavailable(ErrorBodyState::TimedOut))
         });
     }
     Ok(Reply {
@@ -352,6 +421,66 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_cutoff_rejects_ready_and_pending_stages_without_polling() {
+        use super::retained_send::retained_timeout;
+        use std::{future::poll_fn, task::Poll};
+
+        for ready in [true, false] {
+            let polls = std::cell::Cell::new(0);
+            let cutoff = tokio::time::Instant::now() - Duration::from_millis(1);
+            let result = retained_timeout(
+                cutoff,
+                poll_fn(|_| {
+                    polls.set(polls.get() + 1);
+                    if ready {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                }),
+            )
+            .await;
+            assert!(matches!(result, Err(ReadFailure::Timeout)));
+            assert_eq!(polls.get(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_cutoff_refuses_buffered_success_body_but_keeps_an_observed_hold() {
+        for (status, extra) in [
+            ("200 OK", "Content-Type: application/json"),
+            ("429 Too Many Requests", "Retry-After: 80"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let receiver = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{extra}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let response = send_request(&builder().build().unwrap(), url)
+                .await
+                .unwrap();
+            receiver.await.unwrap();
+            let result = read_response(response, tokio::time::Instant::now(), true).await;
+            if status == "200 OK" {
+                assert!(matches!(result, Err(ReadFailure::Timeout)));
+            } else {
+                assert_eq!(result.unwrap().retry_after.as_deref(), Some("80"));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn bad_request_body_is_bounded_closed_and_never_exposed() {

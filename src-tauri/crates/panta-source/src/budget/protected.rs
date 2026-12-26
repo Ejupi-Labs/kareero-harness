@@ -236,12 +236,18 @@ impl ProtectedBudget {
         })
     }
 
-    pub(crate) fn verify_before_retained_send(
+    /// Keep the validated original snapshot through one synchronous handoff.
+    /// The callback neither receives rows nor waits for a response.
+    pub(crate) fn with_retained_send_read(
         &self,
         charge: &FirstCharge,
-        now: i64,
+        wall_now: impl FnOnce() -> Result<i64, AccessError>,
+        poll: impl FnOnce() -> Result<(), AccessError>,
     ) -> Result<(), AccessError> {
-        self.read_accounting(|rows| verify_first_in_flight(rows, self.binding(), charge, now))
+        self.read_accounting(|rows| {
+            verify_first_in_flight(rows, self.binding(), charge, wall_now()?)?;
+            poll()
+        })
     }
 
     pub(crate) fn settle_first(

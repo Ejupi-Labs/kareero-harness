@@ -1,5 +1,5 @@
 //! One-shot native ownership of the original retained first request.
-use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement, UNAVAILABLE};
+use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement};
 use crate::{
     AccessError, ReadData, ReadFailure,
     transport::{PreparedSend, RetainedDestination, StartedSend},
@@ -11,6 +11,68 @@ use std::{
     task::Poll,
 };
 use time::OffsetDateTime;
+
+#[cfg(test)]
+thread_local! {
+    static HANDOFF_TEST_HOOKS: std::cell::RefCell<Option<HandoffTestHooks>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+struct HandoffTestHooks {
+    before: Option<Box<dyn FnOnce()>>,
+    refuse_after_poll: bool,
+}
+
+#[cfg(test)]
+pub(super) fn with_handoff_test_hooks<T>(
+    before: impl FnOnce() + 'static,
+    refuse_after_poll: bool,
+    action: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HANDOFF_TEST_HOOKS.with(|hooks| hooks.replace(None));
+        }
+    }
+    HANDOFF_TEST_HOOKS.with(|hooks| {
+        assert!(
+            hooks
+                .replace(Some(HandoffTestHooks {
+                    before: Some(Box::new(before)),
+                    refuse_after_poll,
+                }))
+                .is_none()
+        );
+    });
+    let _reset = Reset;
+    action()
+}
+
+#[cfg(test)]
+fn before_first_poll() {
+    let before = HANDOFF_TEST_HOOKS.with(|hooks| hooks.borrow_mut().as_mut()?.before.take());
+    if let Some(before) = before {
+        before();
+    }
+}
+
+#[cfg(test)]
+fn after_first_poll() -> Result<(), AccessError> {
+    HANDOFF_TEST_HOOKS.with(|hooks| {
+        if hooks
+            .borrow()
+            .as_ref()
+            .is_some_and(|hooks| hooks.refuse_after_poll)
+        {
+            Err(super::UNAVAILABLE)
+        } else {
+            Ok(())
+        }
+    })
+}
 
 /// An opaque identity allocated by the native entry owner, never a renderer key.
 #[derive(Clone)]
@@ -139,7 +201,8 @@ impl ChargedSearchStart {
         opted_in: bool,
         prepared: &PreparedSend,
         cx: &mut std::task::Context<'_>,
-    ) -> Result<StartedSend, AccessError> {
+        started: &mut Option<StartedSend>,
+    ) -> Result<(), AccessError> {
         let charge = self.verified_charge()?;
         if !opted_in
             || current.goal != charge.goal
@@ -151,9 +214,24 @@ impl ChargedSearchStart {
             return Err(AccessError::NoCurrentReview);
         }
         self.history.verify_profile(&current.searches.profile)?;
-        self.history
-            .verify_before_retained_send(charge, wall_clock().ok_or(UNAVAILABLE)?)?;
-        Ok(prepared.start(cx))
+        self.history.with_retained_send_read(
+            charge,
+            || wall_clock().ok_or(AccessError::ClockChanged),
+            || {
+                #[cfg(test)]
+                before_first_poll();
+                // Store ownership before closing the original read, whose
+                // final custody validation can still fail after the poll.
+                *started = Some(
+                    prepared
+                        .start(cx)
+                        .map_err(|_| AccessError::UnsettledAttempt)?,
+                );
+                #[cfg(test)]
+                after_first_poll()?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -168,9 +246,10 @@ async fn run(
         return RetainedDispatchStatus::Uncertain;
     };
     let mut authorize = Some(authorize);
-    let (started, attempted, contradiction, decision) = poll_fn(|cx| {
+    let (started, attempted, read_accepted, contradiction, decision) = poll_fn(|cx| {
         let mut started = None;
         let mut attempted = false;
+        let mut read_accepted = false;
         let mut contradiction = false;
         let mut poll = |current: &CurrentRetainedGoal<'_>, stamp: &RetainedEntryStamp, opted_in| {
             if attempted {
@@ -178,7 +257,8 @@ async fn run(
                 return Err(AccessError::AlreadyAttempted);
             }
             attempted = true;
-            started = Some(charge.start_send(current, stamp, opted_in, &prepared, cx)?);
+            charge.start_send(current, stamp, opted_in, &prepared, cx, &mut started)?;
+            read_accepted = true;
             Ok(())
         };
         let decision = authorize.take().and_then(|authorize| {
@@ -187,7 +267,7 @@ async fn run(
             }))
             .ok()
         });
-        Poll::Ready((started, attempted, contradiction, decision))
+        Poll::Ready((started, attempted, read_accepted, contradiction, decision))
     })
     .await;
 
@@ -212,7 +292,7 @@ async fn run(
         };
         (
             evidence,
-            decision == Some(HandoffDecision::Authorized) && !contradiction,
+            read_accepted && decision == Some(HandoffDecision::Authorized) && !contradiction,
         )
     } else if !attempted && decision == Some(HandoffDecision::Withdrawn) {
         (FirstSettlement::WithdrawnBeforeHandoff, true)
