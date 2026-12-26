@@ -47,6 +47,7 @@ export function mountApplicationPacket(
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let manualHistoryBusyPanel: HTMLElement | undefined;
   let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
@@ -364,7 +365,7 @@ export function mountApplicationPacket(
     saved = null;
     preview = null;
   }
-  function editor(panel: HTMLElement) {
+  function editor(panel: HTMLElement, target: HTMLElement | DocumentFragment = panel) {
     if (context.postings.length > 1) {
       const label = el('label', 'Original posting');
       const choices = el('select');
@@ -383,14 +384,14 @@ export function mountApplicationPacket(
         draw();
       };
       label.append(choices);
-      panel.append(label);
+      target.append(label);
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
-    if (selected && !captured) panel.append(source(selected.source));
+    if (selected && !captured) target.append(source(selected.source));
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
-    panel.append(
+    target.append(
       field(
         'Name (optional)',
         draft.name,
@@ -422,7 +423,7 @@ export function mountApplicationPacket(
       el('h3', 'Confirmed career facts'),
     );
     if (!context.facts.length)
-      panel.append(
+      target.append(
         el(
           'p',
           'Which project or job supports this application? Add and confirm it in Career profile, then return to this listing.',
@@ -452,7 +453,7 @@ export function mountApplicationPacket(
         }
       });
       chooser.input.dataset.packetFocus = 'fact-' + f.id;
-      panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
+      target.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
     }
     function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
@@ -518,7 +519,7 @@ export function mountApplicationPacket(
     }, true);
     if (captured) review.setAttribute('data-packet-review-control', '');
     const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
-    function syncWordings() {
+    function syncWordings(container: HTMLElement | DocumentFragment = panel) {
       for (const [fact, item] of wordingGroups) {
         if (draft.facts.includes(fact)) continue;
         item.group.remove();
@@ -536,19 +537,19 @@ export function mountApplicationPacket(
           item = created;
           wordingGroups.set(fact, item);
         } else item.setPosition(index);
-        if (item.group.nextSibling !== next) panel.insertBefore(item.group, next);
+        if (item.group.nextSibling !== next) container.insertBefore(item.group, next);
         next = item.group;
       }
     }
     if (localListing) {
-      panel.append(review);
-      syncWordings();
+      target.append(review);
+      syncWordings(target);
     } else {
       draft.facts.forEach((p, index) => {
         const item = wordingGroup(p, index);
-        if (item) panel.append(item.group);
+        if (item) target.append(item.group);
       });
-      panel.append(review);
+      target.append(review);
     }
   }
   function edited() {
@@ -1079,6 +1080,10 @@ export function mountApplicationPacket(
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
     heading.tabIndex = -1;
+    if (manual) {
+      heading.id = 'application-packet-heading-' + ++nextPacketLabel;
+      panel.setAttribute('aria-labelledby', heading.id);
+    }
     panel.append(heading);
     if (captured) {
       const evidence = context?.postings[0]?.source ?? saved?.reviewed.source;
@@ -1180,6 +1185,10 @@ export function mountApplicationPacket(
     if (!panel || !back || !recovery || busy) return;
     const currentPanel = panel;
     let departed = false;
+    const clearBusy = () => {
+      currentPanel.removeAttribute('aria-busy');
+      if (manualHistoryBusyPanel === currentPanel) manualHistoryBusyPanel = undefined;
+    };
     function inspect(records: MutationRecord[]) {
       for (const record of records) {
         if (record.type === 'attributes' && (record.target as Element).contains(currentPanel) &&
@@ -1187,9 +1196,14 @@ export function mountApplicationPacket(
              (record.target as Element).getAttribute('aria-hidden') === 'true') ||
             [...record.removedNodes].some(node => node.contains(currentPanel))) departed = true;
       }
+      if (departed) clearBusy();
     }
     const owner = new MutationObserver(inspect);
-    const visibility = () => { if (doc.hidden) departed = true; };
+    const visibility = () => {
+      if (!doc.hidden) return;
+      departed = true;
+      clearBusy();
+    };
     const owns = () => {
       inspect(owner.takeRecords());
       return !departed && here() && !doc.hidden && host.firstElementChild === currentPanel
@@ -1227,7 +1241,8 @@ export function mountApplicationPacket(
     });
     doc.addEventListener('visibilitychange', visibility);
     busy = true;
-    host.setAttribute('aria-busy', 'true');
+    manualHistoryBusyPanel = currentPanel;
+    currentPanel.setAttribute('aria-busy', 'true');
     announce(progress.load);
     try {
       const current = await loadContext();
@@ -1259,12 +1274,12 @@ export function mountApplicationPacket(
       context = initial ? current : { ...context, history: current.history };
       if (initial) {
         draft = blank(current);
-        const existing = new Set(currentPanel.children);
-        editor(currentPanel);
-        if (doc.activeElement !== back && !readingPacket())
-          back.before(...[...currentPanel.children].filter(node => !existing.has(node)));
-      }
-      if (changedHistory) {
+        const content = doc.createDocumentFragment();
+        editor(currentPanel, content);
+        if (current.history.length) content.append(historyPanel());
+        if (doc.activeElement === back || readingPacket()) currentPanel.append(content);
+        else back.before(content);
+      } else if (changedHistory) {
         const next = current.history.length ? historyPanel() : null;
         if (history && next) history.replaceWith(next);
         else if (history) history.remove();
@@ -1281,7 +1296,7 @@ export function mountApplicationPacket(
       owner.disconnect();
       doc.removeEventListener('visibilitychange', visibility);
       busy = false;
-      if (alive) host.removeAttribute('aria-busy');
+      clearBusy();
     }
   }
 
@@ -1308,6 +1323,8 @@ export function mountApplicationPacket(
       activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();
+      manualHistoryBusyPanel?.removeAttribute('aria-busy');
+      manualHistoryBusyPanel = undefined;
       host.removeAttribute('aria-busy');
       closeApplication?.();
     },
