@@ -50,10 +50,14 @@ def select_arm64_artifact(metadata, records, manifest: Path, target_dir: Path):
 
 
 def select_v9_artifact(metadata, records, manifest: Path, target_dir: Path):
-    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, current_v9=True)
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_profile=True)
 
 
-def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool, current_v9: bool = False):
+def select_confirmed_artifact(metadata, records, manifest: Path, target_dir: Path):
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_profile=True)
+
+
+def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool, checked_profile: bool = False):
     manifest = manifest.resolve()
     target_dir = target_dir.resolve()
     expected_dir = target_dir / "debug/deps"
@@ -105,9 +109,9 @@ def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm
                       or entry["profile"].get("debuginfo") not in (0, None)
                       or path.lstat().st_nlink != 1):
             raise ValueError("unexpected hosted build profile or linked test file")
-        if current_v9 and (entry["profile"].get("opt_level") != "1"
-                           or entry["profile"].get("debug_assertions") is not True):
-            raise ValueError("unexpected current v9 Cargo test profile")
+        if checked_profile and (entry["profile"].get("opt_level") != "1"
+                                or entry["profile"].get("debug_assertions") is not True):
+            raise ValueError("unexpected checked Cargo test profile")
         candidates.append(path)
     if not finished or len(candidates) != 1:
         raise ValueError("a unique successful Cargo test build is required")
@@ -120,6 +124,8 @@ def main():
         select = select_artifact
     elif len(sys.argv) == 6 and sys.argv[5] == "--v9-current":
         select = select_v9_artifact
+    elif len(sys.argv) == 6 and sys.argv[5] == "--confirmed-passages":
+        select = select_confirmed_artifact
     else:
         return 1
     try:

@@ -93,15 +93,24 @@ require_source
 )
 export RUSTUP_TOOLCHAIN=1.96.0 CARGO_TARGET_DIR="$root/src-tauri/target"
 cargo metadata --manifest-path "$root/src-tauri/Cargo.toml" --locked --no-deps --format-version 1 >"$logs/metadata.json"
+# The verified executable uses this invocation's package-specific test profile.
+# Overflow checks are explicit here because Cargo omits them from the artifact record.
+build_start=$SECONDS
 cargo test --manifest-path "$root/src-tauri/Cargo.toml" --locked --package kareero --lib --no-run \
+  --config 'profile.test.package.kareero.opt-level=1' \
+  --config 'profile.test.package.kareero.debug-assertions=true' \
+  --config 'profile.test.package.kareero.overflow-checks=true' \
   --message-format=json >"$logs/cargo.jsonl" 2>"$logs/cargo.log"
+build_seconds=$((SECONDS - build_start))
 require_source
 
 python3 -B -E -s "$verifier/select_artifact.py" "$logs/metadata.json" "$logs/cargo.jsonl" \
-  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" >"$logs/selected"
+  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" --confirmed-passages >"$logs/selected"
 mapfile -t selection <"$logs/selected"
 [[ ${#selection[@]} == 2 && ${selection[1]} =~ ^[0-9a-f]{64}$ ]]
 artifact=${selection[0]}; executable=${selection[1]}
+# Keep timing outside the single closed observation receipt.
+printf 'Confirmed passage library build took %d seconds.\n' "$build_seconds" >>"${GITHUB_STEP_SUMMARY:?}"
 
 uid=61001; gid=61001; account=kareero-cv-fixture
 for database in passwd group; do
