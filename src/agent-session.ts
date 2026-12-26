@@ -82,13 +82,18 @@ type SearchFeedback =
   | { kind: 'advanced'; terms?: never; revision: number }
   | { kind: 'failed'; terms: string; message: string; checkFirst: boolean }
   | { kind: 'unconfirmed'; terms: string; message: string; checked: boolean };
+type ListingPreparation = {
+  kind: 'assessment' | 'packet';
+  editor: HTMLElement;
+  dispose(): void;
+};
 type ListingInspection = {
   item: AgentVacancy;
   control: HTMLButtonElement;
   top: number;
   message: HTMLElement;
   body: HTMLElement;
-  preparation?: { dispose(): void };
+  preparation?: ListingPreparation;
 };
 
 function isLocalSearch(request: Request): request is SavedSearchRequest {
@@ -1031,6 +1036,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt, control?: HTMLElement) {
+    if (opportunitiesParked()) return;
     const query = request.mutation.action.terms;
     const initiating = doc.activeElement;
     const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
@@ -1324,17 +1330,37 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }, check);
   }
 
+  function opportunitiesParked() {
+    return listingInspection?.preparation?.kind === 'packet';
+  }
+
+  function retirePreparation(inspection: ListingInspection) {
+    const preparation = inspection.preparation;
+    if (!preparation) return;
+    delete inspection.preparation;
+    preparation.dispose();
+    preparation.editor.remove();
+    if (alive && preparation.kind === 'packet') saved.hidden = !snapshot;
+  }
+
   function closeInspection() {
-    listingInspection?.preparation?.dispose();
+    const inspection = listingInspection;
     listingInspection = null;
+    if (inspection) retirePreparation(inspection);
     savedItems.hidden = false;
     response.hidden = false;
     detail.hidden = true;
     detail.replaceChildren();
   }
 
+  function invalidateInspection(workspace: HTMLElement) {
+    const ownedFocus = workspace.contains(doc.activeElement);
+    closeInspection();
+    if (ownedFocus) focusWorkspaceControl(savedHeading, response);
+  }
+
   function backToResults(inspection: ListingInspection) {
-    if (listingInspection !== inspection) return;
+    if (listingInspection !== inspection || opportunitiesParked()) return;
     closeInspection();
     const { control, top, item } = inspection;
     const original = control.isConnected ? control :
@@ -1345,12 +1371,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       focusWorkspaceControl(savedHeading, response);
       return;
     }
+    restoreListingControl(original, top);
+  }
+
+  function restoreListingControl(control: HTMLElement, top: number) {
     // Preserve the visible line even if the evidence changed the page height.
     const view = doc.defaultView!;
-    const shift = original.getBoundingClientRect().top - top;
+    const shift = control.getBoundingClientRect().top - top;
     if (Math.abs(shift) > 1) view.scrollTo({ top: view.scrollY + shift, behavior: 'instant' });
-    focusWithoutMovingReadingPosition(original);
-    revealWorkspaceControl(original);
+    focusWithoutMovingReadingPosition(control);
+    revealWorkspaceControl(control);
   }
 
   function shownVacancies() {
@@ -1441,25 +1471,38 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         !contents.contains(origin) || contents.hidden ||
         !shownVacancies().some(row => sameSummary(inspection.item, row))) return;
       const editor = el(kind === 'packet' ? 'div' : 'section', undefined, 'vacancy-search');
+      const top = kind === 'packet' ? origin.getBoundingClientRect().top : undefined;
+      let mounted: { dispose(): void } | undefined;
+      const preparation: ListingPreparation = { kind, editor, dispose: () => mounted?.dispose() };
+      inspection.preparation = preparation;
       contents.hidden = true;
-      body.append(editor);
+      if (kind === 'packet') {
+        editor.classList.add('agent-manual-packet');
+        saved.hidden = true;
+        saved.after(editor);
+      } else {
+        body.append(editor);
+      }
       const scope = { goalId: goal.id, vacancyId: 'manual:' + listing.listingId };
       const expected = { listing, goalTitle: goal.title };
       const back = () => {
-        if (!alive || listingInspection !== inspection || !inspection.preparation) return;
-        inspection.preparation.dispose();
-        delete inspection.preparation;
-        editor.remove();
+        if (!alive || listingInspection !== inspection || inspection.preparation !== preparation) return;
         if (!shownVacancies().some(row => sameSummary(inspection.item, row))) {
-          backToResults(inspection);
+          if (kind === 'packet') invalidateInspection(editor);
+          else backToResults(inspection);
           return;
         }
+        retirePreparation(inspection);
         contents.hidden = false;
-        focusWorkspaceControl(origin);
+        if (top === undefined) focusWorkspaceControl(origin);
+        else restoreListingControl(origin, top);
       };
-      inspection.preparation = kind === 'assessment'
+      const instance = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
         : mountEnteredApplication(editor, scope, back, expected, options.profile);
+      // Initial focus can synchronously close the session before mounting returns.
+      if (inspection.preparation === preparation) mounted = instance;
+      else instance.dispose();
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
     const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet));
@@ -1752,7 +1795,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function drawSavedResults(focusResult = false) {
     const state = snapshot;
     block(searchButton, !usable());
-    saved.hidden = !state;
+    saved.hidden = !state || opportunitiesParked();
     if (!state) return;
     const feedback = savedSearchFeedback;
     const pending = feedback?.kind === 'loading';
@@ -1805,11 +1848,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     response.dataset.state = failed ? 'failed' : pending ? 'checking' : 'ready';
     savedItems.setAttribute('aria-busy', String(pending));
     showSavedRows(state);
-    if (focusResult) {
+    if (focusResult && !saved.hidden) {
       focusWorkspaceControl(outcome, retry[0] ?? matches.querySelector('button') ?? response);
     }
     loadingToRemove?.remove();
-    if (held && active !== doc.activeElement && doc.activeElement === doc.body) {
+    if (held && !saved.hidden && active !== doc.activeElement && doc.activeElement === doc.body) {
       focusWithoutMovingReadingPosition(retry[0] ?? searchButton);
     }
   }
@@ -2236,6 +2279,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function focusKey(key: string) {
     const target = Array.from(panel.querySelectorAll<HTMLElement>('[data-agent-focus]')).find(node => node.dataset.agentFocus === key);
+    if (target && opportunitiesParked() && saved.contains(target)) return false;
     target?.focus();
     return !!target;
   }
@@ -2256,7 +2300,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     link.dataset.agentFocus = 'plan-' + step.id;
     link.addEventListener('click', event => {
       event.preventDefault();
-      doc.getElementById(link.hash.slice(1))?.focus();
+      const target = doc.getElementById(link.hash.slice(1));
+      if (opportunitiesParked() && saved.contains(target)) return;
+      target?.focus();
     });
     item.append(el('strong'), el('span', undefined, 'agent-state'), el('p'), link);
     return item;
@@ -2324,11 +2370,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     refreshControls();
     drawHistory();
     drawSavedResults(focusSearchResult);
-    if (listingInspection?.preparation &&
-      !shownVacancies().some(row => sameSummary(listingInspection!.item, row))) {
-      const ownedFocus = detail.contains(doc.activeElement);
-      closeInspection();
-      if (ownedFocus) focusWorkspaceControl(savedHeading, response);
+    const inspection = listingInspection;
+    const preparation = inspection?.preparation;
+    if (inspection && preparation && !shownVacancies().some(row => sameSummary(inspection.item, row))) {
+      invalidateInspection(preparation.kind === 'packet' ? preparation.editor : detail);
     }
     updateAssessment();
     preserveFocus(recovery, () => {
@@ -2365,7 +2410,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   void loadChoices();
   return { canLeave: () => canLeave(), dispose() {
     alive = false;
-    listingInspection?.preparation?.dispose();
+    if (listingInspection) closeInspection();
     searchKeys.abort();
     cancelSearchFocus?.();
     doc.removeEventListener('selectionchange', releaseEarlierMessages);
