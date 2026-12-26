@@ -775,12 +775,16 @@ fn commit_bound_first(
                 && store.check_unpublished_first(saved, &entry, lock).is_ok()
                 && reserved(),
         )?;
+        #[cfg(test)]
+        super::super::bound_reservation_actor::observe("before-commit", Some(proposed));
         Ok(before)
     });
     let retained = match written {
         Ok(rows) => rows,
         Err(outcome) => return outcome,
     };
+    #[cfg(test)]
+    super::super::bound_reservation_actor::observe("after-commit", Some(proposed));
     match read_unpublished_ledger(child, saved, (lock, Some(matched)), Some(&retained), intact) {
         Ok(SettledInspection::Reserved(proof)) if proof.entry == entry && intact() => Confirmed,
         _ => Uncertain,
