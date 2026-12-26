@@ -15,7 +15,7 @@ STEPS = ("account-ready", "campaign-writer-first", "panta-writer-first",
 TRACE = b"".join(f"BOUND-VISIT-2 {IMAGE} {step}\n".encode() for step in STEPS)
 COUNTS = dict(actors=56, normalExits=54, plannedInterruptions=2, confirmations=12,
               busyRefusals=2, competingRefusals=2, blockedWritersCompleted=2,
-              durableWinners=2, uninspectedReads=4, reservedReads=4,
+              durableWinners=2, uninspectedReads=4, reservedReads=4, insideStaleRefusals=2,
               recordedOriginals=2, publicationRefusals=2, draftUpdates=4, recordedReads=8)
 PASS = dict(schema="linux-confirmed-passages-v2", revision=HEAD, tree=TREE,
             executableSha256=IMAGE, outcome="PASS", lastStep=STEPS[-1], cleanup=True, counts=COUNTS)

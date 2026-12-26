@@ -56,15 +56,16 @@ def passage_rows(*, change=None):
     return tuple(rows)
 
 
-def expected_commitment():
+def expected_commitment(operation=identity(13), revision=2, *, milliseconds=MOMENT,
+                        native_time="2027-01-15T08:00:00.123Z"):
     occurrence = {"Occurrences": {"start": 1, "end": 2}}
     evidence = {"claim": CLAIMS[0], "page_binding_digest": digest(ORIGINAL), "generation": GENERATION,
-                "operation": identity(13), "revision": 2, "confirmed_at_ms": MOMENT,
+                "operation": operation, "revision": revision, "confirmed_at_ms": milliseconds,
                 "roles": {"review": REVIEW, "authority": {"ExplicitConfirmation": {
-                    "name": OWNER, "time": "2027-01-15T08:00:00.123Z"}},
+                    "name": OWNER, "time": native_time}},
                     "roles": [{"role": role, "span": occurrence} for role in (
                         "ApprovedName", "ApprovedContact", {"EssentialSection": "saved-passage-2"})]}}
-    return {"operation": identity(13), "revision": 2,
+    return {"operation": operation, "revision": revision,
             "evidence_digest": digest(["inspection-passage-commitment-v1", evidence])}
 
 
@@ -372,3 +373,126 @@ class PublicationOwnershipTests(unittest.TestCase):
                 require_publication_ledger(actor, case, {**snapshot, first_reservation.JOURNAL: object()}, stage)
         with self.assertRaises(observe.Refusal):
             require_publication_ledger(actor, case, snapshot, "unknown")
+
+
+class InsideStaleComparisonControls(unittest.TestCase):
+    def pair(self, rows):
+        from bound_reservation import verify_passages
+
+        return verify_passages([(1, GENERATION, 3, rows[-1][-1])], rows, GENERATION,
+                               ORIGINAL, CLAIMS, LOCK, POSITIONS, ordered_original=True)
+
+    def test_exact_older_original_and_newest_original_are_recomputed_independently(self):
+        rows = passage_rows(change=update_at(2, "confirmedAtMs", MOMENT - 1, member="confirmation"))
+        earlier = expected_commitment(identity(12), 1, milliseconds=MOMENT - 1,
+                                      native_time="2027-01-15T08:00:00.122Z")
+        self.assertEqual(self.pair(rows), (earlier, expected_commitment()))
+        for ordinal, field, value in ((3, "predecessor", identity(11)), (2, "positions", {**POSITIONS, "name": 3})):
+            with self.subTest(field=field), self.assertRaises(observe.Refusal):
+                self.pair(passage_rows(change=update_at(ordinal, field, value, member="confirmation")))
+
+    def test_one_exact_paused_mismatch_and_verified_release_are_required_before_current(self):
+        from unittest.mock import Mock, call
+
+        from bound_reservation import observe_stale_refusal
+
+        old = expected_commitment(identity(12), 1)
+        latest = expected_commitment()
+        configuration = "b" * 64
+        binding_digest = digest(ORIGINAL)
+        for route in ("campaign", "panta"):
+            request = digest(["bound-current-request-v1", route + "-stale-first",
+                              route + "-stale-attempt", configuration, ORIGINAL])
+            expected = digest(["bound-stale-comparison-v1", request, LOCK, old, latest])
+            for refusal in (None, "materials", "payload", "held-inventory", "held-locks", "held-rows",
+                            "release-marker", "release-locks", "release-rows"):
+                with self.subTest(route=route, refusal=refusal):
+                    sequence = Mock()
+                    actor, held, released = sequence.actor, sequence.held, sequence.released
+                    actor.marker.side_effect = (
+                        [observe.Refusal("private unexpected payload")] if refusal == "payload" else None
+                    )
+                    actor.paused.side_effect = (
+                        [None, observe.Refusal("missing checked release")] if refusal == "release-marker" else None
+                    )
+                    if refusal == "materials":
+                        actor.materials.side_effect = observe.Refusal("no hold")
+                    if refusal in ("held-inventory", "held-locks", "held-rows"):
+                        held.side_effect = observe.Refusal("failed hold verification")
+                    if refusal in ("release-locks", "release-rows"):
+                        released.side_effect = observe.Refusal("failed release verification")
+
+                    def observe_mismatch():
+                        observe_stale_refusal(actor, binding_digest, request, LOCK, old, latest,
+                                              verify_held=held, verify_released=released)
+
+                    if refusal is None:
+                        observe_mismatch()
+                        self.assertEqual(sequence.mock_calls, [
+                            call.actor.reply(), call.actor.materials("HELD"),
+                            call.actor.marker(f"RESERVATION STALE {expected}"),
+                            call.actor.paused("stale-comparison-held", binding_digest), call.held(),
+                            call.actor.reply(), call.actor.paused("stale-comparison-released", binding_digest),
+                            call.released(),
+                        ])
+                    else:
+                        with self.assertRaises(observe.Refusal):
+                            observe_mismatch()
+                        if not refusal.startswith("release-"):
+                            released.assert_not_called()
+                        self.assertLessEqual(actor.reply.call_count, 2)
+
+    def test_inside_control_occurs_once_after_both_outer_refusals_before_current(self):
+        from unittest.mock import Mock, call
+
+        from bound_reservation import prior_choices_refused
+
+        sequence = Mock()
+        current = "a" * 64
+        prior_choices_refused(sequence.actor, current, sequence.unchanged, inside=sequence.inside)
+        self.assertEqual(sequence.mock_calls, [
+            call.actor.reply(), call.actor.paused("stale-refused", None), call.unchanged(),
+            call.actor.reply(), call.actor.paused("sibling-refused", None), call.unchanged(),
+            call.inside(),
+            call.actor.reply(), call.actor.paused("current", current), call.unchanged(),
+        ])
+
+    def test_stale_hold_and_release_verify_both_native_guards_and_never_adopt_a_journal(self):
+        from unittest.mock import Mock, call, patch
+
+        import interrupted_reservation
+        import ordinary_publication
+        from bound_reservation import verify_stale_hold, verify_stale_release
+
+        inventory = {leaf: object() for leaf in (
+            "configuration", ordinary_publication.DATA, first_reservation.LOCK,
+            first_reservation.ORIGINAL, first_reservation.LEDGER,
+        )}
+        case, producer = Mock(), Mock()
+        case.snapshot.return_value = inventory
+        with (patch.object(first_reservation, "require_actor_inode") as owns,
+              patch.object(interrupted_reservation, "verify_released") as released,
+              patch("bound_reservation.require_parent_release") as parents,
+              patch("bound_reservation.require_stale_released_descriptors") as descriptors):
+            verify_stale_hold(case, producer, inventory)
+            case.unchanged.assert_called_once_with(inventory)
+            self.assertCountEqual(owns.call_args_list, [
+                call(producer, case, "configuration", inventory["configuration"], flock=True, access="READ"),
+                call(producer, case, ordinary_publication.DATA, inventory[ordinary_publication.DATA],
+                     flock=True, access="READ"),
+                call(producer, case, first_reservation.LOCK, inventory[first_reservation.LOCK], flock=True),
+                call(producer, case, first_reservation.ORIGINAL, inventory[first_reservation.ORIGINAL]),
+                call(producer, case, first_reservation.LEDGER, inventory[first_reservation.LEDGER]),
+            ])
+            verify_stale_release(case, producer, inventory)
+            released.assert_called_once_with(case, inventory)
+            parents.assert_called_once_with(case, inventory, producer)
+            descriptors.assert_called_once_with(case, inventory, producer)
+            self.assertGreaterEqual(case.unchanged.call_count, 2)
+            for journal in (first_reservation.JOURNAL, first_reservation.ORIGINAL + "-journal"):
+                with self.subTest(journal=journal):
+                    owned_with_journal = {**inventory, journal: object()}
+                    with self.assertRaises(observe.Refusal):
+                        verify_stale_hold(case, producer, owned_with_journal)
+                    with self.assertRaises(observe.Refusal):
+                        verify_stale_release(case, producer, owned_with_journal)

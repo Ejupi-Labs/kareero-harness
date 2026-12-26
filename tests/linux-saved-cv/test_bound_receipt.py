@@ -11,7 +11,7 @@ REVISION, TREE, IMAGE = "a" * 40, "b" * 40, "c" * 64
 COUNTS = {
     "actors": 56, "normalExits": 54, "plannedInterruptions": 2, "confirmations": 12,
     "busyRefusals": 2, "competingRefusals": 2, "blockedWritersCompleted": 2, "durableWinners": 2,
-    "uninspectedReads": 4, "reservedReads": 4,
+    "uninspectedReads": 4, "reservedReads": 4, "insideStaleRefusals": 2,
     "recordedOriginals": 2, "publicationRefusals": 2, "draftUpdates": 4, "recordedReads": 8,
 }
 STEPS = ("account-ready", "campaign-writer-first", "panta-writer-first", "campaign-inspection-first",
