@@ -16,7 +16,7 @@ pub use retained_search::{
 pub use retained_search::{
     FirstSend, HandoffDecision, RetainedDispatchStatus, RetainedEligibility, RetainedEntryStamp,
     RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWait,
-    RetainedFirstWitness, RetainedForgetReview, RetainedForgetStatus,
+    RetainedFirstWitness, RetainedForgetReview, RetainedForgetStatus, RetainedNextCandidate,
 };
 /// Database definitions for constructing an offline, synthetic past collection in a fixture.
 /// This exposes no writer or admission to a compiled application.

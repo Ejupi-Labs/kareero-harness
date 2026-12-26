@@ -115,6 +115,30 @@ pub struct RetainedFirstWitness {
     commit: Option<FirstCommit>,
 }
 
+/// Inert native request facts for the verified original selection. This is
+/// comparison evidence only and must never authorize dispatch or serve as consent.
+#[derive(PartialEq, Eq)]
+pub struct RetainedNextCandidate {
+    original: RetainedFirstWitness,
+    url: url::Url,
+    offset: u16,
+}
+
+impl RetainedNextCandidate {
+    /// Canonical URL of the derived GET. The caller cannot supply a URL.
+    pub fn url(&self) -> &url::Url {
+        &self.url
+    }
+
+    pub fn offset(&self) -> u16 {
+        self.offset
+    }
+
+    pub fn brief_id(&self) -> Uuid {
+        self.original.brief
+    }
+}
+
 /// A native, single-use review of the exact first result that was displayed.
 pub struct RetainedForgetReview {
     witness: RetainedFirstWitness,
@@ -264,6 +288,80 @@ impl CurrentRetainedGoal<'_> {
         self.with_original_first_selection(origin, collection, consent, |_, result, _| {
             project(result)
         })
+    }
+
+    /// Derive passive continuation facts from the exact first page the native
+    /// host displayed. The host must independently guard its current entry.
+    /// A valid terminal first page returns no continuation.
+    pub fn derive_original_next(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        shown: &RetainedFirstWitness,
+    ) -> Result<Option<RetainedNextCandidate>, AccessError> {
+        self.with_original_next(
+            origin,
+            collection,
+            consent,
+            shown,
+            |original, offset, read| {
+                Ok(RetainedNextCandidate {
+                    original,
+                    url: read.reviewed_identity().1.clone(),
+                    offset,
+                })
+            },
+        )
+    }
+
+    fn with_original_next<T>(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        shown: &RetainedFirstWitness,
+        project: impl FnOnce(RetainedFirstWitness, u16, ReadOperation) -> Result<T, AccessError>,
+    ) -> Result<Option<T>, AccessError> {
+        self.with_original_first_selection(origin, collection, consent, |_, result, witness| {
+            if &witness != shown {
+                return Err(AccessError::NoCurrentReview);
+            }
+            let RetainedFirstResult::Settled {
+                outcome: RetainedFirstOutcome::Page { page, .. },
+                ..
+            } = result
+            else {
+                return Err(AccessError::NoCurrentReview);
+            };
+            if page.offset != 0 {
+                return Err(AccessError::LocalStateUnavailable);
+            }
+            let Some(offset) = page.next_offset else {
+                return Ok(None);
+            };
+            let operation = PageRead::next_from_retained_first(witness.brief, *page)
+                .ok_or(AccessError::LocalStateUnavailable)?;
+            project(witness, offset, operation).map(Some)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decode_original_next_fixture(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        shown: &RetainedFirstWitness,
+        reply: &crate::transport::Reply,
+    ) -> Result<crate::SearchPage, AccessError> {
+        self.with_original_next(origin, collection, consent, shown, |_, _, read| match read
+            .decode(reply)
+        {
+            Ok(crate::ReadData::Page(page)) => Ok(page.page().clone()),
+            _ => Err(AccessError::LocalStateUnavailable),
+        })?
+        .ok_or(AccessError::NoCurrentReview)
     }
 
     /// Read the header, outcome and comparison evidence from the very same

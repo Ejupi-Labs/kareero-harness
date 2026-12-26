@@ -174,6 +174,17 @@ impl PageRead {
             query: Query::Next(self.page.clone()),
         })
     }
+    /// Rejoin the ordinary pagination logic with a page already verified by
+    /// the original protected retained snapshot.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn next_from_retained_first(brief: Uuid, page: SearchPage) -> Option<ReadOperation> {
+        Self {
+            brief,
+            page: Arc::new(page),
+        }
+        .next()
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn into_original_first(
         self,

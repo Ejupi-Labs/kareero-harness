@@ -1938,7 +1938,10 @@ fn next_request_reply(offset: u16, next: Option<u16>) -> crate::transport::Reply
         .remove("matched_location");
     let mut rows = vec![listing("A", "physical_ch"), unresolved];
     if offset != 0 {
-        rows.extend([listing("B", "physical_ch"), listing("X", "remote_ch")]);
+        rows.extend([
+            listing("B", "physical_ch"),
+            listing("X", "remote_ch_eligible"),
+        ]);
     }
     let body = json!({
         "page_count": rows.len(), "count": null, "limit": 5, "offset": offset,
@@ -2096,16 +2099,28 @@ fn next_request_refuses_changed_unsettled_failed_removed_and_corrupt_evidence() 
                 .unwrap();
         }
         if case == "corrupt" || case == "missing" {
-            let db = db(dir.path());
-            db.execute(
-                if case == "corrupt" {
-                    "UPDATE retained_outcomes SET outcome=x'00'"
-                } else {
-                    "DELETE FROM retained_outcomes"
-                },
-                [],
+            let db = Connection::open_with_flags(
+                dir.path()
+                    .join("swiss-listing-access/request-budget-v3.sqlite3"),
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )
             .unwrap();
+            let mode: String = db
+                .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "persist");
+            assert_eq!(
+                db.execute(
+                    if case == "corrupt" {
+                        "UPDATE retained_outcomes SET outcome=x'00'"
+                    } else {
+                        "DELETE FROM retained_outcomes"
+                    },
+                    [],
+                )
+                .unwrap(),
+                1
+            );
         }
         let before = files(dir.path());
         match case {
