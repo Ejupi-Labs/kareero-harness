@@ -1286,8 +1286,8 @@ export function mountApplicationPacket(
       if (initial) {
         draft = blank(current);
         const content = doc.createDocumentFragment();
-        editor(currentPanel, content);
         if (current.history.length) content.append(historyPanel());
+        editor(currentPanel, content);
         if (doc.activeElement === back || readingPacket()) currentPanel.append(content);
         else back.before(content);
       } else if (changedHistory) {

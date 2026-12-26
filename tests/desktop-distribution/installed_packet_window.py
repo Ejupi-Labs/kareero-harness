@@ -938,10 +938,22 @@ class Window:
         def exact_history(rows):
             return manual_history_row(rows, self.listing_ref, label)
 
+        @contextmanager
+        def history_reader(stage):
+            try:
+                yield
+            except CheckFailure as failed:
+                if failed.args == ("packet-form-reader-unavailable",):
+                    raise CheckFailure("reopen-packet-history-reader-" + stage) from None
+                raise
+
         with form_observation(self):
-            self.wait(exact_history, "reopen-packet-history")
-            self.focus(label, BUTTONS, "reopen-packet-open", witness=exact_history)
-            rows = self.snapshot()
+            with history_reader("discovery"):
+                self.wait(exact_history, "reopen-packet-history")
+            with history_reader("movement"):
+                self.focus(label, BUTTONS, "reopen-packet-open", witness=exact_history)
+            with history_reader("final"):
+                rows = self.snapshot()
             chosen = exact_history(rows)
             require(chosen is not None and owns_keyboard(rows, chosen) and in_view(chosen, self.client()),
                     "reopen-packet-open")

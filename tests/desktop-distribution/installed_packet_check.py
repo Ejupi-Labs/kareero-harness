@@ -71,7 +71,10 @@ FAILURES = {
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
 }
-FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+COLD_HISTORY_READER_FAILURES = frozenset(
+    "reopen-packet-history-reader-" + stage for stage in ("discovery", "movement", "final")
+)
+FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"} | COLD_HISTORY_READER_FAILURES)
 FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
 FAILURES.update(prefix + "-" + detail
     for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
@@ -232,6 +235,9 @@ def checked_result(data, pins, status):
         return data if steps == list(STEPS) and data["reason"] == "complete" else None
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in FAILURES and len(steps) < len(STEPS)):
+        if (data["reason"] in COLD_HISTORY_READER_FAILURES
+                and len(steps) != STEPS.index("original-packet-reopened")):
+            return None
         return data
     return None
 
