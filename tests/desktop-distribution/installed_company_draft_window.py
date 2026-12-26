@@ -80,6 +80,8 @@ NOTE_REFUSALS = (
                 for step in ('add', 'editing') for fault in (
                     'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-add-focus-identity'}
+    | frozenset(f'company-draft-private-note-save-slot-{reason}' for reason in (
+        'owner', 'state', 'read', 'missing', 'deadline'))
     | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
         'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
@@ -477,6 +479,9 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
     save_observation = note_route is not None
     saved_text = getattr(app, '_word_draft_note_result', None)
     save_inventory = not readiness and isinstance(saved_text, str)
+    retained = note_route
+    if save_inventory:
+        retained = getattr(app, '_word_draft_note_readback', None)
     scoped_tree = visit is not None or surface is not None and not readiness
     strict_inventory = scoped_tree or not readiness and getattr(app, '_word_draft_exact_inventory', False) is True
     need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
@@ -580,6 +585,11 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 if label['role'] == 'label' and VISIBLE <= label['states'] and inside(label, form['path']):
                     label['note_label_text'] = desktop.get_text(label['identity'], writing=True)
 
+    def refuse_retired(node):
+        if retained is not None and retained.replacement is not None:
+            invariant = 'pinned-object' if save_observation else 'inventory'
+            check_tree(node != retained.form_route[-1][0], invariant)
+
     def walk(node, path, reading_region=False, in_note=False, *, busy_heading=False, status_content=False):
         nonlocal read_phase
         local_phase = 'retained-route'
@@ -592,16 +602,18 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 local_phase = 'local-note-body'
         read_phase = local_phase
         check_tree(node is not None, 'node')
+        refuse_retired(node)
         remaining = 1600 - len(records)
         check_tree(remaining > 0, 'nodes')
         check_tree(len(path) <= 48, 'depth')
         if strict_inventory:
             check_tree(node not in visited, 'inventory')
             visited.add(node)
+        if retained is not None and path in retained.pinned:
+            invariant = 'pinned-object' if save_observation else 'inventory'
+            check_tree(retained_read('identity', lambda: node == retained.pinned[path]), invariant)
         retained_read('cache', lambda: node.clear_cache())
         check_tree(retained_read('owner', lambda: desktop.belongs(node.get_process_id(), pid)), 'owner')
-        if save_observation and path in note_route.pinned:
-            check_tree(retained_read('identity', lambda: node == note_route.pinned[path]), 'pinned-object')
         if not save_observation:
             count = required_child_count(node, remaining)
         if readiness:
@@ -718,6 +730,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 read_phase = 'retained-busy-heading'
             child = node.getChildAtIndex(0)
             check_tree(child is not None, 'node')
+            refuse_retired(child)
             check_tree(desktop.belongs(child.get_process_id(), pid), 'owner')
             check_tree(child.getRoleName() == 'heading', 'busy-heading' if save_observation else 'inventory')
             walk(child, heading_path, True, in_note, busy_heading=True)
@@ -738,6 +751,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 read_phase = 'retained-route' if index in positions else 'adjacent-status'
                 child = retained_read('child', lambda: node.getChildAtIndex(index))
                 check_tree(child is not None, 'node')
+                refuse_retired(child)
                 if index in positions or child.getRoleName() in NOTE_STATUSES:
                     walk(child, (*path, index), index not in positions or (*path, index) == note_route.progress)
             return
@@ -1108,6 +1122,8 @@ class NoteSaveRoute(NamedTuple):
     progress: tuple
     description_paths: tuple
     text: str
+    form_route: tuple = ()
+    replacement: tuple | None = None
 
 
 def note_save_route(tree, panel, current, text):
@@ -1123,111 +1139,103 @@ def note_save_route(tree, panel, current, text):
     pinned = {row['path']: native_binding(row, stage)[0] for row in tree
               if inside(note_heading, row['path']) or inside(heading, row['path'])
               or row['path'] == progress and row['role'] in NOTE_STATUSES}
+    branch = [row for row in tree if inside(row, note['path'])]
+    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']), stage)
+    actions = [scoped_control(tree, panel, label) for label in ('Save note', 'Cancel')]
+    need(all(inside(row, form['path']) and row['path'] != form['path'] for row in (current, *actions)), stage)
+    proof = current.get('note_form_proof')
+    if proof is not None:
+        need(native_binding(form, stage) == proof.controls[0], stage)
+    form_path = form['path']
+    need(1 <= len(form_path) - len(note['path']) <= 2 and VISIBLE <= form['states'], stage)
+    owners = tuple(only((row for row in tree if row['path'] == form_path[:depth]), stage)
+                   for depth in range(1, len(form_path)))
+    if len(form_path) - len(note['path']) == 2:
+        parent = owners[-1]
+        need(parent['role'] in ('panel', 'section', 'group', 'grouping', 'filler')
+             and not values(parent) and VISIBLE <= parent['states']
+             and not {'EDITABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], stage)
+    form_route = tuple(native_binding(row, stage) for row in (*owners, form))
+    need(len({identity for identity, _ in form_route}) == len(form_route), stage)
+    pinned.update({path: identity for identity, path in form_route[:-1]})
     structural_anchors = note_structural_anchors(current)
     if structural_anchors:
         description_paths = tuple(path for _, path in structural_anchors)
     else:
         targets = note_editor_targets(current)
         description_paths = tuple(row['path'] for row in tree if row['identity'] in targets)
+    need(len(description_paths) == 2, stage)
+    for path in description_paths:
+        description = only((row for row in branch if row['path'] == path), stage)
+        pinned[path] = native_binding(description, stage)[0]
     return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
-                         native_binding(current, stage), pinned, progress, description_paths, text)
+                         native_binding(current, stage), pinned, progress, description_paths, text, form_route)
 
 
 def activate_note_save(app, binding, save, deadline):
-    """Use only the original section's busy edges to schedule the first passive read."""
+    """Use only the retained parents' indexed child references to detect settlement."""
     import installed_applicant_window as desktop
 
-    from gi.repository import Atspi
-
     api = desktop.pyatspi
-    original = binding.note[0]
-    event_type = 'object:state-changed:busy'
-    phase = 'arm'
-    armed = invalid = False
-    edges = events = dispatched = 0
-
-    def receive(event, _data=None):
-        nonlocal events, invalid, edges
-        events += 1
-        try:
-            if events > 4096 or time.monotonic() >= deadline:
-                invalid = True
-            elif not invalid and event.source == original:
-                if (not armed or event.type != event_type or edges >= 2
-                        or event.detail1 != (1, 0)[edges]):
-                    invalid = True
-                else:
-                    edges += 1
-        except Exception:
-            # Native callbacks cannot propagate access errors to the caller.
-            invalid = True
+    pid = app.process.pid
+    need(len(binding.form_route) >= 2, 'slot-missing')
+    owners, form = binding.form_route[:-1], binding.form_route[-1]
 
     def check_time():
-        if invalid:
-            raise CheckFailure('company-draft-activity-sequence')
-        if time.monotonic() >= deadline:
-            reason = 'missing' if not edges else 'incomplete' if edges == 1 else 'deadline'
-            raise CheckFailure('company-draft-activity-' + reason)
+        need(time.monotonic() < deadline, 'slot-deadline')
 
-    def drain():
-        nonlocal dispatched
+    def state_of(node):
         check_time()
-        while loop.pending():
-            need(dispatched < 4096, 'activity-limit')
-            dispatched += 1
-            loop.iteration(False)
-            check_time()
-        check_time()
-
-    def states(node):
         node.clear_cache()
-        need(desktop.belongs(node.get_process_id(), app.process.pid), 'activity-owner')
-        return node.getState()
+        need(desktop.belongs(node.get_process_id(), pid), 'slot-owner')
+        value = node.getState()
+        need(not any(value.contains(flag) for name in ('STATE_DEFUNCT', 'STATE_COLLAPSED')
+                     if (flag := getattr(api, name, None)) is not None), 'slot-state')
+        return value
 
-    def require_idle():
-        state = states(original)
-        need(state.contains(api.STATE_VISIBLE) and not state.contains(api.STATE_BUSY), 'activity-state')
+    def inspect_slot():
+        check_time()
+        keyboard(app)
+        note_state = None
+        for (parent, parent_path), (expected, path) in zip(owners, binding.form_route[1:]):
+            state = state_of(parent)
+            if parent_path[:len(binding.company[1])] == binding.company[1]:
+                need(state.contains(api.STATE_VISIBLE), 'slot-state')
+            if parent_path == binding.note[1]:
+                note_state = state
+            child = parent.getChildAtIndex(path[-1])
+            need(child is not None, 'slot-missing')
+            if path != form[1]:
+                need(child == expected, 'slot-owner')
+        need(note_state is not None, 'slot-owner')
+        check_time()
+        return child, note_state.contains(api.STATE_BUSY)
 
     try:
-        loop = desktop.GLib.MainContext.default()
-        # Registry wrappers discard the native results. Own one handle and
-        # require positive registration and removal of that same listener.
-        listener = Atspi.EventListener.new(receive, None)
-        need(listener is not None, 'activity-arm')
-        try:
-            need(listener.register(event_type) is True, 'activity-arm')
-            phase = 'read'
-            drain()
-            keyboard(app)
-            require_idle()
-            action = states(save['identity'])
-            need(all(action.contains(state) for state in (
-                api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
-                api.STATE_FOCUSED)), 'activity-state')
-            drain()
-            armed = True
-            app.key('Return')
-            while True:
-                drain()
-                if edges == 2:
-                    break
-                time.sleep(min(.012, max(0, deadline - time.monotonic())))
-            keyboard(app)
-            require_idle()
-            drain()
-        finally:
-            armed = False
-            try:
-                need(listener.deregister(event_type) is True, 'activity-cleanup')
-            except Exception:
-                raise CheckFailure('company-draft-activity-cleanup') from None
+        app.visible(save)
+        child, busy = inspect_slot()
+        need(child == form[0], 'slot-owner')
+        need(not busy, 'slot-state')
+        action = state_of(save['identity'])
+        need(all(action.contains(flag) for flag in (
+            api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
+            api.STATE_FOCUSED)), 'focus')
+        keyboard(app)
         check_time()
-    except CheckFailure as error:
-        if str(error).startswith('company-draft-activity-'):
-            raise
-        raise CheckFailure('company-draft-activity-owner') from None
+        app.key('Return')
+        for _ in range(151):
+            child, busy = inspect_slot()
+            if child != form[0] and not busy:
+                need(state_of(child).contains(api.STATE_VISIBLE), 'slot-state')
+                keyboard(app)
+                check_time()
+                return child, form[1]
+            time.sleep(min(.10, max(0, deadline - time.monotonic())))
+        raise CheckFailure('company-draft-slot-deadline')
+    except CheckFailure:
+        raise
     except Exception:
-        raise CheckFailure('company-draft-activity-' + phase) from None
+        raise CheckFailure('company-draft-slot-read') from None
 
 
 def save_verified_note(app, panel, field, text):
@@ -1247,8 +1255,10 @@ def save_verified_note(app, panel, field, text):
         require_bound_note_focus(tree, save)
     binding = note_save_route(tree, panel, current, text)
     deadline = time.monotonic() + 15
-    activate_note_save(app, binding, save, deadline)
-    return binding, deadline
+    replacement = activate_note_save(app, binding, save, deadline)
+    identity, path = replacement
+    need(path == binding.form_route[-1][1] and identity != binding.form_route[-1][0], 'slot-owner')
+    return binding._replace(pinned={**binding.pinned, path: identity}, replacement=replacement), deadline
 
 
 def observed_note_status(tree, statuses):
@@ -1268,6 +1278,11 @@ def note_save_observation(tree, panel, binding, text):
     observed = {row['path']: row.get('identity') for row in tree}
     need(all(path in observed and observed[path] == identity for path, identity in binding.pinned.items()), stage)
     local = [row for row in tree if inside(row, note['path'])]
+    if binding.replacement is not None:
+        identity, path = binding.replacement
+        successor = only((row for row in local if row['path'] == path), stage)
+        need(successor['identity'] == identity and 'VISIBLE' in successor['states']
+             and not any(row['role'] == 'form' and 'VISIBLE' in row['states'] for row in local), stage)
     statuses = [row for row in tree if row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']
                 and inside(row, company['path'])]
     announcements = observed_note_status(tree, statuses)
@@ -1276,7 +1291,7 @@ def note_save_observation(tree, panel, binding, text):
     need(not any(NOTE_OUTCOMES & words for _, words in outside), stage)
     progress = [(row, words) for row, words in outside if row['path'] == binding.progress or NOTE_SAVING in words]
     if 'BUSY' in note['states']:
-        need(not own and len(progress) <= 1 and
+        need(binding.replacement is None and not own and len(progress) <= 1 and
              all(row['path'] == binding.progress and words == {NOTE_SAVING} for row, words in progress), stage)
         return None
 
@@ -1286,7 +1301,7 @@ def note_save_observation(tree, panel, binding, text):
              and 'VISIBLE' in row['states']]
     if editors:
         editor = only(editors, stage)
-        need(not own and not edits and native_binding(editor, stage) == binding.editor
+        need(binding.replacement is None and not own and not edits and native_binding(editor, stage) == binding.editor
              and {'VISIBLE', 'EDITABLE'} <= editor['states'] and editor.get('raw_note') == text, stage)
         return None
     status, words = only(own, stage)
@@ -1301,14 +1316,17 @@ def note_save_observation(tree, panel, binding, text):
 
 
 @contextmanager
-def exact_note_result(app, text):
+def exact_note_result(app, text, route=None):
     previous = getattr(app, '_word_draft_note_result', None)
+    previous_route = getattr(app, '_word_draft_note_readback', None)
     app._word_draft_note_result = text
+    app._word_draft_note_readback = route
     try:
         with exact_inventory(app):
             yield
     finally:
         app._word_draft_note_result = previous
+        app._word_draft_note_readback = previous_route
 
 
 def await_note_save(app, panel, binding, deadline, text):
@@ -1325,10 +1343,11 @@ def await_note_save(app, panel, binding, deadline, text):
         result = note_save_observation(tree, panel, binding, text)
         if result is not None:
             break
+        need(binding.replacement is None, stage)
         time.sleep(.10)
     need(result is not None and time.monotonic() < deadline, stage)
 
-    with exact_note_result(app, text):
+    with exact_note_result(app, text, binding):
         tree = snapshot(app)
     try:
         confirmed = note_save_observation(tree, panel, binding, text)

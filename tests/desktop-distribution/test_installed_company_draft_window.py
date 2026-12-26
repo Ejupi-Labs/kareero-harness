@@ -1154,6 +1154,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
             opened.append(selected)
             return selected
 
+        def activate_save(window, binding, _save, _deadline):
+            window.key('Return')
+            return other_form, binding.form_route[-1][1]
+
         with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
               patch.object(driver, "snapshot", side_effect=snapshot),
               patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
@@ -1161,7 +1165,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
               patch.object(driver, "open_empty_note_editor", side_effect=observe_open),
               patch.object(driver.time, "sleep"),
               patch.object(driver, "await_note_save") as saved,
-              patch.object(driver, 'activate_note_save', side_effect=lambda window, *_: window.key('Return')),
+              patch.object(driver, 'activate_note_save', side_effect=activate_save),
               patch.object(driver.time, "monotonic", return_value=100)):
             if fault == "exact":
                 driver.private_save(app, company)
