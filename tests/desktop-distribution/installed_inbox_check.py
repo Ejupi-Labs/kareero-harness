@@ -506,6 +506,9 @@ FIREFOX_PREPARE_STAGES = {
     'firefox-original-editor-reader-unavailable': 'firefox-prepare-focused',
     'firefox-original-editor-reader-retirement': 'firefox-prepare-focused',
     'firefox-listing-return': 'firefox-original-editor-opened',
+    **{f'goal-reopen-{stage}': 'newer-goal-empty' for stage in (
+        'ready', 'focus', 'activate', 'opened', 'title', 'employer', 'address', 'excerpt', 'capture', 'source',
+    )},
 }
 FIREFOX_VISIT = (
     'ordinary-account', 'installed-package', 'empty-workspace', 'firefox-assets-verified',

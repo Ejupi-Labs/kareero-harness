@@ -236,6 +236,62 @@ def odoo_listing_ready(rows, stamp):
             and group_present and {EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE} <= set(visible_values(rows)))
 
 
+def reopen_original_listing(window, stamp):
+    from installed_desktop_window import BUTTONS, in_view, text_values
+
+    def shelf_button(rows):
+        headings = [row for row in rows if row['role'] == 'heading' and 'VISIBLE' in row['states']]
+        if (sum(GOAL in text_values(row) for row in headings) != 1
+                or any(OTHER_GOAL in text_values(row) for row in headings)):
+            return None
+        buttons = [row for row in rows if row['role'] in BUTTONS and row['name'] == ODOO_GROUP]
+        if len(buttons) == 1 and {'VISIBLE', 'ENABLED', 'SENSITIVE'} <= buttons[0]['states']:
+            return buttons[0]
+
+    def closed(rows, button):
+        return (button is not None and 'EXPANDED' not in button['states']
+                and not any('VISIBLE' in row['states'] and (
+                    row['role'] == 'heading' and TITLE in text_values(row)
+                    or row['role'] in BUTTONS and row['name'].startswith(PREPARE + ' for ')
+                ) for row in rows))
+
+    def same_button(original, current):
+        return (current is not None and original.get('native_button') is not None
+                and original['native_button'] == current.get('native_button'))
+
+    reason = 'goal-reopen-ready'
+    initial = shelf_button(window.wait(lambda rows: closed(rows, shelf_button(rows)), reason))
+    reason = 'goal-reopen-focus'
+    focused = window.focus(ODOO_GROUP, BUTTONS, reason)
+    require(same_button(initial, focused), reason)
+
+    reason = 'goal-reopen-activate'
+
+    def before_return():
+        rows = window.snapshot()
+        button = shelf_button(rows)
+        owners = [row for row in rows if 'FOCUSED' in row['states']
+                  and ('FOCUSABLE' in row['states'] or row['role'] in BUTTONS)
+                  and row['role'] not in ('scroll pane', 'document web')]
+        require(same_button(focused, button) and closed(rows, button)
+                and len(owners) == 1 and owners[0] is button and in_view(button, window.client()), reason)
+
+    window.key('Return', reason, before_dispatch=before_return)
+
+    def opened(rows):
+        button = shelf_button(rows)
+        return (same_button(focused, button) and 'COLLAPSED' not in button['states']
+                and odoo_listing_ready(rows, stamp))
+
+    reason = 'goal-reopen-opened'
+    window.wait(opened, reason)
+    facts = (TITLE, EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE)
+    missing = tuple(zip(facts, ('goal-reopen-title', 'goal-reopen-employer', 'goal-reopen-address',
+                                'goal-reopen-excerpt', 'goal-reopen-capture', 'goal-reopen-source')))
+    window.observe(*facts, reason=reason, missing_reasons=missing)
+    require(opened(window.snapshot()), reason)
+
+
 def open_linked_application(window, stamp, original, mark):
     from installed_first_fact import empty_application
     from installed_inbox_window import LINKED, linked_focus
@@ -351,8 +407,7 @@ def prove_firefox(desktop, stage, firefox, home, workspace, receipt):
                     later_goal_empty(window)
                     steps.append('newer-goal-empty')
                     earlier_goal(window)
-                    window.disclose("From your browser, 1 linked", "goal-reopen")
-                    window.observe(TITLE, EMPLOYER, ADDRESS, EXCERPT, stamp, "Odoo recruitment", reason="goal-reopen")
+                    reopen_original_listing(window, stamp)
                     steps.append('original-listing-reopened')
                 require(len(desktop.past_processes) == 4, 'window-identity')
                 verify_closed(workspace, goals, stamp, linked=True, expected=original)

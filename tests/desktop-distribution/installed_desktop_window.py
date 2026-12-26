@@ -154,6 +154,8 @@ def describe(node):
               "text": get_text(node), "states": {name for name in STATES
                 if getattr(pyatspi, "STATE_" + name, None) is not None
                 and state.contains(getattr(pyatspi, "STATE_" + name))}}
+    if role in BUTTONS and result["name"] == "From your browser, 1 linked":
+        result["native_button"] = node
     result["selected"] = selection_text(node) if role in SELECTS else ()
     if role in ENTRIES and "EDITABLE" in result["states"]:
         result["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
