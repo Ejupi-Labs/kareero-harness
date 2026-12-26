@@ -80,7 +80,7 @@
 .company-open-application select, .company-open-application textarea { inline-size: 100%; min-inline-size: 0; }
 .company-open-application select { max-inline-size: 100%; }
 .company-open-application .open-application-selected-cv { overflow-wrap: anywhere; margin-block: .35rem 0; }
-.company-open-application textarea { resize: vertical; }
+.company-open-application textarea { display: block; resize: vertical; }
 .company-open-application .actions { margin-block: .85rem 0; }
 .company-open-application [aria-invalid="true"] { border-color: var(--danger, var(--ink)); }
 .company-open-application .open-application-introduction {

@@ -74,8 +74,10 @@ export function mountOpenApplication(options: Options) {
       <label for="open-application-cv">Your CV</label>
       <select id="open-application-cv" size="4"><option value="" selected>Choose a CV version</option></select>
       <p class="supporting open-application-selected-cv" data-open-cv-caption hidden></p>
-      <label for="open-application-introduction">Your introduction</label>
-      <textarea id="open-application-introduction" rows="5" aria-describedby="open-application-introduction-help"></textarea>
+      <div data-focus-context data-focus-editable-start>
+        <label for="open-application-introduction">Your introduction</label>
+        <textarea id="open-application-introduction" rows="5" aria-describedby="open-application-introduction-help"></textarea>
+      </div>
       <p class="supporting" id="open-application-introduction-help">Write why you are interested and what you could offer.</p>
       <div class="actions">${buttonMarkup('review', 'Review draft', true)}${buttonMarkup('edit-back', 'Back to company')}</div>
     </section>

@@ -9,6 +9,15 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
   const max = min + (viewport?.height ?? view.innerHeight);
   const clearance = 10;
   let top = target.top - clearance, bottom = target.bottom + clearance;
+  if (bottom - top > max - min && context?.hasAttribute('data-focus-editable-start')
+      && control instanceof HTMLTextAreaElement) {
+    // When the whole field cannot fit, keep the first line and its label together if possible.
+    const lineHeight = Number.parseFloat(view.getComputedStyle(control).lineHeight) || 24;
+    const start = target.top + lineHeight + clearance;
+    const questionTop = Math.min(top, context.getBoundingClientRect().top - clearance);
+    if (start - questionTop <= max - min) top = questionTop;
+    bottom = Math.min(start, top + max - min);
+  }
   function include(element?: Element | null) {
     const related = element?.getBoundingClientRect();
     if (!related || related.height <= 0) return false;
