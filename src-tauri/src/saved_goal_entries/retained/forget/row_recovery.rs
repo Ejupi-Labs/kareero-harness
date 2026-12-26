@@ -92,6 +92,35 @@ fn change_stamp(meta: &Metadata) -> (i64, i64, i64, i64) {
     )
 }
 
+struct PinnedRecord {
+    file: File,
+    original: Metadata,
+    directory: Identity,
+    binding: Binding,
+}
+
+pub(in super::super) struct RecoveryAcknowledgement {
+    consent: Uuid,
+    record: PinnedRecord,
+    status: RetainedRowStatus,
+}
+
+impl PinnedRecord {
+    fn check(&self, current: &PinnedRecord) -> Result<(), Unavailable> {
+        let held = record_meta(&self.file, 1)?;
+        if id(&held) != id(&self.original)
+            || id(&held) != id(&current.original)
+            || change_stamp(&held) != change_stamp(&self.original)
+            || change_stamp(&held) != change_stamp(&current.original)
+            || self.directory != current.directory
+            || self.binding != current.binding
+        {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+}
+
 impl<'a> Recovery<'a> {
     pub(super) fn open(profile: &'a File, create: bool) -> Result<Option<Self>, Unavailable> {
         let original = directory(profile, false)?;
@@ -144,6 +173,10 @@ impl<'a> Recovery<'a> {
     }
 
     fn read_record(&self, operation: Uuid) -> Result<Binding, Unavailable> {
+        Ok(self.pin_record(operation)?.binding)
+    }
+
+    fn pin_record(&self, operation: Uuid) -> Result<PinnedRecord, Unavailable> {
         let name = CString::new(operation.to_string()).map_err(|_| Unavailable)?;
         let open = || {
             open_at(&self.directory, &name, libc::O_RDONLY | libc::O_NONBLOCK)
@@ -163,13 +196,40 @@ impl<'a> Recovery<'a> {
         {
             return Err(Unavailable);
         }
-        Binding::decode(
+        let binding = Binding::decode(
             &bytes,
             self.original,
             self.directory_id,
             id(&original),
             operation,
-        )
+        )?;
+        Ok(PinnedRecord {
+            file,
+            original,
+            directory: self.directory_id,
+            binding,
+        })
+    }
+
+    fn retire(&self, pinned: &PinnedRecord) -> Result<(), Unavailable> {
+        self.recheck()?;
+        let current = self.pin_record(pinned.binding.operation)?;
+        pinned.check(&current)?;
+        let name = CString::new(pinned.binding.operation.to_string()).map_err(|_| Unavailable)?;
+        // SAFETY: the qualified directory is locked and the name is the exact
+        // canonical entry checked against the still-held original file.
+        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(Unavailable);
+        }
+        record_meta(&pinned.file, 0)?;
+        self.directory.sync_all().map_err(|_| Unavailable)?;
+        if !matches!(
+            open_at(&self.directory, &name, libc::O_RDONLY | libc::O_NONBLOCK),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ) {
+            return Err(Unavailable);
+        }
+        self.recheck()
     }
 
     pub(super) fn inventory(&self) -> Result<Vec<Binding>, Unavailable> {
@@ -273,7 +333,10 @@ impl<'a> Recovery<'a> {
 
 fn with_current_goal<T>(
     entry: &Entry,
-    action: impl FnOnce(Option<&Recovery<'_>>) -> Result<T, Unavailable>,
+    action: impl FnOnce(
+        Option<&Recovery<'_>>,
+        &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<T, Unavailable>,
 ) -> Result<T, Unavailable> {
     entry.goal.read_with_file_check(
         || true,
@@ -287,8 +350,8 @@ fn with_current_goal<T>(
             }
             check_goal()?;
             let recovery = Recovery::open(entry.goal.profile_descriptor(), false)?;
-            let result = action(recovery.as_ref())?;
-            if let Some(recovery) = recovery {
+            let result = action(recovery.as_ref(), check_goal)?;
+            if let Some(recovery) = &recovery {
                 recovery.recheck()?;
             }
             check_goal()?;
@@ -354,25 +417,123 @@ impl Binding {
 }
 
 impl Entries {
-    #[cfg(test)]
     pub(crate) fn review_retained_recovery_ack(
         &self,
-        _: &Caller,
-        _: Uuid,
-        _: Uuid,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
     ) -> Result<(Uuid, RetainedRowStatus), Unavailable> {
-        Err(Unavailable)
+        self.review_retained_recovery_ack_with(caller, handle, operation, || Ok(()))
+    }
+
+    pub(crate) fn review_retained_recovery_ack_with(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        returning: impl FnOnce() -> Result<(), Unavailable>,
+    ) -> Result<(Uuid, RetainedRowStatus), Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = eligible(&state, caller, handle)?;
+        let proposal = with_current_goal(&entry, |recovery, _| {
+            let recovery = recovery.ok_or(Unavailable)?;
+            let record = recovery.goal_record(entry.goal.id, operation)?;
+            let status = record.binding.check(&entry)?;
+            record.check(&recovery.pin_record(operation)?)?;
+            returning()?;
+            Ok(RecoveryAcknowledgement {
+                consent: Uuid::new_v4(),
+                record,
+                status,
+            })
+        })?;
+        let result = (proposal.consent, proposal.status);
+        state.retained.recovery_ack = Some(proposal);
+        Ok(result)
+    }
+
+    pub(crate) fn ack_retained_recovery(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        consent: Uuid,
+    ) -> Result<(), Unavailable> {
+        self.ack_retained_recovery_with(caller, handle, operation, consent, || Ok(()), || ())
     }
 
     #[cfg(test)]
-    pub(crate) fn ack_retained_recovery(
+    pub(crate) fn ack_retained_recovery_with_fixture_barrier(
         &self,
-        _: &Caller,
-        _: Uuid,
-        _: Uuid,
-        _: Uuid,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        consent: Uuid,
+        after_recovery_guard: impl FnOnce(),
     ) -> Result<(), Unavailable> {
-        Err(Unavailable)
+        self.ack_retained_recovery_with(
+            caller,
+            handle,
+            operation,
+            consent,
+            || Ok(()),
+            after_recovery_guard,
+        )
+    }
+
+    pub(crate) fn ack_retained_recovery_with(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        consent: Uuid,
+        returning: impl FnOnce() -> Result<(), Unavailable>,
+        after_recovery_guard: impl FnOnce(),
+    ) -> Result<(), Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = eligible(&state, caller, handle)?;
+        let pending = &mut state.retained.recovery_ack;
+        require_ack(pending.as_ref(), entry.goal.id, operation, consent)?;
+        let proposal = pending.take().ok_or(Unavailable)?;
+        with_current_goal(&entry, |recovery, check_goal| {
+            let recovery = recovery.ok_or(Unavailable)?;
+            let original = recovery.goal_record(entry.goal.id, operation)?;
+            proposal.record.check(&original)?;
+            after_recovery_guard();
+            if original.binding.check(&entry)? != proposal.status {
+                return Err(Unavailable);
+            }
+            returning()?;
+            check_goal()?;
+            recovery.retire(&proposal.record)
+        })
+    }
+
+    pub(crate) fn cancel_retained_recovery_ack(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        consent: Uuid,
+    ) -> Result<(), Unavailable> {
+        self.cancel_retained_recovery_ack_with(caller, handle, operation, consent, || Ok(()))
+    }
+
+    pub(crate) fn cancel_retained_recovery_ack_with(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        consent: Uuid,
+        returning: impl FnOnce() -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = eligible(&state, caller, handle)?;
+        let pending = &mut state.retained.recovery_ack;
+        require_ack(pending.as_ref(), entry.goal.id, operation, consent)?;
+        with_current_goal(&entry, |_, _| returning())?;
+        *pending = None;
+        Ok(())
     }
 
     pub(crate) fn list_retained_recovery(
@@ -380,18 +541,30 @@ impl Entries {
         caller: &Caller,
         handle: Uuid,
     ) -> Result<Vec<(Uuid, RetainedRowKind)>, Unavailable> {
+        self.list_retained_recovery_with(caller, handle, || Ok(()))
+    }
+
+    pub(crate) fn list_retained_recovery_with(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        returning: impl FnOnce() -> Result<(), Unavailable>,
+    ) -> Result<Vec<(Uuid, RetainedRowKind)>, Unavailable> {
         let state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        with_current_goal(&entry, |recovery| {
-            let Some(recovery) = recovery else {
-                return Ok(Vec::new());
+        with_current_goal(&entry, |recovery, _| {
+            let rows = if let Some(recovery) = recovery {
+                recovery
+                    .inventory()?
+                    .into_iter()
+                    .filter(|binding| binding.goal == entry.goal.id)
+                    .map(|binding| (binding.operation, binding.kind()))
+                    .collect()
+            } else {
+                Vec::new()
             };
-            Ok(recovery
-                .inventory()?
-                .into_iter()
-                .filter(|binding| binding.goal == entry.goal.id)
-                .map(|binding| (binding.operation, binding.kind()))
-                .collect())
+            returning()?;
+            Ok(rows)
         })
     }
 
@@ -401,20 +574,77 @@ impl Entries {
         handle: Uuid,
         operation: Uuid,
     ) -> Result<RetainedRowStatus, Unavailable> {
+        self.check_retained_recovery_with(caller, handle, operation, || Ok(()), || ())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_retained_recovery_with_fixture_barrier(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        after_recovery_guard: impl FnOnce(),
+    ) -> Result<RetainedRowStatus, Unavailable> {
+        self.check_retained_recovery_with(
+            caller,
+            handle,
+            operation,
+            || Ok(()),
+            after_recovery_guard,
+        )
+    }
+
+    pub(crate) fn check_retained_recovery_with(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        operation: Uuid,
+        returning: impl FnOnce() -> Result<(), Unavailable>,
+        after_recovery_guard: impl FnOnce(),
+    ) -> Result<RetainedRowStatus, Unavailable> {
         let state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        with_current_goal(&entry, |recovery| {
+        with_current_goal(&entry, |recovery, _| {
             let recovery = recovery.ok_or(Unavailable)?;
-            let binding = recovery
-                .inventory()?
-                .into_iter()
-                .find(|binding| binding.operation == operation && binding.goal == entry.goal.id)
-                .ok_or(Unavailable)?;
-            let outcome = binding.check(&entry)?;
-            recovery.verify(&binding)?;
+            let record = recovery.goal_record(entry.goal.id, operation)?;
+            after_recovery_guard();
+            let outcome = record.binding.check(&entry)?;
+            record.check(&recovery.pin_record(operation)?)?;
+            returning()?;
             Ok(outcome)
         })
     }
+}
+
+impl Recovery<'_> {
+    fn goal_record(&self, goal: Uuid, operation: Uuid) -> Result<PinnedRecord, Unavailable> {
+        let binding = self
+            .inventory()?
+            .into_iter()
+            .find(|binding| binding.operation == operation && binding.goal == goal)
+            .ok_or(Unavailable)?;
+        let pinned = self.pin_record(operation)?;
+        if pinned.binding != binding {
+            return Err(Unavailable);
+        }
+        Ok(pinned)
+    }
+}
+
+fn require_ack(
+    pending: Option<&RecoveryAcknowledgement>,
+    goal: Uuid,
+    operation: Uuid,
+    consent: Uuid,
+) -> Result<(), Unavailable> {
+    pending
+        .filter(|pending| {
+            pending.consent == consent
+                && pending.record.binding.operation == operation
+                && pending.record.binding.goal == goal
+        })
+        .map(|_| ())
+        .ok_or(Unavailable)
 }
 
 #[cfg(test)]

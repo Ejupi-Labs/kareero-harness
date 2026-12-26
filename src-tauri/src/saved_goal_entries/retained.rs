@@ -33,6 +33,7 @@ pub(crate) struct RetainedReview {
 pub(super) struct RetainedEntry {
     pending: Option<Pending>,
     visit: Option<forget::FirstVisit>,
+    recovery_ack: Option<forget::RecoveryAcknowledgement>,
 }
 
 struct Pending {

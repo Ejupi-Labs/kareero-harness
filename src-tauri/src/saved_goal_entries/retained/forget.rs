@@ -7,6 +7,7 @@ use panta_source::{
     RetainedShelfOrigin, ReviewedBrief,
 };
 use row_actions::RetainedRowReference;
+pub(super) use row_recovery::RecoveryAcknowledgement;
 use uuid::Uuid;
 
 pub(super) struct FirstVisit {

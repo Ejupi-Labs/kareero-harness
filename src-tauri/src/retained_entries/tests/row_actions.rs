@@ -827,6 +827,58 @@ async fn acknowledgement_rechecks_the_destination_and_retires_only_the_original_
         );
         assert_eq!(original_files(&provider), before);
         assert_eq!(fs::read(destination).unwrap(), destination_before);
+        let vacancy = second_view.saved.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, second_view.display, &second_view.saved)
+                .unwrap(),
+            Saved
+        );
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .unwrap(),
+            Saved
+        );
+        let db = Connection::open(caller.profile.join("goal-vacancies.sqlite3")).unwrap();
+        let vacancy_id = VacancyStore::id(&goal, &second_view.saved.listing);
+        db.execute(
+            "UPDATE vacancies SET vacancy_id=?1 WHERE vacancy_id=?2",
+            params!["x".repeat(64), vacancy_id],
+        )
+        .unwrap();
+        drop(db);
+        assert!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .is_err()
+        );
+        let db = Connection::open(caller.profile.join("goal-vacancies.sqlite3")).unwrap();
+        db.execute("DELETE FROM vacancies WHERE goal_id=?1", [&goal])
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, vacancy)
+                .unwrap(),
+            Missing
+        );
+
+        let source_db =
+            Connection::open(caller.profile.join("pending-panta-sources-v2.sqlite3")).unwrap();
+        source_db
+            .execute(
+                "UPDATE pending_sources SET operation_id=?1 WHERE operation_id=?2",
+                params![Uuid::new_v4().to_string(), second.to_string()],
+            )
+            .unwrap();
+        drop(source_db);
+        assert!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .is_err()
+        );
+
         assert!(
             tokio::time::timeout(Duration::from_millis(100), page.listener.accept())
                 .await

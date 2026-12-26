@@ -2,6 +2,8 @@
 #[cfg(target_os = "linux")]
 mod first_result;
 #[cfg(target_os = "linux")]
+mod recovery_requests;
+#[cfg(target_os = "linux")]
 mod requests;
 
 #[cfg(target_os = "linux")]

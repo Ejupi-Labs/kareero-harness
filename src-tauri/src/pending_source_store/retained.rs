@@ -1,6 +1,7 @@
 use super::*;
 use crate::vacancy_store::retained_destination;
 
+#[cfg(test)]
 pub(crate) fn keep_retained_source(
     dir: retained_destination::RetainedProfile<'_>,
     goal: &str,
@@ -10,6 +11,25 @@ pub(crate) fn keep_retained_source(
     reasons: Vec<String>,
     observed_at: String,
 ) -> Result<(), VacancyError> {
+    keep_retained_source_with_commit(
+        dir,
+        goal,
+        read,
+        operation,
+        (lead, reasons, observed_at),
+        || (),
+    )
+}
+
+pub(crate) fn keep_retained_source_with_commit(
+    dir: retained_destination::RetainedProfile<'_>,
+    goal: &str,
+    read: &str,
+    operation: &str,
+    source: (Lead, Vec<String>, String),
+    #[cfg(test)] after_commit: impl FnOnce(),
+) -> Result<(), VacancyError> {
+    let (lead, reasons, observed_at) = source;
     let candidate = KeepCandidate::new(goal, read, operation, lead, reasons, observed_at)?;
     let listing = candidate.row.lead.listing_id.clone();
     let disposition = retained_destination::write(
@@ -46,6 +66,8 @@ pub(crate) fn keep_retained_source(
                 Err(VacancyError::store())
             }
         },
+        #[cfg(test)]
+        after_commit,
     )?;
     outcome(disposition)?
         .map(|_| ())

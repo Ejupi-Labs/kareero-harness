@@ -121,6 +121,19 @@ pub(crate) fn read<T>(
     Ok(result)
 }
 
+fn bounded_text<'a>(
+    row: &'a rusqlite::Row<'_>,
+    field: usize,
+    limit: usize,
+) -> Result<&'a str, VacancyError> {
+    match row.get_ref(field)? {
+        rusqlite::types::ValueRef::Text(bytes) if bytes.len() <= limit => {
+            std::str::from_utf8(bytes).map_err(|_| VacancyError::store())
+        }
+        _ => Err(VacancyError::store()),
+    }
+}
+
 fn original_is_empty(binding: &StoreFile, root: &Path, leaf: &str) -> Result<bool, VacancyError> {
     let identity = binding.witness().map_err(|_| VacancyError::store())?.1;
     let metadata = fs::symlink_metadata(root.join(leaf)).map_err(|_| VacancyError::store())?;
@@ -136,6 +149,7 @@ pub(crate) fn write<T, U>(
     leaf: &str,
     mutate: impl FnOnce(&Connection) -> Result<T, VacancyError>,
     readback: impl FnOnce(&Connection, T) -> Result<U, VacancyError>,
+    #[cfg(test)] after_commit: impl FnOnce(),
 ) -> Result<U, VacancyError> {
     destination.verify()?;
     let root = destination.root;
@@ -191,6 +205,8 @@ pub(crate) fn write<T, U>(
     original_handle(&tx)?;
     destination.verify()?;
     tx.commit()?;
+    #[cfg(test)]
+    after_commit();
     check_read_snapshot(&binding, root, leaf)?;
     original_handle(&db)?;
     drop(db);
@@ -198,12 +214,31 @@ pub(crate) fn write<T, U>(
 }
 
 impl VacancyStore {
+    #[cfg(test)]
     pub(crate) fn save_retained_match(
         &self,
         original: (u64, u64),
         goal: &str,
         lead: &Lead,
         when: OffsetDateTime,
+    ) -> Result<(), VacancyError> {
+        self.save_retained_match_with_commit(
+            original,
+            goal,
+            lead,
+            when,
+            #[cfg(test)]
+            || (),
+        )
+    }
+
+    pub(crate) fn save_retained_match_with_commit(
+        &self,
+        original: (u64, u64),
+        goal: &str,
+        lead: &Lead,
+        when: OffsetDateTime,
+        #[cfg(test)] after_commit: impl FnOnce(),
     ) -> Result<(), VacancyError> {
         let listing = &lead.listing_id;
         write(
@@ -226,6 +261,8 @@ impl VacancyStore {
                     Err(VacancyError::store())
                 }
             },
+            #[cfg(test)]
+            after_commit,
         )
     }
 
@@ -260,19 +297,16 @@ impl VacancyStore {
             LEAF,
             |db| {
                 Self::validate_schema(db)?;
-                let saved: Option<(String, String, String)> = db
-                    .query_row(
-                        "SELECT goal_id,provider,listing_id FROM vacancies WHERE vacancy_id=?1",
-                        [vacancy],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((saved_goal, provider, listing)) = saved else {
+                let mut exact = db.prepare(
+                    "SELECT goal_id,provider,listing_id FROM vacancies WHERE vacancy_id=?1",
+                )?;
+                let mut selected = exact.query([vacancy])?;
+                let Some(saved) = selected.next()? else {
                     // A corrupted vacancy ID must not disguise the same logical
                     // listing as absence. Bound this fallback for large stores.
                     const EMPTY_CHECK_LIMIT: usize = 4_096;
                     let mut lookup = db.prepare(
-                        "SELECT listing_id, length(CAST(listing_id AS BLOB)), vacancy_id
+                        "SELECT listing_id, vacancy_id
                          FROM vacancies WHERE goal_id=?1 AND provider=?2 LIMIT ?3",
                     )?;
                     let mut rows = lookup.query(params![
@@ -284,23 +318,23 @@ impl VacancyStore {
                         let Some(row) = rows.next()? else {
                             return Ok(false);
                         };
-                        let length: usize = row.get(1)?;
-                        if index == EMPTY_CHECK_LIMIT || !(1..=500).contains(&length) {
+                        if index == EMPTY_CHECK_LIMIT {
                             return Err(VacancyError::store());
                         }
-                        let listing: String = row.get(0)?;
-                        let found: String = row.get(2)?;
-                        let canonical = Self::id(goal, &listing);
+                        let listing = bounded_text(row, 0, 500)?;
+                        let found = bounded_text(row, 1, 64)?;
+                        let canonical = Self::id(goal, listing);
                         if canonical != found || canonical == vacancy {
                             return Err(VacancyError::store());
                         }
                     }
                     return Err(VacancyError::store());
                 };
-                if saved_goal != goal
-                    || provider != panta_source::INDEX_NAME
-                    || Self::id(goal, &listing) != vacancy
-                    || !Self::retained_match_in(db, goal, &listing)?
+                let listing = bounded_text(saved, 2, 500)?;
+                if bounded_text(saved, 0, 36)? != goal
+                    || bounded_text(saved, 1, 32)? != panta_source::INDEX_NAME
+                    || Self::id(goal, listing) != vacancy
+                    || !Self::retained_match_in(db, goal, listing)?
                 {
                     return Err(VacancyError::store());
                 }
@@ -321,13 +355,15 @@ impl VacancyStore {
         let Some(row) = rows.next()? else {
             return Ok(false);
         };
-        let saved = decode(row.get(5)?, goal, &id)?;
+        // The retained original provider response is bounded at 512 KiB.
+        // Leave room for the normalized record and its JSON encoding.
+        let saved = decode(bounded_text(row, 5, 1024 * 1024)?.to_owned(), goal, &id)?;
         let checked_at = OffsetDateTime::parse(&saved.last_checked_at, &Rfc3339)
             .map_err(|_| VacancyError::store())?;
-        if row.get::<_, String>(0)? != goal
-            || row.get::<_, String>(1)? != panta_source::INDEX_NAME
-            || row.get::<_, String>(2)? != listing
-            || row.get::<_, String>(3)? != id
+        if bounded_text(row, 0, 36)? != goal
+            || bounded_text(row, 1, 32)? != panta_source::INDEX_NAME
+            || bounded_text(row, 2, 500)? != listing
+            || bounded_text(row, 3, 64)? != id
             || i128::from(row.get::<_, i64>(4)?) != checked_at.unix_timestamp_nanos()
             || rows.next()?.is_some()
         {
