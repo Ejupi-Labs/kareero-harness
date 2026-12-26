@@ -19,6 +19,9 @@ _MISSING = 63
 _UNVERIFIED = 64
 _TIMED_OUT = 65
 _UNRETIRED = 66
+# A service failed to start can also return 1. Reserve this code for the
+# reader's own negative record, after retirement of the private descriptor.
+_READER_REFUSED = 67
 
 
 class _Refused(Exception):
@@ -149,7 +152,10 @@ def _session(args, path, original):
         raise _Refused(_TIMED_OUT) from None
     except Exception:
         raise _Refused(_ABNORMAL) from None
-    _need(type(process.returncode) is int and process.returncode in (0, 1), _ABNORMAL)
+    _need(type(process.returncode) is int, _ABNORMAL)
+    if process.returncode in (_UNVERIFIED, _UNRETIRED):
+        raise _Refused(process.returncode)
+    _need(process.returncode in (0, 1), _ABNORMAL)
     return process.returncode
 
 
@@ -196,7 +202,7 @@ def _relay(args, output):
         output.flush()
     except Exception:
         return _MISSING
-    return status
+    return _READER_REFUSED if status == 1 else 0
 
 
 class _RecordOutput(StringIO):

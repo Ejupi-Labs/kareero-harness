@@ -106,6 +106,7 @@ pipeline=("${PIPESTATUS[@]}")
 set -e
 [[ ${#pipeline[@]} == 2 && ${pipeline[1]} == 0 ]]
 case ${pipeline[0]} in
-    0|1|61|62|63|64|65|66) phase=0; exit "${pipeline[0]}" ;;
+    0|61|62|63|64|65|66) phase=0; exit "${pipeline[0]}" ;;
+    67) phase=0; exit 1 ;;
     *) exit 74 ;;
 esac
