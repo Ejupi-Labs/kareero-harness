@@ -439,10 +439,16 @@ def manual_pair(rows, label, children):
     if len(terms) != 1:
         return None, len(terms) > 1
     i, text = terms[0]
-    if ("VISIBLE" not in (rows[i]["states"] & text["states"])
-            or i + 1 == len(rows) or rows[i + 1]["role"] == "description term"):
+    if "VISIBLE" not in (rows[i]["states"] & text["states"]):
         return None, False
-    return rows[i + 1], False
+    values = []
+    for row in rows[i + 1:]:
+        if row["role"] == "description term":
+            break
+        values.append(row)
+    if len(values) != 1:
+        return None, len(values) > 1
+    return values[0], False
 
 
 def manual_article_sample(rows, reference):
@@ -588,13 +594,23 @@ class ManualListingEvidence:
                 row, duplicate = manual_pair(facts, MANUAL_LISTING_TERMS[field], children)
                 if duplicate:
                     self.conflicts.add(field)
+                    self.seen.discard(expected)
                 if row is None:
                     continue
                 displayed, expected_role = manual_text_row(row, children), "description value"
-            if (displayed is None or "VISIBLE" not in row["states"]
-                    or text_values(displayed) != {expected}):
+            if displayed is None or "VISIBLE" not in row["states"]:
                 continue
-            if row["role"] == expected_role and diagnostic_bounds(displayed) and in_view(displayed, viewport):
+            current = (row["role"] == expected_role and diagnostic_bounds(displayed)
+                       and in_view(displayed, viewport))
+            shown = text_values(displayed)
+            if shown != {expected}:
+                if current and shown:
+                    self.conflicts.add(field)
+                    self.seen.discard(expected)
+                continue
+            if field in self.conflicts:
+                continue
+            if current:
                 self.seen.add(expected)
             elif cause := manual_field_geometry(displayed, viewport):
                 self.causes[field].add(cause)
