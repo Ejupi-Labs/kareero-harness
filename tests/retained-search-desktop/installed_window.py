@@ -382,8 +382,8 @@ class InstalledWindow:
     def snapshot(self) -> list[AccessibleRow]:
         self._guard()
         rows = _installed_tree(self._pid, self._belongs)
-        _require(rows, "native")
         self._guard()
+        _require(rows, "native")
         return rows
 
     @_closed("input")
