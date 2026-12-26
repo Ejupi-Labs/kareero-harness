@@ -60,7 +60,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         notices = {f'firefox-close-permission-{phase}-notification-{scope}-{kind}'
                    for phase in ('before-dismissal', 'after-dismissal', 'final')
                    for scope in ('sole', 'additional')
-                   for kind in ('active', 'permission', 'retained', 'inactive-empty', 'ambiguous')}
+                   for kind in ('active', 'permission', 'permission-choice-shown', 'permission-presented',
+                                'permission-hidden-retired', 'permission-hidden-unbound', 'permission-ambiguous',
+                                'retained', 'inactive-empty', 'ambiguous')}
         self.assertEqual({reason for reason in check.FIREFOX_CLOSE_ACTOR_REFUSALS if '-notification-' in reason}, notices)
         phased |= notices
         self.assertTrue(phased <= check.FIREFOX_CLOSE_ACTOR_REFUSALS)
@@ -91,9 +93,15 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.assertIsNone(check.checked_result(passed, self.pins, 0, **options))
         stopped = dict(receipt, observations=steps[:end], recordsSha256=None,
                        permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 2)
+        permission_notices = sorted(
+            f'firefox-handoff-permission-{phase}-notification-{scope}-{kind}'
+            for phase in ('before-dismissal', 'after-dismissal', 'final')
+            for scope in ('sole', 'additional')
+            for kind in ('permission', 'permission-choice-shown', 'permission-presented',
+                         'permission-hidden-retired', 'permission-hidden-unbound', 'permission-ambiguous')
+        )
         for reason in ('firefox-handoff-window-focus', 'firefox-handoff-application-registration',
-                       'firefox-handoff-panel-reappearance',
-                       'firefox-handoff-permission-before-dismissal-notification-additional-permission'):
+                       'firefox-handoff-panel-reappearance', *permission_notices):
             with self.subTest(reason=reason):
                 current = dict(stopped, reason=reason)
                 self.assertEqual(check.checked_result(current, self.pins, 0, **options), current)
