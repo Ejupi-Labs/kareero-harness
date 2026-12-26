@@ -590,6 +590,31 @@ mod ordinary_open_tests {
     use uuid::Uuid;
 
     #[test]
+    fn independent_preview_openers_can_register_and_close_at_the_same_time() {
+        use std::{sync::Barrier, thread};
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        drop(Budget::open(first.path()).unwrap());
+        drop(Budget::open(second.path()).unwrap());
+        let start = Barrier::new(3);
+        let stock = unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) };
+        thread::scope(|scope| {
+            for profile in [first.path(), second.path()] {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..8 {
+                        drop(Budget::open_review_after_leaf(profile, || ()).unwrap());
+                    }
+                });
+            }
+            start.wait();
+        });
+        assert_eq!(unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) }, stock);
+    }
+
+    #[test]
     fn a_changed_regular_ledger_or_symlink_after_pinning_never_opens() {
         for link in [false, true] {
             let profile = tempfile::tempdir().unwrap();

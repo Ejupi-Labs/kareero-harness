@@ -343,6 +343,230 @@ async fn replacing_a_reviewed_profile_never_creates_or_charges_the_substitute() 
 }
 
 #[cfg(target_os = "linux")]
+struct ProfileAncestry {
+    _root: tempfile::TempDir,
+    parent: std::path::PathBuf,
+    retired: std::path::PathBuf,
+    profile: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl ProfileAncestry {
+    fn new() -> Self {
+        let root = tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let retired = root.path().join("retired");
+        let profile = parent.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        Self {
+            _root: root,
+            parent,
+            retired,
+            profile,
+        }
+    }
+
+    fn exchange(&self, link: bool) {
+        fs::rename(&self.parent, &self.retired).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&self.retired, &self.parent).unwrap();
+        } else {
+            fs::create_dir(&self.parent).unwrap();
+            fs::rename(self.retired.join("profile"), &self.profile).unwrap();
+        }
+    }
+
+    fn restore(&self, link: bool) {
+        if link {
+            fs::remove_file(&self.parent).unwrap();
+        } else {
+            fs::rename(&self.profile, self.retired.join("profile")).unwrap();
+            fs::remove_dir(&self.parent).unwrap();
+        }
+        fs::rename(&self.retired, &self.parent).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn review_and_first_confirmation_refuse_a_different_parent_even_with_the_original_profile() {
+    for link in [false, true] {
+        let fixture = ProfileAncestry::new();
+        let access = PantaAccess::for_review(&fixture.profile).unwrap();
+        let operation = search("research");
+        let consent = access
+            .review(&operation, AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        let original = crate::budget_file::profile_identity(&fixture.profile).unwrap();
+        fixture.exchange(link);
+        assert_eq!(
+            crate::budget_file::profile_identity(&fixture.profile).unwrap(),
+            original
+        );
+        if link {
+            assert!(matches!(
+                PantaAccess::for_review(&fixture.profile),
+                Err(AccessError::LocalStateUnavailable)
+            ));
+        }
+        assert!(matches!(
+            access.review(&operation, AttemptKind::Initial),
+            Err(AccessError::LocalStateUnavailable)
+        ));
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::LocalStateUnavailable
+        );
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::NoCurrentReview
+        );
+        assert_no_provider_history(&fixture.profile);
+        fixture.restore(link);
+        assert_no_provider_history(&fixture.profile);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_ready_connection_refuses_a_later_charge_through_an_exchanged_parent() {
+    let fixture = ProfileAncestry::new();
+    let access = PantaAccess::for_review(&fixture.profile).unwrap();
+    let receipt = attempt(
+        &access,
+        &search("research"),
+        AttemptKind::Initial,
+        NOW,
+        Ok(first_page(NOW)),
+    )
+    .await
+    .unwrap();
+    let Ok(ReadData::Page(page)) = receipt.outcome else {
+        panic!("expected a first page")
+    };
+    let consent = access
+        .review(&page.next().unwrap(), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let ledger = crate::budget_file::path(&fixture.profile);
+    let before = fs::read(&ledger).unwrap();
+    fixture.exchange(false);
+    assert_eq!(
+        blocked(&access, consent, NOW + 1).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW + 1).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(fs::read(ledger).unwrap(), before);
+    fixture.restore(false);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_the_original_debit()
+{
+    let fixture = ProfileAncestry::new();
+    let access = Arc::new(PantaAccess::for_review(&fixture.profile).unwrap());
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let (handoff, handed_off) = oneshot::channel();
+    let (release, reply_ready) = oneshot::channel();
+    let result = tokio::spawn(async move {
+        access
+            .confirm_with(
+                consent,
+                move |_| async move {
+                    handoff.send(()).unwrap();
+                    reply_ready.await.unwrap();
+                    Ok(first_page(NOW))
+                },
+                || at(NOW),
+            )
+            .await
+    });
+    handed_off.await.unwrap();
+    fixture.exchange(true);
+    release.send(()).unwrap();
+    assert_eq!(
+        result.await.unwrap().unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    fixture.restore(true);
+    let reopened = PantaAccess::for_review(&fixture.profile).unwrap();
+    let next = reopened
+        .review(&search("another"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        blocked(&reopened, next, NOW + 1).await,
+        AccessError::UnsettledAttempt
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn exchanging_the_provider_at_reservation_commit_withholds_both_debit_and_transport() {
+    fn exchange(db: &rusqlite::Connection) {
+        let named = Path::new(db.path().unwrap()).parent().unwrap();
+        let provider = named.canonicalize().unwrap();
+        let profile = provider.parent().unwrap();
+        fs::rename(&provider, profile.join("original-provider")).unwrap();
+        fs::rename(profile.join("standby-provider"), provider).unwrap();
+    }
+
+    let profile = tempdir().unwrap();
+    let standby = tempdir().unwrap();
+    drop(Budget::open(profile.path()).unwrap());
+    drop(Budget::open(standby.path()).unwrap());
+    let before = fs::read(crate::budget_file::path(standby.path())).unwrap();
+    fs::rename(
+        standby.path().join(PROVIDER),
+        profile.path().join("standby-provider"),
+    )
+    .unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    access
+        .budget
+        .lock()
+        .unwrap()
+        .ready()
+        .unwrap()
+        .before_reservation_commit = Some(exchange);
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        fs::read(crate::budget_file::path(profile.path())).unwrap(),
+        before
+    );
+    drop(access);
+    let original = profile
+        .path()
+        .join("original-provider/request-budget.sqlite3");
+    let db =
+        rusqlite::Connection::open_with_flags(original, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM attempts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn substitution_after_the_final_path_check_cannot_open_the_new_root() {
     for existing in [false, true] {
