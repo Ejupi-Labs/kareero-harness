@@ -360,6 +360,94 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(host.textContent).toContain(listing.title);
   mounted.dispose();
 });
+it('identifies same-title saved listings before long excerpts and returns from each editor to its own action', async () => {
+  const host = root();
+  const original = { ...listing, employer: 'Water Research', excerpt: 'A complete observation.\n'.repeat(150) };
+  const sibling = { ...original, listingId: '123e4567-e89b-42d3-a456-426614174003' };
+  const api = createManualListings(async () => ({ listings: [sibling, original], nextAfterListingId: null }));
+  const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
+  const pairs = (evidence: HTMLElement) => {
+    const facts = evidence.querySelector(':scope > dl')!;
+    const terms = [...facts.querySelectorAll(':scope > dt')];
+    return terms.map(term => {
+      const value = term.nextElementSibling;
+      expect(value?.tagName).toBe('DD');
+      return [term.textContent, value?.textContent];
+    });
+  };
+  const articleFor = (id: string) => {
+    const articles = [...host.querySelectorAll<HTMLElement>('article.manual-listing-evidence')];
+    const matches = articles.filter(article =>
+      pairs(article).some(([term, value]) => term === 'Listing ID' && value === id));
+    expect(matches).toHaveLength(1);
+    return matches[0]!;
+  };
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+    expect(invoke).not.toHaveBeenCalled();
+    const articles = [articleFor(original.listingId), articleFor(sibling.listingId)];
+    expect(articles[0]).not.toBe(articles[1]);
+
+    for (const [item, label, command, back] of [
+      [original, 'Assess for this goal', 'list_assessment_postings', 'Back to vacancy'],
+      [sibling, 'Prepare application packet', 'get_packet_context', 'Back to listing'],
+    ] as const) {
+      const article = articleFor(item.listingId);
+      const actions = article.nextElementSibling as HTMLElement;
+      expect(actions.classList.contains('saved-actions')).toBe(true);
+      expect([...actions.querySelectorAll('button')].map(control => [control.textContent, control.tabIndex])).toEqual([
+        ['Assess for this goal', 0], ['Prepare application packet', 0],
+      ]);
+      const origin = button(actions, label);
+      expect(origin.getAttribute('aria-label')).toBe(
+        `${label} for ${item.title}, entered manually, listing ${item.listingId}`);
+      const selectedScope = { goalId, vacancyId: 'manual:' + item.listingId };
+      const selected = {
+        selection: { ...selection, ...selectedScope },
+        source: { ...source, ...selectedScope, listingId: item.listingId, manualObservation: item },
+      };
+      invoke.mockClear();
+      invoke.mockImplementation(async (name: string) => {
+        if (name === 'list_assessment_postings') return [selected];
+        if (name === 'list_vacancy_assessments') return [];
+        if (name === 'get_packet_context') return { postings: [selected], facts: [], history: [] };
+        throw new Error('Unexpected request ' + name);
+      });
+      origin.focus();
+      origin.click();
+      await settle();
+      expect(invoke.mock.calls).toContainEqual([command, { input: selectedScope }]);
+      const evidence = host.querySelector<HTMLElement>('section.manual-listing-evidence');
+      expect(evidence).not.toBeNull();
+      expect(pairs(evidence!)).toContainEqual(['Goal', source.goalTitle]);
+      expect(pairs(evidence!).filter(([term]) => term === 'Listing ID')).toEqual([['Listing ID', item.listingId]]);
+      expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(item.excerpt);
+      button(host, back).click();
+      await settle();
+      expect(document.activeElement).toBe(origin);
+      expect(articleFor(item.listingId)).toBe(article);
+      expect(article.closest('[hidden]')).toBeNull();
+    }
+
+    for (const [index, item] of [original, sibling].entries()) {
+      const article = articles[index]!;
+      const heading = article.querySelector(':scope > h3');
+      expect(heading?.textContent).toBe(item.title);
+      expect(heading?.nextElementSibling).toBe(article.querySelector(':scope > dl'));
+      expect(article.querySelector('time')?.dateTime).toBe(item.enteredAt);
+      expect(article.closest('[hidden], [aria-hidden=true]')).toBeNull();
+      const facts = pairs(article);
+      expect(facts.filter(([term]) => term === 'Listing ID')).toEqual([['Listing ID', item.listingId]]);
+      expect(facts).toEqual(expect.arrayContaining([
+        ['Entry method', 'Entered manually'], ['Source status', 'Source unverified'],
+        ['Original posting', item.url], ['Employer', item.employer], ['Excerpt', item.excerpt],
+      ]));
+      expect(facts[0]).toEqual(['Listing ID', item.listingId]);
+    }
+  } finally { mounted.dispose(); }
+});
+
 it('reopens a manual packet with local export and no delivery or Agent adoption action', async () => {
   const host = root();
   const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174003', digest: 'b'.repeat(64) };
