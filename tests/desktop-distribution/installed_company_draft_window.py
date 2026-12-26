@@ -54,7 +54,8 @@ NOTE_REFUSALS = (
                 for fault in ('company-heading', 'company-caption', 'note-heading', 'employer', 'privacy'))
     | frozenset(f'company-draft-private-note-{step}-focus-{fault}'
                 for step in ('add', 'editing') for fault in (
-                    'deadline', 'identity', 'target', 'ancestor', 'rival', 'keyboard-window'))
+                    'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
+    | {'company-draft-private-note-add-focus-identity'}
     | {'company-draft-private-note-editing-description'}
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
@@ -601,6 +602,8 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
             app.visible(current)
             keyboard(app, stage=window_fault)
             return current, tree
+        if note_add:
+            need(sum('FOCUSED' in row['states'] for row in tree) <= 1, 'focus-rival')
         keyboard(app, stage=window_fault)
         app.key('Tab')
         time.sleep(.06)
