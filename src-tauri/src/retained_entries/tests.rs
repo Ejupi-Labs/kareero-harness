@@ -791,9 +791,6 @@ async fn exercise_retained_first_dispatch(
         .unwrap()
         .unwrap();
     let selection = (reviewed.collection, reviewed.consent);
-    let stale = owner
-        .compute_first_result(&f.caller, entry, selection)
-        .unwrap();
     let before = released_first_json(&owner, &f.caller, entry, selection);
     assert_eq!(before["result"]["status"], "unresolvedDebit");
     let wrong = (selection.0, Uuid::new_v4());
@@ -818,6 +815,10 @@ async fn exercise_retained_first_dispatch(
             .release_first_result(&f.caller, entry, wrong, wrong_reply)
             .is_err()
     );
+    // No other lookup supersedes this one before the held reply arrives.
+    let stale = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
     if !keep_original_page {
         owner.leave(&f.caller, entry).unwrap();
     }
