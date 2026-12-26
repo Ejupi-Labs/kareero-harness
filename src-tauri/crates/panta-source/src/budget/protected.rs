@@ -1,0 +1,229 @@
+use super::{Rows, Settlement, check_admission, settle_rows};
+use crate::{
+    AccessError, AttemptKind,
+    budget_file::linux::{ProtectedHistory, ReviewRoot},
+    retained_search::RetainedAdmission,
+};
+use private_sqlite::{
+    PreparedPairResult, PrivateStoreUnavailable, initialize_panta_history, read_panta_history,
+    write_panta_history,
+};
+use rusqlite::params;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use uuid::Uuid;
+
+const UNAVAILABLE: AccessError = AccessError::LocalStateUnavailable;
+
+pub(crate) struct ProtectedBudget {
+    history: ProtectedHistory,
+    disputed: AtomicBool,
+    writable: bool,
+}
+
+impl ProtectedBudget {
+    pub(crate) fn open(
+        profile: &Path,
+        root: Arc<ReviewRoot>,
+        writable: bool,
+    ) -> Result<Self, AccessError> {
+        let mut budget = Self {
+            history: ProtectedHistory::open(profile, root, false)?,
+            disputed: AtomicBool::new(false),
+            writable: false,
+        };
+        budget.read(|_| Ok(()))?;
+        if writable {
+            budget.enable_writes()?;
+        }
+        Ok(budget)
+    }
+
+    pub(crate) fn create(profile: &Path, root: Arc<ReviewRoot>) -> Result<Self, AccessError> {
+        Ok(Self {
+            history: ProtectedHistory::create(profile, root)?,
+            disputed: AtomicBool::new(false),
+            writable: true,
+        })
+    }
+
+    pub(crate) fn enable_writes(&mut self) -> Result<(), AccessError> {
+        self.verify()?;
+        if !self.writable {
+            self.history = self.history.reopen_writable()?;
+            self.writable = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn binding(&self) -> [u8; 32] {
+        self.history.binding()
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), AccessError> {
+        if self.disputed.load(Ordering::Acquire) {
+            return Err(UNAVAILABLE);
+        }
+        self.history.verify()
+    }
+
+    pub(crate) fn verify_profile(&self, profile: &Path) -> Result<(), AccessError> {
+        self.verify()?;
+        self.history.verify_profile(profile)
+    }
+
+    pub(crate) fn read<T>(
+        &self,
+        read: impl FnOnce(&Rows<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        self.verify()?;
+        read_panta_history(
+            self.history.read_pair()?,
+            &self.history,
+            &self.binding(),
+            |rows| Ok(read(&Rows::Protected(rows))),
+        )?
+    }
+
+    pub(crate) fn check_start(
+        &self,
+        brief: Uuid,
+        operation: &[u8; 32],
+        now: i64,
+        capacity: impl FnOnce(&Rows<'_>) -> Result<(), AccessError>,
+    ) -> Result<(), AccessError> {
+        self.read(|rows| {
+            check_admission(rows, brief, operation, AttemptKind::Initial, now)?;
+            capacity(rows)
+        })
+    }
+
+    fn write(
+        &self,
+        initialize: Option<Uuid>,
+        change: impl FnOnce(&Rows<'_>) -> Result<(), AccessError>,
+    ) -> Result<(), AccessError> {
+        self.verify()?;
+        if !self.writable {
+            return Err(UNAVAILABLE);
+        }
+        let pair = self.history.pair()?;
+        let binding = self.binding();
+        let mut refusal = None;
+        let change = |rows: &private_sqlite::PreparedRows<'_>| {
+            change(&Rows::Protected(rows)).map_err(|error| {
+                refusal = Some(error);
+                PrivateStoreUnavailable
+            })
+        };
+        let result = if let Some(first) = initialize {
+            initialize_panta_history(pair, &self.history, &binding, &first, change)
+        } else {
+            write_panta_history(pair, &self.history, &binding, change)
+        };
+        match result {
+            PreparedPairResult::CommittedCandidate(()) => self.verify(),
+            PreparedPairResult::RolledBack => Err(refusal.unwrap_or(UNAVAILABLE)),
+            PreparedPairResult::CheckOriginal => {
+                self.disputed.store(true, Ordering::Release);
+                Err(UNAVAILABLE)
+            }
+        }
+    }
+
+    fn charge(
+        rows: &Rows<'_>,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+        now: i64,
+    ) -> Result<(), AccessError> {
+        rows.execute(
+            "INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version)
+                VALUES (?1,?2,?3,?4,'in_flight',0,3)",
+            params![consent.to_string(), brief.to_string(), &operation[..], now],
+        )?;
+        rows.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [now])?;
+        Ok(())
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+        kind: AttemptKind,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        self.write(None, |rows| {
+            check_admission(rows, brief, operation, kind, now)?;
+            Self::charge(rows, consent, brief, operation, now)
+        })
+    }
+
+    pub(crate) fn reserve_retained(
+        &self,
+        fresh: bool,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+        now: i64,
+        retained: &RetainedAdmission,
+    ) -> Result<(), AccessError> {
+        self.write(fresh.then_some(consent), |rows| {
+            check_admission(rows, brief, operation, AttemptKind::Initial, now)?;
+            let origin = retained.admit(rows, consent, brief, operation, now)?;
+            Self::charge(rows, consent, brief, operation, now)?;
+            rows.execute(
+                "INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
+                params![retained.collection.to_string(), consent.to_string(), &origin[..]],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn verify_before_transport(
+        &self,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+    ) -> Result<(), AccessError> {
+        self.read(|rows| {
+            let committed: bool = rows.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE consent=?1 AND brief=?2 AND operation=?3
+                    AND state='in_flight' AND admission_version=3
+                    AND NOT EXISTS(SELECT 1 FROM collection_attempts WHERE consent=?1))",
+                params![consent.to_string(), brief.to_string(), &operation[..]],
+                |row| row.get(0),
+            )?;
+            if !committed {
+                return Err(UNAVAILABLE);
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn settle(
+        &self,
+        consent: Uuid,
+        settlement: Settlement,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        self.write(None, |rows| {
+            let retained: bool = rows.query_row(
+                "SELECT EXISTS(SELECT 1 FROM collection_attempts WHERE consent=?1)",
+                [consent.to_string()],
+                |row| row.get(0),
+            )?;
+            if retained {
+                return Err(UNAVAILABLE);
+            }
+            settle_rows(rows, consent, settlement, now)
+        })
+    }
+}

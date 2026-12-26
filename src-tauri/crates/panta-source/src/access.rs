@@ -16,6 +16,11 @@ use crate::{
     budget::{Budget, Settlement},
     transport::{self, Reply},
 };
+#[cfg(target_os = "linux")]
+use crate::{
+    budget::ProtectedBudget,
+    budget_file::linux::{self, HistoryLayout, ReviewRoot},
+};
 
 #[cfg(test)]
 #[path = "access_tests.rs"]
@@ -221,12 +226,14 @@ enum BudgetState {
         before_open: Option<Box<dyn FnOnce() + Send + Sync>>,
     },
     Ready(Budget),
+    #[cfg(target_os = "linux")]
+    Protected(ProtectedBudget),
     #[cfg(any(target_os = "linux", windows))]
     Unavailable,
 }
 
 impl BudgetState {
-    fn for_confirmation(&mut self) -> Result<&mut Budget, AccessError> {
+    fn prepare(&mut self) -> Result<(), AccessError> {
         #[cfg(any(target_os = "linux", windows))]
         if let Self::Deferred {
             original,
@@ -246,12 +253,63 @@ impl BudgetState {
             *self = Self::Unavailable;
             *self = Self::Ready(opened?);
         }
-        self.ready()
+        Ok(())
     }
 
+    fn reserve(
+        &mut self,
+        consent: Uuid,
+        brief: Uuid,
+        operation: &[u8; 32],
+        kind: AttemptKind,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        self.prepare()?;
+        match self {
+            Self::Ready(budget) => budget.reserve(consent, brief, operation, kind, now),
+            #[cfg(target_os = "linux")]
+            Self::Protected(budget) => {
+                budget.enable_writes()?;
+                budget.reserve(consent, brief, operation, kind, now)
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            _ => Err(AccessError::LocalStateUnavailable),
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
     fn ready(&mut self) -> Result<&mut Budget, AccessError> {
         match self {
             Self::Ready(budget) => Ok(budget),
+            _ => Err(AccessError::LocalStateUnavailable),
+        }
+    }
+
+    fn verify_before_transport(
+        &self,
+        _consent: Uuid,
+        _brief: Uuid,
+        _operation: &[u8; 32],
+    ) -> Result<(), AccessError> {
+        match self {
+            Self::Ready(budget) => budget.verify_before_transport(),
+            #[cfg(target_os = "linux")]
+            Self::Protected(budget) => budget.verify_before_transport(_consent, _brief, _operation),
+            #[cfg(any(target_os = "linux", windows))]
+            _ => Err(AccessError::LocalStateUnavailable),
+        }
+    }
+
+    fn settle(
+        &mut self,
+        consent: Uuid,
+        settlement: Settlement,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        match self {
+            Self::Ready(budget) => budget.settle(consent, settlement, now),
+            #[cfg(target_os = "linux")]
+            Self::Protected(budget) => budget.settle(consent, settlement, now),
             #[cfg(any(target_os = "linux", windows))]
             _ => Err(AccessError::LocalStateUnavailable),
         }
@@ -264,12 +322,36 @@ fn millis(time: OffsetDateTime) -> i64 {
 
 impl PantaAccess {
     pub fn open(profile: &Path) -> Result<Self, AccessError> {
+        #[cfg(target_os = "linux")]
+        if linux::layout(profile)? == HistoryLayout::Protected {
+            return Self::open_protected(profile, true);
+        }
         Self::with_budget(|| Budget::open(profile).map(BudgetState::Ready))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_protected(profile: &Path, writable: bool) -> Result<Self, AccessError> {
+        let (root, layout) = ReviewRoot::pin_protected_review(profile)?;
+        if layout != HistoryLayout::Protected {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let root = Arc::new(root);
+        let access = Self::with_budget(|| {
+            ProtectedBudget::open(profile, Arc::clone(&root), writable).map(BudgetState::Protected)
+        })?;
+        Ok(Self {
+            review_origin: Some((root, profile.to_owned())),
+            ..access
+        })
     }
 
     /// Open an ordinary review connection without initializing a missing provider ledger.
     #[cfg(any(target_os = "linux", windows))]
     pub fn for_review(profile: &Path) -> Result<Self, AccessError> {
+        #[cfg(target_os = "linux")]
+        if linux::layout(profile)? == HistoryLayout::Protected {
+            return Self::open_protected(profile, false);
+        }
         let original = PreviewBudget::pin(profile)?;
         let review_origin = Some(original.review_origin());
         let access = Self::with_budget(|| {
@@ -324,6 +406,14 @@ impl PantaAccess {
         #[cfg(target_os = "linux")]
         if let Some((root, profile)) = &self.review_origin {
             root.verify(profile)?;
+        }
+        #[cfg(target_os = "linux")]
+        if let BudgetState::Protected(budget) = &*self
+            .budget
+            .lock()
+            .map_err(|_| AccessError::LocalStateUnavailable)?
+        {
+            budget.verify()?;
         }
         #[cfg(windows)]
         let _origin_guard = self
@@ -446,7 +536,6 @@ impl PantaAccess {
         self.budget
             .lock()
             .map_err(|_| AccessError::LocalStateUnavailable)?
-            .for_confirmation()?
             .reserve(
                 consent_id,
                 request.brief,
@@ -462,8 +551,7 @@ impl PantaAccess {
             budget
                 .lock()
                 .map_err(|_| AccessError::LocalStateUnavailable)?
-                .ready()?
-                .verify_before_transport()?;
+                .verify_before_transport(consent_id, request.brief, &key)?;
             let (request_id, error_diagnostic, outcome) = match read(request.url.clone()).await {
                 Ok(reply) => (
                     reply.request_id.clone(),
@@ -479,7 +567,6 @@ impl PantaAccess {
             budget
                 .lock()
                 .map_err(|_| AccessError::LocalStateUnavailable)?
-                .ready()?
                 .settle(consent_id, settlement, millis(clock()))?;
             Ok(ReadReceipt {
                 consent_id,

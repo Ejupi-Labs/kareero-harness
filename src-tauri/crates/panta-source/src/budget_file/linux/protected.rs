@@ -534,6 +534,7 @@ pub(crate) struct ProtectedHistory {
     names: Mutex<HistoryWatch>,
     files: PairFiles,
     journal: OwnedFd,
+    passive_journal: Option<OwnedFd>,
     binding: [u8; 32],
 }
 
@@ -625,7 +626,7 @@ impl ProtectedHistory {
         // Drop the creation descriptor before SQLite can acquire Unix locks.
         drop(new_main);
         let journal = files.journal(true)?;
-        Self::new(profile, root, names, files, journal)
+        Self::new(profile, root, names, files, journal, true)
     }
 
     fn sync_directory(directory: &OwnedFd) -> Result<(), AccessError> {
@@ -658,7 +659,17 @@ impl ProtectedHistory {
         if !files.initialized(&journal)? {
             return Err(UNAVAILABLE);
         }
-        Self::new(profile, root, names, files, journal)
+        Self::new(profile, root, names, files, journal, writable)
+    }
+
+    pub(crate) fn reopen_writable(&self) -> Result<Self, AccessError> {
+        self.verify()?;
+        let current = Self::open(&self.profile, Arc::clone(&self.root), true)?;
+        if current.binding() != self.binding() {
+            return Err(UNAVAILABLE);
+        }
+        self.verify()?;
+        Ok(current)
     }
 
     fn new(
@@ -667,7 +678,9 @@ impl ProtectedHistory {
         names: HistoryWatch,
         files: PairFiles,
         journal: OwnedFd,
+        writable: bool,
     ) -> Result<Self, AccessError> {
+        let passive_journal = writable.then(|| files.journal(false)).transpose()?;
         let mut digest = Sha256::new();
         digest.update(b"kareero-panta-protected-history-v3\0");
         for ancestor in &root.ancestry {
@@ -685,6 +698,7 @@ impl ProtectedHistory {
             names: Mutex::new(names),
             files,
             journal,
+            passive_journal,
             binding: digest.finalize().into(),
         };
         history.verify()?;
@@ -698,6 +712,13 @@ impl ProtectedHistory {
     pub(crate) fn verify(&self) -> Result<(), AccessError> {
         let mut names = self.names.lock().map_err(|_| UNAVAILABLE)?;
         self.verify_witness(&mut names)
+    }
+
+    pub(crate) fn verify_profile(&self, profile: &Path) -> Result<(), AccessError> {
+        if profile.components().ne(self.profile.components()) {
+            return Err(UNAVAILABLE);
+        }
+        self.verify()
     }
 
     fn verify_witness(&self, names: &mut HistoryWatch) -> Result<(), AccessError> {
@@ -727,6 +748,20 @@ impl ProtectedHistory {
             _ => return Err(UNAVAILABLE),
         }
         self.verify_witness(&mut names)?;
+        self.loan(&self.journal)
+    }
+
+    pub(crate) fn read_pair(&self) -> Result<PreparedPair<'_>, AccessError> {
+        let journal = self.passive_journal.as_ref().unwrap_or(&self.journal);
+        self.verify()?;
+        if !self.files.initialized(journal)? {
+            return Err(UNAVAILABLE);
+        }
+        self.verify()?;
+        self.loan(journal)
+    }
+
+    fn loan<'a>(&'a self, journal: &'a OwnedFd) -> Result<PreparedPair<'a>, AccessError> {
         Ok(PreparedPair {
             main: PrivateStore {
                 root_path: &self.profile,
@@ -736,12 +771,21 @@ impl ProtectedHistory {
                 leaf_name: MAIN.to_str().map_err(|_| UNAVAILABLE)?,
                 leaf: self.files.main.as_fd(),
             },
-            journal: self.journal.as_fd(),
+            journal: journal.as_fd(),
         })
     }
 }
 
 impl PreparedPairCustody for ProtectedHistory {
+    fn owns_empty_panta_history(&self) -> bool {
+        let Ok(mut names) = self.names.lock() else {
+            return false;
+        };
+        names.contents == Contents::LentEmpty
+            && self.verify_witness(&mut names).is_ok()
+            && self.still_empty() == Ok(true)
+    }
+
     fn originals_current(&self, _: PreparedPairUse) -> bool {
         // The journal is deliberately hot inside the writer. The prepared
         // adapter checks inactivity before opening and after durable close.

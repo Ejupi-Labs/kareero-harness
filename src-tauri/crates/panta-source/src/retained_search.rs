@@ -1,12 +1,20 @@
 //! Read-only retained-search previews and opt-in admission against the original provider budget.
 use crate::{
     AccessError, AttemptKind, ReviewedBrief, SwissLocation,
-    budget::{self, Budget},
+    budget::{self, Budget, Rows},
 };
-use rusqlite::{Connection, params};
+#[cfg(target_os = "linux")]
+use crate::{
+    ReadOperation,
+    budget::ProtectedBudget,
+    budget_file::linux::{self, HistoryLayout, ReviewRoot},
+};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use url::Url;
 use uuid::Uuid;
 
@@ -54,6 +62,7 @@ struct Header {
     internship_only: bool,
 }
 impl Header {
+    #[cfg(any(test, target_os = "linux"))]
     fn from_brief(brief: &ReviewedBrief) -> Self {
         Self {
             terms: brief.terms.clone(),
@@ -130,12 +139,37 @@ pub struct ReviewedSearchStart {
     root_identity: [u8; 16],
     ledger_binding: Option<[u8; 32]>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ChargedSearchStart {
     pub consent: Uuid,
     pub goal: Uuid,
     pub collection: Uuid,
     pub brief_id: Uuid,
+    #[cfg(target_os = "linux")]
+    _operation: ReadOperation,
+    #[cfg(target_os = "linux")]
+    _history: Arc<ProtectedBudget>,
+}
+
+impl std::fmt::Debug for ChargedSearchStart {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("ChargedSearchStart")
+            .field("consent", &self.consent)
+            .field("goal", &self.goal)
+            .field("collection", &self.collection)
+            .field("brief_id", &self.brief_id)
+            .finish()
+    }
+}
+
+struct PendingStart {
+    preview: ReviewedSearchStart,
+    #[cfg(target_os = "linux")]
+    operation: ReadOperation,
+    #[cfg(target_os = "linux")]
+    root: Arc<ReviewRoot>,
+    #[cfg(target_os = "linux")]
+    layout: HistoryLayout,
 }
 
 pub enum CollectionSelection {
@@ -149,13 +183,14 @@ pub enum CollectionSelection {
     },
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) struct RetainedAdmission {
     pub(crate) collection: Uuid,
     goal: Uuid,
     brief: ReviewedBrief,
 }
 
-fn check_capacity(db: &Connection, goal: Uuid) -> Result<(), AccessError> {
+fn check_capacity(db: &Rows<'_>, goal: Uuid) -> Result<(), AccessError> {
     let full: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM retained_collections WHERE goal=?1 LIMIT 1 OFFSET ?2)
              OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET ?3)",
@@ -171,10 +206,11 @@ fn check_capacity(db: &Connection, goal: Uuid) -> Result<(), AccessError> {
     }
     Ok(())
 }
+#[cfg(any(test, target_os = "linux"))]
 impl RetainedAdmission {
     pub(crate) fn admit(
         &self,
-        db: &Connection,
+        db: &Rows<'_>,
         consent: Uuid,
         brief_id: Uuid,
         digest: &[u8; 32],
@@ -232,14 +268,14 @@ fn uuid(text: &str) -> Result<Uuid, AccessError> {
     Ok(id)
 }
 
-fn shelf(db: &Connection, goal: Uuid) -> Result<Vec<RetainedSearchHeader>, AccessError> {
+fn shelf(db: &Rows<'_>, goal: Uuid) -> Result<Vec<RetainedSearchHeader>, AccessError> {
     let overflow:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM retained_collections WHERE goal=?1 LIMIT 1 OFFSET 16) OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET 64)",[goal.to_string()],|r|r.get(0))?;
     if overflow {
         return Err(UNAVAILABLE);
     }
     // Left joins preserve visible damage; a missing parent or an invalid charge must not
     // be misreported as an empty shelf. Check sizes before extracting any stored blob.
-    let mut q=db.prepare("SELECT CASE WHEN length(CAST(c.collection AS BLOB))=36 THEN c.collection END,
+    let query = "SELECT CASE WHEN length(CAST(c.collection AS BLOB))=36 THEN c.collection END,
         CASE WHEN length(CAST(c.brief AS BLOB))=36 THEN c.brief END,c.created,length(c.header),
         CASE WHEN length(c.header) BETWEEN 1 AND 4096 THEN c.header END,
         CASE WHEN length(CAST(a.consent AS BLOB))=36 THEN a.consent END,
@@ -247,60 +283,72 @@ fn shelf(db: &Connection, goal: Uuid) -> Result<Vec<RetainedSearchHeader>, Acces
         CASE WHEN length(a.operation)=32 THEN a.operation END,a.started,c.provider='Panta',
         CASE WHEN length(x.origin)=32 THEN x.origin END
         FROM retained_collections c LEFT JOIN collection_attempts x ON x.collection=c.collection AND x.ordinal=1
-        LEFT JOIN attempts a ON a.consent=x.consent WHERE c.goal=?1 ORDER BY c.created,c.collection LIMIT 16")?;
-    let mut rows = q.query([goal.to_string()])?;
+        LEFT JOIN attempts a ON a.consent=x.consent WHERE c.goal=?1 ORDER BY c.created,c.collection LIMIT 1 OFFSET ?2";
     let mut results = Vec::new();
-    while let Some(row) = rows.next()? {
-        let header_len = usize::try_from(row.get::<_, i64>(3)?).map_err(|_| UNAVAILABLE)?;
-        validate_collection_lengths(header_len, &[])?;
-        let text = |i| -> Result<&str, AccessError> {
-            let r = row.get_ref(i)?.as_str().map_err(|_| UNAVAILABLE)?;
-            if r.len() != 36 {
-                return Err(UNAVAILABLE);
-            }
-            Ok(r)
+    for offset in 0..MAX_GOAL_COLLECTIONS {
+        let header = db
+            .query_row(query, params![goal.to_string(), offset], |row| {
+                Ok(read_header(row, goal))
+            })
+            .optional()?
+            .transpose()?;
+        let Some(header) = header else {
+            break;
         };
-        let collection = uuid(text(0)?)?;
-        let brief_id = uuid(text(1)?)?;
-        let start_consent = uuid(text(5)?)?;
-        if uuid(text(6)?)? != brief_id {
-            return Err(UNAVAILABLE);
-        }
-        let created: i64 = row.get(2)?;
-        if created < 0 || row.get::<_, i64>(8)? != created || !row.get::<_, bool>(9)? {
-            return Err(UNAVAILABLE);
-        }
-        let bytes = row.get_ref(4)?.as_blob().map_err(|_| UNAVAILABLE)?;
-        if bytes.len() != header_len {
-            return Err(UNAVAILABLE);
-        }
-        if row.get_ref(10)?.as_blob().ok()
-            != Some(&start_origin(collection, goal, brief_id, start_consent, created, bytes)[..])
-        {
-            return Err(UNAVAILABLE);
-        }
-        let header: Header = serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)?;
-        let brief = header.brief()?;
-        if row.get_ref(7)?.as_blob().ok() != Some(&operation_key(&brief)[..]) {
-            return Err(UNAVAILABLE);
-        }
-        results.push(RetainedSearchHeader {
-            collection,
-            goal,
-            brief_id,
-            start_consent,
-            created,
-            brief,
-        });
+        results.push(header);
     }
     Ok(results)
+}
+
+fn read_header(row: &rusqlite::Row<'_>, goal: Uuid) -> Result<RetainedSearchHeader, AccessError> {
+    let header_len = usize::try_from(row.get::<_, i64>(3)?).map_err(|_| UNAVAILABLE)?;
+    validate_collection_lengths(header_len, &[])?;
+    let text = |i| -> Result<&str, AccessError> {
+        let r = row.get_ref(i)?.as_str().map_err(|_| UNAVAILABLE)?;
+        if r.len() != 36 {
+            return Err(UNAVAILABLE);
+        }
+        Ok(r)
+    };
+    let collection = uuid(text(0)?)?;
+    let brief_id = uuid(text(1)?)?;
+    let start_consent = uuid(text(5)?)?;
+    if uuid(text(6)?)? != brief_id {
+        return Err(UNAVAILABLE);
+    }
+    let created: i64 = row.get(2)?;
+    if created < 0 || row.get::<_, i64>(8)? != created || !row.get::<_, bool>(9)? {
+        return Err(UNAVAILABLE);
+    }
+    let bytes = row.get_ref(4)?.as_blob().map_err(|_| UNAVAILABLE)?;
+    if bytes.len() != header_len {
+        return Err(UNAVAILABLE);
+    }
+    if row.get_ref(10)?.as_blob().ok()
+        != Some(&start_origin(collection, goal, brief_id, start_consent, created, bytes)[..])
+    {
+        return Err(UNAVAILABLE);
+    }
+    let header: Header = serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)?;
+    let brief = header.brief()?;
+    if row.get_ref(7)?.as_blob().ok() != Some(&operation_key(&brief)[..]) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(RetainedSearchHeader {
+        collection,
+        goal,
+        brief_id,
+        start_consent,
+        created,
+        brief,
+    })
 }
 
 /// The native owner supplies its app-owned profile and current goal. The guard supplied at
 /// charge must keep that scope valid until this synchronous reservation returns.
 pub struct RetainedSearches {
     profile: PathBuf,
-    pending: Option<ReviewedSearchStart>,
+    pending: Option<PendingStart>,
 }
 impl RetainedSearches {
     pub fn new(profile: &Path) -> Self {
@@ -317,7 +365,11 @@ impl RetainedSearches {
         authorize: impl FnOnce(&Path, Uuid) -> Result<G, AccessError>,
         action: impl FnOnce(&mut CurrentRetainedGoal<'_>) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
-        if self.pending.as_ref().is_some_and(|p| p.goal != goal) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.preview.goal != goal)
+        {
             self.pending = None;
         }
         let _guard = match authorize(&self.profile, goal) {
@@ -341,11 +393,15 @@ impl RetainedSearches {
         goal: Uuid,
         mut project: impl FnMut(Vec<RetainedSearchHeader>) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
+        #[cfg(target_os = "linux")]
+        if let Some(budget) = protected_reader(&self.profile)? {
+            return budget.read(|rows| project(shelf(rows, goal)?));
+        }
         let result = budget::snapshot(&self.profile, |db, version| {
             let rows = if version == 1 {
                 Vec::new()
             } else {
-                shelf(db, goal)?
+                shelf(&Rows::Ordinary(db), goal)?
             };
             project(rows)
         })?;
@@ -368,28 +424,68 @@ impl RetainedSearches {
         if now < 0 {
             return Err(AccessError::ClockChanged);
         }
-        let origin = budget::ReadOrigin::capture(&self.profile)?;
         let operation = crate::ReadOperation::first(brief.clone());
         let (brief_id, url) = operation.reviewed_identity();
         let key = operation_key(&brief);
-        origin.snapshot(&self.profile, |db, v| {
-            Budget::check_admission(db, brief_id, &key, AttemptKind::Initial, now)?;
-            if v == 2 {
-                check_capacity(db, goal)?;
-            }
-            Ok(())
-        })?;
+        #[cfg(target_os = "linux")]
+        let (root, layout) = ReviewRoot::pin_protected_review(&self.profile)?;
+        #[cfg(target_os = "linux")]
+        let root = Arc::new(root);
+        #[cfg(target_os = "linux")]
+        let protected = if layout == HistoryLayout::Protected {
+            Some(ProtectedBudget::open(
+                &self.profile,
+                Arc::clone(&root),
+                false,
+            )?)
+        } else {
+            None
+        };
+        let legacy = || {
+            let origin = budget::ReadOrigin::capture(&self.profile)?;
+            origin.snapshot(&self.profile, |db, v| {
+                Budget::check_admission(db, brief_id, &key, AttemptKind::Initial, now)?;
+                if v == 2 {
+                    check_capacity(&Rows::Ordinary(db), goal)?;
+                }
+                Ok(())
+            })?;
+            Ok::<_, AccessError>((origin.profile, origin.ledger))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (root_identity, ledger_binding) = legacy()?;
+        #[cfg(target_os = "linux")]
+        let (root_identity, ledger_binding) = if let Some(protected) = protected {
+            protected.check_start(brief_id, &key, now, |rows| check_capacity(rows, goal))?;
+            (
+                crate::budget_file::profile_identity(&self.profile)?,
+                Some(protected.binding()),
+            )
+        } else if layout == HistoryLayout::Missing {
+            root.verify(&self.profile)?;
+            (crate::budget_file::profile_identity(&self.profile)?, None)
+        } else {
+            legacy()?
+        };
         let review = ReviewedSearchStart {
             consent: Uuid::new_v4(),
             collection: Uuid::new_v4(),
             goal,
             brief_id,
-            root_identity: origin.profile,
-            ledger_binding: origin.ledger,
+            root_identity,
+            ledger_binding,
             url: url.clone(),
             brief,
         };
-        self.pending = Some(review.clone());
+        self.pending = Some(PendingStart {
+            preview: review.clone(),
+            #[cfg(target_os = "linux")]
+            operation,
+            #[cfg(target_os = "linux")]
+            root,
+            #[cfg(target_os = "linux")]
+            layout,
+        });
         Ok(Some(review))
     }
     /// A charged start alone supplies neither a decoded next page nor a settled retained retry.
@@ -416,7 +512,11 @@ impl RetainedSearches {
             .ok_or(AccessError::NoCurrentReview)
     }
     fn dismiss(&mut self, consent: Uuid) -> bool {
-        if self.pending.as_ref().is_some_and(|p| p.consent == consent) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.preview.consent == consent)
+        {
             self.pending = None;
             true
         } else {
@@ -429,52 +529,90 @@ impl RetainedSearches {
         now: i64,
         current_scope: impl FnOnce(Uuid) -> Result<G, AccessError>,
     ) -> Result<ChargedSearchStart, AccessError> {
-        if self.pending.as_ref().is_none_or(|p| p.consent != consent) {
+        if self
+            .pending
+            .as_ref()
+            .is_none_or(|p| p.preview.consent != consent)
+        {
             return Err(AccessError::NoCurrentReview);
         }
-        let p = self.pending.take().ok_or(AccessError::NoCurrentReview)?;
+        let pending = self.pending.take().ok_or(AccessError::NoCurrentReview)?;
+        let p = pending.preview;
         let _scope = current_scope(p.goal)?;
-        crate::budget_file::require_guarded_journal_writer()?;
         if now < 0 {
-            return Err(AccessError::ClockChanged);
+            return Err(UNAVAILABLE);
         }
-        if crate::budget_file::profile_identity(&self.profile)? != p.root_identity
-            || p.ledger_binding.is_some()
-                && crate::budget_file::binding(&self.profile)? != p.ledger_binding
+        if crate::budget_file::profile_identity(&self.profile)? != p.root_identity {
+            return Err(UNAVAILABLE);
+        }
+        #[cfg(not(target_os = "linux"))]
         {
-            return Err(UNAVAILABLE);
+            if crate::budget_file::binding(&self.profile)? != p.ledger_binding {
+                return Err(UNAVAILABLE);
+            }
+            crate::budget_file::require_guarded_journal_writer()?;
+            Err(UNAVAILABLE)
         }
-        let retained = RetainedAdmission {
-            collection: p.collection,
-            goal: p.goal,
-            brief: p.brief,
-        };
-        let key = operation_key(&retained.brief);
-        let mut budget = Budget::open_for(&self.profile, true)?;
-        if !budget.matches_review(p.root_identity, p.ledger_binding)? {
-            return Err(UNAVAILABLE);
+        #[cfg(target_os = "linux")]
+        {
+            let (brief_id, url) = pending.operation.reviewed_identity();
+            if brief_id != p.brief_id || url != &p.url {
+                return Err(UNAVAILABLE);
+            }
+            let key = Sha256::digest(url.as_str().as_bytes()).into();
+            let retained = RetainedAdmission {
+                collection: p.collection,
+                goal: p.goal,
+                brief: p.brief,
+            };
+            let (history, fresh) = match pending.layout {
+                HistoryLayout::Missing if p.ledger_binding.is_none() => {
+                    (ProtectedBudget::create(&self.profile, pending.root)?, true)
+                }
+                HistoryLayout::Protected => {
+                    let current = ProtectedBudget::open(&self.profile, pending.root, true)?;
+                    if Some(current.binding()) != p.ledger_binding {
+                        return Err(UNAVAILABLE);
+                    }
+                    (current, false)
+                }
+                _ => return Err(UNAVAILABLE),
+            };
+            history.reserve_retained(fresh, consent, brief_id, &key, now, &retained)?;
+            Ok(ChargedSearchStart {
+                consent,
+                collection: p.collection,
+                brief_id,
+                goal: p.goal,
+                _operation: pending.operation,
+                _history: Arc::new(history),
+            })
         }
-        budget.reserve_with_collection(
-            consent,
-            p.brief_id,
-            &key,
-            AttemptKind::Initial,
-            now,
-            Some(&retained),
-        )?;
-        Ok(ChargedSearchStart {
-            consent,
-            collection: p.collection,
-            brief_id: p.brief_id,
-            goal: p.goal,
-        })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn protected_reader(profile: &Path) -> Result<Option<ProtectedBudget>, AccessError> {
+    if linux::layout(profile)? != HistoryLayout::Protected {
+        return Ok(None);
+    }
+    let (root, layout) = ReviewRoot::pin_protected_review(profile)?;
+    if layout != HistoryLayout::Protected {
+        return Err(UNAVAILABLE);
+    }
+    ProtectedBudget::open(profile, Arc::new(root), false).map(Some)
+}
+
+enum ShelfStore {
+    Legacy(budget::PinnedShelf),
+    #[cfg(target_os = "linux")]
+    Protected(ProtectedBudget),
 }
 
 /// A process-local witness to the provider store observed for a particular saved goal.
 pub struct RetainedShelfOrigin {
     goal: Uuid,
-    original: budget::PinnedShelf,
+    original: ShelfStore,
 }
 
 /// Only available during the native host's protected current-goal call.
@@ -495,9 +633,16 @@ impl CurrentRetainedGoal<'_> {
     }
 
     pub fn pin_shelf(&self) -> Result<RetainedShelfOrigin, AccessError> {
+        #[cfg(target_os = "linux")]
+        if let Some(budget) = protected_reader(&self.searches.profile)? {
+            return Ok(RetainedShelfOrigin {
+                goal: self.goal,
+                original: ShelfStore::Protected(budget),
+            });
+        }
         Ok(RetainedShelfOrigin {
             goal: self.goal,
-            original: budget::PinnedShelf::capture(&self.searches.profile)?,
+            original: ShelfStore::Legacy(budget::PinnedShelf::capture(&self.searches.profile)?),
         })
     }
 
@@ -505,7 +650,11 @@ impl CurrentRetainedGoal<'_> {
         if self.goal != origin.goal {
             return Err(AccessError::NoCurrentReview);
         }
-        origin.original.verify(&self.searches.profile)
+        match &origin.original {
+            ShelfStore::Legacy(legacy) => legacy.verify(&self.searches.profile),
+            #[cfg(target_os = "linux")]
+            ShelfStore::Protected(protected) => protected.verify_profile(&self.searches.profile),
+        }
     }
 
     /// Keep a delayed reply bound to the same store as its initial computation.
@@ -517,16 +666,21 @@ impl CurrentRetainedGoal<'_> {
         if self.goal != origin.goal {
             return Err(AccessError::NoCurrentReview);
         }
-        origin
-            .original
-            .snapshot(&self.searches.profile, |snapshot| {
+        match &origin.original {
+            ShelfStore::Legacy(legacy) => legacy.snapshot(&self.searches.profile, |snapshot| {
                 let rows = match snapshot {
-                    Some((db, 2)) => shelf(db, self.goal)?,
+                    Some((db, 2)) => shelf(&Rows::Ordinary(db), self.goal)?,
                     Some((_, 1)) | None => Vec::new(),
-                    _ => return Err(AccessError::LocalStateUnavailable),
+                    _ => return Err(UNAVAILABLE),
                 };
                 project(rows)
-            })
+            }),
+            #[cfg(target_os = "linux")]
+            ShelfStore::Protected(protected) => {
+                protected.verify_profile(&self.searches.profile)?;
+                protected.read(|rows| project(shelf(rows, self.goal)?))
+            }
+        }
     }
 
     pub fn review_start(
@@ -621,7 +775,9 @@ fn unqualified_retained_operations_leave_the_original_budget_untouched() {
         root_identity: crate::budget_file::profile_identity(dir.path()).unwrap(),
         ledger_binding: None,
     };
-    searches.pending = Some(review.clone());
+    searches.pending = Some(PendingStart {
+        preview: review.clone(),
+    });
     let outcome = searches.with_current_goal(
         goal,
         |_, _| Ok(()),
