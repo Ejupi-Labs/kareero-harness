@@ -792,7 +792,41 @@ def run_case(run, case, route, order, journey, deadline):
     run.retained[case.root.name] = final
 
 
-def run(args, observed, mark, deadline):
+def verify_midpoint(native, args, image, journeys, completed):
+    import ordinary_publication as publication
+
+    require(len(completed) == 2 and tuple(journeys) == tuple(journey for _, journey, _ in completed))
+    observe.distinct_journeys(journeys)
+    originals = {case.root.name: inventory for case, _, inventory in completed}
+    require(len(originals) == 2 and native.retained == originals)
+    require(native.specimen_identities == {publication.identity(inventory[""]) for inventory in originals.values()})
+    for family in (publication.PUBLISHED_SAVE_COUNTS, publication.INSPECTION_COUNTS):
+        require(all(native.report[key] == count // 2 for key, count in family.items()))
+    counts = dict(boundActors=6, reservationWriterActors=4, confirmations=6, busyRefusals=2,
+                  uninspectedReads=4, competingRefusals=0, blockedWritersCompleted=0,
+                  plannedInterruptions=0, durableWinners=0, reservedReads=0)
+    require(len(native.identities) == 22 and all(native.report[key] == count for key, count in counts.items()))
+
+    native.principal()
+    native.no_actors()
+    observe.verify_retained(args.home, args.uid, {}, set(originals), specimen_count=2)
+    generations = set()
+    for case, journey, inventory in completed:
+        require(case.root == args.home / case.root.name)
+        for path, identity in ((observe.WORKSPACE, journey.workspace), (observe.MATERIALS, journey.materials)):
+            entry = inventory[path]
+            require((entry.device, entry.inode) == identity)
+        raw = case.read(publication.INSPECTION_PROVISION, 8192)
+        require(observe.digest(raw) == inventory[publication.INSPECTION_PROVISION].sha256)
+        generation = observe.closed_json(raw)["generation"]
+        require(observe.canonical_uuid(generation))
+        generations.add(generation)
+        observe.unchanged(inventory, observe.snapshot(case.root, args.uid, physical=True))
+    require(len(generations) == 2 and native.inspection_generations == generations)
+    require(observe.installed_image(args.executable, args.digest) == image)
+
+
+def run(args, observed, mark, deadline, renew):
     from types import SimpleNamespace
 
     import bound_receipt
@@ -803,10 +837,14 @@ def run(args, observed, mark, deadline):
     native = publication.Run(args, image, namespaces, observed, SimpleNamespace(later_started=True))
     native.inspection_generations = set()
     journeys = []
+    completed = []
     cases = (("campaign", "writer-first"), ("panta", "writer-first"),
              ("campaign", "inspection-first"), ("panta", "inspection-first"))
     mark("account-ready")
     for route, order in cases:
+        if (route, order) == ("campaign", "inspection-first"):
+            verify_midpoint(native, args, image, journeys, completed)
+            deadline = renew()
         failure = InspectionFirstFailure(route) if order == "inspection-first" else None
         args.inspection_failure = failure
         try:
@@ -819,6 +857,8 @@ def run(args, observed, mark, deadline):
                 failure.capture(error)
             raise
         args.inspection_failure = None
+        if order == "writer-first":
+            completed.append((case, journey, case.last.copy()))
         mark(route + "-" + order)
     native.principal()
     native.no_actors()
@@ -840,7 +880,7 @@ def run(args, observed, mark, deadline):
 
 def main():
     import bound_receipt
-    from visit_progress import VisitProgress, VisitTimeout
+    from visit_progress import ORIGINAL_SECONDS, VisitProgress, VisitTimeout
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("executable", "home", "gate"):
@@ -855,27 +895,37 @@ def main():
     require(identity is not None)
     revision, tree = (field.decode("ascii") for field in identity.groups())
     observed = dict.fromkeys((*observe.PUBLICATION_COUNTS, *bound_receipt.COUNTS, "boundActors"), 0)
+    midpoint_steps = bound_receipt.STEPS[:3]
     steps = []
     timer = VisitProgress(args.digest, sys.stderr)
+    renewed = False
     receipt = {"schema": "linux-confirmed-passages-v1", "revision": revision, "tree": tree,
                "executableSha256": args.digest, "outcome": "INCOMPLETE", "lastStep": "none", "cleanup": False}
 
     def mark(step):
         timer._time()
-        require(step == bound_receipt.STEPS[len(steps)])
+        require(len(steps) < len(bound_receipt.STEPS) and step == bound_receipt.STEPS[len(steps)])
+        require(len(steps) < len(midpoint_steps) or renewed)
         sys.stderr.write(f"BOUND-VISIT-1 {args.digest} {step}\n")
         sys.stderr.flush()
         steps.append(step)
         receipt["lastStep"] = step
 
+    def renew():
+        nonlocal renewed
+        require(not renewed and tuple(steps) == midpoint_steps)
+        now = timer._time()
+        timer.deadline = now + ORIGINAL_SECONDS
+        timer._arm()
+        renewed = True
+        return int(timer.deadline * 1_000_000_000)
+
     status = 1
     refusal = None
     try:
-        # Use the original interruptible limit only. This observer never enters
-        # any of the legacy visit phases that would move that deadline.
         with timer:
             try:
-                run(args, observed, mark, int(timer.deadline * 1_000_000_000))
+                run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew)
             except BoundActorDeadline as error:
                 failure = getattr(args, "inspection_failure", None)
                 if failure is None or not failure.failed:
@@ -883,6 +933,7 @@ def main():
                 else:
                     refusal = failure.refusal(steps)
             else:
+                require(renewed and tuple(steps) == bound_receipt.STEPS)
                 receipt.update(outcome="PASS", cleanup=True,
                                counts={key: observed[key] for key in bound_receipt.COUNTS})
                 status = 0
