@@ -313,6 +313,7 @@ describe('The remembered packet save', () => {
     await f.click('Check this save');
     expect(f.inputs('check_application_packet_save')).toEqual([next.operation]);
     expect(localStorage.getItem(marker)).toBeNull();
+    expect(document.activeElement?.textContent).toBe('Application packet');
     expect(f.host.textContent).toContain(next.reviewed.documents.cv[0].text);
     expect(f.inputs('save_application_packet')).toEqual([]);
   });
@@ -353,12 +354,14 @@ describe('The remembered packet save', () => {
     expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
     expect(f.inputs('check_application_packet_save')).toEqual([next.operation]);
     await f.click('Retry the same save');
+    expect(document.activeElement?.textContent).toBe('Application packet');
     expect(f.inputs('save_application_packet')).toEqual([next.operation]);
     expect(f.host.textContent).toContain(next.reviewed.documents.letter[0].text);
     expect(localStorage.getItem(marker)).toBeNull();
     expect(f.used).not.toHaveBeenCalled();
     expect(f.inputs('export_application_packet')).toEqual([]);
     await f.openVersion(2);
+    expect(document.activeElement?.textContent).toBe('Application packet');
     expect(f.host.textContent).toContain(latest.reviewed.documents.letter[0].text);
   });
 
@@ -453,32 +456,51 @@ describe('Visit ownership while a captured packet is loading', () => {
 });
 
 describe('Saving an approved Browser review in place', () => {
-  async function reviewedVisit(origin: 'direct' | 'agent', settlement: (saved: Saved) => unknown) {
+  async function reviewedVisit(
+    origin: 'direct' | 'agent', settlement: (saved: Saved) => unknown, draftKind = 'existing revision',
+  ) {
     const f = fixture();
+    if (draftKind === 'first version') f.context(() => ({ ...history, history: [] }));
     f.mount(origin);
     await wait();
-    await f.openVersion(2);
-    await f.click('Revise this version');
+    if (draftKind === 'first version') {
+      f.fields('Include ' + mapped.contribution)[0].click();
+      f.fields('I confirm my revised wording matches this fact')[0].click();
+    } else {
+      await f.openVersion(2);
+      await f.click('Revise this version');
+    }
+    const motivation = f.fields('Why are you applying?')[0];
+    if (draftKind !== 'existing revision') {
+      motivation.value = 'I would like to continue river monitoring.';
+      motivation.dispatchEvent(new Event('input', { bubbles: true }));
+      f.fields('I approve this motivation for the letter')[0].click();
+    }
     let receipt!: Saved;
     f.preview(draft => {
-      receipt = { ...next, reviewed: review(draft, current, history.facts) };
+      receipt = { ...version(draft.baseVersion + 1), reviewed: review(draft, current, history.facts) };
       return { reviewed: receipt.reviewed, operation: receipt.operation, questions: [] };
     });
     await f.click('Review CV and cover letter');
     f.save(() => settlement(receipt));
     const action = f.button('Save reviewed version')!;
     const editor = f.host.querySelector('.packet-editor')!;
-    const wording = [...editor.querySelectorAll('p')].find(p => p.textContent === latest.reviewed.draft.narrative)!;
+    const wording = [...editor.querySelectorAll('p')].find(p => p.textContent === receipt.reviewed.draft.narrative)!;
     expect(wording).toBeDefined();
     return { f, action, editor, wording, receipt };
   }
 
   it.each([
-    ['direct', 'immediate'], ['direct', 'delayed'], ['agent', 'immediate'], ['agent', 'delayed'],
-  ] as const)('saves once from the same %s review with a %s response', async (origin, timing) => {
+    ['direct', 'immediate', 'first version'], ['direct', 'delayed', 'edited revision'],
+    ['agent', 'immediate', 'edited revision'], ['agent', 'delayed', 'first version'],
+  ] as const)('focuses one accepted receipt for a %s review with a %s response and %s', async (origin, timing, draftKind) => {
     const reply = deferred();
     const { f, action, editor, wording, receipt } = await reviewedVisit(origin,
-      saved => timing === 'delayed' ? reply.promise : saved);
+      saved => timing === 'delayed' ? reply.promise : saved, draftKind);
+    const focusedHeadings: Element[] = [];
+    f.host.addEventListener('focusin', ({ target }) => {
+      if (target instanceof HTMLHeadingElement) focusedHeadings.push(target);
+    });
     const status = editor.querySelector('[role=status]')!;
     action.focus();
     action.click();
@@ -494,6 +516,17 @@ describe('Saving an approved Browser review in place', () => {
     expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
     if (timing === 'delayed') reply.resolve(receipt);
     await wait();
+    const resultHeading = [...f.host.querySelectorAll('h3')].find(
+      item => item.textContent === `CV and letter · Version ${receipt.version} · Latest saved`,
+    );
+    expect(resultHeading).toBeDefined();
+    expect(resultHeading!.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(resultHeading);
+    expect(focusedHeadings).toEqual([resultHeading]);
+    f.button('Read CV')!.focus();
+    await wait();
+    expect(document.activeElement).toBe(f.button('Read CV'));
+    expect(focusedHeadings).toEqual([resultHeading]);
     expect(f.host.textContent).toContain(receipt.savedAt);
     expect(f.host.textContent).toContain(wording.textContent);
     expect(f.button('Export Word documents')).toBeDefined();
