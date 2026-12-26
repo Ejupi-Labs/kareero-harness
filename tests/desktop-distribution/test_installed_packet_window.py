@@ -9,6 +9,8 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
+from installed_packet_check import MANUAL_LISTING_BINDING_DETAILS
+
 
 class CheckFailure(Exception):
     def __init__(self, reason):
@@ -24,6 +26,7 @@ def require(condition, reason):
 def load_window():
     fixtures = types.ModuleType("installed_packet_check")
     fixtures.CheckFailure = CheckFailure
+    fixtures.MANUAL_LISTING_BINDING_DETAILS = MANUAL_LISTING_BINDING_DETAILS
     fixtures.require = require
     fixtures.sha = lambda value: value
     fixtures.GOAL = "Laboratory work"
