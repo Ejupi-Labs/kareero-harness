@@ -23,6 +23,7 @@ PREPARE = 'Prepare or reopen CV and letter'
 ODOO_GROUP = 'From your browser, 1 linked'
 ODOO_SOURCE = 'Odoo recruitment'
 RECEIPT_TOKEN = re.compile(r'(?<![a-zA-Z0-9-])[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?![a-zA-Z0-9-])')
+BARE_CAPTURE_TIME = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?')
 
 
 def firefox_manifest(raw, host):
@@ -181,6 +182,23 @@ def adjacent_value(values, label, value):
                for index, text in enumerate(values) if text == label)
 
 
+def packet_capture_time(rows, stamp):
+    expected = f'Captured {stamp}'
+    employer_seen = False
+    capture_seen = False
+    for row in rows:
+        values = visible_values([row])
+        captures = [value for value in values if value == 'Captured' or value.startswith('Captured ')
+                    or value.startswith(f'{EMPLOYER} · Captured') or BARE_CAPTURE_TIME.fullmatch(value)]
+        if captures:
+            # One paragraph and its time child may both expose the same phrase.
+            if not employer_seen or EMPLOYER in values or any(value != expected for value in captures):
+                return False
+            capture_seen = True
+        employer_seen = employer_seen or EMPLOYER in values
+    return capture_seen
+
+
 def linked_editor_ready(rows, stamp, original_receipt, *, opened=False):
     from installed_desktop_window import BUTTONS, controls, text_values
     headings = [index for index, row in enumerate(rows) if row['role'] == 'heading' and 'VISIBLE' in row['states']
@@ -195,7 +213,7 @@ def linked_editor_ready(rows, stamp, original_receipt, *, opened=False):
     return (len(controls(scope, 'Add a career fact', BUTTONS)) == 1 and len(controls(scope, 'Back to listing', BUTTONS)) == 1
             and TITLE in values and f'{GOAL} · Browser' in values and f'{OTHER_GOAL} · Browser' not in values
             and receipts == {original_receipt} and adjacent_value(values, 'Receipt', original_receipt)
-            and adjacent_value(values, f'{EMPLOYER} · Captured', stamp)
+            and packet_capture_time(scope, stamp)
             and (not opened or ADDRESS in values and EXCERPT in values))
 
 
