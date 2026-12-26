@@ -174,20 +174,24 @@ def describe(node):
     return result
 
 
-def accessibility(pid):
+def accessibility(pid, *, ancestry=False):
     records = []
     visited = 0
+    complete = True
 
-    def walk(node, depth):
-        nonlocal visited
+    def walk(node, depth, parent=None):
+        nonlocal visited, complete
         visited += 1
         require(visited <= 2200 and depth <= 55, "accessibility-unavailable")
         try:
-            records.append(describe(node))
+            row = describe(node)
+            if ancestry:
+                row.update(id=visited - 1, parent=parent, depth=depth)
+            records.append(row)
             for index in range(node.childCount):
-                walk(node.getChildAtIndex(index), depth + 1)
+                walk(node.getChildAtIndex(index), depth + 1, row.get("id"))
         except ACCESS_ERRORS:
-            return
+            complete = False
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
@@ -197,6 +201,12 @@ def accessibility(pid):
                 walk(child, 0)
     except ACCESS_ERRORS:
         return []
+    # Keep the ordinary rows available to the stock reader. Only a complete
+    # walk can establish ancestry for the private diagnosis.
+    if ancestry and not complete:
+        for row in records:
+            for field in ("id", "parent", "depth"):
+                row.pop(field, None)
     return records
 
 
@@ -398,6 +408,172 @@ def visible_text(tree, viewport):
     return normalize(" ".join(values))
 
 
+MANUAL_LISTING_FIELDS = (
+    ("title", TITLE), ("employer", EMPLOYER), ("address", ADDRESS), ("excerpt", EXCERPT),
+    ("source-status", "Source unverified"), ("entry-method", "Entered manually"),
+)
+
+
+def manual_article_values(rows, expected):
+    matching = {row["id"]: row for row in rows if text_values(row) == {expected}}
+    parents = {row["id"]: row["parent"] for row in rows}
+
+    def outer(row):
+        parent = row["parent"]
+        while parent in parents:
+            if parent in matching:
+                return False
+            parent = parents[parent]
+        return True
+
+    return [row for row in matching.values() if outer(row)]
+
+
+def manual_article_sample(rows, reference):
+    """Match one exact action and the sibling article's independent listing ID."""
+    index = tree_index(rows)
+    children = {}
+    for row in rows:
+        children.setdefault(row["parent"], []).append(row)
+
+    label = f"Assess for this goal for {TITLE}, entered manually, listing {reference}"
+    actions = [row for row in rows if row["role"] in BUTTONS and row["name"] == label]
+    if len(actions) != 1 or "VISIBLE" not in actions[0]["states"]:
+        return None
+    action = actions[0]
+    parent = index.get(action["parent"])
+    if parent is None:
+        return None
+    articles = []
+    for owner in (parent["id"], parent["parent"]):
+        if owner is None:
+            continue
+        for article in children.get(owner, ()):
+            if article["role"] not in ("article", "section", "panel") or "VISIBLE" not in article["states"]:
+                continue
+            headings = [row for row in children.get(article["id"], ())
+                        if row["role"] == "heading" and "VISIBLE" in row["states"]
+                        and text_values(row) == {TITLE}]
+            if headings:
+                articles.append((article, headings))
+    if len(articles) != 1 or len(articles[0][1]) != 1:
+        return None
+    article, (heading,) = articles[0]
+
+    contents = []
+    pending = list(children.get(article["id"], ()))
+    while pending:
+        row = pending.pop()
+        contents.append(row)
+        pending.extend(children.get(row["id"], ()))
+    if action["id"] in {row["id"] for row in contents}:
+        return None
+    identifiers = manual_article_values(contents, "Listing ID")
+    if len(identifiers) != 1 or identifiers[0]["role"] != "description term":
+        return None
+    term = identifiers[0]
+    siblings = children[term["parent"]]
+    position = siblings.index(term) + 1
+    if position == len(siblings):
+        return None
+    value = siblings[position]
+    if (value["role"] != "description value" or manual_article_values(contents, reference) != [value]
+            or any(row["id"] != value["id"] and row["role"] == "description value" and
+                   text_values(row) == {reference} for row in rows)):
+        return None
+    return heading, action, contents
+
+
+def diagnostic_bounds(row):
+    rect = row.get("rect")
+    if (isinstance(rect, (tuple, list)) and len(rect) == 4 and all(type(value) is int for value in rect)
+            and rect[2] > 0 and rect[3] > 0):
+        return tuple(rect)
+    return None
+
+
+def manual_field_geometry(row, viewport):
+    if not {"VISIBLE", "SHOWING"} <= row["states"]:
+        return None
+    rect = diagnostic_bounds(row)
+    readable = row["role"] in VISIBLE_TEXT_ROLES
+    if not rect:
+        return "bounds-unavailable" if readable else None
+    if in_view(row, viewport):
+        return None if readable else "role"
+    if not readable:
+        return None
+    x, y, width, height = rect
+    left, top, client_width, client_height = viewport
+    intersects = (x < left + client_width and x + width > left and
+                  y < top + client_height and y + height > top)
+    return "clipped" if intersects else "outside"
+
+
+class ManualListingDiagnostic:
+    def __init__(self, reference):
+        self.reference = reference
+        self.causes = {field: set() for field, _ in MANUAL_LISTING_FIELDS}
+        self.conflicts = set()
+        self.bound = False
+        self.unbound = False
+        self.incomplete = False
+        self.previous = None
+        self.stationary = False
+
+    def sample(self, rows, viewport, downward):
+        previous, self.previous = self.previous, None
+        try:
+            article = manual_article_sample(rows, self.reference)
+        except (TypeError, ValueError):
+            self.incomplete = True
+            return
+        if article is None:
+            self.unbound = True
+            return
+        self.bound = True
+        heading, action, contents = article
+        for field, expected in MANUAL_LISTING_FIELDS:
+            matches = [heading] if field == "title" else manual_article_values(contents, expected)
+            if len(matches) > 1:
+                self.conflicts.add(field)
+            elif matches and (cause := manual_field_geometry(matches[0], viewport)):
+                self.causes[field].add(cause)
+
+        heading_bounds = diagnostic_bounds(heading)
+        action_bounds = diagnostic_bounds(action)
+        if heading_bounds is None or action_bounds is None:
+            return
+        left, top, width, height = viewport
+        x, y, action_width, _ = action_bounds
+        below = y >= top + height and left <= x and x + action_width <= left + width
+        self.previous = viewport, heading_bounds, action_bounds, action["role"], below
+        if downward and below and previous == self.previous:
+            self.stationary = True
+
+    def reason(self, seen):
+        if not self.bound or self.unbound:
+            return None
+        for field, expected in MANUAL_LISTING_FIELDS:
+            if expected in seen:
+                continue
+            reasons = self.causes[field]
+            if field in self.conflicts:
+                return None
+            if len(reasons) == 1:
+                return field, next(iter(reasons))
+            if reasons == {"clipped", "outside"}:
+                return field, "clipped"
+            if reasons:
+                return None
+            if self.stationary:
+                return field, "motion-unobserved"
+            if self.incomplete:
+                return field, "sampling"
+            return None
+        return None
+
+
 def document_marks(tree, viewport):
     marks = set()
     section = None
@@ -577,7 +753,8 @@ class Window:
         self.descendants.update(owned_descendants(self.process.pid))
         if getattr(self, "_form_observation", False):
             return fresh_snapshot(self, require, "packet-form-reader")
-        tree = accessibility(self.process.pid)
+        tree = (accessibility(self.process.pid, ancestry=True) if getattr(self, "_manual_listing_observation", False)
+                else accessibility(self.process.pid))
         self.active()
         return tree
 
@@ -730,7 +907,7 @@ class Window:
         input_command("xdotool", "mousemove", str(left + 8), str(top + height // 2),
                       "click", "--repeat", str(count), str(direction), reason=reason)
 
-    def scan(self, collect, done, reason, incomplete_reason=None):
+    def scan(self, collect, done, reason, incomplete_reason=None, *, sample=None):
         deadline = time.monotonic() + 24
         # Sweep from the current view, then the document top, then down. Each
         # observation uses the active installed window and its current client bounds.
@@ -739,20 +916,24 @@ class Window:
             if phase == 1:
                 self.wheel(4, 36, reason)
                 time.sleep(0.17)
-            for _ in range(passes):
+            for step in range(passes):
                 if not time.monotonic() < deadline:
                     raise CheckFailure(incomplete_reason() if incomplete_reason else reason)
                 tree = self.snapshot()
+                viewport = None
                 if tree:
-                    collect(tree, self.client())
+                    viewport = self.client()
+                    collect(tree, viewport)
                     if done():
                         return
+                if sample is not None:
+                    sample(tree, viewport, phase == 2 and step > 0)
                 if phase == 2:
                     self.wheel(5, 2, reason)
                     time.sleep(0.13)
         raise CheckFailure(incomplete_reason() if incomplete_reason else reason)
 
-    def observe(self, *values, reason, missing_reasons=()):
+    def observe(self, *values, reason, missing_reasons=(), manual_listing=None):
         seen = set()
 
         def collect(tree, viewport):
@@ -762,8 +943,21 @@ class Window:
         def incomplete_reason():
             return next((failure for value, failure in missing_reasons if value not in seen), reason)
 
-        self.scan(collect, lambda: len(seen) == len(set(values)), reason,
-                  incomplete_reason if missing_reasons else None)
+        def done():
+            return len(seen) == len(set(values))
+
+        failure = incomplete_reason if missing_reasons else None
+        if manual_listing is None:
+            self.scan(collect, done, reason, failure)
+            return
+        try:
+            self.scan(collect, done, reason, failure, sample=manual_listing.sample)
+        except CheckFailure as failed:
+            if failed.reason == "listing-evidence":
+                diagnostic = manual_listing.reason(seen)
+                if diagnostic is not None:
+                    failed.manual_listing_diagnostic = diagnostic
+            raise
 
     def read_timestamp(self, kind, reason):
         found = set()
@@ -840,11 +1034,22 @@ class Window:
         return node["name"]
 
     def listing_details(self, reason, *, missing_reason=None):
-        values = (TITLE, EMPLOYER, ADDRESS, EXCERPT, "Source unverified", "Entered manually")
+        values = tuple(value for _, value in MANUAL_LISTING_FIELDS)
         if missing_reason is None:
             self.observe(*values, reason=reason)
-        else:
-            self.observe(*values, reason=reason, missing_reasons=tuple((value, missing_reason) for value in values))
+            return
+        missing = tuple((value, missing_reason) for value in values)
+        reference = getattr(self, "listing_ref", None)
+        if missing_reason != "listing-evidence" or not isinstance(reference, str) or not re.fullmatch(LISTING_ID, reference):
+            self.observe(*values, reason=reason, missing_reasons=missing)
+            return
+        previous = getattr(self, "_manual_listing_observation", False)
+        self._manual_listing_observation = True
+        try:
+            self.observe(*values, reason=reason, missing_reasons=missing,
+                         manual_listing=ManualListingDiagnostic(reference))
+        finally:
+            self._manual_listing_observation = previous
 
     def read_assessment(self, heading, reason):
         self.observe(heading, "Placement type · Match", "Your interpretation matches the requested placement type.",
