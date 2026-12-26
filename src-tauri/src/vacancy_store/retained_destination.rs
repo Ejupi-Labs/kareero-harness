@@ -352,7 +352,7 @@ impl VacancyStore {
                 let Some(saved) = selected.next()? else {
                     // A corrupted vacancy ID must not disguise the same logical
                     // listing as absence. Bound this fallback for large stores.
-                    const EMPTY_CHECK_LIMIT: usize = 4_096;
+                    const EMPTY_CHECK_LIMIT: i64 = 4_096;
                     let mut lookup = db.prepare(
                         "SELECT listing_id, vacancy_id
                          FROM vacancies WHERE goal_id=?1 AND provider=?2 LIMIT ?3",
