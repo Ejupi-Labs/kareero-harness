@@ -447,6 +447,11 @@ def exact_inventory(app):
         app._word_draft_exact_inventory = previous
 
 
+def private_note_owns_relations(row):
+    return row['role'] == 'form' or (row['role'] in ENTRIES and (
+        row['name'] == 'Your private note' or not row['name'] and 'EDITABLE' in row['states']))
+
+
 def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=None):
     import installed_applicant_window as desktop
 
@@ -587,7 +592,11 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 row['states'].update(flag for flag in ('ENABLED', 'SENSITIVE')
                                      if state.contains(getattr(desktop.pyatspi, 'STATE_' + flag)))
         else:
-            row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
+            if in_note:
+                row = desktop.describe(node, strict=scoped_tree or save_inventory,
+                                       defer_relations_for=private_note_owns_relations)
+            else:
+                row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
             if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
                 if node.getState().contains(desktop.pyatspi.STATE_BUSY):
                     row['states'].add('BUSY')
@@ -604,7 +613,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if ((save_observation or save_inventory) and in_note and row['role'] in TEXT_CUES
                 and row['role'] not in NOTE_STATUSES and desktop.normalize(expected_note) in values(row)):
             row['raw_note'] = raw_note_value(desktop, node)
-        if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
+        if not readiness and in_note and row['role'] in ENTRIES and row['name'] == 'Your private note':
             if 'EDITABLE' in row['states']:
                 row['raw_note'] = raw_note_value(desktop, node)
             relations = relations_of(node)

@@ -144,7 +144,7 @@ def _writing_value(node):
     return text.getText(0, count) if 0 <= count <= 14000 else None
 
 
-def describe(node, *, writing=False, strict=False):
+def describe(node, *, writing=False, strict=False, defer_relations_for=None):
     strict_read = writing or strict
     state = node.getState()
     role = node.getRoleName()
@@ -153,13 +153,16 @@ def describe(node, *, writing=False, strict=False):
     result = {"name": normalize(node.name or ""), "role": role,
               "text": get_text(node, writing=strict_read),
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
+    read_relations = defer_relations_for is None or not defer_relations_for(result)
     if writing and (role in BUTTONS + CHECKBOXES
                     or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
                     or WRITING_FOCUS <= result["states"]):
-        result.update(native_name=result["name"], labels=_writing_labels(node), control_identity=node)
+        result.update(native_name=result["name"], control_identity=node)
+        if read_relations:
+            result["labels"] = _writing_labels(node)
         if role in ENTRIES and "EDITABLE" in result["states"]:
             result["value"] = _writing_value(node)
-    elif not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
+    elif read_relations and not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=strict_read)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
         try:
@@ -174,8 +177,10 @@ def describe(node, *, writing=False, strict=False):
                 raise
             result["rect"] = None
         try:
-            result["description"] = normalize((node.description or "") + " " +
-                                              relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=strict_read))
+            description = node.description or ""
+            if read_relations:
+                description += " " + relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=strict_read)
+            result["description"] = normalize(description)
         except ACCESS_ERRORS:
             if strict_read:
                 raise
