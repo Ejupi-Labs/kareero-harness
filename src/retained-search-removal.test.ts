@@ -122,7 +122,7 @@ describe('deliberate retained removal', () => {
       view.button('Check removal').click();
       await tick();
       expect(view.api.checkForget.mock.calls).toEqual([[reference], [reference]]);
-      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger);
+      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger, false);
       expect(view.hold.mock.calls).toEqual([[true]]);
     } finally { view.dispose(); }
   });
@@ -136,11 +136,57 @@ describe('deliberate retained removal', () => {
       view.removed.mockImplementation(() => expect(trigger.isConnected).toBe(true));
       view.button('Confirm removal').click();
       await tick();
-      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger);
+      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger, false);
       expect(view.api.confirmForget).toHaveBeenCalledTimes(1);
       expect(view.api.checkForget).not.toHaveBeenCalled();
       expect(view.hold.mock.calls).toEqual([[true]]);
       expect(view.area.querySelector('button')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it.each(['owned', 'other focus', 'scrolled'] as const)(
+    'reports confirmed removal with explicit focus authority when %s',
+    async ownership => {
+      const view = mount();
+      try {
+        const trigger = view.button('Forget retained search');
+        trigger.focus();
+        trigger.click();
+        await tick();
+        expect(document.activeElement?.textContent).toBe('Review removal');
+        const confirm = view.button('Confirm removal');
+        confirm.focus();
+        confirm.click();
+        if (ownership === 'other focus') view.elsewhere.focus();
+        if (ownership === 'scrolled') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }));
+        expect(view.active()).toBe(true);
+        view.removed.mockImplementation(() => expect(trigger.isConnected).toBe(true));
+        await tick();
+        expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger, ownership === 'owned');
+        if (ownership === 'other focus') expect(document.activeElement).toBe(view.elsewhere);
+      } finally { view.dispose(); }
+    },
+  );
+
+  it('keeps focus with the person when Check finishes after a later scroll', async () => {
+    const view = mount();
+    try {
+      view.api.confirmForget.mockResolvedValueOnce('uncertain');
+      const trigger = view.button('Forget retained search');
+      trigger.focus();
+      trigger.click();
+      await tick();
+      const confirm = view.button('Confirm removal');
+      confirm.focus();
+      confirm.click();
+      await tick();
+      const check = view.button('Check removal');
+      expect(document.activeElement).toBe(check);
+      check.click();
+      window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }));
+      expect(view.active()).toBe(true);
+      await tick();
+      expect(view.removed).toHaveBeenCalledExactlyOnceWith(reference, trigger, false);
     } finally { view.dispose(); }
   });
 
