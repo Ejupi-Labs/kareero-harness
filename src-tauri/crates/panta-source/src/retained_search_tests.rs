@@ -1716,3 +1716,199 @@ fn forgetting_the_exact_first_result_keeps_accounting_in_both_settlement_orders(
         );
     }
 }
+
+#[test]
+fn the_indexed_shelf_reuses_live_slots_without_erasing_prior_debits() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let goals = [goal(), goal(), goal(), goal(), goal()];
+    let make_brief = |index| {
+        ReviewedBrief::new(&format!("research project {index}"), None, None, false).unwrap()
+    };
+    let mut original = Vec::new();
+    for index in 0..64 {
+        let target = goals[index / 16];
+        let now = START + index as i64 * 60_001;
+        let review = searches
+            .review_start(target, make_brief(index), true, now)
+            .unwrap()
+            .unwrap();
+        let charge = searches
+            .reserve_start(review.consent, now, |_| Ok(()))
+            .unwrap();
+        charge
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, now)
+            .unwrap();
+        if index < 8 {
+            original.push((review.collection, review.consent));
+        }
+    }
+    let now = START + 64 * 60_001;
+    for target in [goals[0], goals[4]] {
+        assert!(matches!(
+            searches.review_start(target, make_brief(64), true, now),
+            Err(AccessError::CollectionCapacity)
+        ));
+    }
+    let target = goals[0];
+    let receipts = searches
+        .with_current_goal(
+            target,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                let mut receipts = Vec::new();
+                for (collection, consent) in original {
+                    let witness = current.with_original_first_selection(
+                        &origin,
+                        collection,
+                        consent,
+                        |_, _, witness| Ok(witness),
+                    )?;
+                    let review = current.review_forget(&origin, &witness)?;
+                    let operation = review.operation();
+                    assert_eq!(
+                        current.confirm_forget(&origin, review)?,
+                        RetainedForgetStatus::Confirmed
+                    );
+                    receipts.push((collection, consent, operation));
+                }
+                Ok(receipts)
+            },
+        )
+        .unwrap();
+    assert_eq!(searches.list(target).unwrap().len(), 8);
+    for index in 64..72 {
+        let now = START + index as i64 * 60_001;
+        let review = searches
+            .review_start(target, make_brief(index), true, now)
+            .unwrap()
+            .unwrap();
+        let charge = searches
+            .reserve_start(review.consent, now, |_| Ok(()))
+            .unwrap();
+        charge
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, now)
+            .unwrap();
+    }
+    let mut reopened = RetainedSearches::new(dir.path());
+    reopened
+        .with_current_goal(
+            target,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                assert_eq!(current.list()?.len(), 16);
+                for (collection, consent, operation) in receipts {
+                    assert_eq!(
+                        current.check_forget(&origin, collection, consent, operation)?,
+                        RetainedForgetStatus::Confirmed
+                    );
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let history = protected_reader(dir.path()).unwrap().unwrap();
+    let counts = history
+        .read(|rows| {
+            Ok((
+                rows.query_row("SELECT count(*) FROM attempts", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+                rows.query_row(
+                    "SELECT count(*) FROM retained_collections WHERE removed=0",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                rows.query_row("SELECT count(*) FROM retained_outcomes", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(counts, (72, 64, 64));
+}
+
+#[test]
+fn damage_to_a_fixed_removal_receipt_cannot_prove_a_removal_or_dispatch_a_charge() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let target = goal();
+    let review = opt_in(&mut searches, target, START);
+    let charge = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    let operation = searches
+        .with_current_goal(
+            target,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                let witness = current.with_original_first_selection(
+                    &origin,
+                    review.collection,
+                    review.consent,
+                    |_, _, witness| Ok(witness),
+                )?;
+                let removal = current.review_forget(&origin, &witness)?;
+                let operation = removal.operation();
+                assert_eq!(
+                    current.confirm_forget(&origin, removal)?,
+                    RetainedForgetStatus::Confirmed
+                );
+                Ok(operation)
+            },
+        )
+        .unwrap();
+    {
+        let db = Connection::open(
+            dir.path()
+                .join("swiss-listing-access/request-budget-v3.sqlite3"),
+        )
+        .unwrap();
+        let _: String = db
+            .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+            .unwrap();
+        let mut marker: Vec<u8> = db
+            .query_row(
+                "SELECT header FROM retained_collections WHERE collection=?1",
+                [review.collection.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        marker[52] ^= 1;
+        db.execute(
+            "UPDATE retained_collections SET header=?1 WHERE collection=?2",
+            rusqlite::params![marker, review.collection.to_string()],
+        )
+        .unwrap();
+    }
+    let before = files(dir.path());
+    let mut cold = RetainedSearches::new(dir.path());
+    let exact = cold.with_current_goal(
+        target,
+        |_, _| Ok(()),
+        |current| {
+            let origin = current.pin_shelf()?;
+            current.check_forget(&origin, review.collection, review.consent, operation)
+        },
+    );
+    assert!(exact.is_err());
+    assert!(
+        charge
+            .history
+            .with_retained_send_read(
+                &charge.charge,
+                || Ok(START + 1),
+                || { panic!("damaged removal cannot start transport") }
+            )
+            .is_err()
+    );
+    assert!(
+        charge
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START + 1)
+            .is_err()
+    );
+    assert_eq!(files(dir.path()), before);
+}
