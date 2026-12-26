@@ -2,8 +2,8 @@
 pub(crate) mod row_actions;
 use super::{Caller, Entries, Entry, Unavailable, eligible};
 use panta_source::{
-    RetainedFirstWitness, RetainedForgetReview, RetainedForgetStatus, RetainedShelfOrigin,
-    ReviewedBrief,
+    AccessError, RetainedFirstWitness, RetainedForgetReview, RetainedForgetStatus,
+    RetainedShelfOrigin, ReviewedBrief,
 };
 use row_actions::RetainedRowReference;
 use uuid::Uuid;
@@ -143,6 +143,16 @@ impl Entries {
         handle: Uuid,
         display: Uuid,
     ) -> Result<RemovalProposal, Unavailable> {
+        self.review_retained_forget_with(caller, handle, display, Ok)
+    }
+
+    pub(crate) fn review_retained_forget_with<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        project: impl FnOnce(RemovalProposal) -> Result<T, AccessError>,
+    ) -> Result<T, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         let shown = state
@@ -151,18 +161,42 @@ impl Entries {
             .as_mut()
             .ok_or(Unavailable)?
             .displayed(display)?;
-        shown.removal = None;
-        let review = entry.with_original_retained(
+        let (review, reply) = entry.with_original_retained(
             || true,
-            |active| active.review_forget(&shown.origin, &shown.witness),
+            |active| {
+                active.with_forget_review(&shown.origin, &shown.witness, |review| {
+                    let proposal = RemovalProposal {
+                        reference: RemovalReference::from(&review),
+                        goal_title: entry.opened.title.clone(),
+                        brief: shown.brief.clone(),
+                    };
+                    Ok((review, project(proposal)?))
+                })
+            },
         )?;
-        let reference = RemovalReference::from(&review);
         shown.removal = Some(review);
-        Ok(RemovalProposal {
-            reference,
-            goal_title: entry.opened.title,
-            brief: shown.brief.clone(),
-        })
+        Ok(reply)
+    }
+
+    pub(crate) fn retained_removal_reference(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        operation: Uuid,
+    ) -> Result<RemovalReference, Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        eligible(&state, caller, handle)?;
+        let shown = state
+            .retained
+            .visit
+            .as_mut()
+            .ok_or(Unavailable)?
+            .displayed(display)?;
+        let reference = RemovalReference::from(shown.removal.as_ref().ok_or(Unavailable)?);
+        (reference.operation == operation)
+            .then_some(reference)
+            .ok_or(Unavailable)
     }
 
     pub(crate) fn cancel_retained_forget(
@@ -218,6 +252,38 @@ impl Entries {
         handle: Uuid,
         reference: RemovalReference,
     ) -> Result<RetainedForgetStatus, Unavailable> {
+        self.release_checked_removal(caller, handle, reference, || Ok(()))
+    }
+
+    pub(crate) fn check_retained_forget_selection(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        selection: (Uuid, Uuid),
+        operation: Uuid,
+        before_reply: impl FnOnce() -> Result<(), AccessError>,
+    ) -> Result<RetainedForgetStatus, Unavailable> {
+        let goal = self.get(caller, handle)?.goal.id;
+        self.release_checked_removal(
+            caller,
+            handle,
+            RemovalReference {
+                goal,
+                collection: selection.0,
+                consent: selection.1,
+                operation,
+            },
+            before_reply,
+        )
+    }
+
+    fn release_checked_removal(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        reference: RemovalReference,
+        before_reply: impl FnOnce() -> Result<(), AccessError>,
+    ) -> Result<RetainedForgetStatus, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         if reference.goal != entry.goal.id {
@@ -227,11 +293,15 @@ impl Entries {
             || true,
             |active| {
                 let origin = active.pin_shelf()?;
-                let status = active.check_forget(
+                let status = active.with_checked_forget(
                     &origin,
                     reference.collection,
                     reference.consent,
                     reference.operation,
+                    |status| {
+                        before_reply()?;
+                        Ok(status)
+                    },
                 )?;
                 active.verify_shelf_origin(&origin)?;
                 Ok(status)

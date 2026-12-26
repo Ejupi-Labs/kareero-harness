@@ -5,9 +5,7 @@
     reason = "The internal first-use flow is not registered for IPC"
 )]
 mod forget;
-pub(crate) use forget::row_actions::RetainedRowReference;
-#[cfg(test)]
-pub(crate) use forget::row_actions::{RetainedRowKind, RetainedRowStatus};
+pub(crate) use forget::row_actions::{RetainedRowKind, RetainedRowReference, RetainedRowStatus};
 
 use super::{Caller, Current, Entries, Entry, Route, Unavailable};
 use panta_source::{
@@ -129,9 +127,33 @@ impl Entries {
         handle: Uuid,
         fields: RetainedReviewFields<'_>,
     ) -> Result<Option<RetainedReview>, Unavailable> {
+        self.review_retained_with(caller, handle, fields, false, Ok)
+    }
+
+    pub(crate) fn review_retained_request<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        fields: RetainedReviewFields<'_>,
+        project: impl FnOnce(RetainedReview) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        self.review_retained_with(caller, handle, fields, true, project)?
+            .ok_or(Unavailable)
+    }
+
+    fn review_retained_with<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        fields: RetainedReviewFields<'_>,
+        require_eligible_history: bool,
+        project: impl FnOnce(RetainedReview) -> Result<T, Unavailable>,
+    ) -> Result<Option<T>, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        state.retained.pending = None;
+        if !require_eligible_history || !fields.retain {
+            state.retained.pending = None;
+        }
         if !fields.retain {
             return Ok(None);
         }
@@ -142,28 +164,51 @@ impl Entries {
             fields.internship_only,
         )
         .map_err(|_| Unavailable)?;
+        // A valid replacement supersedes the older choice even if the original
+        // history cannot be reopened for the new review.
+        if require_eligible_history {
+            state.retained.pending = None;
+        }
         let stamp = RetainedEntryStamp::issue();
         let mut searches = RetainedSearches::new(&entry.caller.profile);
-        let preview = with_original(
+        let (consent, response) = with_original(
             &entry,
             &mut searches,
             || true,
             |current| {
+                let origin = if require_eligible_history {
+                    let origin = current.pin_shelf()?;
+                    if current.retained_eligibility(&origin)?
+                        == panta_source::RetainedEligibility::Ordinary
+                    {
+                        return Err(AccessError::NoCurrentReview);
+                    }
+                    Some(origin)
+                } else {
+                    None
+                };
                 let now = clock().map_err(|_| AccessError::ClockChanged)?;
-                current.review_start_for_entry(brief, true, now, &stamp)
+                let preview = current
+                    .review_start_for_entry(brief, true, now, &stamp)?
+                    .ok_or(AccessError::NoCurrentReview)?;
+                let reply = project(RetainedReview {
+                    consent: preview.consent,
+                    collection: preview.collection,
+                    brief: preview.brief,
+                })
+                .map_err(|_| AccessError::NoCurrentReview)?;
+                if let Some(origin) = origin {
+                    current.verify_shelf_origin(&origin)?;
+                }
+                Ok((preview.consent, reply))
             },
-        )?
-        .ok_or(Unavailable)?;
+        )?;
         state.retained.pending = Some(Pending {
-            consent: preview.consent,
+            consent,
             stamp,
             searches,
         });
-        Ok(Some(RetainedReview {
-            consent: preview.consent,
-            collection: preview.collection,
-            brief: preview.brief,
-        }))
+        Ok(Some(response))
     }
 
     pub(crate) fn dismiss_retained_first(

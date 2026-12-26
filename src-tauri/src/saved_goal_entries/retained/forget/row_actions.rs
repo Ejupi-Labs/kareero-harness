@@ -204,6 +204,30 @@ impl RetainedRowReference {
 }
 
 impl Entries {
+    pub(crate) fn retained_row_reference(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        operation: Uuid,
+        kind: RetainedRowKind,
+    ) -> Result<RetainedRowReference, Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        eligible(&state, caller, handle)?;
+        let shown = state
+            .retained
+            .visit
+            .as_mut()
+            .ok_or(Unavailable)?
+            .displayed(display)?;
+        shown
+            .actions
+            .iter()
+            .find(|row| row.operation == operation && row.kind == kind)
+            .cloned()
+            .ok_or(Unavailable)
+    }
+
     pub(crate) fn keep_retained_row(
         &self,
         caller: &Caller,
