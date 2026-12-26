@@ -31,6 +31,7 @@ class KeyboardWindow:
             f"Saved with this goal. Local reference {SAVED}",
             f"Kept in Sources to verify. This is not a verified match. Local reference {SOURCE}",
             f"Open search for synthetic engineer · {COLLECTION}",
+            "No searches kept for this goal yet.",
         )
         return next(value for value in options if target.name.fullmatch(value))
 
@@ -116,6 +117,12 @@ class InstalledJourneyTests(unittest.TestCase):
                     self.assertNotIn("Save with this goal · Synthetic role · native-original", window.returns())
                 self.assertIn("Confirm removal", forgotten.returns())
                 self.assertNotIn("Forget retained search", acknowledged.returns())
+                for window in (forgotten, acknowledged):
+                    absent_cards = [event[1] for event in window.events
+                                    if event[0] == "absent" and event[1].role == "button"
+                                    and not isinstance(event[1].name, str)]
+                    self.assertEqual(len(absent_cards), 1)
+                    self.assertEqual(absent_cards[0].within, ())
                 self.assertEqual(acknowledged.returns().count("Confirm removal of check reference"), 1)
                 self.assertIn(f"Check source to verify reference {SOURCE}", acknowledged.returns()[
                     acknowledged.returns().index("Confirm removal of check reference") + 1:])
