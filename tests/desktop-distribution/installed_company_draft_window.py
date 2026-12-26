@@ -505,7 +505,10 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
     def relations_of(node):
         relations = node.getRelationSet()
         need(isinstance(relations, (list, tuple)), 'control')
-        return [(relation, relation.getRelationType()) for relation in relations]
+        native = [(relation, relation.getRelationType()) for relation in relations]
+        need(all(isinstance(kind, int) and not isinstance(kind, bool) and kind > 0
+                 for _, kind in native), 'control')
+        return native
 
     def matching_relations(relations, kind):
         need(kind is not None, 'control')
@@ -1343,7 +1346,10 @@ def open_empty_note_editor(app, panel):
             originals = tuple(identity for identity, _ in bound[-2:])
             context = ('first' if allow_pending else 'recheck', originals)
             field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_context=context)
-            if not note_structural_anchors(field) and note_editor_targets(field) != originals:
+            if note_structural_anchors(field):
+                original_slots = {native_binding(row, 'control') for row in before if VISIBLE <= row['states']}
+                need(all(anchor in original_slots for anchor in bound[-3:]), f'form-{context[0]}-form-ancestry')
+            elif note_editor_targets(field) != originals:
                 refuse_note_description(field, branch, (panel[0], NOTE_PRIVACY), context)
             need(field.get('raw_note') == '', 'text')
             save = scoped_control(tree, panel, 'Save note')
