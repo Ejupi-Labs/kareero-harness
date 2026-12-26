@@ -177,23 +177,41 @@ async fn windows_review_refuses_the_original_profile_under_a_recreated_parent() 
     let fixture = tempdir().unwrap();
     let parent = fixture.path().join("parent");
     let retired = fixture.path().join("original-parent");
+    let parked_profile = fixture.path().join("parked-profile");
     let profile = parent.join("profile");
     fs::create_dir_all(&profile).unwrap();
     let access = PantaAccess::for_review(&profile).unwrap();
+    let original_parent = crate::budget_file::profile_identity(&parent).unwrap();
     let original = crate::budget_file::profile_identity(&profile).unwrap();
     let move_profile = || {
+        // The review witnesses allow direct moves of an original directory.
+        // Move the witnessed child first so its open handle does not stop the parent move.
+        fs::rename(&profile, &parked_profile).unwrap();
         fs::rename(&parent, &retired).unwrap();
         fs::create_dir(&parent).unwrap();
-        fs::rename(retired.join("profile"), &profile).unwrap();
+        fs::rename(&parked_profile, &profile).unwrap();
+        assert_ne!(
+            crate::budget_file::profile_identity(&parent).unwrap(),
+            original_parent
+        );
         assert_eq!(
             crate::budget_file::profile_identity(&profile).unwrap(),
             original
         );
     };
     let restore_profile = || {
-        fs::rename(&profile, retired.join("profile")).unwrap();
+        fs::rename(&profile, &parked_profile).unwrap();
         fs::remove_dir(&parent).unwrap();
         fs::rename(&retired, &parent).unwrap();
+        fs::rename(&parked_profile, &profile).unwrap();
+        assert_eq!(
+            crate::budget_file::profile_identity(&parent).unwrap(),
+            original_parent
+        );
+        assert_eq!(
+            crate::budget_file::profile_identity(&profile).unwrap(),
+            original
+        );
         assert_no_provider_history(&profile);
     };
 
@@ -205,6 +223,7 @@ async fn windows_review_refuses_the_original_profile_under_a_recreated_parent() 
         access.review(&search("chemistry"), AttemptKind::Initial),
         Err(AccessError::LocalStateUnavailable)
     ));
+    assert_no_provider_history(&profile);
     restore_profile();
     assert!(access.dismiss(original_review.consent_id).unwrap());
 

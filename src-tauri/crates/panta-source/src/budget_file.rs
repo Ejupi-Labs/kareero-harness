@@ -535,17 +535,26 @@ mod windows_ordinary_tests {
         let ancestor = fixture.path().join("ancestor");
         let profile = ancestor.join("profile");
         let provider = profile.join("swiss-listing-access");
+        let moved_provider = profile.join("moved-provider");
+        let parked_profile = fixture.path().join("parked-profile");
+        let moved_empty_ancestor = fixture.path().join("moved-empty-ancestor");
+        let moved_full_ancestor = fixture.path().join("moved-ancestor-with-profile");
         fs::create_dir_all(&profile).unwrap();
         drop(Budget::open(&profile).unwrap());
         let witness = WindowsReviewRoot::pin(&profile).unwrap();
         let operation = witness.guard(&profile).unwrap();
         let history = operation.hold_history().unwrap();
-        let moved = |path: &Path| path.with_file_name("moved");
+        let original_ancestor = profile_identity(&ancestor).unwrap();
         let original = binding(&profile).unwrap().unwrap();
 
-        for path in [&ancestor, &profile, &provider] {
-            let target = moved(path);
-            assert!(fs::rename(path, &target).is_err());
+        assert!(fs::rename(&ancestor, &moved_empty_ancestor).is_err());
+        assert!(fs::rename(&profile, &parked_profile).is_err());
+        assert!(fs::rename(&provider, &moved_provider).is_err());
+        for (path, target) in [
+            (&ancestor, &moved_empty_ancestor),
+            (&profile, &parked_profile),
+            (&provider, &moved_provider),
+        ] {
             assert!(path.is_dir());
             assert!(!target.exists());
         }
@@ -553,13 +562,30 @@ mod windows_ordinary_tests {
         drop(history);
         drop(operation);
 
-        for path in [&provider, &profile, &ancestor] {
-            let target = moved(path);
-            fs::rename(path, &target).unwrap();
-            assert!(!path.exists());
-            fs::rename(target, path).unwrap();
-        }
+        fs::rename(&provider, &moved_provider).unwrap();
+        assert!(!provider.exists());
+        fs::rename(&moved_provider, &provider).unwrap();
+        fs::rename(&profile, &parked_profile).unwrap();
+        assert!(!profile.exists());
+        assert_eq!(binding(&parked_profile).unwrap(), Some(original));
+        fs::rename(&ancestor, &moved_empty_ancestor).unwrap();
+        assert!(!ancestor.exists());
+        fs::rename(&moved_empty_ancestor, &ancestor).unwrap();
+        fs::rename(&parked_profile, &profile).unwrap();
+        assert_eq!(profile_identity(&ancestor).unwrap(), original_ancestor);
         assert_eq!(binding(&profile).unwrap(), Some(original));
-        assert!(witness.guard(&profile).is_ok());
+        let operation = witness.guard(&profile).unwrap();
+        drop(operation);
+        drop(witness);
+
+        fs::rename(&ancestor, &moved_full_ancestor).unwrap();
+        assert!(!ancestor.exists());
+        assert_eq!(
+            binding(&moved_full_ancestor.join("profile")).unwrap(),
+            Some(original)
+        );
+        fs::rename(&moved_full_ancestor, &ancestor).unwrap();
+        assert_eq!(profile_identity(&ancestor).unwrap(), original_ancestor);
+        assert_eq!(binding(&profile).unwrap(), Some(original));
     }
 }
