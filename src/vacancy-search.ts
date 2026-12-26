@@ -84,6 +84,13 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
     if (returning) view.cancelAnimationFrame(returning.frame);
     returning = null;
   };
+  const checkDeparture = () => {
+    const original = saved;
+    if (!original) return;
+    // Let native Tab and a synchronous replacement of a comparison control
+    // finish before deciding whether focus actually left the brief.
+    view.setTimeout(() => { if (saved === original && !inBrief(doc.activeElement)) forget(); }, 0);
+  };
 
   function observeFocusRange() {
     if (!returning || !saved) return;
@@ -123,8 +130,7 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
     tab = null;
     if (event.target === doc.body && !navigation && !returning) {
       // Cancel can replace its focused button before focusing the new Fill.
-      const original = saved;
-      queueMicrotask(() => { if (saved === original && !inBrief(doc.activeElement)) forget(); });
+      checkDeparture();
       return;
     }
     if (!inBrief(event.target) || returning) { forget(); return; }
@@ -143,13 +149,19 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
       if (!same(range(), original.range)) terms.setSelectionRange(original.range.start, original.range.end, original.range.direction ?? 'none');
     });
   }, options);
+  doc.addEventListener('focusout', event => {
+    if (inBrief(event.target) && !inBrief(event.relatedTarget)) checkDeparture();
+  }, options);
 
   doc.addEventListener('selectionchange', observeFocusRange, options);
   terms.addEventListener('select', observeFocusRange, options);
   for (const event of ['beforeinput', 'input', 'compositionstart', 'pointerdown']) terms.addEventListener(event, forget, options);
-  doc.addEventListener('pointerdown', () => { tab = null; if (returning) forget(); }, options);
+  doc.addEventListener('pointerdown', event => {
+    tab = null;
+    if (returning || !inBrief(event.target)) forget();
+  }, options);
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) forget(); }, options);
-  view.addEventListener('blur', event => { if (event.target === view) forget(); }, options);
+  view.addEventListener('blur', event => { if (event.eventPhase === Event.AT_TARGET) forget(); }, options);
   return { forget, dispose() { forget(); lifetime.abort(); } };
 }
 
