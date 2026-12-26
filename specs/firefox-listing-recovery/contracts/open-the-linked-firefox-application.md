@@ -22,3 +22,11 @@ Pin both the source checkout and the packaged members. The protected packaging c
 ### Carry the current compact preview into the paired check
 
 Two independent builds of the current companion produced the same XPI with SHA-256 `9097606a4a59407de5d16ccbe6b9d266602c92adb01b2e317710101185f11455`. The two Git pins, content digest and internal source manifest above replace the earlier companion together. Check the workflow and verifier agree on all reviewed values, reject each prior value or a mismatched member set and retain the original package, listing and fixture comparisons. Exercise the exact packaged review in the normal four-window paired journey. Neither a static archive check nor the separate compact decision qualifies a transfer. Preserve all browser permission, selection and exit requirements.
+
+### Match the captured time in the linked application
+
+The current application shows the employer in its own paragraph and one complete **Captured** phrase in a time element. The saved listing still has its own localized action. Verify the application as it is presented after the original Firefox delivery.
+
+- On entry and again after disclosing **Original listing** and checking the empty application, require the exact employer and **Captured** followed by one space and the complete original observation timestamp in the same visible packet, in that order. Read the timestamp from the original verified receipt. Allow repeated projections of the same visible text, never a second conflicting time, a bare timestamp, or the former combined employer and caption with a detached value.
+- Keep the single packet heading, original goal and title, same receipt, expected controls and Back boundary. The second observation still requires the original address and excerpt. Preserve the initial page ownership, permission, delivery, link, restart, return and retirement checks. A row outside this packet or a hidden row cannot complete it.
+- Drive the real reader before and after disclosure with the current separate rows. Reject the old split caption, missing, crossed or conflicting values, another receipt, another employer, another goal and evidence outside the packet. Stop at this boundary on any disagreement. Retain all other evidence requirements and the unchanged single-delivery limit.
