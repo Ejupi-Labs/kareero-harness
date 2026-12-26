@@ -644,9 +644,10 @@ export function mountApplicationPacket(
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
     if (selected && !captured) target.append(source(selected.source));
     const canAdd = localListing && !context.facts.length && !!selected && !!profile;
-    const experience = canAdd ? el('section') : target;
+    let experience = target;
     const choices = el('div');
     if (canAdd) {
+      experience = el('section');
       experience.setAttribute('aria-label', 'Application experience and answers');
       target.append(experience);
       offerFirstFact(panel, experience, choices, selected.source, profile, () => showFacts(choices));
