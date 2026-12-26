@@ -28,6 +28,73 @@ const draftPacket = (override?: (command: string) => { value: unknown } | undefi
 
 describe('checking a saved packet CV inspection record', () => {
   const reserved = 'Inspection reserved for this version. No saved pages were confirmed.';
+  const recorded = 'Inspection request recorded for this version. No saved pages were confirmed.';
+  const checking = 'Checking the inspection record…';
+
+  describe.each(['Direct', 'Agent'] as const)('recorded inspection from %s', path => {
+    it('replaces progress on the original control and waits for a deliberate later read', async () => {
+      const f = fixture();
+      await f.open(path);
+      await f.press('Compare saved text');
+      await visible(f.root, 'Text matches');
+      const words = f.root.querySelector('[data-saved-cv-paragraph]')!;
+      const commandStart = f.commands().length;
+      let reply!: (result: unknown) => void;
+      f.checks.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+      const check = await f.press(label);
+      await vi.waitFor(() => expect(reply).toBeTypeOf('function'));
+      expect(f.root.textContent).toContain(checking);
+      const status = check.closest('[data-packet-cv-inspection]')!.querySelector('[role=status]')!;
+      const identity = document.getElementById(check.getAttribute('aria-describedby')!);
+      expect(identity?.textContent).toContain(f.review.document.filename);
+      expect(identity?.textContent).toContain(f.review.document.fileVersionId);
+
+      reply({ state: 'recorded', binding: f.binding });
+      await vi.waitFor(() => expect(status.textContent).toBe(recorded));
+      expect(f.root.textContent).not.toContain(checking);
+      expect(f.root.querySelector('[data-packet-cv-inspection] [role=status]')).toBe(status);
+      expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(words);
+      expect(document.activeElement).toBe(check);
+      expect(f.button(label)).toBe(check);
+      expect(check.getAttribute('aria-disabled')).not.toBe('true');
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(status);
+      expect(selection.toString()).toBe(recorded);
+      selection.removeAllRanges();
+      const passive = [
+        [packetRead, { input: f.confirmed.reference }], [receiptRead, { input: f.reference }],
+        [checkRecord, { input: f.reference }], [packetRead, { input: f.confirmed.reference }],
+      ];
+      expect(f.commands().slice(commandStart)).toEqual(passive);
+      await tick();
+      expect(f.checks).toHaveBeenCalledTimes(1);
+
+      f.checks.mockResolvedValueOnce({ state: 'uninspected', binding: f.binding });
+      expect(await f.press(label)).toBe(check);
+      await visible(f.root, 'Uninspected');
+      expect(status.textContent).not.toContain(recorded);
+      expect(f.commands().slice(commandStart)).toEqual([...passive, ...passive]);
+      f.prohibitWrites();
+    });
+
+    it.each(['wrong binding', 'extra claim', 'unknown state'] as const)('leaves %s unconfirmed', async fault => {
+      const f = fixture();
+      const binding = fault === 'wrong binding' ? { ...f.binding, fileVersionId: id(987) } : f.binding;
+      f.checks.mockResolvedValueOnce({
+        state: fault === 'unknown state' ? 'published' : 'recorded', binding,
+        ...(fault === 'extra claim' ? { attemptId: id(975) } : {}),
+      });
+      await f.open(path);
+      const check = await f.press(label);
+      await visible(f.root, 'Unconfirmed');
+      expect(f.root.textContent).not.toContain(recorded);
+      expect(f.root.textContent).not.toContain(checking);
+      expect(document.activeElement).toBe(check);
+      expect(f.checks).toHaveBeenCalledTimes(1);
+      expect(f.commands().map(([command]) => command)).toEqual([packetRead, packetRead, receiptRead, checkRecord, packetRead]);
+      f.prohibitWrites();
+    });
+  });
   it.each([
     ['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected'],
     ['Direct', 'reserved', reserved], ['Agent', 'reserved', reserved],
@@ -284,12 +351,15 @@ describe('checking a saved packet CV inspection record', () => {
     f.prohibitWrites();
   });
 
-  it.each([['setup_available', 'Setup available'], ['reserved', reserved]] as const)(
-    'ignores a pending %s after Back and starts a cold read without a previous record', async (state, result) => {
+  it.each([
+    ['setup_available', 'Setup available', 'reader'], ['reserved', reserved, 'reader'],
+    ['recorded', recorded, 'Direct'], ['recorded', recorded, 'Agent'],
+  ] as const)(
+    'ignores a pending %s result (%s) after Back from %s', async (state, result, path) => {
     const f = fixture();
     let reply!: (result: unknown) => void;
     f.checks.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
-    await f.open();
+    await f.open(path);
     await f.press(label);
     await vi.waitFor(() => expect(reply).toBeTypeOf('function'));
     await f.press('Back to packet');
