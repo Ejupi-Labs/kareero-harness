@@ -1,8 +1,8 @@
 //! Ordered comparison for the independently decoded output of a supported generated DOCX.
 use super::{
     contract::{
-        Hash, PageKey, PageSet, ReviewKey, SavedBinding, VerifiedSavedVersion,
-        coverage_commitment, sha256, valid_hash, valid_id,
+        Hash, PageKey, PageSet, ReviewKey, SavedBinding, VerifiedSavedVersion, coverage_commitment,
+        sha256, valid_hash, valid_id,
     },
     plain_content::{self, ContentError, TextIssue, canonical},
 };

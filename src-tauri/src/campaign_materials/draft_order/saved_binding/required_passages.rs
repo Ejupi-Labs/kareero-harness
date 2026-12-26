@@ -151,7 +151,10 @@ impl MatchedPassages {
                 .map(|&ordinal| map(Role::ApprovedContact, ordinal)),
         );
         roles.extend(positions.essential.iter().map(|&ordinal| {
-            map(Role::EssentialSection(format!("saved-passage-{ordinal}")), ordinal)
+            map(
+                Role::EssentialSection(format!("saved-passage-{ordinal}")),
+                ordinal,
+            )
         }));
         Ok(InspectionPassageEvidence {
             claim: claim.clone(),

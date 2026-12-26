@@ -14,7 +14,9 @@ pub enum Role {
 pub enum ApprovedSpan {
     Occurrences(Range<usize>),
     #[cfg(test)]
-    Omitted { approved_passage: String },
+    Omitted {
+        approved_passage: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

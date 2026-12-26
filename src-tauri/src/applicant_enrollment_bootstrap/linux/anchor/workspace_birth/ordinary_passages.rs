@@ -17,7 +17,10 @@ pub(crate) struct Reading {
     pub matched: MatchedPassages,
     pub confirmation: Option<PassageConfirmation>,
     // The later admission step consumes this passive snapshot. No IPC exposes it.
-    #[allow(dead_code, reason = "consumed by the separate inspection admission step")]
+    #[allow(
+        dead_code,
+        reason = "consumed by the separate inspection admission step"
+    )]
     pub inspection: Option<InspectionPassageEvidence>,
 }
 
