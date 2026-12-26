@@ -9,6 +9,8 @@ use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(any(target_os = "linux", windows))]
+use crate::budget::PreviewBudget;
 use crate::{
     JobDetail, JobLead, ProviderFailure, RetryDelay, ReviewedBrief, SearchPage,
     budget::{Budget, Settlement},
@@ -197,8 +199,53 @@ struct Pending {
 /// provider hold are shared by all sessions using the same existing local profile.
 pub struct PantaAccess {
     current: Mutex<Option<Pending>>,
-    budget: Arc<Mutex<Budget>>,
+    budget: Arc<Mutex<BudgetState>>,
     client: reqwest::Client,
+}
+
+enum BudgetState {
+    #[cfg(any(target_os = "linux", windows))]
+    Deferred {
+        original: PreviewBudget,
+        #[cfg(all(test, target_os = "linux"))]
+        before_open: Option<Box<dyn FnOnce() + Send + Sync>>,
+    },
+    Ready(Budget),
+    #[cfg(any(target_os = "linux", windows))]
+    Unavailable,
+}
+
+impl BudgetState {
+    fn for_confirmation(&mut self) -> Result<&mut Budget, AccessError> {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Self::Deferred {
+            original,
+            #[cfg(all(test, target_os = "linux"))]
+            before_open,
+        } = self
+        {
+            #[cfg(all(test, target_os = "linux"))]
+            let before_open = before_open.take();
+            let opened = original.open(|| {
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(before_open) = before_open {
+                    before_open();
+                }
+            });
+            // An uncertain opening cannot give this connection another chance at first use.
+            *self = Self::Unavailable;
+            *self = Self::Ready(opened?);
+        }
+        self.ready()
+    }
+
+    fn ready(&mut self) -> Result<&mut Budget, AccessError> {
+        match self {
+            Self::Ready(budget) => Ok(budget),
+            #[cfg(any(target_os = "linux", windows))]
+            _ => Err(AccessError::LocalStateUnavailable),
+        }
+    }
 }
 
 fn millis(time: OffsetDateTime) -> i64 {
@@ -207,12 +254,49 @@ fn millis(time: OffsetDateTime) -> i64 {
 
 impl PantaAccess {
     pub fn open(profile: &Path) -> Result<Self, AccessError> {
+        Self::with_budget(|| Budget::open(profile).map(BudgetState::Ready))
+    }
+
+    /// Open an ordinary review connection without initializing a missing provider ledger.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn for_review(profile: &Path) -> Result<Self, AccessError> {
+        Self::with_budget(|| {
+            let original = PreviewBudget::pin(profile)?;
+            if original.has_history() {
+                Ok(BudgetState::Ready(original.open(|| ())?))
+            } else {
+                Ok(BudgetState::Deferred {
+                    original,
+                    #[cfg(all(test, target_os = "linux"))]
+                    before_open: None,
+                })
+            }
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn for_review(profile: &Path) -> Result<Self, AccessError> {
+        Self::open(profile)
+    }
+
+    fn with_budget(
+        budget: impl FnOnce() -> Result<BudgetState, AccessError>,
+    ) -> Result<Self, AccessError> {
         let client = transport::client().map_err(|_| AccessError::TransportInitializationFailed)?;
         Ok(Self {
             current: Mutex::new(None),
-            budget: Arc::new(Mutex::new(Budget::open(profile)?)),
+            budget: Arc::new(Mutex::new(budget()?)),
             client,
         })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn before_first_budget_open(&mut self, hook: impl FnOnce() + Send + Sync + 'static) {
+        let state = Arc::get_mut(&mut self.budget).unwrap().get_mut().unwrap();
+        let BudgetState::Deferred { before_open, .. } = state else {
+            panic!("expected a deferred ordinary review connection");
+        };
+        *before_open = Some(Box::new(hook));
     }
     /// Replacing the pending review automatically retires its previous consent.
     pub fn review(
@@ -335,6 +419,7 @@ impl PantaAccess {
         self.budget
             .lock()
             .map_err(|_| AccessError::LocalStateUnavailable)?
+            .for_confirmation()?
             .reserve(
                 consent_id,
                 request.brief,
@@ -362,6 +447,7 @@ impl PantaAccess {
             budget
                 .lock()
                 .map_err(|_| AccessError::LocalStateUnavailable)?
+                .ready()?
                 .settle(consent_id, settlement, millis(clock()))?;
             Ok(ReadReceipt {
                 consent_id,

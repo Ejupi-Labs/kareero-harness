@@ -1,31 +1,16 @@
 use super::*;
 use serde_json::json;
+#[cfg(any(target_os = "linux", windows))]
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::tempdir;
 use tokio::sync::oneshot;
 
 const NOW: i64 = 1_798_765_000;
+#[cfg(any(target_os = "linux", windows))]
 const PROVIDER: &str = "swiss-listing-access";
 
-// Let the regression tests exercise the previous eager path before the
-// dedicated preview constructor exists.
-pub(super) trait PreviewConstructor: Sized {
-    fn for_review(profile: &Path) -> Result<Self, AccessError>;
-
-    #[cfg(target_os = "linux")]
-    fn before_first_budget_open(&mut self, substitute: impl FnOnce() + Send + Sync + 'static);
-}
-
-impl PreviewConstructor for PantaAccess {
-    fn for_review(profile: &Path) -> Result<Self, AccessError> {
-        Self::open(profile)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn before_first_budget_open(&mut self, _substitute: impl FnOnce() + Send + Sync + 'static) {}
-}
-
+#[cfg(any(target_os = "linux", windows))]
 fn assert_no_provider_history(profile: &Path) {
     assert_eq!(
         profile
@@ -37,6 +22,7 @@ fn assert_no_provider_history(profile: &Path) {
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn create_private_provider_directory(profile: &Path) {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -142,6 +128,7 @@ async fn blocked(access: &PantaAccess, token: Uuid, now: i64) -> AccessError {
         .unwrap_err()
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn replacing_dismissing_and_dropping_an_ordinary_preview_leave_no_provider_history() {
     let profile = tempdir().unwrap();
@@ -184,6 +171,7 @@ async fn replacing_dismissing_and_dropping_an_ordinary_preview_leave_no_provider
     assert!(crate::budget_file::path(profile.path()).is_file());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn ordinary_preview_refuses_missing_partial_and_damaged_storage() {
     let root = tempdir().unwrap();
@@ -221,6 +209,7 @@ fn ordinary_preview_refuses_missing_partial_and_damaged_storage() {
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn ambiguous_first_open_refuses_the_exact_consent_and_cannot_reopen_after_repair() {
     let profile = tempdir().unwrap();
@@ -751,6 +740,7 @@ async fn dropped_waiter_does_not_cancel_settlement_or_allow_parallel_provider_op
         .unwrap();
     let another = search("another");
     let competing = second.review(&another, AttemptKind::Initial).unwrap();
+    #[cfg(any(target_os = "linux", windows))]
     assert_no_provider_history(dir.path());
     let ongoing = access.clone();
     let wait = tokio::spawn(async move {

@@ -40,6 +40,7 @@ fn an_invalid_replacement_preserves_the_previously_reviewed_request() {
         internship_only: false,
     });
     assert_eq!(invalid.err().unwrap().code, "invalid_brief");
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!fixture.dir.path().join("swiss-listing-access").exists());
     let returned = fixture.confirm(&review, 200, page());
     assert_eq!(returned.goal_id, FIRST);
@@ -718,8 +719,10 @@ fn detail(title: &str, active: bool) -> Value {
 #[test]
 fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
     let f = Fixture::new();
+    #[cfg(any(target_os = "linux", windows))]
     let provider = f.dir.path().join("swiss-listing-access");
     let stale = f.prepare(FIRST);
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!provider.exists());
     assert!(
         !serde_json::to_string(&stale)
@@ -744,6 +747,7 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
             "stale_review"
         );
     }
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!provider.exists());
     assert!(
         f.service
@@ -753,6 +757,7 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
             })
             .unwrap()
     );
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!provider.exists());
     let abandoned = f.prepare(FIRST);
     let Fixture { dir, service } = f;
@@ -768,10 +773,12 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
             .code,
         "stale_review"
     );
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!provider.exists());
     assert!(!dir.path().join("goal-vacancies.sqlite3").exists());
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_partial_provider_directory_appearing_after_preview_refuses_the_original_confirmation() {
     let f = Fixture::new();

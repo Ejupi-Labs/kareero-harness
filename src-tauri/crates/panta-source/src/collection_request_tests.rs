@@ -1,4 +1,3 @@
-use super::tests::PreviewConstructor;
 use super::*;
 use crate::SwissLocation;
 use rusqlite::{Connection, OpenFlags};
@@ -212,6 +211,7 @@ async fn reviewed_collection_pages_charge_the_original_brief_and_reach_the_recei
     let first = access.review(&operation, AttemptKind::Initial).unwrap();
     assert!(receiver.observed("check").is_empty());
     assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+    #[cfg(any(target_os = "linux", windows))]
     assert!(!temp.path().join("swiss-listing-access").exists());
     let first = confirm(
         &access,

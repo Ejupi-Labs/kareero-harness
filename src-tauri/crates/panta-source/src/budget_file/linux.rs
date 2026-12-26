@@ -1,24 +1,23 @@
 //! Borrow only SQLite's already-open descriptors. Opening and closing a second
 //! readable database file can release the connection's POSIX advisory locks.
 use crate::AccessError;
-use rusqlite::Connection;
-#[cfg(test)]
-use rusqlite::ffi;
+use rusqlite::{Connection, OpenFlags, ffi};
 #[cfg(test)]
 use rustix::fd::BorrowedFd;
 use rustix::{
-    fd::{AsFd, OwnedFd},
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, open, openat, statat},
+    fd::{AsFd, AsRawFd, OwnedFd},
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, mkdirat, open, openat, statat},
     io::Errno,
 };
 #[cfg(test)]
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use std::ptr::{NonNull, null_mut};
+use std::ptr::null_mut;
 use std::{
-    ffi::CStr,
+    ffi::{CStr, CString, c_void},
     path::{Path, PathBuf},
+    ptr::NonNull,
 };
 
 const UNAVAILABLE: AccessError = AccessError::LocalStateUnavailable;
@@ -54,6 +53,190 @@ fn child(dir: &OwnedFd, name: &CStr) -> Result<Option<Stat>, AccessError> {
         Err(Errno::NOENT) => Ok(None),
         Err(_) => Err(UNAVAILABLE),
     }
+}
+
+pub(crate) struct ReviewRoot {
+    root: OwnedFd,
+    identity: Identity,
+}
+
+impl ReviewRoot {
+    pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
+        let root = HeldBudget::open_profile(profile)?;
+        let identity = checked(
+            fstat(&root).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            false,
+        )?;
+        let held = Self { root, identity };
+        held.verify(profile)?;
+        Ok(held)
+    }
+
+    pub(crate) fn verify(&self, profile: &Path) -> Result<(), AccessError> {
+        let named = statat(CWD, profile, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
+        if checked(named, FileType::Directory, false)? != self.identity {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open(
+        &self,
+        profile: &Path,
+        expected: Option<[u8; 32]>,
+        before_use: impl FnOnce(),
+        after_leaf: impl FnOnce(),
+    ) -> Result<OrdinaryOpening, AccessError> {
+        let prior = super::binding(profile)?;
+        if expected.is_some() && prior != expected {
+            return Err(UNAVAILABLE);
+        }
+        self.verify(profile)?;
+        before_use();
+
+        // Only this mkdir winner may create the leaf. An existing incomplete
+        // marker always stays ambiguous, even if a different opener won mkdir.
+        let fresh = if prior.is_none() {
+            match mkdirat(&self.root, DIRECTORY, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+                Ok(()) => true,
+                Err(Errno::EXIST) => false,
+                Err(_) => return Err(UNAVAILABLE),
+            }
+        } else {
+            false
+        };
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let directory = openat(
+            &self.root,
+            DIRECTORY,
+            flags | OFlags::DIRECTORY,
+            Mode::empty(),
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        let provider = checked(
+            fstat(&directory).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            true,
+        )?;
+        let created = if fresh {
+            Some(
+                openat(
+                    &directory,
+                    LEDGER,
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::RUSR | Mode::WUSR,
+                )
+                .map_err(|_| UNAVAILABLE)?,
+            )
+        } else {
+            None
+        };
+        let leaf = openat(&directory, LEDGER, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        let file = checked(
+            fstat(&leaf).map_err(|_| UNAVAILABLE)?,
+            FileType::RegularFile,
+            true,
+        )?;
+        if let Some(created) = created {
+            if checked(
+                fstat(&created).map_err(|_| UNAVAILABLE)?,
+                FileType::RegularFile,
+                true,
+            )? != file
+            {
+                return Err(UNAVAILABLE);
+            }
+        }
+
+        let mut digest = Sha256::new();
+        for Identity(device, inode) in [self.identity, provider, file] {
+            digest.update(device.to_be_bytes());
+            digest.update(inode.to_be_bytes());
+        }
+        let binding = digest.finalize().into();
+        if prior.is_some_and(|prior| prior != binding) || super::binding(profile)? != Some(binding)
+        {
+            return Err(UNAVAILABLE);
+        }
+        after_leaf();
+        let name = format!("kareero-ordinary-budget-{}", uuid::Uuid::new_v4().simple());
+        let native_name = CString::new(name.as_str()).map_err(|_| UNAVAILABLE)?;
+        let mut raw = std::ptr::null_mut();
+        let status = unsafe {
+            kareero_sqlite_ordinary_budget_register(
+                native_name.as_ptr(),
+                directory.as_raw_fd(),
+                leaf.as_raw_fd(),
+                &mut raw,
+            )
+        };
+        if status != ffi::SQLITE_OK {
+            return Err(UNAVAILABLE);
+        }
+        let custody = OrdinaryBudgetCustody {
+            registered: NonNull::new(raw).ok_or(UNAVAILABLE)?,
+            directory,
+            _leaf: leaf,
+        };
+        let entry = format!(
+            "/proc/self/fd/{}/request-budget.sqlite3",
+            custody.directory.as_raw_fd()
+        );
+        let db = Connection::open_with_flags_and_vfs(
+            entry,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
+            &name,
+        )?;
+        if super::binding(profile)? != Some(binding) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(OrdinaryOpening {
+            db,
+            custody,
+            binding,
+            fresh,
+        })
+    }
+}
+
+pub(crate) struct OrdinaryOpening {
+    pub(crate) db: Connection,
+    pub(crate) custody: OrdinaryBudgetCustody,
+    pub(crate) binding: [u8; 32],
+    pub(crate) fresh: bool,
+}
+
+pub(crate) struct OrdinaryBudgetCustody {
+    registered: NonNull<c_void>,
+    directory: OwnedFd,
+    _leaf: OwnedFd,
+}
+
+// Used with its single SQLite connection. Moving the registration does not
+// move the C allocation or the held descriptors.
+unsafe impl Send for OrdinaryBudgetCustody {}
+
+impl Drop for OrdinaryBudgetCustody {
+    fn drop(&mut self) {
+        unsafe { kareero_sqlite_ordinary_budget_release(self.registered.as_ptr()) }
+    }
+}
+
+unsafe extern "C" {
+    fn kareero_sqlite_ordinary_budget_register(
+        name: *const std::ffi::c_char,
+        directory: i32,
+        leaf: i32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn kareero_sqlite_ordinary_budget_release(registration: *mut c_void);
 }
 
 #[cfg(test)]
@@ -406,20 +589,6 @@ mod ordinary_open_tests {
     use std::{fs, os::unix::fs::symlink};
     use uuid::Uuid;
 
-    // Keep the new controls executable against the eager baseline.
-    trait ReviewOpenCut: Sized {
-        fn open_review_after_leaf(profile: &Path, cut: impl FnOnce()) -> Result<Self, AccessError>;
-    }
-
-    impl ReviewOpenCut for Budget {
-        fn open_review_after_leaf(
-            profile: &Path,
-            _cut: impl FnOnce(),
-        ) -> Result<Self, AccessError> {
-            Self::open(profile)
-        }
-    }
-
     #[test]
     fn a_changed_regular_ledger_or_symlink_after_pinning_never_opens() {
         for link in [false, true] {
@@ -478,6 +647,20 @@ mod ordinary_open_tests {
                 Err(AccessError::UnsettledAttempt)
             );
         }
+        let older_writer = Connection::open(super::super::path(profile.path())).unwrap();
+        older_writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            observed.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                1001
+            ),
+            Err(AccessError::LocalStateUnavailable)
+        );
+        older_writer.execute_batch("ROLLBACK").unwrap();
         earlier
             .settle(
                 consent,

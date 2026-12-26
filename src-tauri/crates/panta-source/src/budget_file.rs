@@ -36,18 +36,41 @@ fn identity(path: &Path, directory: bool, private: bool) -> Result<[u8; 16], Acc
 
 #[cfg(windows)]
 fn identity(path: &Path, directory: bool, _: bool) -> Result<[u8; 16], AccessError> {
+    windows_object(path, directory, true).map(|(_, identity)| identity)
+}
+
+#[cfg(windows)]
+fn windows_object(
+    path: &Path,
+    directory: bool,
+    share_delete: bool,
+) -> Result<(fs::File, [u8; 16]), AccessError> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK,
-        GetFileInformationByHandle, GetFileType,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    let share =
+        FILE_SHARE_READ | FILE_SHARE_WRITE | if share_delete { FILE_SHARE_DELETE } else { 0 };
     let file = fs::OpenOptions::new()
         .read(true)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|_| UNAVAILABLE)?;
-    let handle = file.as_raw_handle();
+    let identity = windows_handle_identity(file.as_raw_handle(), directory)?;
+    Ok((file, identity))
+}
+
+#[cfg(windows)]
+fn windows_handle_identity(
+    handle: std::os::windows::io::RawHandle,
+    directory: bool,
+) -> Result<[u8; 16], AccessError> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
+    };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // The local handle pins the inspected filesystem object until both calls finish.
     let ok = unsafe {
@@ -69,6 +92,116 @@ fn identity(path: &Path, directory: bool, _: bool) -> Result<[u8; 16], AccessErr
 
 #[cfg(windows)]
 pub(crate) mod windows;
+
+#[cfg(windows)]
+pub(crate) struct WindowsReviewRoot {
+    original: [u8; 16],
+    _witness: fs::File,
+}
+
+#[cfg(windows)]
+pub(crate) struct WindowsReviewGuard {
+    pub(crate) path: PathBuf,
+    _ancestry: Vec<fs::File>,
+}
+
+#[cfg(windows)]
+impl WindowsReviewRoot {
+    pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
+        let (_witness, original) = windows_object(profile, true, true)?;
+        Ok(Self { original, _witness })
+    }
+
+    pub(crate) fn guard(&self, profile: &Path) -> Result<WindowsReviewGuard, AccessError> {
+        // Use the physical name for this operation. Previously accepted aliases
+        // for its ancestry cannot redirect any storage call.
+        let path = fs::canonicalize(profile).map_err(|_| UNAVAILABLE)?;
+        let mut ancestry: Vec<_> = path.ancestors().collect();
+        ancestry.reverse();
+        let ancestry = ancestry
+            .into_iter()
+            .filter(|part| part.has_root())
+            .map(|part| windows_object(part, true, false).map(|(held, _)| held))
+            .collect::<Result<_, _>>()?;
+        if profile_identity(&path)? != self.original || profile_identity(profile)? != self.original
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(WindowsReviewGuard {
+            path,
+            _ancestry: ancestry,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl WindowsReviewGuard {
+    pub(crate) fn prepare_history(&self) -> Result<(fs::File, fs::File, bool), AccessError> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        let provider = self.path.join("swiss-listing-access");
+        let fresh = match fs::create_dir(&provider) {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(UNAVAILABLE),
+        };
+        if !fresh {
+            let (directory, leaf) = self.hold_history()?;
+            return Ok((directory, leaf, false));
+        }
+        let (directory, _) = windows_object(&provider, true, false)?;
+        let leaf = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path(&self.path))
+            .map_err(|_| UNAVAILABLE)?;
+        windows_handle_identity(leaf.as_raw_handle(), false)?;
+        Ok((directory, leaf, true))
+    }
+
+    pub(crate) fn hold_history(&self) -> Result<(fs::File, fs::File), AccessError> {
+        let (directory, _) = windows_object(&self.path.join("swiss-listing-access"), true, false)?;
+        let (ledger, _) = windows_object(&path(&self.path), false, false)?;
+        Ok((directory, ledger))
+    }
+
+    pub(crate) fn verify_open(
+        &self,
+        db: &rusqlite::Connection,
+        ledger: &fs::File,
+    ) -> Result<(), AccessError> {
+        use rusqlite::ffi;
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+
+        let mut actual: RawHandle = std::ptr::null_mut();
+        let result = unsafe {
+            ffi::sqlite3_file_control(
+                db.handle(),
+                c"main".as_ptr(),
+                ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
+                std::ptr::from_mut(&mut actual).cast(),
+            )
+        };
+        if result != ffi::SQLITE_OK
+            || actual.is_null()
+            || db.is_readonly(rusqlite::DatabaseName::Main)?
+        {
+            return Err(UNAVAILABLE);
+        }
+        let actual = windows_handle_identity(actual, false)?;
+        if actual != windows_handle_identity(ledger.as_raw_handle(), false)?
+            || actual != identity(&path(&self.path), false, true)?
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+}
 
 /// On Windows the guard pins the actual app-local ancestry and joins SQLite's live
 /// handles. Unix retains the budget's existing owner, permission and identity checks.
