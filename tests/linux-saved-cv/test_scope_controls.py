@@ -25,7 +25,7 @@ class RuntimeLayoutTests(unittest.TestCase):
         wrapper = HELPERS.with_name("qualify.sh").read_text().splitlines()
         supervisors = [line.split()[:7] for line in wrapper if line.startswith("timeout ")]
         self.assertEqual(supervisors, [
-            ["timeout", "--signal=TERM", "--kill-after=5s", "60m", "sudo", "-n", "/usr/bin/unshare"]
+            ["timeout", "--signal=TERM", "--kill-after=5s", "74m", "sudo", "-n", "/usr/bin/unshare"]
         ])
         self.assertIn("deadline = time.monotonic() + 180\n", HELPERS.with_name("observe.py").read_text())
         core = HELPERS.with_name("ordinary_publication.py").read_text()
@@ -37,6 +37,22 @@ class RuntimeLayoutTests(unittest.TestCase):
         self.assertEqual(choice.count("self.deadline = "), 1)
         self.assertNotIn("phase=CLEANUP", "\n".join(wrapper))
         self.assertIn('"$logs/scope.log"', "\n".join(wrapper))
+
+    def test_only_trusted_v9_linux_job_gets_the_longer_limit(self):
+        workflow = (HELPERS.parents[2] / ".github/workflows/check.yml").read_text()
+        expected = (
+            "timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && "
+            "github.repository == 'Ejupi-Labs/kareero-harness' && "
+            "github.ref == 'refs/heads/feature/verify-original-saved-cv' && "
+            "github.run_attempt == 1 && 100 || 50 }}"
+        )
+        self.assertEqual(workflow.count(expected), 1)
+        self.assertEqual(workflow.count("&& 100 ||"), 1)
+        self.assertEqual(workflow.count("timeout-minutes: 50"), 2)
+        bound = HELPERS.with_name("qualify_bound.sh").read_text().splitlines()
+        self.assertEqual([line.split()[:7] for line in bound if line.startswith("timeout ")], [
+            ["timeout", "--signal=TERM", "--kill-after=5s", "14m", "sudo", "-n", "/usr/bin/unshare"]
+        ])
 
     def test_merged_runtime_aliases_are_compared_by_canonical_target(self):
         with tempfile.TemporaryDirectory() as directory:
