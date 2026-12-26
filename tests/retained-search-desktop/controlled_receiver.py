@@ -14,6 +14,7 @@ import time
 
 ADDRESS = ("127.0.0.1", 37641)
 _REQUEST_LINE = b"GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1"
+_REQUIRED_HEADERS = frozenset({b"host", b"accept", b"user-agent"})
 _HEADERS = {
     b"host": {b"127.0.0.1:37641"},
     b"accept": {b"application/json"},
@@ -94,7 +95,7 @@ def _approved_header(header):
         if value.strip(b" ") not in _HEADERS[name]:
             return False
         seen.add(name)
-    return b"host" in seen
+    return _REQUIRED_HEADERS <= seen
 
 
 class ControlledReceiver:
@@ -286,10 +287,10 @@ class ControlledReceiver:
             self._accept()
             now = time.monotonic()
             quiet_at = max(started, self._activity) + _QUIET
-            if not self._clients and now >= quiet_at:
-                return
             if now >= until:
                 self._violation()
+                return
+            if not self._clients and now >= quiet_at:
                 return
             wait = until - now if self._clients else min(until, quiet_at) - now
             self._changed.wait(wait)
