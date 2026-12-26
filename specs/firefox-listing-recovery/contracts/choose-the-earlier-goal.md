@@ -3,7 +3,7 @@
 ## Inputs
 
 Use the default installed Linux x86-64 package from this checkout and the
-[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/f29029f66b5759607118e8c46eedb8758c67cca4).
+[reviewed extension](https://github.com/Ejupi-Labs/kareero-browser-extension/tree/404e88f8a337a01f96660f40023ce29679185070).
 This revision keeps the destination and delivery warning visible on return
 from a transfer grant. The permission change itself must never send a job.
 On Ubuntu, a packaged launcher may refer to a separate native Firefox
