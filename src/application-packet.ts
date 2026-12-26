@@ -255,6 +255,11 @@ export function mountApplicationPacket(
         draw(true);
         return;
       }
+      if (manual && !saved && !freshReviewReason && !choosing && changed &&
+          retainedManualDraft && exactEvidence(retainedManualDraft.draft, draft)) {
+        // The editor already owns these words. The next interruption must capture its later edits.
+        retainedManualDraft = null;
+      }
     } else {
       try {
         marker = doc.defaultView?.localStorage.getItem(key) ?? null;
@@ -1687,6 +1692,12 @@ export function mountApplicationPacket(
       pendingDraftRevision = undefined;
       goalStateChanged();
       unreadable = slot === 'unreadable';
+      let restoreBackFocus = false;
+      if (departureFrom === back && confirmation && currentPanel.contains(confirmation)) {
+        restoreBackFocus = confirmation.contains(doc.activeElement);
+        confirmation.remove();
+        confirmation = departureFrom = null;
+      }
       for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
         control.setAttribute('aria-disabled', 'true');
       for (const control of currentPanel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select')) {
@@ -1701,6 +1712,8 @@ export function mountApplicationPacket(
       back.before(slot === 'unreadable'
         ? button('Read save status again', open, true, true)
         : button('Check this save', () => check(slot), true, true));
+      if (restoreBackFocus && doc.activeElement === doc.body && owns() && visibleManualPacket(back))
+        focusWithoutMovingReadingPosition(back);
       return false;
     };
     if (!admit()) return;
