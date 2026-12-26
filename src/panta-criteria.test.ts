@@ -155,8 +155,12 @@ async function roleComparison(path: 'direct' | 'agent', savedValues = first) {
     nativeTab(view.button('Fill form'));
   }
 
-  function returnToRole() {
+  function returnToCanton() {
     for (const control of [...approach, clear].reverse()) nativeTab(control, true);
+  }
+
+  function returnToRole() {
+    returnToCanton();
     nativeTab(terms, true, () => terms.select());
   }
 
@@ -175,7 +179,7 @@ async function roleComparison(path: 'direct' | 'agent', savedValues = first) {
     expect(providerOperations(data)).toEqual([]);
   }
 
-  return { data, view, terms, clear, trigger, comparison, openFromRole, returnToRole, unchanged };
+  return { data, view, terms, clear, trigger, comparison, openFromRole, returnToCanton, returnToRole, unchanged };
 }
 
 async function settleRoleFocus() {
@@ -252,6 +256,32 @@ it.each(['programmatic', 'pointer', 'outside', 'window blur', 'hidden', 'edit', 
     visit.unchanged();
   },
 );
+
+it.each(['outside pointer', 'bare blur'] as const)('retires the range after %s without body focusin', async interruption => {
+  const visit = await roleComparison('direct');
+  await visit.openFromRole('backward');
+  visit.returnToCanton();
+  const { canton, terms } = visit.view.controls();
+  const bodyFocus = vi.fn();
+  document.body.addEventListener('focusin', bodyFocus, { once: true });
+  cleanups.push(() => document.body.removeEventListener('focusin', bodyFocus));
+  if (interruption === 'outside pointer') {
+    const text = document.body.appendChild(document.createElement('p'));
+    text.textContent = 'Other workspace text';
+    text.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+  }
+  canton.blur();
+  expect(document.activeElement).toBe(document.body);
+  expect(bodyFocus).not.toHaveBeenCalled();
+  if (interruption === 'bare blur') await settleRoleFocus();
+  canton.focus();
+  nativeTab(terms, true, () => terms.select());
+  const defaultRange = roleRange(terms);
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual(defaultRange);
+  expect(roleRange(terms).slice(0, 2)).toEqual([0, terms.value.length]);
+  visit.unchanged();
+});
 
 it.each(['equal fill', 'clear', 'redraw', 'dispose'] as const)('retires the role range after %s', async interruption => {
   const visit = await roleComparison('direct', workingRole);
