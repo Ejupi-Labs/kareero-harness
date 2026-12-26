@@ -124,6 +124,41 @@ impl Entries {
         Ok((response, request, actions))
     }
 
+    /// The caller can inspect inert request facts only during this exact display.
+    /// No pending first review or removal is consumed by this local read.
+    pub(crate) fn inspect_displayed_next<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        inspect: impl FnOnce(Option<&panta_source::RetainedNextCandidate>) -> T,
+    ) -> Result<T, Unavailable> {
+        let state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = eligible(&state, caller, handle)?;
+        let visit = state
+            .retained
+            .visit
+            .as_ref()
+            .filter(|visit| visit.request == display)
+            .ok_or(Unavailable)?;
+        let shown = visit.displayed.as_deref().ok_or(Unavailable)?;
+        let (collection, consent) = visit.selection;
+        entry.with_checked_original_retained(
+            || true,
+            |active, check_file| {
+                let next = active.derive_original_next(
+                    &shown.origin,
+                    collection,
+                    consent,
+                    &shown.witness,
+                )?;
+                check_file()?;
+                active.verify_shelf_origin(&shown.origin)?;
+                Ok(inspect(next.as_ref()))
+            },
+        )
+    }
+
     pub(crate) fn dismiss_retained_display(
         &self,
         caller: &Caller,
