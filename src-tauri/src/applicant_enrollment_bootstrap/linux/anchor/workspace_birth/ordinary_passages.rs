@@ -367,15 +367,16 @@ pub(crate) fn reserve_confirmed(
 }
 
 /// An internal, exact continuation only. The ordinary command surface cannot call this.
-#[expect(
-    dead_code,
-    reason = "First snapshot publication has no ordinary command or qualified caller yet"
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "First snapshot publication has no ordinary command")
 )]
 pub(crate) fn publish_confirmed_first(
     root: &Path,
     lookup: &Lookup,
     expected: &AdmissionContinuation,
     consent: &dyn Consent,
+    #[cfg(test)] observe: &dyn Fn(&str, &AdmissionReservation),
 ) -> ReservationResult {
     use ReservationResult::*;
     let Ok(pending) = check_bound_reservation(root, lookup, expected, &|| consent.current()) else {
@@ -424,6 +425,8 @@ pub(crate) fn publish_confirmed_first(
                 &source_proof,
                 &reservation,
                 &intact,
+                #[cfg(test)]
+                observe,
             );
             Ok(())
         })
@@ -435,6 +438,8 @@ pub(crate) fn publish_confirmed_first(
     if prepared.is_err() || released.is_err() || outcome != Confirmed {
         return Uncertain;
     }
+    #[cfg(test)]
+    observe("publication-before-reply", &reservation);
     match check(root, lookup, &|| consent.current()) {
         Ok(record)
             if record.seal.identity == *original
@@ -445,4 +450,31 @@ pub(crate) fn publish_confirmed_first(
         }
         _ => Uncertain,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn qualify_bound_publication(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &AdmissionContinuation,
+    consent: &dyn Consent,
+    observe: &dyn Fn(&str, &AdmissionReservation),
+) -> ReservationResult {
+    if super::super::require_disposable_publication_account().is_err() {
+        return ReservationResult::Refused;
+    }
+    publish_confirmed_first(root, lookup, expected, consent, observe)
+}
+
+#[cfg(test)]
+pub(crate) fn qualify_recorded_reservation(
+    root: &Path,
+    lookup: &Lookup,
+) -> Result<AdmissionReservation, Failure> {
+    super::super::require_disposable_publication_account().map_err(|_| Failure::Workspace)?;
+    let record = check(root, lookup, &|| true)?;
+    if record.state != Status::Recorded || !record.seal.current() {
+        return Err(Failure::Inspection);
+    }
+    record.recorded_reservation().ok_or(Failure::Inspection)
 }
