@@ -117,9 +117,9 @@ class CargoArtifactTests(unittest.TestCase):
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
     def test_current_v9_profile_is_required_without_changing_the_default_selector(self):
-        from select_artifact import select_v9_artifact
+        from select_artifact import select_confirmed_artifact, select_v9_artifact
 
-        profile = {"test": True, "opt_level": "1", "debug_assertions": True}
+        profile = {"test": True, "opt_level": "2", "debug_assertions": True}
         def v9(record):
             records = [json.dumps(item) for item in (record, self.finished)]
             return select_v9_artifact(self.metadata, records, self.manifest, self.target)
@@ -127,22 +127,41 @@ class CargoArtifactTests(unittest.TestCase):
         record = {**self.record, "profile": profile}
         self.assertEqual(v9(record)[0], self.artifact)
         self.assertEqual(self.select([self.record, self.finished])[0], self.artifact)
-        for changes in ({"opt_level": "0"}, {"opt_level": 1}, {"test": False}, {"debug_assertions": False}):
+        for changes in ({"opt_level": "0"}, {"opt_level": "1"}, {"opt_level": 2}, {"test": False},
+                        {"test": 1}, {"debug_assertions": False}, {"debug_assertions": 1}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 v9({**record, "profile": {**profile, **changes}})
+        for fields in ({"test": True}, {"test": True, "opt_level": "2"}, {"test": True, "debug_assertions": True}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                v9({**record, "profile": fields})
         with self.assertRaises(ValueError):
-            v9(self.record)
+            select_confirmed_artifact(self.metadata, [json.dumps(row) for row in (record, self.finished)],
+                                      self.manifest, self.target)
         with self.assertRaises(ValueError):
             v9({**record, "executable": str(self.artifact.parent / "historical-writer")})
 
     def test_only_v9_current_build_supplies_exact_invocation_scoped_profile(self):
+        import shlex
+
         wrapper = Path(__file__).with_name("qualify.sh").read_text()
-        current = wrapper.split("phase=BUILD", 1)[1].split("# Only an archived test build", 1)[0]
-        for flag in ("opt-level=1", "debug-assertions=true", "overflow-checks=true"):
-            token = f"--config 'profile.test.package.kareero.{flag}'"
-            self.assertIn(token, current)
-            self.assertEqual(wrapper.count(token), 1)
-        self.assertIn("--v9-current", current)
+        current, archived = wrapper.split("# Only an archived test build", 1)
+        lines = current.replace("\\\n", " ").splitlines()
+        build, = (shlex.split(line) for line in lines
+                  if line.startswith("cargo test "))
+        selector, = (shlex.split(line) for line in lines
+                     if '"$verifier/select_artifact.py"' in line)
+        self.assertEqual(build, [
+            "cargo", "test", "--manifest-path", "$root/src-tauri/Cargo.toml",
+            "--locked", "--package", "kareero", "--lib", "--no-run",
+            "--config", "profile.test.package.kareero.opt-level=2",
+            "--config", "profile.test.package.kareero.debug-assertions=true",
+            "--config", "profile.test.package.kareero.overflow-checks=true",
+            "--message-format=json", ">$logs/cargo.jsonl", "2>$logs/cargo.log",
+        ])
+        self.assertEqual(selector[-3:], ["$CARGO_TARGET_DIR", "--v9-current", ">$logs/selected"])
+        self.assertEqual(current.count('--config '), 3)
+        self.assertEqual(wrapper.count("--v9-current"), 1)
+        self.assertNotIn("profile.test.package.kareero", archived)
         self.assertNotIn("--v9-current", Path(__file__).with_name("qualify_bound.sh").read_text())
 
     def test_confirmed_passage_profile_is_selected_explicitly_and_exclusively(self):
@@ -170,10 +189,16 @@ class CargoArtifactTests(unittest.TestCase):
                 return status
 
         good = {**self.record, "profile": profile}
+        v9 = {**good, "profile": {**profile, "opt_level": "2"}}
+        v9_flags = ["--v9-current"]
         self.assertEqual(choose(good, flags), 0)
+        self.assertEqual(choose(v9, v9_flags), 0)
+        self.assertEqual(choose(v9, flags), 1)
+        self.assertEqual(choose(good, v9_flags), 1)
         self.assertEqual(choose(self.record, []), 0)
-        for arguments in (flags + ["--v9-current"], ["--v9-current"] + flags, flags * 2, ["--confirmed"]):
+        for arguments in (flags + v9_flags, v9_flags + flags, flags * 2, v9_flags * 2, ["--confirmed"]):
             self.assertEqual(choose(good, arguments), 1)
+            self.assertEqual(choose(v9, arguments), 1)
         for wrong in (self.record, {**good, "profile": {"test": True, "opt_level": "1"}},
                       {**good, "profile": {"test": True, "debug_assertions": True}},
                       {**good, "executable": str(self.artifact.with_name("another-test"))},
