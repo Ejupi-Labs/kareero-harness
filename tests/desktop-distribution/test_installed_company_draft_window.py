@@ -1098,6 +1098,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
             (2, 'nested status'), (2, 'wrong status slot'), (2, 'duplicate status'),
             (2, 'substituted status'), (2, 'substituted application'), (2, 'foreign result'),
             (2, 'split confirmation'), (2, 'full read refusal'),
+            (2, 'substituted status before Save'), (2, 'before Save omitted then original'),
+            (2, 'before Save omitted then substitute'), (2, 'substituted application before Save'),
         ):
             with self.subTest(revision=revision, fault=fault):
                 app = Mock()
@@ -1108,7 +1110,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     row((*application, 0), 'heading', 'Open application'),
                 ]
                 initial_status = row(status_slot, 'status bar')
-                before = retained + ([] if fault == 'initial status omitted' else [initial_status]) + [
+                before = retained + ([] if fault in ('initial status omitted', 'before Save omitted then original',
+                                             'before Save omitted then substitute') else [initial_status]) + [
                     row(result, 'landmark', 'Review your draft'),
                     row((*result, 0), 'heading', 'Review your draft'),
                     row((*result, 1), 'push button', 'Save draft'),
@@ -1142,8 +1145,19 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     ]
                 for node in before + full:
                     node['identity'] = node['path']
-                if fault == 'substituted status':
+                prepare_binding = (
+                    tuple((node['identity'], node['path']) for node in retained),
+                    None if fault == 'initial status omitted' else (status_slot, status_slot),
+                )
+                if fault in ('substituted status', 'before Save omitted then substitute'):
                     confirmed['identity'] = 'another status'
+                if fault == 'substituted status before Save':
+                    initial_status['identity'] = confirmed['identity'] = 'another status'
+                if fault == 'substituted application before Save':
+                    before = [dict(node, identity='another application') if node['path'] == application else node
+                              for node in before]
+                    full = [dict(node, identity='another application') if node['path'] == application else node
+                            for node in full]
                 if fault in ('nested status', 'wrong status slot'):
                     confirmed['path'] = (*result, 3) if fault == 'nested status' else (*application, 4)
                 if fault == 'substituted application':
@@ -1174,19 +1188,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     return full
 
                 app.key.side_effect = key
-                with (patch.object(driver, 'prepare_introduction'), patch.object(driver, 'choose_cv'),
+                with (patch.object(driver, 'prepare_introduction', return_value=prepare_binding),
+                      patch.object(driver, 'choose_cv'),
                       patch.object(driver, 'type_into'), patch.object(driver, 'focus', side_effect=focus),
                       patch.object(driver, 'evidence', return_value=[]),
                       patch.object(driver, 'snapshot', side_effect=snapshot)):
-                    if fault in (None, 'initial status omitted', 'adjacent note matches'):
+                    if fault in (None, 'initial status omitted', 'adjacent note matches',
+                                 'before Save omitted then original'):
                         driver.save_introduction(app, company, docs, docs[1], words, revision)
                         self.assertIn(('Back to company', 'Return'), activations)
                     else:
                         with self.assertRaises(CheckFailure):
                             driver.save_introduction(app, company, docs, docs[1], words, revision)
                         self.assertNotIn(('Back to company', 'Return'), activations)
-                self.assertEqual(activations.count(('Save draft', 'Return')), 1)
-                self.assertEqual(len(reads), 1)
+                refused_before_save = fault in ('substituted status before Save',
+                                                'substituted application before Save')
+                self.assertEqual(activations.count(('Save draft', 'Return')), 0 if refused_before_save else 1)
+                self.assertEqual(len(reads), 0 if refused_before_save else 1)
 
     def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
         one, two = document(1), document(2)

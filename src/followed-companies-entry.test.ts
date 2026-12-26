@@ -3562,8 +3562,9 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   expect(noteStatus).toBeTruthy();
   expect(panel.contains(noteStatus)).toBe(false);
   await vi.waitFor(() => expect(localStatus.textContent).toBe('Checking the official invitation and your CVs…'));
-  const pendingStage = localStatus.closest<HTMLElement>('[data-open-stage]');
-  expect(pendingStage?.dataset.openStage ?? 'home').toBe('home');
+  expect(localStatus.parentElement).toBe(panel);
+  expect(localStatus.previousElementSibling).toBe(heading);
+  expect(panel.querySelector<HTMLElement>('[data-open-stage]:not([hidden])')?.dataset.openStage).toBe('home');
   expect(localStatus.closest('[hidden]')).toBeNull();
   preparation.resolve({ status: 'ready', requestId, head: 0, documents: [cv] });
   const select = await vi.waitFor(() => {
@@ -3573,7 +3574,9 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   });
   expect(root.textContent).not.toContain(privateText);
   expect(panel.querySelector('[role="status"]')).toBe(localStatus);
-  expect(localStatus.closest<HTMLElement>('[data-open-stage]')?.dataset.openStage).toBe('editing');
+  expect(localStatus.parentElement).toBe(panel);
+  expect(localStatus.previousElementSibling).toBe(heading);
+  expect(select.closest<HTMLElement>('[data-open-stage]')?.dataset.openStage).toBe('editing');
   expect(localStatus.textContent).toBe('');
   expect(panel.querySelector('textarea')?.value).toBe('');
   expect(select.value).toBe('');
@@ -3604,7 +3607,10 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   expect(panel.textContent).not.toContain(edit);
   expect(panel.textContent).not.toContain(beforeOfficialCheck.reason);
   clickCompany('Save draft');
-  await vi.waitFor(() => expect(panel.textContent).toContain('Saved on this device. Nothing sent.'));
+  await vi.waitFor(() => expect(localStatus.textContent).toBe('Saved on this device. Nothing sent.'));
+  expect(localStatus.parentElement).toBe(panel);
+  expect(localStatus.previousElementSibling).toBe(heading);
+  expect(panel.querySelector('[data-open-stage="result"]:not([hidden])')?.textContent).toContain('Revision 1 · ');
   const scope = { entry: id(3), evidence: beforeOfficialCheck.evidence };
   expect(outward.mock.calls).toEqual([
     ['visit_open_application', { request: { operation: 'prepare', ...scope } }],
