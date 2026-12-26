@@ -520,13 +520,54 @@ def manual_reference_term_shape(listing, index, children, reference):
             row = index[row["parent"]]
         return None
 
+    def unavailable_text(wanted):
+        # A failed query and empty text are indistinguishable here. Only
+        # categorize observed evidence within this one list on a refusal.
+        eligible = {row["id"] for row in facts}
+        blocked = False
+        pending = [listing]
+        while pending:
+            parent = pending.pop()
+            previous = None
+            for row in children.get(parent["id"], ()):
+                if row["role"] in BUTTONS + ("heading",) or "EDITABLE" in row["states"]:
+                    previous = None
+                    continue
+                pending.append(row)
+                observed = text_values(row)
+                if row["id"] not in eligible:
+                    blocked |= observed == {wanted}
+                    previous = None
+                    continue
+                if wanted == reference and observed == {reference}:
+                    return "value-carrier"
+                if not text_leaf(row) or len(observed) != 1:
+                    previous = None
+                    continue
+                part = next(iter(observed))
+                if previous and part and (previous + " " + part if wanted == label else previous + part) == wanted:
+                    return "caption-fragments" if wanted == label else "value-fragments"
+                previous = part
+        if blocked:
+            return "caption-state" if wanted == label else "value-state"
+        if wanted == reference:
+            return "value-unobserved"
+        if not children.get(listing["id"]):
+            return "list-empty"
+        if any(text_values(row) == {reference} for row in facts):
+            if any(row["role"] == "description term" and not text_values(row)
+                   and not children.get(row["id"]) for row in facts):
+                return "caption-empty-with-value"
+            return "caption-unobserved-with-value"
+        return "caption-unobserved"
+
     facts = list(descendants(listing))
     captions = [(row, kind) for row in facts if (kind := caption(row)) is not None]
     # Only a single immediate text child can corroborate its caption parent.
     echoed_captions = {child["id"] for row, _ in captions if (child := sole_text_child(row)) is not None}
     captions = [(row, kind) for row, kind in captions if row["id"] not in echoed_captions]
     if not captions:
-        return None
+        return unavailable_text(label)
     if len(captions) != 1:
         return "disputed"
     term, kind = captions[0]
@@ -550,7 +591,7 @@ def manual_reference_term_shape(listing, index, children, reference):
             or any(in_slot(row) and texts != {reference} for row, texts in values)):
         return "disputed"
     if not matching:
-        return None
+        return unavailable_text(reference)
     value = matching[0]
     if in_slot(value):
         location = "adjacent" if term["parent"] == listing["id"] else "grouped"
@@ -679,13 +720,13 @@ def manual_article_sample(rows, reference, *, diagnose=None, diagnose_term=None)
     if duplicate:
         return rejected("reference-pair", False if exact else None)
     if identifier is None or identifier["role"] != "description value":
-        if (term_missing and exact and diagnose_term is not None
-                and text_values(displayed_heading) == {TITLE}
-                and "VISIBLE" in (heading["states"] & displayed_heading["states"])
-                and not manual_path_collapsed(displayed_heading, index)):
-            shape = manual_reference_term_shape(lists[0], index, children, reference)
-            if shape is not None:
-                diagnose_term(shape)
+        if term_missing and exact and diagnose_term is not None:
+            if (text_values(displayed_heading) != {TITLE}
+                    or "VISIBLE" not in (heading["states"] & displayed_heading["states"])
+                    or manual_path_collapsed(displayed_heading, index)):
+                diagnose_term("heading-unverified")
+            else:
+                diagnose_term(manual_reference_term_shape(lists[0], index, children, reference))
         return rejected("reference-term" if term_missing else "reference-pair")
     displayed_id = manual_text_row(identifier, children)
     if displayed_id is None or not text_values(displayed_id):

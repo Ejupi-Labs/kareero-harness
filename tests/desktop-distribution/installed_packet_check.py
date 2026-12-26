@@ -50,7 +50,11 @@ MANUAL_LISTING_BINDING_DETAILS = (
     "description-missing", "description-alternate", "article-state", "reference-term", "reference-pair",
     "displayed-text", "identity",
 )
-MANUAL_REFERENCE_TERM_DETAILS = {"disputed", "conflict"} | {
+MANUAL_REFERENCE_TERM_DETAILS = {
+    "disputed", "conflict", "heading-unverified", "list-empty", "caption-unobserved",
+    "caption-unobserved-with-value", "caption-empty-with-value", "caption-state", "caption-fragments",
+    "value-unobserved", "value-state", "value-carrier", "value-fragments",
+} | {
     f"{carrier}-{position}"
     for carrier in ("alternate", "child", "nested", "split", "decorated", "disagreement")
     for position in ("adjacent", "grouped", "outside")
