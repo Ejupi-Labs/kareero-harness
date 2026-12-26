@@ -3,6 +3,8 @@ mod feature;
 pub(crate) use feature::*;
 mod application_history;
 mod goal;
+#[cfg(target_os = "linux")]
+mod retained;
 use crate::{
     goal_store::GoalStore,
     goals::{ErrorCode, GetGoalInput, Goal, GoalError},
@@ -14,6 +16,8 @@ pub(crate) use application_history::tests::{
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use retained::RetainedReviewFields;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -91,6 +95,8 @@ struct Current {
     window_instance: Uuid,
     opening: Option<Uuid>,
     entry: Option<Entry>,
+    #[cfg(target_os = "linux")]
+    retained: retained::RetainedEntry,
 }
 impl Default for Current {
     fn default() -> Self {
@@ -98,6 +104,16 @@ impl Default for Current {
             window_instance: Uuid::new_v4(),
             opening: None,
             entry: None,
+            #[cfg(target_os = "linux")]
+            retained: retained::RetainedEntry::default(),
+        }
+    }
+}
+impl Current {
+    fn clear_retained(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.retained = retained::RetainedEntry::default();
         }
     }
 }
@@ -123,6 +139,7 @@ impl Entries {
         let mut current = self.0.lock().map_err(|_| Unavailable)?;
         current.opening = Some(handle);
         current.entry = None;
+        current.clear_retained();
         Ok(handle)
     }
 
@@ -228,7 +245,8 @@ impl Entries {
             .ok_or(Unavailable)?;
         entry.handle = next_handle;
         entry.route = next;
-        Ok(entry.handle.to_string())
+        state.clear_retained();
+        Ok(next_handle.to_string())
     }
 
     pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
@@ -239,6 +257,7 @@ impl Entries {
             .is_some_and(|e| e.caller == *caller && e.handle == handle)
         {
             state.entry = None;
+            state.clear_retained();
         }
         Ok(())
     }

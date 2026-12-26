@@ -534,3 +534,474 @@ fn a_continuously_absent_provider_can_return_empty_but_reappearing_storage_retir
     assert!(entries.release_list(&f.caller, handle, present).is_ok());
     assert_eq!(original_files(profile), before);
 }
+
+fn open_first_search(f: &Fixture, entries: &Entries, agent: bool) -> Uuid {
+    let direct = f.open(entries, f.first);
+    if !agent {
+        return direct;
+    }
+    let parent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, check_session)
+            .unwrap(),
+    )
+    .unwrap();
+    Uuid::parse_str(
+        &entries
+            .transition(&f.caller, parent, Move::OpenSearch, |_, _| Err(Unavailable))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn first_fields(terms: &str, retain: bool) -> crate::saved_goal_entries::RetainedReviewFields<'_> {
+    crate::saved_goal_entries::RetainedReviewFields {
+        terms,
+        canton: None,
+        location: None,
+        internship_only: true,
+        retain,
+    }
+}
+
+#[tokio::test]
+async fn retained_first_review_and_departure_remain_passive_for_direct_and_agent() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = receiver.local_addr().unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let before = original_files(&f.caller.profile);
+        let old = owner
+            .review_retained_first(&f.caller, entry, first_fields("geology", true))
+            .unwrap()
+            .unwrap();
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert_ne!(old.consent, current.consent);
+        assert!(
+            owner
+                .dismiss_retained_first(&f.caller, entry, old.consent)
+                .is_err()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, old.consent, endpoint)
+                .is_err()
+        );
+        owner
+            .dismiss_retained_first(&f.caller, entry, current.consent)
+            .unwrap();
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert!(
+            owner
+                .review_retained_first(&f.caller, entry, first_fields("", true))
+                .is_err()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, current.consent, endpoint)
+                .is_err()
+        );
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert!(
+            owner
+                .review_retained_first(&f.caller, entry, first_fields("", false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, current.consent, endpoint)
+                .is_err()
+        );
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let failed_open = owner.begin_open().unwrap();
+        assert!(
+            owner
+                .accept_goal(&f.caller, failed_open, Uuid::new_v4())
+                .is_err()
+        );
+        let reopened = open_first_search(&f, &owner, agent);
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, reopened, current.consent, endpoint)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), before);
+        assert!(!f.caller.profile.join("swiss-listing-access").exists());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_departure() {
+    for agent in [false, true] {
+        exercise_retained_first_dispatch(agent, None).await;
+    }
+}
+
+#[tokio::test]
+async fn retained_first_prepoll_review_changes_keep_the_original_request_and_cold_page() {
+    for agent in [false, true] {
+        for replacement in [("", true), ("surveying", true), ("", false)] {
+            exercise_retained_first_dispatch(agent, Some(replacement)).await;
+        }
+    }
+}
+
+async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str, bool)>) {
+    use panta_source::{
+        ProviderFailure, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+        RetryDelay,
+    };
+    use std::{
+        io::{BufRead, BufReader, Write},
+        time::Duration,
+    };
+    let f = Fixture::new();
+    fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let owner = Arc::new(Entries::default());
+    let entry = open_first_search(&f, &owner, agent);
+    let reviewed = owner
+        .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+        .unwrap()
+        .unwrap();
+    let waiting = owner
+        .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+        .unwrap();
+    assert!(
+        owner
+            .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+            .is_err()
+    );
+    if let Some((terms, retain)) = replacement {
+        let replaced = owner.review_retained_first(&f.caller, entry, first_fields(terms, retain));
+        if retain {
+            // Invalid input or the shared single in-flight admission refuses a new review.
+            assert!(replaced.is_err());
+        } else {
+            assert!(replaced.unwrap().is_none());
+        }
+    }
+    let keep_original_page = replacement.is_some();
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let socket = socket.into_std().unwrap();
+    let (arrived, request) = tokio::sync::oneshot::channel();
+    let (release, reply) = std::sync::mpsc::channel();
+    let receiver = std::thread::spawn(move || {
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n"
+        );
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        arrived.send(()).unwrap();
+        reply.recv_timeout(Duration::from_secs(3)).unwrap();
+        if keep_original_page {
+            let body = br#"{"count":null,"page_count":1,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch"}]}"#;
+            write!(&socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()).unwrap();
+            (&socket).write_all(body).unwrap();
+            return;
+        }
+        (&socket).write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .unwrap()
+        .unwrap();
+    if !keep_original_page {
+        owner.leave(&f.caller, entry).unwrap();
+    }
+    release.send(()).unwrap();
+    assert_eq!(
+        waiting.wait().await,
+        panta_source::RetainedDispatchStatus::Settled
+    );
+    receiver.join().unwrap();
+    if keep_original_page {
+        let next = owner
+            .review_retained_first(&f.caller, entry, first_fields("surveying", true))
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.consent, reviewed.consent);
+        assert!(
+            owner
+                .dismiss_retained_first(&f.caller, entry, reviewed.consent)
+                .is_err()
+        );
+        owner
+            .dismiss_retained_first(&f.caller, entry, next.consent)
+            .unwrap();
+        owner.leave(&f.caller, entry).unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    let cold = Entries::default();
+    let handle = open_first_search(&f, &cold, agent);
+    assert_eq!(cold.list(&f.caller, handle, || ()).unwrap().rows.len(), 1);
+    let original = cold.get(&f.caller, handle).unwrap();
+    original
+        .with_current(
+            || true,
+            |active| {
+                let origin = active.pin_shelf()?;
+                active.with_original_first_result(
+                    &origin,
+                    reviewed.collection,
+                    reviewed.consent,
+                    |result| {
+                        if keep_original_page {
+                            assert!(matches!(
+                                result,
+                                RetainedFirstResult::Settled {
+                                    outcome: RetainedFirstOutcome::Page { .. },
+                                    ..
+                                }
+                            ));
+                        } else {
+                            let RetainedFirstResult::Settled {
+                                observed,
+                                outcome: RetainedFirstOutcome::Failure {
+                                    failure: RetainedFirstFailure::Response {
+                                        failure: ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                                        retry_at: Some(retry_at),
+                                    },
+                                    request_id: None,
+                                },
+                            } = result
+                            else {
+                                panic!("expected the original receiver's rate limit and retry deadline");
+                            };
+                            // The committed hold rounds outward from the observed millisecond.
+                            assert_eq!(retry_at, observed + 10_001);
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retained_first_refuses_changed_saved_content_and_physical_profile_without_a_charge() {
+    for agent in [false, true] {
+        for replace_profile in [false, true] {
+            let f = Fixture::new();
+            let profile = &f.caller.profile;
+            fs::remove_dir_all(profile.join("swiss-listing-access")).unwrap();
+            let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = receiver.local_addr().unwrap();
+            let owner = Arc::new(Entries::default());
+            let entry = open_first_search(&f, &owner, agent);
+            let review = owner
+                .review_retained_first(&f.caller, entry, first_fields("research", true))
+                .unwrap()
+                .unwrap();
+            let goals = profile.join("goals.sqlite3");
+            if replace_profile {
+                let previous = profile.with_extension("previous");
+                fs::rename(profile, &previous).unwrap();
+                fs::DirBuilder::new().mode(0o700).create(profile).unwrap();
+                fs::copy(previous.join("goals.sqlite3"), goals).unwrap();
+            } else {
+                Connection::open(goals)
+                    .unwrap()
+                    .execute(
+                        "UPDATE goals SET title=?1 WHERE id=?2",
+                        params!["Changed goal", f.first.to_string()],
+                    )
+                    .unwrap();
+            }
+            let bytes = original_files(profile);
+            assert!(
+                owner
+                    .confirm_retained_fixture(&f.caller, entry, review.consent, endpoint)
+                    .is_err()
+            );
+            assert!(
+                owner
+                    .dismiss_retained_first(&f.caller, entry, review.consent)
+                    .is_err()
+            );
+            assert_eq!(original_files(profile), bytes);
+            assert!(!profile.join("swiss-listing-access").exists());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_first_teardown_before_the_worker_polls_records_only_withdrawal() {
+    use panta_source::{RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult};
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = receiver.local_addr().unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let review = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let other_window = Caller {
+            window: "other".into(),
+            profile: f.caller.profile.clone(),
+        };
+        assert!(
+            owner
+                .confirm_retained_fixture(&other_window, entry, review.consent, endpoint)
+                .is_err()
+        );
+        let waiter = owner
+            .confirm_retained_fixture(&f.caller, entry, review.consent, endpoint)
+            .unwrap();
+        // This current-thread runtime has not yielded to the detached worker.
+        owner.teardown("main");
+        assert_eq!(
+            waiter.wait().await,
+            panta_source::RetainedDispatchStatus::Settled
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+        let cold = Entries::default();
+        let reopened = open_first_search(&f, &cold, agent);
+        let original = cold.get(&f.caller, reopened).unwrap();
+        original
+            .with_current(
+                || true,
+                |active| {
+                    let origin = active.pin_shelf()?;
+                    active.with_original_first_result(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |result| {
+                            assert!(matches!(
+                                result,
+                                RetainedFirstResult::Settled {
+                                    outcome: RetainedFirstOutcome::Failure {
+                                        failure: RetainedFirstFailure::Withdrawn,
+                                        request_id: None,
+                                    },
+                                    ..
+                                }
+                            ));
+                            Ok(())
+                        },
+                    )
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn retained_first_lost_goal_evidence_before_poll_stays_uncertain_and_passively_visible() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let review = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let waiting = owner
+            .confirm_retained_fixture(
+                &f.caller,
+                entry,
+                review.consent,
+                receiver.local_addr().unwrap(),
+            )
+            .unwrap();
+        Connection::open(f.caller.profile.join("goals.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE goals SET title=?1 WHERE id=?2",
+                params!["Changed before handoff", f.first.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            waiting.wait().await,
+            panta_source::RetainedDispatchStatus::Uncertain
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+        let bytes = original_files(&f.caller.profile);
+        let cold = Entries::default();
+        let reopened = open_first_search(&f, &cold, agent);
+        assert_eq!(cold.list(&f.caller, reopened, || ()).unwrap().rows.len(), 1);
+        let entry = cold.get(&f.caller, reopened).unwrap();
+        entry
+            .with_current(
+                || true,
+                |active| {
+                    let origin = active.pin_shelf()?;
+                    active.with_original_first_result(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |result| {
+                            assert!(matches!(
+                                result,
+                                panta_source::RetainedFirstResult::InFlight
+                            ));
+                            Ok(())
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(original_files(&f.caller.profile), bytes);
+    }
+}

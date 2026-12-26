@@ -137,7 +137,7 @@ mod retained_send {
         task::{Context, Poll},
     };
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixture-responses"))]
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -145,7 +145,7 @@ mod retained_send {
 
     pub(crate) enum Destination {
         Provider,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixture-responses"))]
         Loopback {
             receiver: std::net::SocketAddr,
             first_polls: Option<Arc<AtomicUsize>>,
@@ -158,7 +158,7 @@ mod retained_send {
     pub(crate) struct PreparedSend {
         client: Client,
         url: Url,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fixture-responses"))]
         first_polls: Option<Arc<AtomicUsize>>,
     }
 
@@ -174,10 +174,10 @@ mod retained_send {
                 Destination::Provider => Ok(Self {
                     client: client()?,
                     url: original,
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "fixture-responses"))]
                     first_polls: None,
                 }),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "fixture-responses"))]
                 Destination::Loopback {
                     receiver,
                     first_polls,
@@ -207,7 +207,7 @@ mod retained_send {
             let until = tokio::time::Instant::now() + DEADLINE;
             let mut future: SendFuture = Box::pin(send_request(&self.client, self.url.clone()));
             let first = future.as_mut().poll(cx);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fixture-responses"))]
             if let Some(first_polls) = &self.first_polls {
                 first_polls.fetch_add(1, Ordering::Release);
             }

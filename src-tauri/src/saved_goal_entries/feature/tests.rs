@@ -403,3 +403,38 @@ fn the_feature_can_recheck_the_original_goals_file_at_its_own_final_admission() 
     assert!(!admitted.get());
     assert_eq!(std::fs::read(goals).unwrap(), original);
 }
+
+#[test]
+fn returning_from_an_applicant_feature_cannot_restore_an_old_retained_review() {
+    use crate::saved_goal_entries::RetainedReviewFields;
+    let f = Fixture::new();
+    let entries = Arc::new(Entries::default());
+    let direct = f.open(&entries, Some(&f.authority));
+    let choice = entries
+        .review_retained_first(
+            &f.caller,
+            direct,
+            RetainedReviewFields {
+                terms: "research",
+                canton: None,
+                location: None,
+                internship_only: false,
+                retain: true,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let feature = SavedGoalFeature::FollowedCompanies;
+    let child = entries
+        .change_feature(&f.caller, direct, feature, false, &f.authority)
+        .unwrap();
+    let returned = entries
+        .change_feature(&f.caller, child, feature, true, &f.authority)
+        .unwrap();
+    assert!(
+        entries
+            .dismiss_retained_first(&f.caller, returned, choice.consent)
+            .is_err()
+    );
+    assert!(!f.caller.profile.join("swiss-listing-access").exists());
+}
