@@ -102,3 +102,10 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## A complete spoken answer across lines
 
 - [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.
+
+## Reach the session or document history directly
+
+- [ ] Independently review the [goal heading contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) and agree on the first-action order before changing the view.
+- [ ] Reproduce the distant actions, missing direct search and lost expanded groups in mounted goal journeys. Cover both Enter keys, composition, read delays, held input and returning from each route.
+- [ ] Adapt the ready goal layout, route and one-time session focus. Preserve the ordinary agent entry, local search authority and state on exit. Verify native invocation counts and current guard behavior.
+- [ ] Compare the [running workspace](quickstart.md#continue-without-scrolling-past-every-listing) independently, including visual and installed checks. Keep incomplete sensory and integration checks open.

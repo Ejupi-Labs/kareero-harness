@@ -1,4 +1,4 @@
-import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
+import type { CvDraftWorkspace, CvWordingDeparture, CvWordingDepartureApproval, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
@@ -12,7 +12,7 @@ import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type PacketDepartureApproval, type PacketDepartureRequest, type RegisterGoalPacket } from './application-packet';
 import type { CapturedPacketEntry } from './captured-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
 import { mountGoalMaterialHistory, type HistoryLetterEntry } from './goal-material-history';
@@ -59,7 +59,7 @@ import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Fi
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
-type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
+type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; returnAction?: 'open-saved-search' };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment'; vacancyId: string }
   | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }> };
@@ -143,7 +143,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
   let openingKey: string | null = null;
-  let inboxOpeningPress: ListingEnterPress | undefined;
+  let pendingOpeningPress: ListingEnterPress | undefined;
+  const goalDepartureKeys = new Map<string, { start: KeyboardEvent; departure: boolean }>();
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -175,13 +176,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedVerifiedChild: VerifiedChild | undefined;
   let mountedFollowedCompanies: SavedGoalFeatureEntry<'followed_companies'> | undefined;
   let mountedSearchGoal: string | null = null;
-  let leavingGoal = false;
-  let checkCvWordingLeave: (() => true | Promise<boolean>) | undefined;
+  let goalDeparture: { route: Route; opener: HTMLElement | null; lifetime: AbortController } | undefined;
+  const goalPackets = new Map<PacketDepartureRequest, string>();
+  let cvWordingDeparture: CvWordingDeparture | undefined;
   const localCvOrder = new Map<string, LocalOrderIntent>();
   const cvDraftWorkspace: CvDraftWorkspace = {
-    holdLeave(check) {
-      checkCvWordingLeave = check;
-      return () => { if (checkCvWordingLeave === check) checkCvWordingLeave = undefined; };
+    holdLeave(owner) {
+      cancelGoalDeparture();
+      cvWordingDeparture = owner;
+      return () => {
+        if (cvWordingDeparture !== owner) return;
+        cvWordingDeparture = undefined;
+        cancelGoalDeparture();
+      };
     },
     orderIntent(binding) { return localCvOrder.get(binding.draftId); },
     rememberOrder(binding, intent) {
@@ -290,6 +297,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         </div>
         ${back}
       </header>
+      <div class="actions goal-actions" role="group" aria-label="Continue this goal" data-focus-context>
+        ${button('Open agent session', 'open-agent')}
+        ${button('Search saved vacancies', 'open-saved-search', { secondary: true })}
+        ${button('Document review history', 'open-material-history', { secondary: true })}
+      </div>
       ${aim ? `<p class="goal-aim">${escapeHtml(aim)}</p>` : ''}
       <section class="saved-opportunities" aria-labelledby="saved-opportunities-heading">
         <h2 id="saved-opportunities-heading">Saved opportunities</h2>
@@ -299,15 +311,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="panta-shelf"></div>
         </div>
       </section>
-      <div class="goal-next">
-        <div class="goal-task" data-focus-context>
-          <div><h2>Work on this goal</h2><p>Search saved vacancies in the agent session or return to a document.</p></div>
-          <div class="actions">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div>
-        </div>
-        <div class="goal-task" data-focus-context>
-          <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
-          <div class="actions listing-entry"></div>
-        </div>
+      <div class="goal-task" data-focus-context>
+        <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
+        <div class="actions listing-entry"></div>
       </div>
       <div class="goal-shortlist"></div>
       <div class="actions">${button('Requirements and evidence for previously verified openings', 'verified-opening-history', { secondary: true })}</div>
@@ -323,6 +329,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
     if (disposed) return;
+    if (goalDeparture && goalDeparture.route !== route) cancelGoalDeparture();
+    if (route.kind !== 'detail' || route.state !== 'ready') goalDepartureKeys.clear();
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
@@ -430,12 +438,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'goal-material-history') {
-      const { from } = route;
-      materialHistory ??= mountGoalMaterialHistory(content, from.id, () => {
-        if (route.kind !== 'goal-material-history') return;
-        route = from;
-        render('open-material-history');
-      }, options.careerDocumentsInvoke, route.letter);
+      const page = route;
+      const { id, origin, expandedSources } = page.from;
+      materialHistory ??= mountGoalMaterialHistory(content, id, () => {
+        // Opening history closed the previous native entry. A return must own a fresh one.
+        if (route === page) void openGoal(id, origin, 'open-material-history', expandedSources);
+      }, options.careerDocumentsInvoke, page.letter, !page.letter);
       return;
     }
     if (route.kind === 'agent') {
@@ -450,7 +458,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           readBrowserListings: id => inboxApi.forGoal(id),
           back: () => {
             const { id, origin, expandedSources } = session.from;
-            if (route === session) void openGoal(id, origin, 'open-agent', expandedSources);
+            if (route === session) void openGoal(id, origin, session.returnAction ?? 'open-agent', expandedSources);
           },
           connections: () => { if (route === session) openSettings('connections'); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
@@ -467,7 +475,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'agent-tool') {
       if (!agentTool) agentTool = mountAgentTool(route,
-        route.tool.kind === 'browser-inbox' ? takeInboxOpeningPress(active) : undefined);
+        route.tool.kind === 'browser-inbox' ? takeOpeningPress(active) : undefined);
       return;
     }
     if (route.kind === 'portal-passwords') {
@@ -506,7 +514,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'inbox') {
-      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeInboxOpeningPress(active));
+      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeOpeningPress(active));
       return;
     }
     if (route.kind === 'listings') {
@@ -554,6 +562,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (searchGoal) {
       const place = (selector: string) => content.querySelector<HTMLElement>(selector)!;
+      const registerPacket: RegisterGoalPacket = request => registerGoalPacket(searchGoal.id, request);
       const shortlist = place('.goal-shortlist');
       const origin = route;
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
@@ -573,12 +582,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           },
         });
       const entry = place('.listing-entry');
-      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
+      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry, registerPacket);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
-      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
-      if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
-        const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
-        if (group) group.open = true;
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter,
+        undefined, place('.panta-shelf'), mountedEntry, registerPacket);
+      if (route.kind === 'detail') {
+        const expanded = route.expandedSources ?? [];
+        goalListings.setExpanded(expanded.includes('browser-shelf'));
+        goalManualListings.setExpanded(expanded.includes('manual-shelf'));
+        vacancies.setExpanded(expanded.includes('panta-shelf'));
       }
       schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
       mountedSearchGoal = searchGoal.id;
@@ -649,29 +661,89 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
-  function leaveCurrentGoal(enter: () => void) {
-    if (leavingGoal) return;
-    const previous = route;
-    const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
-    const leaveWording = checkCvWordingLeave?.() ?? true;
-    const decision = leaveWording === true ? leaveSearch() : leaveWording.then(allowed => allowed && leaveSearch());
-    if (decision === true) { enter(); return; }
-    leavingGoal = true;
-    void decision.then(canLeave => {
-      leavingGoal = false;
-      if (canLeave && !disposed && previous === route) enter();
-    }, () => { leavingGoal = false; });
+  function cancelGoalDeparture() {
+    const active = goalDeparture;
+    goalDeparture = undefined;
+    active?.lifetime.abort();
   }
 
-  function openInbox() { openListingRoute('inbox'); }
+  function registerGoalPacket(goalId: string, request: PacketDepartureRequest) {
+    cancelGoalDeparture();
+    goalPackets.set(request, goalId);
+    return {
+      changed() { if (goalPackets.has(request)) cancelGoalDeparture(); },
+      dispose() { if (goalPackets.delete(request)) cancelGoalDeparture(); },
+    };
+  }
+
+  function leaveCurrentGoal(enter: () => void,
+    opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null) {
+    for (const press of goalDepartureKeys.values()) {
+      if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
+    }
+    if (goalDeparture && goalDeparture.route === route && goalDeparture.opener === opener) return;
+    cancelGoalDeparture();
+    const attempt = { route, opener, lifetime: new AbortController() };
+    goalDeparture = attempt;
+    const sequence = epoch;
+    const goalId = route.kind === 'detail' && route.state === 'ready' ? route.id : null;
+    const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
+    const approvals: PacketDepartureApproval[] = [];
+    const wording = cvWordingDeparture;
+    let wordingApproval: CvWordingDepartureApproval | undefined;
+    const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
+      && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current())
+      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current());
+    function checkPackets(index = 0): boolean | Promise<boolean> {
+      for (; index < requests.length; index++) {
+        if (!current()) return false;
+        const approval = requests[index](attempt.lifetime.signal, opener);
+        if (!approval) return false;
+        if (approval instanceof Promise) return approval.then(answer => {
+          if (!answer || !current() || !answer.current()) return false;
+          approvals.push(answer);
+          return checkPackets(index + 1);
+        });
+        approvals.push(approval);
+      }
+      return current();
+    }
+    const checkExistingDeparture = () => {
+      if (!current()) return false;
+      const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
+      if (!wording) return leaveSearch();
+      const check = (approval: CvWordingDepartureApproval | false) => {
+        if (!approval || !current() || !approval.current()) return false;
+        wordingApproval = approval;
+        return leaveSearch();
+      };
+      const approval = wording.approve(attempt.lifetime.signal);
+      return approval instanceof Promise ? approval.then(check) : check(approval);
+    };
+    const finish = (allowed: boolean) => {
+      if (goalDeparture !== attempt) return;
+      const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current();
+      cancelGoalDeparture();
+      if (canLeave) enter();
+    };
+    try {
+      const checked = checkPackets();
+      const decision = typeof checked === 'boolean' ? checked && checkExistingDeparture()
+        : checked.then(allowed => allowed && checkExistingDeparture());
+      if (typeof decision === 'boolean') finish(decision);
+      else void decision.then(finish, () => finish(false));
+    } catch { finish(false); }
+  }
+
+  function openInbox(opener?: HTMLButtonElement) { openListingRoute('inbox', opener); }
 
   function rememberOpenSources(detail: Detail): Detail {
     const expandedSources = ['browser-shelf', 'manual-shelf', 'panta-shelf'].filter(name =>
-      content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group')?.open);
+      content.querySelector('.' + name + ' .saved-group > button')?.getAttribute('aria-expanded') === 'true');
     return { ...detail, expandedSources };
   }
 
-  function openListingRoute(kind: ListingRoute['kind']) {
+  function openListingRoute(kind: ListingRoute['kind'], opener?: HTMLButtonElement) {
     const previous = route;
     if (previous.kind !== 'today' && previous.kind !== 'detail') return;
     leaveCurrentGoal(() => {
@@ -679,7 +751,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       refreshAfterToday = false;
       route = { kind, from: previous.kind === 'detail' ? rememberOpenSources(previous) : null };
       render();
-    });
+    }, opener);
   }
 
   function leaveListingRoute() {
@@ -690,7 +762,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     } else showToday(route.kind);
   }
 
-  function openFollowedCompanies() {
+  function openFollowedCompanies(opener: HTMLButtonElement) {
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
@@ -717,7 +789,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         admitted => showStatus(admitted ? 'Saved company records are unavailable.' : heldStatus),
         () => showStatus(heldStatus),
       );
-    });
+    }, opener);
   }
 
   function returnFromFollowedCompanies() {
@@ -729,15 +801,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render('open-followed-companies');
   }
 
-  function openAgent() {
+  function openAgent(opener: HTMLButtonElement, directSearch = false) {
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
     leaveCurrentGoal(() => {
       epoch++;
-      route = { kind: 'agent', from: rememberOpenSources(from), goal, view: {}, entry: from.entry?.move('enter_person_agent') };
+      const view: AgentView = directSearch ? {
+        openSavedSearch: true,
+        savedSearchOpeningPress: [...goalDepartureKeys.values()].filter(press => press.departure).map(press => press.start),
+      } : {};
+      route = {
+        kind: 'agent', from: rememberOpenSources(from), goal, view,
+        returnAction: directSearch ? 'open-saved-search' : undefined,
+        entry: from.entry?.move('enter_person_agent'),
+      };
       render();
-    });
+    }, opener);
   }
 
   function openAgentTool(from: AgentRoute, tool: AgentTool) {
@@ -868,7 +948,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return packet;
   }
 
-  function openSettings(kind: SettingsRoute['kind'] = 'settings') {
+  function openSettings(kind: SettingsRoute['kind'] = 'settings', opener?: HTMLButtonElement) {
     if (isSettingsRoute(route)) return;
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
@@ -893,7 +973,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = from.kind === 'agent' || from.kind === 'agent-tool' ? from.entry?.move('suspend_person_agent_view') : undefined;
       route = { kind, from: from.kind === 'prior-application-history' ? from.from : from, focus, entry, direct: kind === 'connections' };
       render('settings-heading');
-    });
+    }, opener);
   }
 
   function leaveSettings() {
@@ -922,8 +1002,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render('open-connections');
   }
 
-  function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
-    leaveCurrentGoal(() => showToday(origin));
+  function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav', opener?: HTMLButtonElement) {
+    leaveCurrentGoal(() => showToday(origin), opener);
   }
 
   function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
@@ -1140,22 +1220,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           route = { kind: 'verified-openings', from: rememberOpenSources(from), goal,
             child: from.entry?.openFeature('verified_openings'), history };
           render();
-        });
+        }, target);
         break;
       }
-      case 'open-agent': openAgent(); break;
-      case 'open-followed-companies': openFollowedCompanies(); break;
+      case 'open-agent': openAgent(target); break;
+      case 'open-saved-search': openAgent(target, true); break;
+      case 'open-followed-companies': openFollowedCompanies(target); break;
       case 'back-from-followed-companies': returnFromFollowedCompanies(); break;
       case 'open-material-history':
         if (route.kind === 'detail' && route.state === 'ready') {
           const from = route;
           leaveCurrentGoal(() => {
-            route = { kind: 'goal-material-history', from };
+            route = { kind: 'goal-material-history', from: rememberOpenSources(from) };
             render();
-          });
+          }, target);
         }
         break;
-      case 'settings': openSettings(); break;
+      case 'settings': openSettings('settings', target); break;
       case 'open-connections':
         if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
         break;
@@ -1169,18 +1250,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
         break;
       case 'back-settings': leaveSettings(); break;
-      case 'browser-inbox': openInbox(); break;
-      case 'listings': openListingRoute('listings'); break;
+      case 'browser-inbox': openInbox(target); break;
+      case 'listings': openListingRoute('listings', target); break;
       case 'applications':
         if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
         break;
       case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
-      case 'today': if (route.kind !== 'today') goToday('nav'); break;
+      case 'today': if (route.kind !== 'today') goToday('nav', target); break;
       case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
-      case 'back-editor': goToday('editor'); break;
-      case 'back-detail': goToday('detail'); break;
+      case 'back-editor': goToday('editor', target); break;
+      case 'back-detail': goToday('detail', target); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
       case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
@@ -1210,34 +1291,67 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;
     }
   }
-  // The inbox mounts after native Return activation. Carry only the press
-  // that belonged to the outgoing focused opener into its decision view.
-  function takeInboxOpeningPress(active: Element | null) {
-    const press = inboxOpeningPress;
-    inboxOpeningPress = undefined;
+  // The inbox can mount before Return is released.
+  // Transfer only the press that belonged to its focused opener.
+  function takeOpeningPress(active: Element | null) {
+    const press = pendingOpeningPress;
+    pendingOpeningPress = undefined;
     return press?.start.target === active ? press : undefined;
+  }
+  function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {
+    if (route.kind !== 'detail' || route.state !== 'ready' || event.key !== 'Enter' ||
+      !(target instanceof HTMLButtonElement) || target !== doc.activeElement) return;
+    const key = listingEnterKey(event);
+    const held = goalDepartureKeys.get(key);
+    const choice = !!goalDeparture && (target.hasAttribute('data-packet-departure') ||
+      cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
+    const opener = target === goalDeparture?.opener ||
+      target.matches('[data-action="open-agent"], [data-action="open-saved-search"], [data-action="open-material-history"]');
+    // WebKit can reset repeat after a modifier edge. Retain the actual key
+    // through focus moves and successive decisions until its own release.
+    if (held?.departure && !held.start.defaultPrevented) {
+      if (choice || opener) event.preventDefault();
+      return;
+    }
+    if (!event.repeat && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled'))
+      goalDepartureKeys.set(key, { start: event, departure: choice });
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
     onEditorKeyDown(event);
     if (event.defaultPrevented || event.isComposing) return;
-    if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
-    if (event.key !== 'Enter' || event.repeat) return;
+    if (pendingOpeningPress && isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
     const target = event.target;
-    inboxOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ') && target instanceof HTMLButtonElement &&
+        target.matches('[data-action="open-agent"], [data-action="open-saved-search"], [data-action="open-material-history"]')) {
+      event.preventDefault();
+      return;
+    }
+    trackGoalDepartureKey(event, target);
+    if (event.defaultPrevented || event.key !== 'Enter' || event.repeat) return;
+    pendingOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
       target.matches('[data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
       ? { start: event, modifierChanged: false } : undefined;
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
-    if (!inboxOpeningPress) return;
-    if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
-    else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
+    if (event.key === 'Enter') goalDepartureKeys.delete(listingEnterKey(event));
+    if (!pendingOpeningPress) return;
+    if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(pendingOpeningPress.start)) pendingOpeningPress = undefined;
+    else if (isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
   }
   function releaseOpeningKeys() {
     releaseOpeningKey();
-    inboxOpeningPress = undefined;
+    pendingOpeningPress = undefined;
+    goalDepartureKeys.clear();
+    cancelGoalDeparture();
   }
-  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  function onOpeningVisibility() {
+    if (doc.hidden) {
+      pendingOpeningPress = undefined;
+      goalDepartureKeys.clear();
+      cancelGoalDeparture();
+    }
+  }
   root.addEventListener('keydown', onOpeningKeyDown, true);
   doc.addEventListener('keyup', onOpeningKeyUp, true);
   doc.addEventListener('visibilitychange', onOpeningVisibility, true);
@@ -1249,7 +1363,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const target = event.target;
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
-        '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
+        '.goal-heading, .goal-actions, .goal-task, .saved-group > button, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');
@@ -1278,6 +1392,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     unconfirmedAssessments.clear();
     schedule?.dispose();
     disposed = true;
+    cancelGoalDeparture();
     mountedEntry?.close();
     priorHistory?.dispose();
     mountedVerifiedChild?.close();

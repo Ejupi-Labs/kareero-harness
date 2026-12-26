@@ -527,7 +527,7 @@ export function mountGoalManualListings(
   host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'Entered manually');
   const reads = savedSourceReads(group);
   const list = node(doc, 'div');
   const controls = node(doc, 'div');
@@ -543,7 +543,7 @@ export function mountGoalManualListings(
 
   function pageAction(label: string, after: string | null) {
     const action = button(doc, label, () => {
-      if (controls.contains(action)) void load(after, action);
+      if (group.isConnected && !body.hidden && controls.contains(action)) void load(after, action);
     });
     controls.replaceChildren(action);
     return action;
@@ -556,7 +556,7 @@ export function mountGoalManualListings(
     owner?.setAttribute('aria-disabled', 'true');
     const loaded = seen.size ? `${seen.size} loaded · ` : '';
     read.update(() => report(loaded + 'Checking linked listings…', 'checking'));
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const { listings, nextAfterListingId: next } = await api.list(goalId, after);
       if (!live) return;
@@ -582,10 +582,10 @@ export function mountGoalManualListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
     }
   }
 
   void load(null);
-  return { dispose() { live = false; reads.dispose(); } };
+  return { setExpanded, dispose() { live = false; reads.dispose(); } };
 }

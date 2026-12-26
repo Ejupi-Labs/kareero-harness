@@ -3,6 +3,7 @@ import { verifyUnsavedOmissionAndPlacement } from './campaign-cv-omission.test-f
 import { verifySectionDrag } from './campaign-cv-section-drag-route.test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
+import { mountAgentSession, type AgentView } from './agent-session';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
@@ -112,6 +113,381 @@ function edit(root: HTMLElement, id: string, value: string) {
   field.value = value;
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+describe('direct saved-search arrival in the goal session', () => {
+  const offline = { models: [], accounts: [] };
+  function session(native: Call, view: AgentView, readChoices: Parameters<typeof mountAgentSession>[1]['readChoices'] = vi.fn(async () => offline)) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const back = vi.fn();
+    const inbox = vi.fn();
+    const panta = vi.fn();
+    const online = vi.fn();
+    const connections = vi.fn();
+    const browser = vi.fn(async () => []);
+    const mount = () => {
+      const instance = mountAgentSession(host, {
+        goal: earlier, view, adapter: createAgentAdapter(native), readChoices,
+        readBrowserListings: browser, makeId: () => requestId, back, inbox, panta, online, connections,
+        assess: vi.fn(), packet: vi.fn(),
+      });
+      mounted.push(instance.dispose);
+      return instance;
+    };
+    const button = (label: string) => Array.from(host.querySelectorAll('button')).find(node => node.textContent === label)!;
+    return { host, mount, button, back, inbox, panta, online, connections, browser, readChoices };
+  }
+  function terms(host: HTMLElement) { return host.querySelector<HTMLInputElement>('#agent-saved-terms')!; }
+  function enter(target: Element, code: 'Enter' | 'NumpadEnter', repeat = false, type = 'keydown', extra: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent(type, { key: 'Enter', code, repeat, bubbles: true, cancelable: true, ...extra });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it('focuses and reveals the labelled field immediately, preserving draft input during delayed independent reads', async () => {
+    const reading = deferred(), choices = deferred();
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise)
+      .mockResolvedValueOnce({ ...empty(), revision: 1 });
+    const readChoices = vi.fn().mockReturnValueOnce(choices.promise);
+    const view: AgentView = {
+      openSavedSearch: true, instruction: 'Private instruction', searchSavedVacanciesFirst: true,
+      savedVacancySearchTerms: 'Separate model terms', terms: 'Earlier terms',
+    };
+    const screen = session(native, view, readChoices);
+    const focused: Element[] = [];
+    screen.host.addEventListener('focusin', event => focused.push(event.target as Element));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+      if (this.id === 'agent-saved-terms') return new DOMRect(30, 18, 200, 30);
+      if (this.classList.contains('field') && this.querySelector('#agent-saved-terms')) return new DOMRect(30, -24, 200, 72);
+      return new DOMRect();
+    });
+    vi.stubGlobal('scrollY', 100);
+    try {
+      screen.mount();
+      const input = terms(screen.host);
+      expect(document.activeElement).toBe(input);
+      expect(focused).toEqual([input]);
+      expect(input.closest('[hidden]')).toBeNull();
+      expect(input.labels?.[0].textContent).toBe('Search terms for saved vacancies');
+      expect(scroll).toHaveBeenCalledWith({ top: 66, behavior: 'instant' });
+      expect(view.openSavedSearch).toBeUndefined();
+      expect(screen.button('Search saved vacancies').getAttribute('aria-disabled')).toBe('true');
+      expect(screen.button('Choose a source').getAttribute('aria-disabled')).toBe('true');
+      edit(screen.host, input.id, 'Local query changed');
+      input.setSelectionRange(2, 8, 'backward');
+      enter(input, 'Enter');
+      expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+      choices.resolve(offline); await flush();
+      reading.resolve(empty()); await flush();
+      expect(document.activeElement).toBe(input);
+      expect(focused).toEqual([input]);
+      expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
+        .toEqual(['Local query changed', 2, 8, 'backward']);
+      expect(screen.button('Search saved vacancies').hasAttribute('aria-disabled')).toBe(false);
+      expect(screen.button('Choose a source').hasAttribute('aria-disabled')).toBe(false);
+      expect(screen.host.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Private instruction');
+      expect(screen.host.querySelector<HTMLInputElement>('#agent-model-search-terms')?.value).toBe('Separate model terms');
+      expect(screen.host.querySelector<HTMLInputElement>('[data-agent-focus="agent-search-first"]')?.checked).toBe(true);
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(readChoices).toHaveBeenCalledTimes(1);
+      // A new physical press before readiness cannot acquire permission when
+      // WebKit reports a non-repeated event after the modifier changes.
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', bubbles: true }));
+      expect(enter(input, 'Enter', false, 'keydown', { ctrlKey: true }).defaultPrevented).toBe(true);
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', bubbles: true }));
+      expect(enter(input, 'Enter').defaultPrevented).toBe(true);
+      expect(native).toHaveBeenCalledTimes(1);
+      enter(input, 'Enter', false, 'keyup');
+      expect(enter(input, 'Enter').defaultPrevented).toBe(true);
+      await flush();
+      expect(native.mock.calls[1]).toEqual(['update_goal_agent_session', { input: {
+        goalId, requestId, expectedRevision: 0, action: { kind: 'search_saved_vacancies', terms: 'Local query changed' },
+      } }]);
+      expect(native).toHaveBeenCalledTimes(2);
+      for (const action of [screen.back, screen.inbox, screen.panta, screen.online, screen.connections, screen.browser]) expect(action).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); bounds.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it.each([1, 2, 22])('jumps to the first saved match with %s existing results and no new search', async count => {
+    const reading = deferred();
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    const input = terms(screen.host);
+    const first = { ...manualVacancy, employer: 'Example Research' };
+    const rows = [first, ...Array.from({ length: count - 1 }, (_, index) =>
+      ({ ...vacancy, id: 'additional-' + index, title: 'Saved placement ' + index }))];
+    const label = count === 1 ? 'View 1 saved result' : `View ${Math.min(count, 20)} saved results`;
+    expect(screen.button(label)).toBeUndefined();
+    expect(document.activeElement).toBe(input);
+    edit(screen.host, input.id, 'Unsubmitted new query');
+    input.setSelectionRange(2, 7, 'backward');
+    reading.resolve({
+      ...empty(), revision: 1, vacancies: rows,
+      context: { note: '', selectedVacancyId: vacancy.id, selectedVacancy: vacancy },
+    });
+    await flush();
+    expect(document.activeElement).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
+      .toEqual(['Unsubmitted new query', 2, 7, 'backward']);
+    const jump = screen.button(label);
+    expect(jump).toBeDefined();
+    expect(jump.type).toBe('button');
+    expect(jump.hidden).toBe(false);
+    const stops = Array.from(screen.host.querySelectorAll<HTMLElement>('input,button,[tabindex="0"]'))
+      .filter(node => node.tabIndex >= 0 && !node.closest('[hidden]') && !node.hasAttribute('disabled'));
+    expect(stops[stops.indexOf(input) + 1]).toBe(jump);
+    const status = screen.host.querySelector('[role=status]')?.textContent;
+    if (count === 1) jump.focus();
+    jump.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count === 1 ? 0 : 1 }));
+    const firstTitle = screen.host.querySelector('.agent-saved-results ol li:first-child h4');
+    expect(firstTitle?.textContent).toBe(first.title);
+    expect(document.activeElement).toBe(firstTitle);
+    expect(firstTitle?.closest('article')?.textContent).toContain(first.employer);
+    expect(firstTitle?.closest('article')?.querySelector('button')?.textContent).toBe('View saved listing');
+    expect(input.labels?.[0].textContent).toBe('Search terms for saved vacancies');
+    expect(input.value).toBe('Unsubmitted new query');
+    expect(screen.host.querySelector('[role=status]')?.textContent).toBe(status);
+    expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+  });
+
+  it.each(['normal', 'empty', 'another goal', 'failed read'] as const)(
+    'does not offer a saved result jump on %s arrival', async scenario => {
+      const current = { ...empty(), revision: 1, vacancies: [vacancy] };
+      const result = scenario === 'empty' ? empty()
+        : scenario === 'another goal' ? { ...current, goalId: latest.id }
+        : scenario === 'failed read' ? null : current;
+      const native = vi.fn<Call>().mockResolvedValue(result);
+      const screen = session(native, { openSavedSearch: scenario !== 'normal' });
+      screen.mount();
+      await flush();
+      expect(screen.button('View 1 saved result')).toBeUndefined();
+      expect(native).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['pending search', 'failed refresh', 'changed matches', 'departed'] as const)(
+    'refuses a stale saved result jump after %s', async scenario => {
+      const update = deferred();
+      const native = vi.fn<Call>()
+        .mockResolvedValueOnce({ ...empty(), revision: 1, vacancies: [manualVacancy] })
+        .mockReturnValueOnce(update.promise);
+      const screen = session(native, { openSavedSearch: true });
+      const instance = screen.mount();
+      await flush();
+      const input = terms(screen.host);
+      const formerlyOffered = screen.button('View 1 saved result');
+      expect(formerlyOffered).toBeDefined();
+      formerlyOffered.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      if (scenario === 'departed') instance.dispose();
+      else if (scenario === 'pending search') {
+        edit(screen.host, input.id, 'New search');
+        enter(input, 'Enter');
+      } else {
+        screen.button('Check session').click();
+        update.resolve(scenario === 'failed refresh' ? null : { ...empty(), revision: 2, vacancies: [vacancy] });
+        await flush();
+      }
+      const focused = document.activeElement;
+      const calls = native.mock.calls.length;
+      formerlyOffered.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+      expect(document.activeElement).toBe(focused);
+      expect(native).toHaveBeenCalledTimes(calls);
+      if (scenario !== 'changed matches') expect(screen.button('View 1 saved result')).toBeUndefined();
+    },
+  );
+
+  it.each(['unchanged', 'changed matches'] as const)('keeps a focused saved result jump through a passive poll with %s', async mode => {
+    vi.useFakeTimers();
+    const polling = deferred();
+    const running: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Find a job',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      status: 'running', modelCalls: 1, toolCalls: 0,
+      entries: [{ id: 'instruction', kind: 'instruction', text: 'Find a job', createdAt: at }],
+    };
+    const original = { ...empty(), revision: 1, vacancies: [manualVacancy], turns: [running] };
+    const native = vi.fn<Call>().mockResolvedValueOnce(original).mockReturnValueOnce(polling.promise);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    await flush();
+    const jump = screen.button('View 1 saved result');
+    expect(jump).toBeDefined();
+    jump.focus();
+    jump.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.button('View 1 saved result')).toBe(jump);
+    expect(document.activeElement).toBe(jump);
+    expect(jump.getAttribute('aria-disabled')).toBe('true');
+    jump.click();
+    expect(document.activeElement).toBe(jump);
+    polling.resolve(mode === 'unchanged' ? original : { ...original, revision: 2, vacancies: [vacancy] });
+    await flush();
+    const confirmed = screen.button('View 1 saved result');
+    expect(document.activeElement).toBe(confirmed);
+    expect(confirmed.hasAttribute('aria-disabled')).toBe(false);
+    if (mode === 'unchanged') expect(confirmed).toBe(jump);
+    else {
+      expect(confirmed).not.toBe(jump);
+      jump.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(document.activeElement).toBe(confirmed);
+    }
+    confirmed.click();
+    expect(document.activeElement?.textContent).toBe(mode === 'unchanged' ? manualVacancy.title : vacancy.title);
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'get_goal_agent_session']);
+  });
+
+  it('collapses the reserved shortcut slot after a confirmed empty direct read', async () => {
+    const reading = deferred();
+    const screen = session(vi.fn<Call>().mockReturnValueOnce(reading.promise), { openSavedSearch: true });
+    screen.mount();
+    const input = terms(screen.host);
+    const slot = screen.host.querySelector<HTMLElement>('.agent-saved-jump');
+    expect(slot?.hidden).toBe(false);
+    reading.resolve(empty());
+    await flush();
+    expect(slot?.hidden).toBe(true);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('withdraws the saved result jump during inspection and restores it on Back after a refresh', async () => {
+    const current = { ...empty(), revision: 1, vacancies: [manualVacancy] };
+    const native = vi.fn<Call>()
+      .mockResolvedValueOnce(current).mockResolvedValueOnce(manualEvidence).mockResolvedValueOnce(current);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    await flush();
+    const jump = screen.button('View 1 saved result');
+    expect(jump).toBeDefined();
+    jump.click();
+    screen.button('View saved listing').click();
+    await flush();
+    const detail = document.activeElement;
+    expect(screen.button('View 1 saved result')).toBeUndefined();
+    jump.click();
+    expect(document.activeElement).toBe(detail);
+    screen.button('Check session').click();
+    await flush();
+    expect(screen.button('View 1 saved result')).toBeUndefined();
+    screen.button('Back to saved results').click();
+    expect(document.activeElement).toBe(screen.button('View saved listing'));
+    expect(screen.button('View 1 saved result')).toBeDefined();
+    screen.button('View 1 saved result').click();
+    expect(document.activeElement?.textContent).toBe(manualVacancy.title);
+    expect(native.mock.calls.map(([name]) => name))
+      .toEqual(['get_goal_agent_session', 'get_goal_manual_listing', 'get_goal_agent_session']);
+  });
+
+  it('keeps entered terms reachable after a failed first read and does not take focus back from a later successful check', async () => {
+    const reading = deferred(), checked = deferred();
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise).mockReturnValueOnce(checked.promise);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    const input = terms(screen.host);
+    edit(screen.host, input.id, 'My retained query');
+    reading.resolve(null); await flush();
+    expect(input.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('My retained query');
+    expect(screen.button('Search saved vacancies').getAttribute('aria-disabled')).toBe('true');
+    expect(screen.host.textContent).toContain('Kareero could not check the saved session');
+    enter(input, 'NumpadEnter');
+    expect(native).toHaveBeenCalledTimes(1);
+    const check = screen.button('Check session');
+    check.focus(); check.click();
+    const instruction = screen.host.querySelector<HTMLTextAreaElement>('#agent-instruction')!;
+    instruction.focus();
+    checked.resolve(empty()); await flush();
+    expect(document.activeElement).toBe(instruction);
+    expect(input.value).toBe('My retained query');
+    expect(screen.button('Search saved vacancies').hasAttribute('aria-disabled')).toBe(false);
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'get_goal_agent_session']);
+  });
+
+  it.each(['Enter', 'NumpadEnter'] as const)('consumes only the physical %s opener through loading, modifiers, IME and fresh search', async code => {
+    const reading = deferred();
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise).mockResolvedValueOnce({ ...empty(), revision: 1 });
+    const opener = document.createElement('button');
+    document.body.append(opener); opener.focus();
+    const start = enter(opener, code);
+    const view: AgentView = { openSavedSearch: true, savedSearchOpeningPress: { start, modifierChanged: false } };
+    const screen = session(native, view);
+    screen.mount();
+    opener.remove();
+    const input = terms(screen.host);
+    expect(view.savedSearchOpeningPress).toBeUndefined();
+    edit(screen.host, input.id, 'Shore');
+    expect(enter(input, code, true).defaultPrevented).toBe(true);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt', code: 'AltLeft', bubbles: true }));
+    expect(enter(input, code, false, 'keydown', { altKey: true }).defaultPrevented).toBe(true);
+    reading.resolve(empty()); await flush();
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt', code: 'AltLeft', bubbles: true }));
+    expect(enter(input, code, false).defaultPrevented).toBe(true);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+    enter(input, code, false, 'keyup');
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    enter(input, code);
+    enter(input, code, false, 'keydown', { isComposing: true });
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(enter(input, code, true).defaultPrevented).toBe(true);
+    const fresh = enter(input, code);
+    expect(fresh.defaultPrevented).toBe(true);
+    expect(enter(input, code, true).defaultPrevented).toBe(true);
+    await flush();
+    expect(native.mock.calls).toEqual([
+      ['get_goal_agent_session', { input: { goalId } }],
+      ['update_goal_agent_session', { input: { goalId, requestId, expectedRevision: 0, action: { kind: 'search_saved_vacancies', terms: 'Shore' } } }],
+    ]);
+    expect(view.terms).toBe('Shore');
+  });
+
+  it.each(['blur', 'hidden'] as const)('retires the opening key on %s and accepts the next deliberate press', async reason => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce({ ...empty(), revision: 1 });
+    const opener = document.createElement('button');
+    document.body.append(opener); opener.focus();
+    const view: AgentView = { openSavedSearch: true, savedSearchOpeningPress: { start: enter(opener, 'Enter'), modifierChanged: false } };
+    const screen = session(native, view);
+    screen.mount(); opener.remove(); await flush();
+    const input = terms(screen.host);
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'));
+    else {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      try { document.dispatchEvent(new Event('visibilitychange')); } finally { hidden.mockRestore(); }
+    }
+    expect(enter(input, 'Enter', true).defaultPrevented).toBe(true);
+    expect(native).toHaveBeenCalledTimes(1);
+    edit(screen.host, input.id, 'Fresh terms');
+    expect(enter(input, 'Enter').defaultPrevented).toBe(true);
+    await flush();
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['Open Browser Inbox', 'Open Panta search'] as const)('does not replay the one-use field arrival after %s returns', async tool => {
+    const native = vi.fn<Call>().mockResolvedValue(empty());
+    const view: AgentView = { openSavedSearch: true };
+    const screen = session(native, view);
+    const initial = screen.mount(); await flush();
+    expect(document.activeElement).toBe(terms(screen.host));
+    edit(screen.host, 'agent-saved-terms', 'Retained local query');
+    screen.button('Choose a source').click();
+    screen.button(tool).click();
+    expect(tool === 'Open Browser Inbox' ? screen.inbox : screen.panta).toHaveBeenCalledTimes(1);
+    initial.dispose();
+    view.returnFocus = tool === 'Open Browser Inbox' ? 'source-inbox' : 'search-panta';
+    const returned: Element[] = [];
+    screen.host.addEventListener('focusin', event => returned.push(event.target as Element));
+    screen.mount();
+    expect(document.activeElement?.textContent).toBe('Agent session');
+    await flush();
+    expect(document.activeElement).toBe(screen.button(tool));
+    expect(returned).not.toContain(terms(screen.host));
+    expect(terms(screen.host).value).toBe('Retained local query');
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'get_goal_agent_session']);
+  });
+});
 
 describe('goal agent session through the normal desktop shell', () => {
   describe.each(['direct', 'agent'] as const)('native verified-opening entry from %s', surface => {
@@ -3453,6 +3829,52 @@ it.each(['different goal', 'unknown goal', 'failed read', 'interrupted read'])(
     expect(document.activeElement).toBe(view.button('Open Browser Inbox'));
     expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('Summer field work');
     expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  },
+);
+
+it.each(['available', 'missing once'] as const)(
+  'reopens the saved goal after document history before using local search and Panta when the goal is %s', async mode => {
+    let opens = 0;
+    const retained = vi.fn<Call>(async name => {
+      if (name === 'open_saved_goal_entry') {
+        opens++;
+        if (opens === 2 && mode === 'missing once') throw { code: 'goal_not_found' };
+        return { goal: latest, entry: opens === 1 ? goalId : requestId };
+      }
+      if (name === 'leave_saved_goal_entry') return null;
+      if (name === 'enter_person_agent') return { entry: applicationId, session: empty(laterId) };
+      if (name === 'enter_agent_panta_search') return operationId;
+      if (name === 'list_retained_panta_collections') return [];
+      throw new Error('Unexpected retained command ' + name);
+    });
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? empty(laterId) : undefined);
+    const view = setup(native, undefined, { retainedInvoke: retained });
+    await flush();
+    view.action('open-recent').click(); await flush();
+    const groups = () => [...view.root.querySelectorAll<HTMLButtonElement>('.saved-group > button')];
+    groups()[1].click();
+    view.action('open-material-history').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: goalId } });
+    view.button('Back to goal').click(); await flush();
+    if (mode === 'missing once') {
+      expect(document.activeElement).toBe(view.action('retry-detail'));
+      expect(view.action('open-saved-search')).toBeNull();
+      view.action('retry-detail').click(); await flush();
+    }
+    expect(document.activeElement).toBe(view.action('open-material-history'));
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([false, true, false]);
+    expect(opens).toBe(mode === 'missing once' ? 3 : 2);
+    expect(await view.listRetained()).toEqual([]);
+    expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });
+    view.action('open-saved-search').click(); await flush();
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: requestId } });
+    view.button('Choose a source').click();
+    view.button('Open Panta search').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('enter_agent_panta_search', { input: { entry: applicationId } });
+    expect(await view.listRetained()).toEqual([]);
+    expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: operationId } });
+    expect(native.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
   },
 );
 

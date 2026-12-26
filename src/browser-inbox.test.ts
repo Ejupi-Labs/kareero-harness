@@ -26,6 +26,22 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanup.splice(0)) dispose(); document.body.replaceChildren(); });
 
+function openBrowserShelf(root: HTMLElement) {
+  const toggles = root.querySelectorAll<HTMLButtonElement>('.browser-shelf .saved-group > button');
+  expect(toggles).toHaveLength(1);
+  const [toggle] = toggles;
+  const group = toggle.parentElement!;
+  const body = group.querySelector<HTMLElement>(':scope > .saved-rows')!;
+  expect(group.isConnected).toBe(true);
+  expect(group.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+  expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBe(body);
+  expect(toggle.getAttribute('aria-expanded')).toBe(String(!body.hidden));
+  if (body.hidden) { toggle.focus(); toggle.click(); }
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(body.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+  return { group, body };
+}
+
 function setup(mode: 'ok' | 'lost' | 'read-error' | 'busy' | 'silent' = 'ok',
   children: Pick<NonNullable<Parameters<typeof mountApp>[1]>, 'readCampaignShortlist' | 'careerDocumentsInvoke'> = {}) {
   const root = document.createElement('div');
@@ -166,11 +182,13 @@ describe('reviewing a listing received from the browser', () => {
       const namesake = view.root.querySelector<HTMLElement>('.goal-shortlist')!;
       expect(namesake.textContent).toContain(listing.payload.title);
       expect(namesake.textContent).toContain('Prepare application');
-      const group = view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
-      group.open = true;
+      const { group, body } = openBrowserShelf(view.root);
       const button = (label: string) => {
-        const control = [...group.querySelectorAll('button')].find(item => item.textContent === label);
-        if (!control) throw new Error('Missing browser action ' + label);
+        const controls = [...body.querySelectorAll('button')].filter(item => item.textContent === label &&
+          !item.closest('[hidden], [inert], [aria-hidden="true"]'));
+        expect(controls, `Visible browser action ${label}`).toHaveLength(1);
+        const [control] = controls;
+        expect(control.isConnected).toBe(true);
         return control;
       };
       const press = async (label: string) => {
@@ -226,8 +244,7 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Find an earlier goal'); await view.click('Show more goals');
     view.root.querySelector<HTMLButtonElement>('[data-action="open-earlier-goal"]')!.click();
     await settle();
-    const shelf = view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
-    shelf.open = true;
+    const { body: shelf } = openBrowserShelf(view.root);
     await settle();
     expect(shelf.textContent).toContain(listing.payload.title);
     expect(shelf.textContent).toContain(listing.payload.observedAt);
@@ -704,18 +721,18 @@ describe('saved listings from the browser', () => {
     const call = vi.fn(native);
     const { dispose } = mountGoalBrowserListings(host, first.id, createBrowserInbox(call), vi.fn());
     cleanup.push(dispose);
-    return { host, call, dispose, group: host.querySelector('details')!, summary: host.querySelector('summary')! };
+    return { host, call, dispose, group: host.querySelector('.saved-group')!, toggle: host.querySelector<HTMLButtonElement>('.saved-group > button')! };
   }
   it('reads the exact goal before expansion and distinguishes linked lookalikes without starting an action', async () => {
     const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
-    const { call, group, summary } = mount(async () => [listing, sibling]);
-    expect(summary.textContent).toContain('From your browser');
-    expect(summary.textContent).toContain('Checking');
+    const { call, group, toggle } = mount(async () => [listing, sibling]);
+    expect(toggle.textContent).toContain('From your browser');
+    expect(toggle.textContent).toContain('Checking');
     await settle();
-    expect(group.open).toBe(false);
-    expect(summary.textContent).toContain('2 linked');
-    group.open = true;
-    summary.focus();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('2 linked');
+    toggle.click();
+    toggle.focus();
     await settle();
     for (const action of ['Assess for this goal', 'Prepare or reopen CV and letter']) {
       const controls = [...group.querySelectorAll('button')].filter(button => button.textContent === action);
@@ -729,15 +746,15 @@ describe('saved listings from the browser', () => {
       }
     }
     expect(group.textContent).toContain(listing.commitReceiptId);
-    expect(document.activeElement).toBe(summary);
+    expect(document.activeElement).toBe(toggle);
     expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
   });
 
   it('shows the title and distinguishing caption with Assess when the second action will not fit', async () => {
     const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
-    const { call, group } = mount(async () => [listing, sibling]);
+    const { call, group, toggle } = mount(async () => [listing, sibling]);
     await settle();
-    group.open = true;
+    toggle.click();
     const row = group.querySelectorAll('article')[1];
     const assess = row.querySelector('button')!;
     const title = row.querySelector('h3')!, caption = row.querySelector('.saved-caption')!;
@@ -763,18 +780,18 @@ describe('saved listings from the browser', () => {
   it('refuses a repeated receipt or operation and retries only this source', async () => {
     for (const other of [{ ...listing, operationId: first.id }, { ...listing, commitReceiptId: first.id }]) {
       let rows = [listing, other];
-      const { host, call, group, summary, dispose } = mount(async () => rows);
+      const { host, call, group, toggle, dispose } = mount(async () => rows);
       await settle();
-      expect(summary.textContent).toMatch(/unavailable/i);
+      expect(toggle.textContent).toMatch(/unavailable/i);
       expect(host.textContent).not.toContain(listing.payload.title);
       rows = [listing];
-      group.open = true;
-      const retry = group.querySelector('button')!;
+      toggle.click();
+      const retry = group.querySelector<HTMLButtonElement>('.saved-rows button')!;
       retry.focus();
       retry.click(); retry.click();
       await settle();
-      expect(summary.textContent).toContain('1 linked');
-      expect(group.open).toBe(true);
+      expect(toggle.textContent).toContain('1 linked');
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
       expect(call).toHaveBeenCalledTimes(2);
       dispose();
     }
@@ -782,15 +799,18 @@ describe('saved listings from the browser', () => {
 
   it('leaves a new goal alone when the old local read finishes', async () => {
     let release!: (rows: BrowserListing[]) => void;
-    const { host, dispose } = mount(() => new Promise<BrowserListing[]>(resolve => { release = resolve; }));
+    const { host, dispose, toggle } = mount(() => new Promise<BrowserListing[]>(resolve => { release = resolve; }));
     await settle();
     dispose();
     const other = mountGoalBrowserListings(host, second.id, createBrowserInbox(async () => []), vi.fn());
     cleanup.push(other.dispose);
+    expect(toggle.isConnected).toBe(false);
+    toggle.click();
     release([listing]);
     await settle();
     expect(host.textContent).not.toContain(listing.payload.title);
-    expect(host.querySelector('summary')?.textContent).toMatch(/No browser listings linked/);
+    expect(host.querySelector('.saved-group > button')?.textContent).toMatch(/No browser listings linked/);
+    expect(host.querySelector('.saved-group > button')?.getAttribute('aria-expanded')).toBe('false');
   });
 });
 
@@ -1790,10 +1810,10 @@ describe('deciding where a browser listing belongs', () => {
   it('returns to the goal inbox control with its previously open group and a fresh read', async () => {
     const view = setup(); await settle();
     await view.click('Open goal');
-    view.root.querySelector('.browser-shelf details')!.setAttribute('open', '');
+    view.root.querySelector<HTMLButtonElement>('.browser-shelf .saved-group > button')!.click();
     await view.click('Review browser inbox'); await view.click('Review later');
     expect(document.activeElement?.textContent).toBe('Review browser inbox');
-    expect(view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')?.open).toBe(true);
+    expect(view.root.querySelector('.browser-shelf .saved-group > button')?.getAttribute('aria-expanded')).toBe('true');
     expect(view.native.mock.calls.filter(([name]) => name === 'get_goal_browser_listings')).toHaveLength(2);
     expect(view.assigned.size).toBe(0);
   });

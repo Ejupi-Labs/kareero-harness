@@ -24,6 +24,11 @@ import { revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
 
+export type PacketDepartureApproval = { current(): boolean };
+export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null) =>
+  PacketDepartureApproval | false | Promise<PacketDepartureApproval | false>;
+export type RegisterGoalPacket = (request: PacketDepartureRequest) => { changed(): void; dispose(): void };
+
 export function mountApplicationPacket(
   host: HTMLElement,
   scope: AssessmentScope,
@@ -32,11 +37,12 @@ export function mountApplicationPacket(
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
   outerBack?: HTMLButtonElement,
+  goalOwner?: { register: RegisterGoalPacket; reveal?: () => void },
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
-  let closeApplication: (() => void) | null = null;
+  let application: { visit: ReturnType<typeof mountApplicationSend>; saved: Saved } | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
@@ -48,6 +54,10 @@ export function mountApplicationPacket(
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
+  let saving = false;
+  let goalVersion = 0;
+  let cancelGoalChoice: (() => void) | undefined;
+  const goalRegistration = goalOwner?.register(approveGoalDeparture);
   const activationLifetime = new AbortController();
   if (captured) {
     let heldActivation: string | undefined;
@@ -295,7 +305,10 @@ export function mountApplicationPacket(
         choices.append(opt);
       }
       choices.onchange = () => {
-        draft.selection = context.postings[Number(choices.value)].selection;
+        const selected = context.postings[Number(choices.value)];
+        if (!selected || selected.selection.revision === draft.selection.revision) return;
+        draft.selection = selected.selection;
+        edited();
         draw();
       };
       label.append(choices);
@@ -416,6 +429,7 @@ export function mountApplicationPacket(
   }
   function edited() {
     changed = true;
+    goalStateChanged();
     confirmation?.remove();
     confirmation = null;
     departureFrom = null;
@@ -437,6 +451,8 @@ export function mountApplicationPacket(
   ) {
     if (busy || !alive) return;
     busy = true;
+    saving = kind === 'save';
+    goalStateChanged();
     // In-place Save protects the commands individually. Its status must
     // remain live outside any aria-busy subtree.
     if (!settleInPlace) host.setAttribute('aria-busy', 'true');
@@ -482,6 +498,8 @@ export function mountApplicationPacket(
         visit?.stop();
         visit = undefined;
         busy = false;
+        saving = false;
+        goalStateChanged();
         host.removeAttribute('aria-busy');
         settleInPlace?.();
       }
@@ -591,9 +609,90 @@ export function mountApplicationPacket(
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find(el => el.dataset.packetFocus === key)?.focus();
   }
+  function goalStateChanged() {
+    goalVersion++;
+    goalRegistration?.changed();
+    cancelGoalChoice?.();
+  }
+  function safeGoalDeparture() {
+    if (saving) return false;
+    if (!pending) return true;
+    try { return doc.defaultView?.localStorage.getItem(key) === JSON.stringify(pending); }
+    catch { return false; }
+  }
+  function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
+    if (signal.aborted || !alive || !host.isConnected) return false;
+    if (!safeGoalDeparture()) {
+      goalOwner?.reveal?.();
+      announce(saving ? 'Stay on this application while the save is in progress.'
+        : 'Stay on this application to check this save. The original save reference is unavailable.');
+      return false;
+    }
+    const version = goalVersion;
+    const currentVisit = () => !signal.aborted && alive && host.isConnected && goalVersion === version && safeGoalDeparture();
+    if (application) {
+      const owned = application;
+      const panel = owned.visit.departurePanel();
+      const current = () => currentVisit() && application === owned && saved === owned.saved && !changed &&
+        !pending && !!panel && owned.visit.departurePanel() === panel;
+      return current() ? { current } : false;
+    }
+
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const current = () => currentVisit() && !!panel && panel.parentElement === host;
+    if (!panel || !current()) return false;
+    if (!changed || pending) return { current };
+
+    confirmation?.remove();
+    confirmation = departureFrom = null;
+    cancelGoalChoice?.();
+    goalOwner?.reveal?.();
+    const title = context.postings.find(posting => posting.selection.revision === draft.selection.revision)?.source.listingTitle
+      ?? context.postings[0].source.listingTitle;
+    return new Promise<PacketDepartureApproval | false>(resolve => {
+      const group = el('div');
+      group.className = 'packet-confirm';
+      const finish = (decision: PacketDepartureApproval | false) => {
+        if (cancelGoalChoice !== cancel) return;
+        cancelGoalChoice = undefined;
+        signal.removeEventListener('abort', cancel);
+        group.remove();
+        resolve(decision);
+      };
+      const cancel = () => finish(false);
+      const eligible = () => current() && host.contains(group) && !group.closest('[hidden], [inert], [aria-hidden="true"]');
+      const keep = button('Keep editing', () => {
+        if (!eligible()) { cancel(); return; }
+        cancel();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      }, false, true);
+      const discard = button('Discard edits and continue', () => {
+        if (eligible()) finish({ current });
+        else cancel();
+      }, false, true);
+      const warning = el('p', 'Leaving this goal will discard your unsaved edits for ' + title + '.');
+      warning.id = 'packet-goal-departure-' + ++nextPacketLabel;
+      for (const control of [keep, discard]) {
+        control.setAttribute('data-packet-decision', '');
+        control.setAttribute('data-packet-departure', '');
+        control.setAttribute('aria-describedby', warning.id);
+        control.addEventListener('keydown', event => {
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        });
+      }
+      group.append(warning, keep, discard);
+      cancelGoalChoice = cancel;
+      signal.addEventListener('abort', cancel, { once: true });
+      panel.append(group);
+      keep.focus({ preventScroll: true });
+      if (!eligible() || doc.activeElement !== keep) { cancel(); return; }
+      revealWorkspaceControl(keep, group);
+    });
+  }
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
     if (!captured || pending || !changed) {
+      goalStateChanged();
       back();
       return;
     }
@@ -601,6 +700,7 @@ export function mountApplicationPacket(
     protectDraft(from, 'go back', back, true);
   }
   function protectDraft(from: HTMLButtonElement, choice: string, run: () => void, departure = false) {
+    goalStateChanged();
     confirmation?.remove();
     confirmation = null;
     departureFrom = null;
@@ -742,17 +842,21 @@ export function mountApplicationPacket(
           if (isPacketOperation(value.operation, scope)) useInSession(value);
         })
       : button('Review application', () => {
-          closeApplication = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
-            closeApplication?.();
-            closeApplication = null;
+          goalStateChanged();
+          const child = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
+            if (application?.visit !== child) return;
+            application = null;
+            child();
             draw(true);
-          });
+          }, undefined, goalOwner ? goalStateChanged : undefined);
+          application = { visit: child, saved: value };
         }));
     if (!captured) panel.append(reviseButton);
     return { heading, time };
   }
   function draw(focus: boolean | 'saved receipt' = false) {
     if (!alive) return;
+    goalStateChanged();
     cancelFeedback?.();
     confirmation = null;
     departureFrom = null;
@@ -839,15 +943,18 @@ export function mountApplicationPacket(
   load();
   return {
     requestBack,
+    interruptGoalDeparture: goalStateChanged,
     dispose() {
       alive = false;
+      cancelGoalChoice?.();
+      goalRegistration?.dispose();
       confirmation?.remove();
       confirmation = departureFrom = null;
       activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();
       host.removeAttribute('aria-busy');
-      closeApplication?.();
+      application?.visit();
     },
   };
 }

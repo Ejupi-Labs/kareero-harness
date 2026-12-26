@@ -1,7 +1,7 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { focusWorkspaceControl } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type RegisterGoalPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountPantaAdvance } from './panta-advance';
@@ -68,7 +68,7 @@ type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacanc
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement, entry?: RetainedSearchEntry,
+  references?: HTMLElement, entry?: RetainedSearchEntry, registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
   let alive = true;
@@ -152,7 +152,7 @@ export function mountVacancySearch(
   }
   function localHome(message = '') { go('home', message); void refreshShelf(); }
   async function refreshShelf(owner?: HTMLButtonElement) {
-    if (!alive || (owner && (loading || !shelf.body.contains(owner)))) return;
+    if (!alive || (owner && (loading || !shelf.group.isConnected || shelf.body.hidden || !shelf.body.contains(owner)))) return;
     const seq = ++listVersion;
     const read = reads.begin(owner);
     owner?.setAttribute('aria-disabled', 'true');
@@ -164,7 +164,7 @@ export function mountVacancySearch(
       if (!alive || seq !== listVersion) return;
       stored = rows;
       read.update(drawShelf);
-      target = shelf.body.querySelector('button') ?? shelf.summary;
+      target = shelf.body.querySelector('button') ?? shelf.toggle;
     } catch {
       if (!alive || seq !== listVersion) return;
       read.update(() => {
@@ -176,7 +176,7 @@ export function mountVacancySearch(
       });
     } finally {
       if (seq === listVersion) loading = false;
-      read.finish(target && shelf.group.isConnected ? (shelf.group.open ? target : shelf.summary) : undefined);
+      read.finish(target && shelf.group.isConnected ? (shelf.body.hidden ? shelf.toggle : target) : undefined);
     }
   }
   function failed(e: unknown) {
@@ -337,7 +337,7 @@ export function mountVacancySearch(
       const line = el('article', undefined, 'vacancy-saved-row');
       line.dataset.focusContext = '';
       const open = action('Open ' + item.lead.title, () => {
-        if (alive && !loading && shelf.group.isConnected && shelf.body.contains(line)) void openSaved(item.vacancyId);
+        if (alive && !loading && !shelf.body.hidden && shelf.group.isConnected && shelf.body.contains(line)) void openSaved(item.vacancyId);
       });
       open.setAttribute('aria-label', `${open.textContent}, Panta search reference, ${labels[i]}`);
       line.append(open, el('p', labels[i], 'saved-caption'));
@@ -627,7 +627,8 @@ export function mountVacancySearch(
       },true),action('Prepare application packet', () => {
         if(!saved)return;
         const place=el('div');body.replaceChildren(place);status.textContent='';
-        assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'));
+        assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'),
+          undefined, undefined, undefined, undefined, registerPacket && { register: registerPacket });
       }),action('Back to saved vacancies', () => localHome())));
     } else {
       title = heading(panel, 'Search with Panta');
@@ -642,6 +643,7 @@ export function mountVacancySearch(
   draw(!!agent);
   void refreshShelf();
   return {
+    setExpanded: shelf.setExpanded,
     async listRetainedCollections() {
       if (!alive || !entry) return null;
       const result = await entry.list();
