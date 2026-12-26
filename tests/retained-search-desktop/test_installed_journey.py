@@ -1,25 +1,40 @@
 from types import SimpleNamespace
 import unittest
+from uuid import UUID
 
 from installed_journey import JourneyFailure, run_visit
 
 SAVED = "01234567-89ab-4cde-8fed-012345678901"
 SOURCE = "01234567-89ab-4cde-8fed-012345678902"
 COLLECTION = "01234567-89ab-4cde-8fed-012345678903"
+OTHER_COLLECTION = "01234567-89ab-4cde-8fed-012345678904"
+ORIGINAL_OPEN = f"Open search for synthetic engineer · {COLLECTION}"
+OTHER_OPEN = f"Open search for synthetic engineer · {OTHER_COLLECTION}"
+OTHER_TERMS = f"Open search for synthetic technician · {OTHER_COLLECTION}"
 
 
-def cut(phase, origin, with_operations=False):
+def cut(phase, origin, with_operations=False, collection=UUID(COLLECTION)):
     return SimpleNamespace(
         phase=phase, origin=origin,
         saved_operation=SAVED if with_operations else None,
         source_operation=SOURCE if with_operations else None,
+        _history=SimpleNamespace(collection=collection) if with_operations else None,
     )
 
 
 class KeyboardWindow:
-    def __init__(self, *, reject=None):
+    def __init__(self, *, reject=None, shelf=(ORIGINAL_OPEN,), after_removal=()):
         self.events = []
         self.reject = reject
+        self.shelf = shelf
+        self.after_removal = after_removal
+
+    def shelf_matches(self, target):
+        if target.role != "button":
+            return ()
+        if isinstance(target.name, str):
+            return tuple(value for value in self.shelf if value == target.name)
+        return tuple(value for value in self.shelf if target.name.fullmatch(value))
 
     def observe(self, target, *, require_focus=False):
         self.events.append(("read", target, require_focus))
@@ -37,16 +52,23 @@ class KeyboardWindow:
 
     def assert_absent(self, target):
         self.events.append(("absent", target))
+        if self.shelf_matches(target):
+            raise JourneyFailure("observation")
 
     def activate(self, target, *, scope_guard=None, confirm=False):
         self.events.append(("focused", target))
         if self.reject and self.reject(target, True):
+            raise JourneyFailure("control")
+        label = target.name if isinstance(target.name, str) else target.name.pattern
+        if label.startswith("Open search for ") and len(self.shelf_matches(target)) != 1:
             raise JourneyFailure("control")
         if scope_guard:
             scope_guard()
         if confirm:
             self.before_confirm()
         self.events.append(("return", target))
+        if target.name == "Confirm removal":
+            self.shelf = self.after_removal
 
     def enter(self, target, value):
         self.events.append(("text", target, value))
@@ -110,7 +132,7 @@ class InstalledJourneyTests(unittest.TestCase):
             with self.subTest(origin=origin):
                 forgotten = KeyboardWindow()
                 run_visit(forgotten, "forgotten", origin, cut("kept", origin, True))
-                acknowledged = KeyboardWindow()
+                acknowledged = KeyboardWindow(shelf=())
                 run_visit(acknowledged, "acknowledged", origin, cut("forgotten", origin, True))
                 for window in (forgotten, acknowledged):
                     self.assertEqual("Open agent session" in window.returns(), origin == "opportunities")
@@ -118,17 +140,45 @@ class InstalledJourneyTests(unittest.TestCase):
                     self.assertIn(f"Check source to verify reference {SOURCE}", window.returns())
                     self.assertNotIn("Search with Panta", window.returns())
                     self.assertNotIn("Save with this goal · Synthetic role · native-original", window.returns())
+                self.assertIn(ORIGINAL_OPEN, forgotten.returns())
                 self.assertIn("Confirm removal", forgotten.returns())
                 self.assertNotIn("Forget retained search", acknowledged.returns())
                 for window in (forgotten, acknowledged):
                     absent_cards = [event[1] for event in window.events
                                     if event[0] == "absent" and event[1].role == "button"
-                                    and not isinstance(event[1].name, str)]
+                                    and not isinstance(event[1].name, str)
+                                    and event[1].name.fullmatch(ORIGINAL_OPEN)]
                     self.assertEqual(len(absent_cards), 1)
                     self.assertEqual(absent_cards[0].within, ())
                 self.assertEqual(acknowledged.returns().count("Confirm removal of check reference"), 1)
                 self.assertIn(f"Check source to verify reference {SOURCE}", acknowledged.returns()[
                     acknowledged.returns().index("Confirm removal of check reference") + 1:])
+
+    def test_cold_forget_rejects_a_wrong_missing_or_extra_collection(self):
+        for shelf in ((OTHER_OPEN,), (), (ORIGINAL_OPEN, OTHER_OPEN), (ORIGINAL_OPEN, OTHER_TERMS),
+                      (ORIGINAL_OPEN, ORIGINAL_OPEN)):
+            with self.subTest(shelf=shelf):
+                window = KeyboardWindow(shelf=shelf)
+                with self.assertRaises(JourneyFailure):
+                    run_visit(window, "forgotten", "opportunities", cut("kept", "opportunities", True))
+                self.assertNotIn("Forget retained search", window.returns())
+                self.assertNotIn("Confirm removal", window.returns())
+        for collection in (None, "invalid"):
+            with self.subTest(collection=collection):
+                window = KeyboardWindow()
+                with self.assertRaises(JourneyFailure):
+                    run_visit(window, "forgotten", "agent", cut("kept", "agent", True, collection))
+                self.assertFalse(window.events)
+
+    def test_absence_after_removal_refuses_a_remaining_search_with_different_terms(self):
+        forgotten = KeyboardWindow(after_removal=(OTHER_TERMS,))
+        with self.assertRaises(JourneyFailure):
+            run_visit(forgotten, "forgotten", "opportunities", cut("kept", "opportunities", True))
+        self.assertIn("Confirm removal", forgotten.returns())
+        acknowledged = KeyboardWindow(shelf=(OTHER_TERMS,))
+        with self.assertRaises(JourneyFailure):
+            run_visit(acknowledged, "acknowledged", "opportunities", cut("forgotten", "opportunities", True))
+        self.assertNotIn("Check saved items", acknowledged.returns())
 
     def test_crossed_cut_refuses_before_using_the_window(self):
         for previous in (cut("preview", "agent"), cut("forgotten", "opportunities", True)):
