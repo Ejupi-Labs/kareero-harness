@@ -82,7 +82,9 @@ export function mountApplicationPacket(
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
-  let saving = false;
+  let settlingSave = false;
+  let draftRevision = 0;
+  let pendingDraftRevision: number | undefined;
   let goalVersion = 0;
   let cancelGoalChoice: (() => void) | undefined;
   const goalRegistration = goalOwner?.register(approveGoalDeparture);
@@ -217,6 +219,7 @@ export function mountApplicationPacket(
         return;
       }
       unreadable = false;
+      if (manual && current && (!pending || !recovery.matches(pending))) pendingDraftRevision = undefined;
       if (current && ((pending && !recovery.matches(pending)) ||
           (preview?.operation && (current.operationId !== preview.operation.operationId ||
             current.digest !== preview.operation.digest)))) {
@@ -263,6 +266,7 @@ export function mountApplicationPacket(
     if (recovery) {
       if (op || !pending || !recovery.clear(pending)) return false;
       pending = null;
+      pendingDraftRevision = undefined;
       checkedAbsent = false;
       conflict = null;
       return true;
@@ -623,6 +627,7 @@ export function mountApplicationPacket(
   }
   function edited() {
     changed = true;
+    draftRevision++;
     goalStateChanged();
     confirmation?.remove();
     confirmation = null;
@@ -652,7 +657,7 @@ export function mountApplicationPacket(
     const ownsResult = () => !manualResult || visibleManualPacket(resultOwner);
     if (!ownsResult()) return;
     busy = true;
-    saving = kind === 'save';
+    settlingSave = kind === 'save' || (manual && (kind === 'check' || kind === 'close'));
     goalStateChanged();
     // In-place Save protects the commands individually. Its status must
     // remain live outside any aria-busy subtree.
@@ -740,7 +745,7 @@ export function mountApplicationPacket(
       visit = undefined;
       if (alive) {
         busy = false;
-        saving = false;
+        settlingSave = false;
         goalStateChanged();
         host.removeAttribute('aria-busy');
         settleInPlace?.();
@@ -845,6 +850,7 @@ export function mountApplicationPacket(
           if (captured) unreadable = true;
           else {
             pending = reservation;
+            pendingDraftRevision = undefined;
             preview = null;
           }
           checkedAbsent = false;
@@ -852,6 +858,7 @@ export function mountApplicationPacket(
           draw(true);
           return;
         }
+        if (manual) pendingDraftRevision = draftRevision;
       }
       pending = op;
       checkedAbsent = false;
@@ -984,16 +991,20 @@ export function mountApplicationPacket(
     cancelGoalChoice?.();
   }
   function safeGoalDeparture() {
-    if (saving) return false;
+    if (settlingSave) return false;
+    if (manual && recovery) return !unreadable && (pending ? recovery.matches(pending) : recovery.read() === null);
     if (!pending) return true;
     try { return doc.defaultView?.localStorage.getItem(key) === JSON.stringify(pending); }
     catch { return false; }
+  }
+  function hasUncoveredDraft() {
+    return changed && (!pending || (manual && pendingDraftRevision !== draftRevision));
   }
   function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
     if (signal.aborted || !alive || !host.isConnected) return false;
     if (!safeGoalDeparture()) {
       goalOwner?.reveal?.();
-      announce(saving ? 'Stay on this application while the save is in progress.'
+      announce(settlingSave ? 'Stay on this application while the save is in progress.'
         : 'Stay on this application to check this save. The original save reference is unavailable.');
       return false;
     }
@@ -1010,13 +1021,14 @@ export function mountApplicationPacket(
     const panel = host.querySelector<HTMLElement>('.packet-editor');
     const current = () => currentVisit() && !!panel && panel.parentElement === host;
     if (!panel || !current()) return false;
-    if (!changed || pending) return { current };
+    if (!hasUncoveredDraft()) return { current };
 
     confirmation?.remove();
     confirmation = departureFrom = null;
     cancelGoalChoice?.();
     goalOwner?.reveal?.();
-    const title = context.postings.find(posting => posting.selection.revision === draft.selection.revision)?.source.listingTitle
+    const title = api.enteredJob?.listing.title
+      ?? context.postings.find(posting => posting.selection.revision === draft.selection.revision)?.source.listingTitle
       ?? context.postings[0].source.listingTitle;
     return new Promise<PacketDepartureApproval | false>(resolve => {
       const group = el('div');
@@ -1029,11 +1041,14 @@ export function mountApplicationPacket(
         resolve(decision);
       };
       const cancel = () => finish(false);
-      const eligible = () => current() && host.contains(group) && !group.closest('[hidden], [inert], [aria-hidden="true"]');
+      const eligible = () => current() && panel.contains(group) && !doc.hidden && !group.closest(hiddenPacketAncestor);
       const keep = button('Keep editing', () => {
         if (!eligible()) { cancel(); return; }
+        const ownedFocus = group.contains(doc.activeElement);
         cancel();
-        if (opener?.isConnected) opener.focus({ preventScroll: true });
+        if (!ownedFocus) return;
+        if (opener?.isConnected && !opener.closest(hiddenPacketAncestor)) focusWithoutMovingReadingPosition(opener);
+        else focusWithoutMovingReadingPosition(panel.querySelector<HTMLElement>(':scope > h2')!);
       }, false, true);
       const discard = button('Discard edits and continue', () => {
         if (eligible()) finish({ current });
@@ -1061,7 +1076,7 @@ export function mountApplicationPacket(
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
     if (manual && !visibleManualPacket(from)) return;
-    if (!localListing || pending || !changed) {
+    if (!localListing || !hasUncoveredDraft()) {
       goalStateChanged();
       back();
       return;
@@ -1203,29 +1218,25 @@ export function mountApplicationPacket(
     return history;
   }
   function pendingCapture() {
+    if (entry?.origin === 'goal') return capturedListing(
+      entry.goalTitle ?? scope.goalId, entry.listing.payload.title, entry.listing,
+    );
     const part = el('header');
     part.className = 'packet-listing';
-    const original = entry?.origin === 'goal' ? entry.listing.payload : undefined;
     const vacancy = entry?.origin === 'agent' ? entry.vacancy : undefined;
-    const title = original?.title ?? vacancy?.title;
-    const observed = original?.observedAt ?? vacancy?.observedAt;
     part.append(el('p', (entry?.goalTitle ?? scope.goalId) + ' · Browser'));
-    if (title) part.append(el('h3', title));
-    if (observed) part.append(el('p', 'Captured ' + observed));
+    if (vacancy) part.append(el('h3', vacancy.title), el('p', 'Captured ' + vacancy.observedAt));
     part.append(el('p', 'Receipt ' + scope.vacancyId.split(':')[1]));
-    if (original) {
-      const details = el('details');
-      details.append(el('summary', 'Original listing'), el('p', original.source.originalUrl));
-      part.append(details);
-    }
     return part;
   }
   function listing(evidence: EvidenceSource) {
-    const capture = evidence.browserObservation!;
+    return capturedListing(evidence.goalTitle, evidence.listingTitle, evidence.browserObservation!);
+  }
+  function capturedListing(goalTitle: string, listingTitle: string, capture: NonNullable<EvidenceSource['browserObservation']>) {
     const part = el('header');
     part.className = 'packet-listing';
-    const time = el('time', evidence.observedAt);
-    time.dateTime = evidence.observedAt;
+    const time = el('time', capture.payload.observedAt);
+    time.dateTime = capture.payload.observedAt;
     const employer = capture.payload.employer;
     const byline = el('p', (employer ? employer + ' · ' : '') + 'Captured ');
     byline.append(time);
@@ -1234,7 +1245,7 @@ export function mountApplicationPacket(
     const details = el('details');
     details.append(el('summary', 'Original listing'), el('p', capture.payload.source.originalUrl));
     if (capture.payload.excerpt) details.append(el('p', capture.payload.excerpt));
-    part.append(el('p', evidence.goalTitle + ' · Browser'), el('h3', evidence.listingTitle), byline, receipt, details);
+    part.append(el('p', goalTitle + ' · Browser'), el('h3', listingTitle), byline, receipt, details);
     return part;
   }
   function savedView(panel: HTMLElement, value: Saved) {
@@ -1492,6 +1503,8 @@ export function mountApplicationPacket(
       const slot = recovery.read();
       if (slot === null) return true;
       pending = slot === 'unreadable' ? null : slot;
+      pendingDraftRevision = undefined;
+      goalStateChanged();
       unreadable = slot === 'unreadable';
       for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
         control.setAttribute('aria-disabled', 'true');

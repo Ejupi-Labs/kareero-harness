@@ -1,7 +1,7 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { packetAdapter } from './local-packets';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket, preventRepeatedPacketOpen } from './application-packet';
+import { mountApplicationPacket, preventRepeatedPacketOpen, type RegisterGoalPacket } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
@@ -40,7 +40,7 @@ type Options = {
   makeId: () => string;
   view: AgentView;
   back: () => void;
-  connections: () => void;
+  connections: (opener: HTMLButtonElement) => void;
   inbox: () => void;
   online: () => void;
   verifiedOpenings?: () => void;
@@ -49,6 +49,8 @@ type Options = {
   packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
   campaignPacket?: () => void;
   gmailApprovals?: () => void;
+  registerPacket?: RegisterGoalPacket;
+  leave?: (enter: () => void, opener: HTMLButtonElement) => void;
 };
 type ModelReview = {
   model: AgentModelChoice;
@@ -243,6 +245,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     });
     return control;
   }
+  function departure(run: () => void) {
+    return (opener: HTMLButtonElement) => {
+      if (options.leave) options.leave(run, opener);
+      else run();
+    };
+  }
+  function exitButton(label: string, key: string, run: (control: HTMLButtonElement) => void,
+    primary = false, disabled = false) {
+    const control = button(label, key, () => run(control), primary, disabled);
+    control.dataset.agentDeparture = '';
+    return control;
+  }
   function actions(...buttons: HTMLButtonElement[]) {
     const row = el('div', undefined, 'actions');
     row.append(...buttons);
@@ -287,7 +301,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const identification = el('div');
   identification.append(title, el('p', goal.title, 'intro'));
   sessionHeader.append(identification, actions(
-    button('Back to goal', 'back', options.back),
+    exitButton('Back to goal', 'back', departure(options.back)),
     button('Go to conversation', 'conversation', () => doc.getElementById('agent-instruction-heading')?.focus()),
   ));
   panel.append(sessionHeader);
@@ -355,10 +369,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     sourceOptions.hidden = !view.choosingSource;
     if (view.choosingSource) sourceOptions.replaceChildren(actions(
       button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
-      ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', options.verifiedOpenings)] : []),
-      button('Search online', 'source-online', options.online),
-      button('Open Browser Inbox', 'source-inbox', options.inbox),
-      button('Open Panta search', 'search-panta', options.panta),
+      ...(options.verifiedOpenings ? [exitButton('Previously verified openings', 'verified-openings', departure(options.verifiedOpenings))] : []),
+      exitButton('Search online', 'source-online', departure(options.online)),
+      exitButton('Open Browser Inbox', 'source-inbox', departure(options.inbox)),
+      exitButton('Open Panta search', 'search-panta', departure(options.panta)),
     ));
     else sourceOptions.replaceChildren();
   }
@@ -450,7 +464,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   conversation.append(
     field('Instruction for this goal', instruction), actions(save),
     field('Model connection', modelInput), modelHelp, searchFirst.wrap, searchDetails, optionalContext,
-    actions(ask, button('Open Connections', 'connections', options.connections)),
+    actions(ask, exitButton('Open Connections', 'connections', options.connections)),
   );
   const modelReview = el('div');
   const history = el('div', undefined, 'agent-history');
@@ -1318,7 +1332,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       };
       const instance = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
-        : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+        : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected),
+          undefined, undefined, undefined, options.registerPacket && { register: options.registerPacket });
       // Initial focus can synchronously close the session before mounting returns.
       if (inspection.preparation === preparation) mounted = instance;
       else instance.dispose();
@@ -1710,7 +1725,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (reference) identity.append(el('p', 'Reference ' + reference, 'saved-caption'));
     const assess = button('Check saved assessment', 'check-assessment',
       () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
-    const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
+    const open = exitButton('Open listing assessment', 'open-assessment', departure(() => options.assess(choice.id)));
     for (const control of [heading, assess, open]) control.setAttribute('aria-describedby', identity.id);
     header.append(heading, identity, actions(assess, open));
     research.append(header);
@@ -1750,7 +1765,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const parent = section('Application materials', 'agent-materials');
     const choice = selected(state);
     const isCaptured = !!choice && state.context.selectedVacancyId === choice.id && capturedVacancy(choice);
-    const campaign = options.campaignPacket && actions(button('Review campaign documents', 'open-campaign-packet', options.campaignPacket));
+    const campaign = options.campaignPacket && actions(exitButton('Review campaign documents', 'open-campaign-packet', departure(options.campaignPacket)));
     if (!isCaptured && campaign) parent.append(campaign);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
     if (!choice) { parent.append(el('p', 'Select a saved vacancy to prepare materials.', 'supporting')); return parent; }
@@ -1764,7 +1779,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     parent.append(versionChoice);
     if (packet) parent.append(el('p', packet.facts.length + (packet.facts.length === 1 ? ' confirmed fact' : ' confirmed facts')));
     const key = packetViewKey(state);
-    const open = button(isCaptured ? 'Prepare or reopen CV and letter' : 'Open application packet', 'open-packet', () => {
+    const open = exitButton(isCaptured ? 'Prepare or reopen CV and letter' : 'Open application packet', 'open-packet', departure(() => {
       if (!snapshot || key !== packetViewKey(snapshot)) return;
       const currentChoice = selected(snapshot);
       if (!currentChoice) return;
@@ -1773,7 +1788,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const currentPacket = snapshot.packet?.vacancyId === currentChoice.id ? snapshot.packet : null;
         options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket }));
       } else options.packet(currentChoice.id);
-    }, isCaptured, isCaptured && !usable());
+    }), isCaptured, isCaptured && !usable());
     const reference = isCaptured ? browserReference(choice) : undefined;
     if (reference) {
       versionChoice.id = 'agent-packet-version-choice';
@@ -1855,7 +1870,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
-      parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
+      parent.append(actions(exitButton('Manage Gmail approvals', 'open-gmail-approvals', departure(options.gmailApprovals))));
     }
     const choice = selected(state);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
