@@ -667,6 +667,83 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     }
   });
 
+  async function refreshWhileReceiptLabelIsSelected(backward: boolean) {
+    let missVersion = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => missVersion ? null : receipt });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, f.saved!, 'Latest saved');
+    missVersion = true;
+    await activate(button(panel, firstLabel));
+    expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+    f.retainNewerVersion();
+    const settle = f.delayContext();
+    await activate(button(panel, 'Load packet'));
+    const text = heading.firstChild!;
+    const end = text.textContent!.length;
+    const start = end - 'Saved copy'.length;
+    const selection = document.getSelection()!;
+    const anchor = backward ? end : start;
+    const focus = backward ? start : end;
+    heading.focus();
+    selection.setBaseAndExtent(text, anchor, text, focus);
+    settle();
+    await flush();
+    return { view, panel, heading, text, selection, anchor, focus };
+  }
+
+  it.each(['forward', 'backward'] as const)('holds a %s selection of the receipt label until it no longer intersects', async direction => {
+    const { view, panel, heading, text, selection, anchor, focus } =
+      await refreshWhileReceiptLabelIsSelected(direction === 'backward');
+    try {
+      expect(button(panel, newerLabel)).toBeTruthy();
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      expect(document.activeElement).toBe(heading);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+        .toEqual([text, anchor, text, focus]);
+      expect(selection.toString()).toBe('Saved copy');
+      const time = heading.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(time, 0, time, 5);
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      expect(packet(view)).toBe(panel);
+      expect(heading.firstChild).toBe(text);
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Earlier copy');
+      expect(document.activeElement).toBe(heading);
+      expect(selection.anchorNode).toBe(time);
+      expect(selection.toString()).toBe('Saved');
+      expect(calls('get_packet_context')).toHaveLength(3);
+      expect(calls('get_application_packet')).toHaveLength(2);
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
+  it('does not publish a deferred receipt label after leaving its manual packet', async () => {
+    const { view, panel, heading, selection } = await refreshWhileReceiptLabelIsSelected(false);
+    try {
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      // Depart through the existing Back without creating a separate selection gesture.
+      button(panel, 'Back to listing').click();
+      await flush();
+      expect(heading.isConnected).toBe(false);
+      const restored = document.activeElement;
+      expect(restored?.getAttribute('aria-label')).toContain(original.listingId);
+      const before = native.mock.calls.length;
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      expect(document.activeElement).toBe(restored);
+      expect(native.mock.calls.slice(before)).toEqual([]);
+      expect(view.host.querySelector('.packet-editor')).toBeNull();
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
   it('refuses changed documents for a previously observed operation and keeps the open pair', async () => {
     const replacement = 'This is a different cover letter for the same operation.';
     let replaceFirst = false;
