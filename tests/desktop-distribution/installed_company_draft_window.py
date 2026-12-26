@@ -549,20 +549,33 @@ def keyboard(app, *, stage='focus'):
     need(focused.isdecimal() and int(focused) == int(app.window, 16), stage)
 
 
+NOTE_FOCUS_CONTAINERS = ('application', 'frame', 'document', 'document frame', 'document web', 'scroll pane')
+
+
 def require_note_focus(tree, control):
     owners = [row for row in tree if 'FOCUSED' in row['states']]
     target_focused = control is not None and any(row is control for row in owners)
     rivals = [row for row in owners if row is not control]
     if rivals:
         path = control.get('path') if target_focused and VISIBLE <= control['states'] else None
-        ancestor_only = type(path) is tuple and all(
-            row['role'] in ('application', 'frame', 'document', 'document frame', 'document web', 'scroll pane')
-            and row.get('identity') is not None and row['identity'] != control.get('identity')
+        need(type(path) is tuple and all(
+            row['role'] not in BUTTONS + ENTRIES + SELECTS and 'EDITABLE' not in row['states']
             and type(row.get('path')) is tuple and len(row['path']) < len(path)
             and path[:len(row['path'])] == row['path']
             for row in rivals
-        )
-        need(False, 'focus-ancestor' if ancestor_only else 'focus-rival')
+        ), 'focus-rival')
+        need(path[:1] == (0,) and ENABLED <= control['states']
+             and all(row['path'] and row['role'] in NOTE_FOCUS_CONTAINERS for row in rivals),
+             'focus-ancestor')
+        # All rows, including unfocused ones, must give one native identity
+        # and one inventory slot at each prefix from the application to the control.
+        for depth in range(1, len(path) + 1):
+            component = only((row for row in tree if row.get('path') == path[:depth]), 'focus-ancestor')
+            identity = component.get('identity')
+            need(identity is not None and sum(row.get('identity') == identity for row in tree) == 1,
+                 'focus-ancestor')
+            if depth == 1:
+                need(component['role'] == 'application', 'focus-ancestor')
     if control is not None:
         need(target_focused and 'SHOWING' in control['states'], 'focus-target')
 
@@ -603,7 +616,9 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
             keyboard(app, stage=window_fault)
             return current, tree
         if note_add:
-            need(sum('FOCUSED' in row['states'] for row in tree) <= 1, 'focus-rival')
+            owners = [row for row in tree if 'FOCUSED' in row['states']]
+            need(len(owners) <= 1 and all(row['role'] not in NOTE_FOCUS_CONTAINERS for row in owners),
+                 'focus-rival')
         keyboard(app, stage=window_fault)
         app.key('Tab')
         time.sleep(.06)
