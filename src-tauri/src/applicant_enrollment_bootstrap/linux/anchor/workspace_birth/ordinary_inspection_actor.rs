@@ -471,6 +471,7 @@ fn first_reservation_actor() {
         requested_configuration: configuration.clone(),
         store_witness: Uuid::new_v4(),
         first_snapshot: true,
+        passage_commitment: None,
         lock,
     };
     let trace = |point: &str, reservation: &AdmissionReservation| {

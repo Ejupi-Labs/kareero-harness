@@ -1,5 +1,5 @@
 //! Exact admission identities shared with the native custody supplier.
-use super::{Hash, Id, SavedBinding, valid_id};
+use super::{Hash, Id, SavedBinding, valid_hash, valid_id};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -66,6 +66,46 @@ pub struct AdmissionLockWitness {
     pub nonce: Uuid,
 }
 
+/// Compact identity of the current native confirmation for one original.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "PassageCommitmentFields")]
+pub struct PassageCommitment {
+    operation: Uuid,
+    revision: u32,
+    evidence_digest: Hash,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassageCommitmentFields {
+    operation: Uuid,
+    revision: u32,
+    evidence_digest: Hash,
+}
+
+impl TryFrom<PassageCommitmentFields> for PassageCommitment {
+    type Error = &'static str;
+
+    fn try_from(fields: PassageCommitmentFields) -> Result<Self, Self::Error> {
+        Self::new(fields.operation, fields.revision, fields.evidence_digest)
+            .ok_or("invalid passage commitment")
+    }
+}
+
+impl PassageCommitment {
+    pub(crate) fn new(operation: Uuid, revision: u32, evidence_digest: Hash) -> Option<Self> {
+        (operation.get_version_num() == 4 && operation.get_variant() == uuid::Variant::RFC4122
+            && revision > 0 && valid_hash(&evidence_digest))
+            .then_some(Self { operation, revision, evidence_digest })
+    }
+}
+
+fn present_commitment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PassageCommitment>, D::Error> {
+    PassageCommitment::deserialize(deserializer).map(Some)
+}
+
 /// The profile owner retains this exact identity before the inspection store may publish.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +116,8 @@ pub struct AdmissionReservation {
     pub store_witness: Uuid,
     pub first_snapshot: bool,
     pub lock: AdmissionLockWitness,
+    #[serde(default, deserialize_with = "present_commitment", skip_serializing_if = "Option::is_none")]
+    pub passage_commitment: Option<PassageCommitment>,
 }
 
 #[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]

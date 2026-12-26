@@ -373,6 +373,18 @@ fn first_reservation_commits_to_the_current_confirmation_of_the_exact_saved_file
     let legacy: AdmissionReservation = serde_json::from_value(legacy_json.clone()).unwrap();
     assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_json);
     let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    let historical = format!(
+        concat!(
+            r#"{{"request":{},"attempt_id":"first-attempt","requested_configuration":"{}","#,
+            r#""store_witness":"{}","first_snapshot":true,"lock":{}}}"#,
+        ),
+        serde_json::to_string(&start(&original_binding, "original-inspection")).unwrap(),
+        CONFIGURATION,
+        legacy.store_witness,
+        serde_json::to_string(&legacy.lock).unwrap(),
+    );
+    assert_eq!(legacy_bytes, historical.as_bytes());
+    assert_eq!(serde_json::from_slice::<AdmissionReservation>(historical.as_bytes()).unwrap(), legacy);
     let legacy_proof = legacy.continuation().unwrap();
     assert_eq!(legacy_proof.reservation_digest, sha256(&legacy_bytes));
 

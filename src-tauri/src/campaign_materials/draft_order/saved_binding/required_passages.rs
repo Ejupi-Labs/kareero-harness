@@ -2,7 +2,7 @@
 //! Only the structural commitments and positions enter the inspection ledger.
 use super::{ComparedParagraph, OriginalObservation, Reason};
 use crate::saved_cv_inspection::{
-    contract::{ReviewKey, Reviewer, VerifiedSavedVersion, sha256, valid_hash},
+    contract::{PassageCommitment, ReviewKey, Reviewer, VerifiedSavedVersion, sha256, valid_hash},
     native_custody::{PassageClaim, PassageConfirmation, PassagePositions},
     plain_content::{self, Provenance, RetainedReview, Style},
     role_evidence::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping},
@@ -25,6 +25,17 @@ pub(crate) struct InspectionPassageEvidence {
     pub(crate) revision: u32,
     pub(crate) confirmed_at_ms: i64,
     pub(crate) roles: RoleEvidence,
+}
+
+impl InspectionPassageEvidence {
+    pub(crate) fn commitment(&self) -> Result<PassageCommitment, Reason> {
+        PassageCommitment::new(
+            self.operation,
+            self.revision,
+            digest(&("inspection-passage-commitment-v1", self))?,
+        )
+        .ok_or(Reason::Evidence)
+    }
 }
 
 pub(crate) struct MatchedPassages {

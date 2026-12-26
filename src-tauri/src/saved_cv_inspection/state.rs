@@ -850,7 +850,10 @@ impl InspectionStore {
         lock: Option<AdmissionLockWitness>,
     ) -> bool {
         let reservation = &entry.reservation;
-        if entry.phase != ReservationPhase::Unpublished || lock != Some(reservation.lock) {
+        if entry.phase != ReservationPhase::Unpublished
+            || lock != Some(reservation.lock)
+            || reservation.passage_commitment.is_some()
+        {
             return false;
         }
         let request = &reservation.request;
@@ -1385,6 +1388,7 @@ impl InspectionStore {
                     requested_configuration: attempt.requested_configuration.clone(),
                     store_witness: snapshot.admission_witness,
                     first_snapshot: first_admission,
+                    passage_commitment: None,
                     lock: lock.initialize()?,
                 };
                 self.sync_directory()?;
@@ -1434,7 +1438,10 @@ impl InspectionStore {
             return Err(Failure::BindingUnconfirmed);
         }
         if !matches!(self.read_snapshot()?, SnapshotReadback::Absent)
-            || !self.can_continue(entry, None, Some(lock))
+            || entry.phase != ReservationPhase::Unpublished
+            || reservation.lock != lock
+            || !reservation.first_snapshot
+            || reservation.request.intent.predecessor().is_some()
             || !reservation.request.valid()
             || !valid_id(&reservation.attempt_id)
             || !valid_hash(&reservation.requested_configuration)
@@ -2554,6 +2561,7 @@ mod tests {
                 requested_configuration: CONFIGURATION.into(),
                 store_witness: Uuid::new_v4(),
                 first_snapshot: true,
+                passage_commitment: None,
                 lock,
             },
             phase: ReservationPhase::Unpublished,
@@ -6363,6 +6371,7 @@ mod tests {
                     requested_configuration: CONFIGURATION.into(),
                     store_witness,
                     first_snapshot: true,
+                    passage_commitment: None,
                     lock: AdmissionLockWitness { file, nonce },
                 },
             );
@@ -6729,6 +6738,7 @@ mod tests {
                     lock: AdmissionLockWitness { file, nonce },
                     first_snapshot: true,
                     requested_configuration: CONFIGURATION.into(),
+                    passage_commitment: None,
                 },
             );
             if role == "read" {

@@ -195,7 +195,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
             &path,
             generation,
             &witnesses,
-            file,
+            (file, None),
             &|| true,
             &|_| true,
         )
@@ -226,6 +226,7 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
         requested_configuration: CONFIGURATION.into(),
         store_witness: Uuid::new_v4(),
         first_snapshot: true,
+        passage_commitment: None,
         lock: AdmissionLockWitness {
             file: StoreFile::bind(&child, INSPECTION_LOCK_FILE, true)
                 .unwrap()
@@ -574,7 +575,7 @@ fn primed_passage_ledger_is_read_only_without_an_inspection_start() {
             &path,
             generation,
             &witnesses,
-            &saved,
+            (&saved, None),
             &|| true,
             &|_| true,
         )
