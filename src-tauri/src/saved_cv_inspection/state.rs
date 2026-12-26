@@ -343,6 +343,28 @@ impl DecisionRecord {
 }
 
 impl Attempt {
+    fn admitted(request: &AdmissionRequest, id: Id, configuration: &str) -> Self {
+        Self {
+            operation_id: request.operation_id.clone(),
+            intent: request.intent.clone(),
+            id,
+            requested_configuration: configuration.into(),
+            stage: Stage::Admitted,
+            status: AttemptStatus::Open {},
+            text_evidence: None,
+            pages: None,
+            coverage_commitment: None,
+            position: None,
+            position_revision: 0,
+            position_visit: None,
+            pending_positions: Vec::new(),
+            checks: Vec::new(),
+            findings: Vec::new(),
+            settlement_revision: 0,
+            decisions: Vec::new(),
+        }
+    }
+
     fn request(&self, binding: &SavedBinding) -> AdmissionRequest {
         AdmissionRequest {
             operation_id: self.operation_id.clone(),
@@ -1421,6 +1443,70 @@ impl InspectionStore {
         Ok(value)
     }
 
+    /// Encode the exact first bound snapshot for native publication and passive readback.
+    /// The generic snapshot decoder has no authority to read this inspection record.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn confirmed_first_snapshot(reservation: &AdmissionReservation) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundSnapshot<'a> {
+            version: u32,
+            admission_witness: Uuid,
+            records: [BoundRecord<'a>; 1],
+        }
+
+        #[derive(Serialize)]
+        struct BoundRecord<'a> {
+            binding: &'a SavedBinding,
+            attempts: [BoundAttempt; 1],
+        }
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundAttempt {
+            #[serde(flatten)]
+            attempt: Attempt,
+            reservation_digest: Hash,
+        }
+
+        let request = &reservation.request;
+        let unavailable = Failure::InspectionStateUnreadable;
+        if !request.valid()
+            || !matches!(&request.binding.lineage, SavedLineage::Draft { .. })
+            || !matches!(request.intent, AdmissionIntent::Start {})
+            || !reservation.first_snapshot
+            || reservation.passage_commitment.is_none()
+            || !valid_id(&reservation.attempt_id)
+            || !valid_hash(&reservation.requested_configuration)
+            || [reservation.store_witness, reservation.lock.nonce]
+                .iter()
+                .any(|id| id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122)
+        {
+            return Err(unavailable);
+        }
+        let proof = reservation.continuation().map_err(|_| unavailable)?;
+        let bytes = serde_json::to_vec(&BoundSnapshot {
+            version: VERSION,
+            admission_witness: reservation.store_witness,
+            records: [BoundRecord {
+                binding: &request.binding,
+                attempts: [BoundAttempt {
+                    attempt: Attempt::admitted(
+                        request,
+                        reservation.attempt_id.clone(),
+                        &reservation.requested_configuration,
+                    ),
+                    reservation_digest: proof.reservation_digest,
+                }],
+            }],
+        })
+        .map_err(|_| unavailable)?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(unavailable);
+        }
+        Ok(bytes)
+    }
+
     /// The ordinary native reader already holds the original, existing lock
     /// and has read the sole first ledger row. Prove the narrower passive state
     /// without issuing a continuation or consulting installed configuration.
@@ -1817,28 +1903,14 @@ impl InspectionStore {
             {
                 return Err(Failure::EvidenceUnconfirmed);
             }
-            let attempt = Attempt {
-                operation_id: request.operation_id.clone(),
-                intent: request.intent.clone(),
-                id: reservation.map_or_else(
+            let attempt = Attempt::admitted(
+                request,
+                reservation.map_or_else(
                     || Uuid::new_v4().to_string(),
                     |reserved| reserved.attempt_id.clone(),
                 ),
-                requested_configuration: requested_configuration.into(),
-                stage: Stage::Admitted,
-                status: AttemptStatus::Open {},
-                text_evidence: None,
-                pages: None,
-                coverage_commitment: None,
-                position: None,
-                position_revision: 0,
-                position_visit: None,
-                pending_positions: Vec::new(),
-                checks: Vec::new(),
-                findings: Vec::new(),
-                settlement_revision: 0,
-                decisions: Vec::new(),
-            };
+                requested_configuration,
+            );
             let mut receipt = attempt.readback(binding, true, artifacts);
             receipt.reservation_digest = continuation.map(|proof| proof.reservation_digest.clone());
             record.attempts.push(attempt);
