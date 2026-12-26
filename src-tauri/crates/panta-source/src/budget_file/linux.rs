@@ -6,7 +6,10 @@ use rusqlite::{Connection, OpenFlags, ffi};
 use rustix::fd::BorrowedFd;
 use rustix::{
     fd::{AsFd, AsRawFd, OwnedFd},
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, mkdirat, open, openat, statat},
+    fs::{
+        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Stat, fstat, mkdirat, open, openat,
+        renameat_with, statat,
+    },
     io::Errno,
 };
 #[cfg(test)]
@@ -16,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::ptr::null_mut;
 use std::{
     ffi::{CStr, CString, c_void},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     ptr::NonNull,
 };
 
@@ -56,29 +59,128 @@ fn child(dir: &OwnedFd, name: &CStr) -> Result<Option<Stat>, AccessError> {
 }
 
 pub(crate) struct ReviewRoot {
-    root: OwnedFd,
+    ancestry: Vec<OwnedFd>,
     identity: Identity,
 }
 
 impl ReviewRoot {
     pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
-        let root = HeldBudget::open_profile(profile)?;
+        let ancestry = Self::open_ancestry(profile)?;
+        let root = ancestry.last().ok_or(UNAVAILABLE)?;
         let identity = checked(
-            fstat(&root).map_err(|_| UNAVAILABLE)?,
+            fstat(root).map_err(|_| UNAVAILABLE)?,
             FileType::Directory,
             false,
         )?;
-        let held = Self { root, identity };
+        let held = Self { ancestry, identity };
         held.verify(profile)?;
         Ok(held)
     }
 
+    fn open_ancestry(profile: &Path) -> Result<Vec<OwnedFd>, AccessError> {
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut parts = profile.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(UNAVAILABLE);
+        }
+        let mut ancestry = vec![open("/", flags, Mode::empty()).map_err(|_| UNAVAILABLE)?];
+        for component in parts {
+            let Component::Normal(name) = component else {
+                return Err(UNAVAILABLE);
+            };
+            let held = ancestry.last().ok_or(UNAVAILABLE)?;
+            ancestry.push(openat(held, name, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?);
+        }
+        Ok(ancestry)
+    }
+
+    fn root(&self) -> Result<&OwnedFd, AccessError> {
+        self.ancestry.last().ok_or(UNAVAILABLE)
+    }
+
     pub(crate) fn verify(&self, profile: &Path) -> Result<(), AccessError> {
-        let named = statat(CWD, profile, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
-        if checked(named, FileType::Directory, false)? != self.identity {
+        let named = Self::open_ancestry(profile)?;
+        if named.len() != self.ancestry.len() {
+            return Err(UNAVAILABLE);
+        }
+        for (original, current) in self.ancestry.iter().zip(&named) {
+            let original = fstat(original).map_err(|_| UNAVAILABLE)?;
+            let current = fstat(current).map_err(|_| UNAVAILABLE)?;
+            if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+                return Err(UNAVAILABLE);
+            }
+        }
+        let root = fstat(named.last().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+        if checked(root, FileType::Directory, false)? != self.identity {
             return Err(UNAVAILABLE);
         }
         Ok(())
+    }
+
+    fn verify_descriptor_path(&self) -> Result<(), AccessError> {
+        let descriptor_path = format!("/proc/self/fd/{}", self.root()?.as_raw_fd());
+        let rooted =
+            statat(CWD, descriptor_path.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        if checked(rooted, FileType::Directory, false)? != self.identity {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn open_directory(
+        &self,
+        profile: &Path,
+        create: bool,
+        after_stage: impl FnOnce(&CStr),
+    ) -> Result<(OwnedFd, bool), AccessError> {
+        let root = self.root()?;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if create {
+            let stage = CString::new(format!(
+                ".new-swiss-listing-access-{}",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .map_err(|_| UNAVAILABLE)?;
+            mkdirat(root, stage.as_c_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)
+                .map_err(|_| UNAVAILABLE)?;
+            let held =
+                openat(root, stage.as_c_str(), flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+            let actual = checked(
+                fstat(&held).map_err(|_| UNAVAILABLE)?,
+                FileType::Directory,
+                true,
+            )?;
+            let require_name = |name| {
+                let named = child(root, name)?.ok_or(UNAVAILABLE)?;
+                if checked(named, FileType::Directory, true)? != actual {
+                    return Err(UNAVAILABLE);
+                }
+                Ok(())
+            };
+            after_stage(&stage);
+            require_name(stage.as_c_str())?;
+            self.verify(profile)?;
+            match renameat_with(
+                root,
+                stage.as_c_str(),
+                root,
+                DIRECTORY,
+                RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => {
+                    require_name(DIRECTORY)?;
+                    return Ok((held, true));
+                }
+                Err(Errno::EXIST) => {
+                    // A losing stage has no ledger. Leave its private marker in
+                    // place because unlink does not bind the entry to the held fd.
+                    require_name(stage.as_c_str())?;
+                }
+                Err(_) => return Err(UNAVAILABLE),
+            }
+        }
+        let directory = openat(root, DIRECTORY, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        Ok((directory, false))
     }
 
     pub(crate) fn open(
@@ -86,6 +188,7 @@ impl ReviewRoot {
         profile: &Path,
         expected: Option<[u8; 32]>,
         before_use: impl FnOnce(),
+        after_stage: impl FnOnce(&CStr),
         after_leaf: impl FnOnce(),
     ) -> Result<OrdinaryOpening, AccessError> {
         let prior = super::binding(profile)?;
@@ -94,26 +197,11 @@ impl ReviewRoot {
         }
         self.verify(profile)?;
         before_use();
+        self.verify(profile)?;
+        self.verify_descriptor_path()?;
 
-        // Only this mkdir winner may create the leaf. An existing incomplete
-        // marker always stays ambiguous, even if a different opener won mkdir.
-        let fresh = if prior.is_none() {
-            match mkdirat(&self.root, DIRECTORY, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
-                Ok(()) => true,
-                Err(Errno::EXIST) => false,
-                Err(_) => return Err(UNAVAILABLE),
-            }
-        } else {
-            false
-        };
+        let (directory, fresh) = self.open_directory(profile, prior.is_none(), after_stage)?;
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let directory = openat(
-            &self.root,
-            DIRECTORY,
-            flags | OFlags::DIRECTORY,
-            Mode::empty(),
-        )
-        .map_err(|_| UNAVAILABLE)?;
         let provider = checked(
             fstat(&directory).map_err(|_| UNAVAILABLE)?,
             FileType::Directory,
@@ -192,8 +280,9 @@ impl ReviewRoot {
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
-            &name,
+            name.as_str(),
         )?;
+        self.verify(profile)?;
         if super::binding(profile)? != Some(binding) {
             return Err(UNAVAILABLE);
         }
@@ -590,6 +679,34 @@ mod ordinary_open_tests {
     use uuid::Uuid;
 
     #[test]
+    fn exchanging_a_staged_provider_directory_neither_publishes_nor_initializes_the_substitute() {
+        use std::{
+            ffi::OsStr,
+            os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        };
+
+        let profile = tempfile::tempdir().unwrap();
+        let retired = profile.path().join("original-staging-directory");
+        let mut replacement = None;
+        let opened = Budget::open_review_after_stage(profile.path(), |name| {
+            let path = profile.path().join(OsStr::from_bytes(name.to_bytes()));
+            fs::rename(&path, &retired).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            fs::write(path.join("synthetic-evidence"), b"evidence").unwrap();
+            replacement = Some(path);
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert!(!profile.path().join("swiss-listing-access").exists());
+        assert_eq!(fs::read_dir(retired).unwrap().count(), 0);
+        let replacement = replacement.unwrap();
+        assert_eq!(
+            fs::read(replacement.join("synthetic-evidence")).unwrap(),
+            b"evidence"
+        );
+        assert_eq!(fs::read_dir(replacement).unwrap().count(), 1);
+    }
+
+    #[test]
     fn independent_preview_openers_can_register_and_close_at_the_same_time() {
         use std::{sync::Barrier, thread};
 
@@ -685,6 +802,18 @@ mod ordinary_open_tests {
             ),
             Err(AccessError::LocalStateUnavailable)
         );
+        drop(observed);
+        let mut reopened = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            reopened.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                1002
+            ),
+            Err(AccessError::LocalStateUnavailable)
+        );
         older_writer.execute_batch("ROLLBACK").unwrap();
         earlier
             .settle(
@@ -707,6 +836,19 @@ mod ordinary_open_tests {
             ),
             Err(AccessError::WaitUntil(62_001))
         );
+        let new_consent = Uuid::new_v4();
+        reopened
+            .reserve(
+                new_consent,
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                62_002,
+            )
+            .unwrap();
+        reopened
+            .settle(new_consent, Settlement::Finished, 62_003)
+            .unwrap();
         let ordinary = Connection::open(unrelated.path().join("unrelated.sqlite3")).unwrap();
         ordinary
             .execute_batch("CREATE TABLE original(value INTEGER); INSERT INTO original VALUES(1)")

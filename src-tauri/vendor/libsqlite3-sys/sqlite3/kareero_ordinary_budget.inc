@@ -118,13 +118,26 @@ SQLITE_API int kareero_sqlite_ordinary_budget_register(const char *name,int dire
   p->directory = directory;
   p->leaf = leaf;
   sqlite3_snprintf(sizeof(p->path),p->path,"/proc/self/fd/%d/%s",directory,kareeroBudgetMain);
-  p->vfs = *stock;
-  p->vfs.pNext = 0;
+  /* Do not read stock->pNext: SQLite may concurrently update its VFS list.
+   * Keep the v2 callbacks and omit the global system-call controls. */
+  p->vfs.iVersion = 2;
+  p->vfs.szOsFile = stock->szOsFile;
+  p->vfs.mxPathname = stock->mxPathname;
   p->vfs.zName = p->name;
+  p->vfs.pAppData = stock->pAppData;
   p->vfs.xFullPathname = kareeroBudgetFullPath;
   p->vfs.xOpen = kareeroBudgetOpen;
   p->vfs.xAccess = kareeroBudgetAccess;
   p->vfs.xDelete = kareeroBudgetDelete;
+  p->vfs.xDlOpen = stock->xDlOpen;
+  p->vfs.xDlError = stock->xDlError;
+  p->vfs.xDlSym = stock->xDlSym;
+  p->vfs.xDlClose = stock->xDlClose;
+  p->vfs.xRandomness = stock->xRandomness;
+  p->vfs.xSleep = stock->xSleep;
+  p->vfs.xCurrentTime = stock->xCurrentTime;
+  p->vfs.xGetLastError = stock->xGetLastError;
+  p->vfs.xCurrentTimeInt64 = stock->xCurrentTimeInt64;
   int rc = sqlite3_vfs_register(&p->vfs,0);
   if( rc!=SQLITE_OK ){
     sqlite3_free(p->name);

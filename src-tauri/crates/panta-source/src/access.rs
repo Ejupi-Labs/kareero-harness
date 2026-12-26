@@ -200,6 +200,11 @@ struct Pending {
 pub struct PantaAccess {
     current: Mutex<Option<Pending>>,
     budget: Arc<Mutex<BudgetState>>,
+    #[cfg(target_os = "linux")]
+    review_origin: Option<(
+        Arc<crate::budget_file::linux::ReviewRoot>,
+        std::path::PathBuf,
+    )>,
     client: reqwest::Client,
 }
 
@@ -260,8 +265,10 @@ impl PantaAccess {
     /// Open an ordinary review connection without initializing a missing provider ledger.
     #[cfg(any(target_os = "linux", windows))]
     pub fn for_review(profile: &Path) -> Result<Self, AccessError> {
-        Self::with_budget(|| {
-            let original = PreviewBudget::pin(profile)?;
+        let original = PreviewBudget::pin(profile)?;
+        #[cfg(target_os = "linux")]
+        let review_origin = Some(original.review_origin());
+        let access = Self::with_budget(|| {
             if original.has_history() {
                 Ok(BudgetState::Ready(original.open(|| ())?))
             } else {
@@ -271,6 +278,11 @@ impl PantaAccess {
                     before_open: None,
                 })
             }
+        })?;
+        Ok(Self {
+            #[cfg(target_os = "linux")]
+            review_origin,
+            ..access
         })
     }
 
@@ -286,6 +298,8 @@ impl PantaAccess {
         Ok(Self {
             current: Mutex::new(None),
             budget: Arc::new(Mutex::new(budget()?)),
+            #[cfg(target_os = "linux")]
+            review_origin: None,
             client,
         })
     }
@@ -304,6 +318,10 @@ impl PantaAccess {
         operation: &ReadOperation,
         attempt: AttemptKind,
     ) -> Result<ReadPreview, AccessError> {
+        #[cfg(target_os = "linux")]
+        if let Some((root, profile)) = &self.review_origin {
+            root.verify(profile)?;
+        }
         let mut current = self
             .current
             .lock()
@@ -432,6 +450,11 @@ impl PantaAccess {
         // its waiter. Across abrupt process exit the persisted in-flight row
         // prevents a duplicate request or bypass of an unobserved provider hold.
         tokio::spawn(async move {
+            budget
+                .lock()
+                .map_err(|_| AccessError::LocalStateUnavailable)?
+                .ready()?
+                .verify_before_transport()?;
             let (request_id, error_diagnostic, outcome) = match read(request.url.clone()).await {
                 Ok(reply) => (
                     reply.request_id.clone(),

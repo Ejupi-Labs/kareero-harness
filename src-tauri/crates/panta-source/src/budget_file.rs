@@ -47,13 +47,18 @@ fn windows_object(
 ) -> Result<(fs::File, [u8; 16]), AccessError> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let share =
         FILE_SHARE_READ | FILE_SHARE_WRITE | if share_delete { FILE_SHARE_DELETE } else { 0 };
-    let file = fs::OpenOptions::new()
-        .read(true)
+    let mut options = fs::OpenOptions::new();
+    if directory && !share_delete {
+        options.access_mode(FILE_READ_ATTRIBUTES);
+    } else {
+        options.read(true);
+    }
+    let file = options
         .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -80,6 +85,7 @@ fn windows_handle_identity(
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
         || (!directory && info.nNumberOfLinks != 1)
+        || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
     {
         return Err(UNAVAILABLE);
     }
@@ -137,22 +143,48 @@ impl WindowsReviewRoot {
 #[cfg(windows)]
 impl WindowsReviewGuard {
     pub(crate) fn prepare_history(&self) -> Result<(fs::File, fs::File, bool), AccessError> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, MoveFileExW,
         };
 
         let provider = self.path.join("swiss-listing-access");
-        let fresh = match fs::create_dir(&provider) {
-            Ok(()) => true,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
-            Err(_) => return Err(UNAVAILABLE),
-        };
-        if !fresh {
-            let (directory, leaf) = self.hold_history()?;
-            return Ok((directory, leaf, false));
+        if provider.try_exists().map_err(|_| UNAVAILABLE)? {
+            return self
+                .hold_history()
+                .map(|(directory, leaf)| (directory, leaf, false));
         }
-        let (directory, _) = windows_object(&provider, true, false)?;
+
+        let stage = self.path.join(format!(
+            ".new-swiss-listing-access-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir(&stage).map_err(|_| UNAVAILABLE)?;
+        let (_stage_witness, staged) = windows_object(&stage, true, true)?;
+        let wide = |name: &Path| {
+            let mut encoded: Vec<_> = name.as_os_str().encode_wide().collect();
+            if encoded.contains(&0) {
+                return Err(UNAVAILABLE);
+            }
+            encoded.push(0);
+            Ok(encoded)
+        };
+        let from = wide(&stage)?;
+        let to = wide(&provider)?;
+        if identity(&stage, true, true)? != staged {
+            return Err(UNAVAILABLE);
+        }
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            // A competing winner may have published its original. Never clean up
+            // its marker or any staging name whose identity is uncertain.
+            return self
+                .hold_history()
+                .map(|(directory, leaf)| (directory, leaf, false));
+        }
+        let (directory, published) = windows_object(&provider, true, false)?;
+        if published != staged {
+            return Err(UNAVAILABLE);
+        }
         let leaf = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -187,10 +219,7 @@ impl WindowsReviewGuard {
                 std::ptr::from_mut(&mut actual).cast(),
             )
         };
-        if result != ffi::SQLITE_OK
-            || actual.is_null()
-            || db.is_readonly(rusqlite::DatabaseName::Main)?
-        {
+        if result != ffi::SQLITE_OK || actual.is_null() || db.is_readonly(rusqlite::MAIN_DB)? {
             return Err(UNAVAILABLE);
         }
         let actual = windows_handle_identity(actual, false)?;

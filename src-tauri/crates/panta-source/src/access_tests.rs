@@ -586,8 +586,9 @@ async fn substitution_after_the_final_path_check_cannot_open_the_new_root() {
             .unwrap()
             .consent_id;
         let moved = profile.clone();
+        let held_original = original.clone();
         access.before_first_budget_open(move || {
-            fs::rename(&moved, &original).unwrap();
+            fs::rename(&moved, &held_original).unwrap();
             fs::rename(&standby, &moved).unwrap();
         });
         assert_eq!(
@@ -608,6 +609,23 @@ async fn substitution_after_the_final_path_check_cannot_open_the_new_root() {
         } else {
             assert_no_provider_history(&profile);
         }
+        fs::rename(&profile, parent.path().join("checked-substitute")).unwrap();
+        fs::rename(original, &profile).unwrap();
+        assert_no_provider_history(&profile);
+        let cold = PantaAccess::for_review(&profile).unwrap();
+        assert!(
+            attempt(
+                &cold,
+                &search("research"),
+                AttemptKind::Initial,
+                NOW,
+                Ok(first_page(NOW))
+            )
+            .await
+            .unwrap()
+            .outcome
+            .is_ok()
+        );
     }
 }
 
@@ -694,6 +712,87 @@ async fn overlapping_confirmations_serialize_the_first_open_on_one_connection() 
     assert_eq!(handoffs.load(Ordering::SeqCst), 1);
     first_task.await.unwrap();
     second_task.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn independent_first_confirmations_share_one_published_budget() {
+    use std::{sync::Barrier, time::Duration};
+    use tokio::sync::{mpsc, watch};
+
+    let profile = tempdir().unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let (release, response) = watch::channel(false);
+    let (finished, mut results) = mpsc::channel(2);
+    let mut tasks = Vec::new();
+    for query in ["research", "chemistry"] {
+        let mut access = PantaAccess::for_review(profile.path()).unwrap();
+        let gate = Arc::clone(&gate);
+        let handoffs = Arc::clone(&handoffs);
+        let response = response.clone();
+        let finished = finished.clone();
+        access.before_first_budget_open(move || {
+            gate.wait();
+        });
+        let consent = access
+            .review(&search(query), AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        tasks.push((access, consent, handoffs, response, finished));
+    }
+    assert_no_provider_history(profile.path());
+    let tasks: Vec<_> = tasks
+        .into_iter()
+        .map(|(access, consent, handoffs, mut response, finished)| {
+            tokio::spawn(async move {
+                let result = access
+                    .confirm_with(
+                        consent,
+                        move |_| async move {
+                            handoffs.fetch_add(1, Ordering::SeqCst);
+                            response.wait_for(|ready| *ready).await.unwrap();
+                            Ok(first_page(NOW))
+                        },
+                        || at(NOW),
+                    )
+                    .await;
+                finished.send(result).await.unwrap();
+            })
+        })
+        .collect();
+    let timeout = Duration::from_secs(5);
+    let refused = tokio::time::timeout(timeout, results.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        refused,
+        Err(AccessError::UnsettledAttempt | AccessError::LocalStateUnavailable)
+    ));
+    release.send(true).unwrap();
+    let received = tokio::time::timeout(timeout, results.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(received.unwrap().outcome.is_ok());
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        crate::budget_file::path(profile.path()),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let total: (i64, i64) = db
+        .query_row(
+            "SELECT count(*),sum(state='finished') FROM attempts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, (1, 1));
 }
 
 #[tokio::test]
