@@ -61,6 +61,26 @@ class RouteReceiptTests(unittest.TestCase):
             changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
+    def test_edit_refusals_are_confined_to_the_first_saved_note(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('private-note-saved') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        for action in ('edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original'):
+            with self.subTest(action=action):
+                bounded = {**receipt, 'reason': 'company-draft-private-edit-' + action}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                for prefix in (expected[:end - 1], expected[:end + 1]):
+                    self.assertIsNone(check.valid_receipt({**bounded, 'observations': list(prefix)}, route, pins, 0))
+                for wrong in ({'outcome': 'PASS'}, {'reason': bounded['reason'] + '-other'},
+                              {'evidence': {**bounded['evidence'], 'saved': 'e' * 64}},
+                              {'raw': 'text'}):
+                    self.assertIsNone(check.valid_receipt({**bounded, **wrong}, route, pins, 0))
+
     def test_passive_native_read_phases_require_the_failed_original_writer_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}

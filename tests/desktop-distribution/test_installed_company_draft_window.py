@@ -37,6 +37,106 @@ def stock_applicant_window(accessibility):
 
 
 class CompanyDraftWindowTests(unittest.TestCase):
+    def test_editor_return_waits_only_for_the_exact_previous_private_note_view(self):
+        for entry in ('Edit note', 'Keep editing'):
+            for fault in ('immediate', 'settling', 'stuck', 'changed previous', 'wrong text', 'rival', 'blurred',
+                          'wrong employer', 'rebound field', 'regressed', 'missing Save', 'changed privacy'):
+                with self.subTest(entry=entry, fault=fault):
+                    self.check_return_to_editor(entry, fault)
+
+    def check_return_to_editor(self, entry, fault):
+        app = Mock()
+        app._word_draft_exact_inventory = False
+        company = driver.company_heading(driver.ORIGINAL)
+        panel = company, driver.NOTE_REGION
+        note = (0, 1)
+        keys = []
+        app.key.side_effect = keys.append
+
+        def part(slot, role, name, identity):
+            return {**row((*note, slot), role, name), 'identity': identity}
+
+        def stable():
+            return [{**row((0,), 'landmark', driver.COMPANY_REGION), 'identity': 'company'},
+                    {**row((0, 0), 'heading', company), 'identity': 'title'},
+                    {**row(note, 'landmark', panel[1]), 'identity': 'note'},
+                    part(0, 'heading', panel[1], 'note-title'), part(1, 'paragraph', company, 'employer'),
+                    part(2, 'paragraph', driver.NOTE_PRIVACY, 'privacy')]
+
+        editing = entry == 'Edit note'
+        prior = driver.NOTE if editing else 'Discard your unsaved note changes?'
+        expected = driver.NOTE if editing else driver.UNSAVED
+        labels = (entry, 'Remove note', 'Close private note') if editing else (entry, 'Discard changes')
+
+        def previous():
+            controls = [part(i + 4, 'push button', label, label) for i, label in enumerate(labels)]
+            controls[0]['states'].add('FOCUSED')
+            return [*stable(), part(3, 'paragraph', prior, 'prompt'), *controls]
+
+        def editor():
+            field = part(3, 'entry', 'Your private note', 'new')
+            field.update(raw_note=expected, description=company + ' ' + driver.NOTE_PRIVACY,
+                         note_description_targets=('employer', 'privacy'))
+            field['states'].update(('EDITABLE', 'FOCUSED'))
+            return [*stable(), field, part(4, 'push button', 'Save note', 'save'),
+                    part(5, 'push button', 'Cancel', 'cancel')]
+
+        after = [editor(), editor()]
+        if fault == 'settling':
+            after.insert(0, previous())
+        elif fault == 'changed previous':
+            after.insert(0, previous())
+            after[0][6]['identity'] = 'another'
+        elif fault == 'regressed':
+            after[1] = previous()
+        elif fault == 'wrong text':
+            after[0][6]['raw_note'] += ' changed'
+        elif fault == 'rival':
+            after[0].append(part(6, 'entry', 'Your private note', 'other'))
+        elif fault == 'blurred':
+            after[0][6]['states'].discard('FOCUSED')
+        elif fault == 'wrong employer':
+            after[0][4]['name'] = 'Another employer'
+        elif fault == 'changed privacy':
+            after[0][5]['identity'] = 'other-privacy'
+        elif fault == 'rebound field':
+            after[1][6]['identity'] = 'replacement'
+        elif fault == 'missing Save':
+            del after[0][7]
+
+        def snapshot(*_args, **_kwargs):
+            self.assertTrue(app._word_draft_exact_inventory)
+            if not keys or fault == 'stuck':
+                return previous()
+            return after.pop(0)
+
+        clock = [1.0]
+
+        def advance(_):
+            clock[0] += 8
+
+        before = previous()
+        anchors = driver.private_note_editor_anchors(before, panel)[2]
+        with (patch.object(driver, 'snapshot', side_effect=snapshot), patch.object(driver, 'keyboard'),
+              patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(driver.time, 'sleep', side_effect=advance)):
+            def activate():
+                return driver.resume_note_editor(app, panel, entry, expected, anchors)
+            if fault in ('immediate', 'settling'):
+                field = activate()
+                self.assertEqual(field['identity'], 'new')
+                self.assertEqual(field['raw_note'], expected)
+                self.assertFalse(after)
+            else:
+                with self.assertRaises(CheckFailure):
+                    activate()
+                if fault == 'stuck':
+                    self.assertGreaterEqual(clock[0], 16)
+                elif fault not in ('regressed', 'rebound field'):
+                    self.assertGreaterEqual(len(after), 1)
+        self.assertEqual(keys, ['Return'])
+        self.assertFalse(app._word_draft_exact_inventory)
+
     def native_tree(self):
         def node(*children, owner=7):
             item = Mock()
@@ -724,8 +824,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
         edit = stage == "edit"
         add = native("push button", "Edit note" if edit else "Add note")
         empty = native("paragraph", driver.NOTE if edit else "No private note saved.")
+        saved_actions = (native("push button", "Remove note"), native("push button", "Close private note")) if edit else ()
         children(root, title, note, *((sibling,) if unrelated_editor else ()))
-        children(note, heading, employer, privacy, empty, add)
+        children(note, heading, employer, privacy, empty, add, *saved_actions)
         if fault == "nonstandard original slots":
             children(note, heading, intervening, employer, privacy, empty, add)
         display.getChildAtIndex.side_effect = lambda _: root
@@ -871,7 +972,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     self.assertEqual(saved.call_args.args[2].description_paths, ((0, 1, 1), (0, 1, 2)))
             else:
                 expected = {"readback": "private-note-readback-control", "save": "private-note-save-control",
-                            "edit": "note"}.get(stage) if fault == "rebound privacy anchor" else None
+                            "edit": "private-edit-selection"}.get(stage) if fault == "rebound privacy anchor" else None
                 with self.assertRaises(CheckFailure) as refused:
                     action = driver.discard_private_edit if edit else driver.private_save
                     action(app, company)
