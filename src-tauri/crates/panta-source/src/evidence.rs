@@ -380,6 +380,6 @@ impl DetailBody {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 #[path = "retained_evidence.rs"]
 pub(crate) mod retained_evidence;

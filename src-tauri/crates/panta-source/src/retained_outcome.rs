@@ -82,7 +82,7 @@ impl Binding<'_> {
     }
 }
 
-pub(super) enum Outcome {
+pub enum Outcome {
     Page {
         page: SearchPage,
         request_id: Option<String>,
@@ -95,7 +95,7 @@ pub(super) enum Outcome {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
-pub(super) enum Failure {
+pub enum Failure {
     Withdrawn,
     Dispatched {
         #[serde(with = "ReadFailureWire")]
@@ -177,14 +177,7 @@ impl Failure {
                 (delay, retry_at)
             }
         };
-        let expected = delay.map(|value| match value {
-            RetryDelay::Seconds(seconds) => i64::try_from(seconds)
-                .ok()
-                .and_then(|seconds| seconds.checked_mul(1000))
-                .and_then(|delay| observed.checked_add(delay)?.checked_add(1))
-                .unwrap_or(i64::MAX),
-            RetryDelay::Indefinite => i64::MAX,
-        });
+        let expected = delay.map(|value| crate::budget::retry_deadline(value, observed));
         require(retry_at == expected)
     }
 }

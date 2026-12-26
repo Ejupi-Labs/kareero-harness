@@ -918,7 +918,19 @@ fn check_admission(
     Ok(())
 }
 
-fn settle_rows(
+pub(crate) fn retry_deadline(delay: RetryDelay, now: i64) -> i64 {
+    match delay {
+        RetryDelay::Seconds(n) => i64::try_from(n)
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1000))
+            // The stored timestamp is rounded down to milliseconds. Round the hold outward.
+            .and_then(|milliseconds| now.checked_add(milliseconds)?.checked_add(1))
+            .unwrap_or(i64::MAX),
+        RetryDelay::Indefinite => i64::MAX,
+    }
+}
+
+pub(crate) fn settle_rows(
     tx: &Rows<'_>,
     consent: Uuid,
     settlement: Settlement,
@@ -936,16 +948,7 @@ fn settle_rows(
             delay,
             provider_wide,
         } => {
-            let until = match delay {
-                RetryDelay::Seconds(n) => i64::try_from(n)
-                    .ok()
-                    .and_then(|s| s.checked_mul(1000))
-                    // The stored timestamp is rounded down to milliseconds.
-                    // Round the hold outward so a request never goes early.
-                    .and_then(|ms| now.checked_add(ms)?.checked_add(1))
-                    .unwrap_or(i64::MAX),
-                RetryDelay::Indefinite => i64::MAX,
-            };
+            let until = retry_deadline(delay, now);
             ("retryable", until, if provider_wide { until } else { 0 })
         }
     };

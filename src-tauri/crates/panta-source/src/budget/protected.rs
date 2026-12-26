@@ -2,7 +2,12 @@ use super::{Rows, Settlement, check_admission, settle_rows};
 use crate::{
     AccessError, AttemptKind,
     budget_file::linux::{ProtectedHistory, ReviewRoot},
-    retained_search::RetainedAdmission,
+    retained_search::{
+        RetainedAdmission,
+        retained_settlement::{
+            FirstCharge, FirstSettlement, settle_first_rows, validate_links, verify_first_settled,
+        },
+    },
 };
 use private_sqlite::{
     PreparedPairResult, PrivateStoreUnavailable, initialize_panta_history, read_panta_history,
@@ -86,7 +91,10 @@ impl ProtectedBudget {
             self.history.read_pair()?,
             &self.history,
             &self.binding(),
-            |rows| Ok(read(&Rows::Protected(rows))),
+            |rows| {
+                let rows = Rows::Protected(rows);
+                Ok(validate_links(&rows, self.binding()).and_then(|()| read(&rows)))
+            },
         )?
     }
 
@@ -116,7 +124,15 @@ impl ProtectedBudget {
         let binding = self.binding();
         let mut refusal = None;
         let change = |rows: &private_sqlite::PreparedRows<'_>| {
-            change(&Rows::Protected(rows)).map_err(|error| {
+            let rows = Rows::Protected(rows);
+            (|| {
+                if initialize.is_none() {
+                    validate_links(&rows, binding)?;
+                }
+                change(&rows)?;
+                validate_links(&rows, binding)
+            })()
+            .map_err(|error| {
                 refusal = Some(error);
                 PrivateStoreUnavailable
             })
@@ -206,6 +222,19 @@ impl ProtectedBudget {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn settle_first(
+        &self,
+        charge: &FirstCharge,
+        evidence: FirstSettlement,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        let binding = self.binding();
+        self.write(None, |rows| {
+            settle_first_rows(rows, binding, charge, evidence, now)
+        })?;
+        self.read(|rows| verify_first_settled(rows, binding, charge))
     }
 
     pub(crate) fn settle(

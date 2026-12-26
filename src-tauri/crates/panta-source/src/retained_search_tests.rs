@@ -1018,6 +1018,34 @@ fn original_first_outcome_survives_reopen_without_another_admission() {
             body,
         })
         .unwrap();
+    let mut early = page.clone();
+    early.received_at = time::OffsetDateTime::from_unix_timestamp(99).unwrap();
+    let early = charged.charge.operation.fixture_first_page(early);
+    assert!(
+        charged
+            .settle_first(
+                FirstSettlement::Page {
+                    page: early,
+                    request_id: None
+                },
+                START + 1000
+            )
+            .is_err()
+    );
+    let other_operation = ReadOperation::first(review.brief.clone());
+    let crossed_page = other_operation.fixture_first_page(page.clone());
+    assert!(
+        charged
+            .settle_first(
+                FirstSettlement::Page {
+                    page: crossed_page,
+                    request_id: None
+                },
+                START + 1000
+            )
+            .is_err()
+    );
+    let page = charged.charge.operation.fixture_first_page(page);
     let mut crossed = charged.clone();
     crossed.collection = goal();
     assert!(
@@ -1136,4 +1164,88 @@ fn first_failure_and_ordinary_attempts_share_the_original_hold() {
             failure: crate::ProviderFailure::RateLimited(RetryDelay::Seconds(10)), retry_at: Some(deadline)
         }, .. }, ..
     } if deadline == START + 10_002));
+}
+
+#[test]
+fn first_withdrawal_and_unretainable_page_are_distinct_closed_outcomes() {
+    for withdraw in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut searches = RetainedSearches::new(dir.path());
+        let selected = goal();
+        let review = opt_in(&mut searches, selected, START);
+        let charge = searches
+            .reserve_start(review.consent, START, |_| Ok(()))
+            .unwrap();
+        drop(searches);
+        let prior = files(dir.path());
+        assert!(
+            charge
+                .settle_first(
+                    FirstSettlement::DispatchedFailure(crate::ReadFailure::InvalidRequest),
+                    START + 1
+                )
+                .is_err()
+        );
+        assert_eq!(files(dir.path()), prior);
+
+        let evidence = if withdraw {
+            FirstSettlement::WithdrawnBeforeHandoff
+        } else {
+            let body = br#"{"count":null,"page_count":0,"limit":5,"offset":0,"has_more":false,"next_offset":null,"snapshot_at":"2026-12-01T00:00:00Z","query":"software engineer","interpreted_terms":["software","engineer"],"query_truncated":false,"jobs":[]}"#;
+            let mut page = review
+                .brief
+                .read_first_page(&crate::Response {
+                    status: 200,
+                    content_type: Some("application/json"),
+                    retry_after: None,
+                    received_at: time::OffsetDateTime::from_unix_timestamp(101).unwrap(),
+                    body,
+                })
+                .unwrap();
+            page.interpreted_terms.push("x".repeat(201));
+            FirstSettlement::Page {
+                page: charge.charge.operation.fixture_first_page(page),
+                request_id: None,
+            }
+        };
+        charge.settle_first(evidence, START + 1000).unwrap();
+        let mut reopened = RetainedSearches::new(dir.path());
+        let result = reopened
+            .with_current_goal(
+                selected,
+                |_, _| Ok(()),
+                |current| {
+                    let origin = current.pin_shelf()?;
+                    current.with_original_first_result(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        Ok,
+                    )
+                },
+            )
+            .unwrap();
+        let RetainedFirstResult::Settled {
+            outcome:
+                RetainedFirstOutcome::Failure {
+                    failure,
+                    request_id: None,
+                },
+            ..
+        } = result
+        else {
+            panic!("closed failure required")
+        };
+        assert_eq!(
+            failure,
+            if withdraw {
+                RetainedFirstFailure::Withdrawn
+            } else {
+                RetainedFirstFailure::Response {
+                    failure: crate::ProviderFailure::InvalidResponse,
+                    retry_at: None,
+                }
+            }
+        );
+    }
 }

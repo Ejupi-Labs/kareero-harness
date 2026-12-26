@@ -12,6 +12,10 @@ pub use retained_search::{
     ChargedSearchStart, CollectionSelection, CurrentRetainedGoal, RetainedSearchHeader,
     RetainedSearches, RetainedShelfOrigin, ReviewedSearchStart, validate_collection_lengths,
 };
+#[cfg(target_os = "linux")]
+pub use retained_search::{
+    FirstSettlement, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+};
 /// Database definitions for constructing an offline, synthetic past collection in a fixture.
 /// This exposes no writer or admission to a compiled application.
 #[cfg(feature = "fixture-responses")]

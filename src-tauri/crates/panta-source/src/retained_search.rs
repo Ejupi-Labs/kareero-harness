@@ -146,9 +146,9 @@ pub struct ChargedSearchStart {
     pub collection: Uuid,
     pub brief_id: Uuid,
     #[cfg(target_os = "linux")]
-    _operation: ReadOperation,
+    charge: retained_settlement::FirstCharge,
     #[cfg(target_os = "linux")]
-    _history: Arc<ProtectedBudget>,
+    history: Arc<ProtectedBudget>,
 }
 
 impl std::fmt::Debug for ChargedSearchStart {
@@ -584,8 +584,16 @@ impl RetainedSearches {
                 collection: p.collection,
                 brief_id,
                 goal: p.goal,
-                _operation: pending.operation,
-                _history: Arc::new(history),
+                charge: retained_settlement::FirstCharge {
+                    consent,
+                    collection: p.collection,
+                    brief_id,
+                    goal: p.goal,
+                    started: now,
+                    operation: pending.operation,
+                    brief: retained.brief,
+                },
+                history: Arc::new(history),
             })
         }
     }
@@ -829,6 +837,14 @@ fn unqualified_retained_operations_leave_the_original_budget_untouched() {
 #[path = "retained_outcome_tests.rs"]
 mod retained_outcome_tests;
 
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 #[path = "retained_outcome.rs"]
 mod retained_outcome;
+
+#[cfg(target_os = "linux")]
+#[path = "retained_settlement.rs"]
+pub(crate) mod retained_settlement;
+#[cfg(target_os = "linux")]
+pub use retained_settlement::{
+    FirstSettlement, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+};

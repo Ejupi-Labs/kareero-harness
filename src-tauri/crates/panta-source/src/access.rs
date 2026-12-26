@@ -108,9 +108,27 @@ impl ReadOperation {
             query: Query::First(brief),
         }
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn first_brief(&self) -> Option<&ReviewedBrief> {
+        match &self.query {
+            Query::First(brief) => Some(brief),
+            _ => None,
+        }
+    }
+
     pub(crate) fn reviewed_identity(&self) -> (Uuid, &Url) {
         (self.brief, &self.url)
     }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fixture_first_page(&self, page: SearchPage) -> PageRead {
+        assert_eq!(self.first_brief(), Some(&page.brief));
+        assert_eq!(page.offset, 0);
+        PageRead {
+            brief: self.brief,
+            page: Arc::new(page),
+        }
+    }
+
     fn kind(&self) -> OperationKind {
         match self.query {
             Query::First(_) => OperationKind::Search,
@@ -156,6 +174,21 @@ impl PageRead {
             query: Query::Next(self.page.clone()),
         })
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn into_original_first(
+        self,
+        operation: &ReadOperation,
+    ) -> Result<SearchPage, AccessError> {
+        if self.brief != operation.brief
+            || operation.first_brief() != Some(&self.page.brief)
+            || self.page.offset != 0
+            || operation.url != self.page.brief.first_page_url()
+        {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        Ok(Arc::unwrap_or_clone(self.page))
+    }
+
     pub fn detail(&self, id: &str) -> Option<ReadOperation> {
         let lead = self.page.leads.iter().find(|lead| lead.id() == id)?;
         Some(ReadOperation {
