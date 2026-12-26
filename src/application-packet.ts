@@ -1360,7 +1360,9 @@ export function mountApplicationPacket(
     outcome.dataset.focusIdentity = '';
     const location = el('div');
     location.className = 'packet-attachment-location';
-    const folderLabel = el('h3', 'Folder path for this visit');
+    const folderLabel = el('h3');
+    const folderCaption = el('label', 'Folder path for this visit');
+    folderLabel.append(folderCaption);
     folderLabel.id = 'packet-word-copy-folder-' + nextPacketLabel;
     location.setAttribute('role', 'group');
     location.setAttribute('aria-labelledby', folderLabel.id);
@@ -1368,6 +1370,8 @@ export function mountApplicationPacket(
       'Copy this path or select it by hand, then paste it into your file manager’s location field.');
     instructions.id = 'packet-word-copy-instructions-' + nextPacketLabel;
     const folderText = el('textarea');
+    folderText.id = 'packet-word-copy-path-' + nextPacketLabel;
+    folderCaption.htmlFor = folderText.id;
     folderText.dir = 'auto';
     folderText.rows = 2;
     folderText.readOnly = true;
