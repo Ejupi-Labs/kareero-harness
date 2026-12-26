@@ -626,7 +626,7 @@ async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_dep
             let mut reader = BufReader::new(&socket);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "GET /api/v1/jobs?q=synthetic+engineer&limit=5 HTTP/1.1\r\n");
+            assert_eq!(line, "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n");
             while line != "\r\n" {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).unwrap(), 0);
@@ -647,7 +647,10 @@ async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_dep
         let original = cold.get(&f.caller, handle).unwrap();
         original.with_current(|| true, |active| {
             let origin = active.pin_shelf()?;
-            active.with_original_first_result(&origin, reviewed.collection, reviewed.consent, |_| Ok(()))
+            active.with_original_first_result(&origin, reviewed.collection, reviewed.consent, |result| {
+                assert!(matches!(result, panta_source::RetainedFirstResult::Settled { .. }));
+                Ok(())
+            })
         }).unwrap();
     }
 }
