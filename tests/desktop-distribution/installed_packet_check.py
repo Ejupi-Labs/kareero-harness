@@ -56,8 +56,19 @@ MANUAL_LISTING_BINDING_DETAILS = (
     "description-missing", "description-alternate", "article-state", "reference-term", "reference-pair",
     "displayed-text", "identity",
 )
+MANUAL_REFERENCE_TERM_DETAILS = {
+    "disputed", "conflict", "heading-unverified", "list-empty", "caption-unobserved",
+    "caption-unobserved-with-value", "caption-empty-with-value", "caption-state", "caption-fragments",
+    "value-unobserved", "value-state", "value-carrier", "value-fragments",
+} | {
+    f"{carrier}-{position}"
+    for carrier in ("alternate", "child", "nested", "split", "decorated", "disagreement")
+    for position in ("adjacent", "grouped", "outside")
+}
 MANUAL_LISTING_EVIDENCE_FAILURES = {"listing-evidence-binding"} | {
     f"listing-evidence-binding-{detail}" for detail in MANUAL_LISTING_BINDING_DETAILS
+} | {
+    f"listing-evidence-binding-reference-term-{detail}" for detail in MANUAL_REFERENCE_TERM_DETAILS
 } | {
     f"listing-evidence-{field}{suffix}"
     for field in ("title", "employer", "address", "excerpt", "source-status", "entry-method")

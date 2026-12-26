@@ -371,7 +371,23 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         for detail in ("ancestry", "action-absent", "action-ambiguous", "owner-missing", "owner-flattened",
                        "article-missing", "article-alternate", "article-ambiguous", "article-structure", "heading-missing",
                        "description-missing", "description-alternate", "article-state", "reference-term",
-                       "reference-pair", "displayed-text", "identity", "node-state"):
+                       "reference-pair", "displayed-text", "identity", "node-state",
+                       "reference-term-alternate-adjacent", "reference-term-child-adjacent",
+                       "reference-term-nested-grouped", "reference-term-split-adjacent",
+                       "reference-term-decorated-adjacent", "reference-term-disagreement-adjacent",
+                       "reference-term-alternate-outside", "reference-term-disputed",
+                       "reference-term-conflict",
+                       "reference-term-heading-unverified",
+                       "reference-term-list-empty",
+                       "reference-term-caption-unobserved",
+                       "reference-term-caption-unobserved-with-value",
+                       "reference-term-caption-empty-with-value",
+                       "reference-term-caption-state",
+                       "reference-term-caption-fragments",
+                       "reference-term-value-unobserved",
+                       "reference-term-value-state",
+                       "reference-term-value-carrier",
+                       "reference-term-value-fragments"):
             with self.subTest(detail=detail):
                 reason = "listing-evidence-binding-" + detail
                 failure = receipt | {"reason": reason}
