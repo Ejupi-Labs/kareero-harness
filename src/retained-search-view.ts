@@ -233,6 +233,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         const visit = generation;
         const read = reading.begin(source);
         reserve(source);
+        ++libraryStatusOwner;
         status.textContent = 'Checking removal on this device…';
         let confirmed = false;
         try { confirmed = await api.checkForget({ ...reference }) === 'confirmed'; }
