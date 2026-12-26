@@ -3,9 +3,11 @@ import type {
   RetainedDestinationReference, RetainedDestinationStatus,
 } from './retained-destination-checks';
 
+type Publish = (text: string) => void;
+
 type Options = {
   api: RetainedDestinationChecks; goalTitle: string; status: HTMLElement; active: () => boolean;
-  onActivity?: () => void;
+  claimStatus?: () => Publish;
 };
 
 const statusText: Record<RetainedDestinationStatus, string> = {
@@ -17,7 +19,7 @@ const statusText: Record<RetainedDestinationStatus, string> = {
 };
 let nextPanel = 0;
 
-export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTitle, status, active, onActivity }: Options): { dispose(): void } {
+export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTitle, status, active, claimStatus }: Options): { dispose(): void } {
   const doc = area.ownerDocument;
   const elements = new AbortController();
   const panelId = `retained-destination-${++nextPanel}`;
@@ -52,7 +54,9 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   const explanation = doc.createElement('p');
   explanation.textContent = 'Check references survive when you forget a retained search. Remove a reference to free space. Saved items and search history stay as they are.';
   const rows = doc.createElement('ul');
-  panel.append(heading, explanation, rows);
+  const panelResult = doc.createElement('p');
+  panelResult.hidden = true;
+  panel.append(heading, explanation, panelResult, rows);
   const root = doc.createElement('div');
   root.className = 'retained-choice';
   root.append(expanded, panel);
@@ -66,7 +70,12 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   let acknowledgement: RetainedDestinationAcknowledgement | undefined;
   const checkButtons = new Map<HTMLElement, HTMLButtonElement>();
   const current = (generationAtStart: number) => !disposed && active() && !panel.hidden && generationAtStart === generation;
-  const publish = (text: string) => { if (!disposed && active()) status.textContent = text; };
+  const localPublish = (text: string) => { if (!disposed && active()) status.textContent = text; };
+  function reportPanel(text: string, publish: Publish, operation?: string) {
+    panelResult.hidden = false;
+    panelResult.textContent = operation ? `Reference ${operation}: ${text}` : text;
+    publish(panelResult.textContent);
+  }
   const clearOffer = () => {
     offered?.remove();
     offered = undefined;
@@ -98,21 +107,22 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   }
 
   async function work<T>(trigger: HTMLButtonElement, run: () => Promise<T>,
-    update: (result: T, attentionAtStart: number) => void, failed: (attentionAtStart: number) => void,
+    update: (result: T, attentionAtStart: number, publish: Publish) => void,
+    failed: (attentionAtStart: number, publish: Publish) => void,
     stale?: (result: T) => void) {
     if (busy || !current(generation) || (trigger !== expanded && !panel.contains(trigger))
       || trigger.getAttribute('aria-disabled') === 'true') return;
     const started = ++generation;
     const focus = attention;
     busy = true;
-    onActivity?.();
+    const publish = claimStatus?.() ?? localPublish;
     updateAvailability();
     try {
       const result = await run();
-      if (current(started)) update(result, focus);
+      if (current(started)) update(result, focus, publish);
       else stale?.(result);
     } catch {
-      if (current(started)) failed(focus);
+      if (current(started)) failed(focus, publish);
     } finally {
       if (current(started)) {
         busy = false;
@@ -122,12 +132,12 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   }
 
   function cancelChoice(check: HTMLButtonElement, cancel: HTMLButtonElement, proposal: RetainedDestinationAcknowledgement) {
-    void work(cancel, () => api.cancel(proposal.operation, proposal.consent), (_, focus) => {
+    void work(cancel, () => api.cancel(proposal.operation, proposal.consent), (_, focus, publish) => {
       withFocus(cancel, () => { clearOffer(); return check; }, focus);
-      publish('Removal cancelled.');
-    }, focus => {
+      reportPanel('Removal cancelled.', publish, proposal.operation);
+    }, (focus, publish) => {
       withFocus(cancel, () => { clearOffer(); return check; }, focus);
-      publish('Removal cancellation is unconfirmed. Check the item again.');
+      reportPanel('Removal cancellation is unconfirmed. Check the item again.', publish, proposal.operation);
     });
   }
 
@@ -147,7 +157,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
       item.append(confirmation);
       cancel.addEventListener('click', () => cancelChoice(check, cancel, proposal));
       confirm.addEventListener('click', () => {
-        void work(confirm, () => api.ack(proposal.operation, proposal.consent), (_, previousFocus) => {
+        void work(confirm, () => api.ack(proposal.operation, proposal.consent), (_, previousFocus, publish) => {
           withFocus(confirm, () => {
             const next = item.nextElementSibling;
             const prior = item.previousElementSibling;
@@ -156,10 +166,10 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
             item.remove();
             return (next && checkButtons.get(next as HTMLElement)) || (prior && checkButtons.get(prior as HTMLElement)) || expanded;
           }, previousFocus);
-          publish('Check reference removed.');
-        }, previousFocus => {
+          reportPanel('Check reference removed.', publish, proposal.operation);
+        }, (previousFocus, publish) => {
           withFocus(confirm, () => { clearOffer(); return check; }, previousFocus);
-          publish('Removal is unconfirmed. Reopen saved item checks to see the current references.');
+          reportPanel('Removal is unconfirmed. Reopen saved item checks to see the current references.', publish, proposal.operation);
         });
       });
       return cancel;
@@ -178,7 +188,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     check.setAttribute('aria-label', `Check ${kind.toLowerCase()} reference ${reference.operation}`);
     const checked = doc.createElement('p');
     checked.hidden = true;
-    const reportCheck = (text: string) => {
+    const reportCheck = (text: string, publish: Publish) => {
       checked.hidden = false;
       checked.textContent = 'Last check · ' + text;
       publish(`Reference ${reference.operation}: ${text}`);
@@ -187,19 +197,19 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     check.addEventListener('click', () => {
       if (busy || !current(generation) || acknowledgement) return;
       clearOffer();
-      void work(check, () => api.check(reference.operation), result => {
-        reportCheck(statusText[result]);
+      void work(check, () => api.check(reference.operation), (result, _, publish) => {
+        reportCheck(statusText[result], publish);
         const review = button('Remove check reference');
         offered = review;
         item.append(review);
         review.addEventListener('click', () => {
           void work(review, () => api.review(reference.operation),
-            (proposal, focus) => showConfirmation(item, check, review, proposal, focus), focus => {
+            (proposal, focus) => showConfirmation(item, check, review, proposal, focus), (focus, publish) => {
               withFocus(review, () => { clearOffer(); return check; }, focus);
-              publish('Removal review is unavailable. Check the item again.');
+              reportPanel('Removal review is unavailable. Check the item again.', publish, reference.operation);
             }, retire);
         });
-      }, () => reportCheck('Saved item check unavailable.'));
+      }, (_, publish) => reportCheck('Saved item check unavailable.', publish));
     });
     item.append(title, identity, check, checked);
     return item;
@@ -221,10 +231,11 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     }
     panel.hidden = false;
     expanded.setAttribute('aria-expanded', 'true');
-    void work(expanded, () => api.list(), records => {
+    panelResult.hidden = true;
+    void work(expanded, () => api.list(), (records, _, publish) => {
       for (const record of records) rows.append(row(record));
-      publish(records.length ? 'Choose a reference to check.' : 'No saved item check references for this goal.');
-    }, () => publish('Saved item check references are unavailable.'));
+      reportPanel(records.length ? 'Choose a reference to check.' : 'No saved item check references for this goal.', publish);
+    }, (_, publish) => reportPanel('Saved item check references are unavailable.', publish));
   }, { signal: elements.signal });
 
   for (const event of ['focusin', 'pointerdown', 'keydown', 'selectionchange', 'scroll']) {

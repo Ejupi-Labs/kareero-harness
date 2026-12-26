@@ -321,7 +321,8 @@ describe.each(areas)('Keep this search in %s', area => {
   });
 
 
-  function withActions(overrides: Partial<RetainedSearchActions> = {}, records = [header]) {
+  function withActions(overrides: Partial<RetainedSearchActions> = {}, records = [header],
+    destinationChecks?: RetainedDestinationChecks) {
     const handle = id(52), operation = id(53);
     const save = { kind: 'saveMatch' as const, listingId: lead.listingId, operation: id(54) };
     const keep = { kind: 'keepSource' as const, listingId: 'other-33', operation: id(55) };
@@ -337,7 +338,7 @@ describe.each(areas)('Keep this search in %s', area => {
     const rowActions = { display: vi.fn(api.display), dismiss: vi.fn(api.dismiss), keep: vi.fn(api.keep),
       reviewForget: vi.fn(api.reviewForget), cancelForget: vi.fn(api.cancelForget),
       confirmForget: vi.fn(api.confirmForget), checkForget: vi.fn(api.checkForget) };
-    const v = mounted(area, { list: async () => records }, rowActions);
+    const v = mounted(area, { list: async () => records }, rowActions, destinationChecks);
     const openOriginal = async () => {
       v.press('Retained Panta searches');
       await flush();
@@ -514,6 +515,67 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
     expect(v.buttons('Check removal')).toHaveLength(0);
   });
+
+  it.each(['removal', 'saved item', 'acknowledgement'] as const)(
+    'keeps the newer %s announcement and both results visible', async latest => {
+      const match = id(86);
+      const consent = id(87);
+      let finishRemoval!: (value: 'confirmed') => void;
+      const removal = new Promise<'confirmed'>(resolve => { finishRemoval = resolve; });
+      let finishMatch!: (value: 'saved') => void;
+      const saved = new Promise<'saved'>(resolve => { finishMatch = resolve; });
+      let finishAck!: () => void;
+      const ack = new Promise<void>(resolve => { finishAck = resolve; });
+      const checks: RetainedDestinationChecks = {
+        list: vi.fn(async () => [{ operation: match, kind: 'saveMatch' }]),
+        check: vi.fn(() => latest === 'acknowledgement' ? Promise.resolve('saved') : saved),
+        review: vi.fn(async () => ({ operation: match, consent, status: 'saved' })),
+        ack: vi.fn(() => ack), cancel: vi.fn(async () => {}),
+      };
+      const { v, rowActions, operation, openOriginal } = withActions({
+        confirmForget: async () => 'uncertain', checkForget: () => removal,
+      }, [header], checks);
+      await openOriginal();
+      v.press('Forget retained search');
+      await flush();
+      v.press('Confirm removal');
+      await flush();
+      v.press('Back to retained searches');
+      v.press('Check saved items');
+      await flush();
+      if (latest === 'acknowledgement') {
+        v.press('Check');
+        await flush();
+        v.press('Remove check reference');
+        await flush();
+      } else if (latest === 'removal') v.press('Check');
+
+      v.press('Check removal');
+      if (latest === 'saved item') v.press('Check');
+      if (latest === 'acknowledgement') v.press('Confirm removal of check reference');
+      if (latest === 'removal') finishRemoval('confirmed');
+      else if (latest === 'saved item') finishMatch('saved');
+      else finishAck();
+      await flush();
+      const notice = v.host.querySelector('.vacancy-notice[role=status]')!;
+      const announcement = notice.textContent;
+      const focus = document.activeElement;
+      expect(announcement).toContain(latest === 'removal' ? 'Retained search removed.' :
+        latest === 'saved item' ? 'currently saved' : 'Check reference removed.');
+      if (latest === 'removal') finishMatch('saved');
+      else finishRemoval('confirmed');
+      await flush();
+      expect(notice.textContent).toBe(announcement);
+      expect(document.activeElement).toBe(focus);
+      expect(v.host.querySelector('.retained-receipts')?.textContent).toContain(operation);
+      expect(v.host.querySelector('.retained-receipts')?.textContent).toContain('Retained search removed.');
+      const itemStatus = v.host.querySelector('.retained-destinations')?.textContent;
+      expect(itemStatus).toContain(match);
+      expect(itemStatus).toContain(latest === 'acknowledgement' ? 'Check reference removed.' : 'currently saved');
+      expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
+      expect(checks.check).toHaveBeenCalledExactlyOnceWith(match);
+    },
+  );
 
   it('settles the first removal if focus moves to another receipt while the check is pending', async () => {
     const peer = { ...header, collection: id(8), originalRead: id(9), created: header.created + 1 };
