@@ -668,6 +668,10 @@ async fn retained_first_prepoll_review_changes_keep_the_original_request_and_col
 }
 
 async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str, bool)>) {
+    use panta_source::{
+        ProviderFailure, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+        RetryDelay,
+    };
     use std::{
         io::{BufRead, BufReader, Write},
         time::Duration,
@@ -786,16 +790,27 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
                         if keep_original_page {
                             assert!(matches!(
                                 result,
-                                panta_source::RetainedFirstResult::Settled {
-                                    outcome: panta_source::RetainedFirstOutcome::Page { .. },
+                                RetainedFirstResult::Settled {
+                                    outcome: RetainedFirstOutcome::Page { .. },
                                     ..
                                 }
                             ));
                         } else {
-                            assert!(matches!(
-                                result,
-                                panta_source::RetainedFirstResult::Settled { .. }
-                            ));
+                            let RetainedFirstResult::Settled {
+                                observed,
+                                outcome: RetainedFirstOutcome::Failure {
+                                    failure: RetainedFirstFailure::Response {
+                                        failure: ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                                        retry_at: Some(retry_at),
+                                    },
+                                    request_id: None,
+                                },
+                            } = result
+                            else {
+                                panic!("expected the original receiver's rate limit and retry deadline");
+                            };
+                            // The committed hold rounds outward from the observed millisecond.
+                            assert_eq!(retry_at, observed + 10_001);
                         }
                         Ok(())
                     },
