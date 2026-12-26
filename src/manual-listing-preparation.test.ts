@@ -6,7 +6,7 @@ import { packetAdapter, type PacketDraft } from './local-packets';
 import type { Fact } from './local-profile-facts';
 import { mountGoalManualListings } from './manual-listings';
 import * as applicationPacket from './application-packet';
-import { createManualListings } from './local-manual-listings';
+import { createManualListings, isManualListing } from './local-manual-listings';
 import { createGoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
@@ -342,6 +342,89 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
   } finally { mounted.dispose(); }
 });
 
+function expectOriginalReference(article: HTMLElement, reference: string) {
+  expect(article.querySelectorAll(':scope > dl')).toHaveLength(1);
+  const facts = article.querySelector(':scope > dl')!;
+  const caption = facts.firstElementChild!;
+  const value = caption.nextElementSibling!;
+  expect([caption.tagName, caption.textContent, caption.getAttribute('aria-label')]).toEqual(['DT', 'Listing ID', 'Listing ID']);
+  expect([value.tagName, value.textContent, value.getAttribute('aria-label')]).toEqual(['DD', reference, reference]);
+  expect(article.textContent!.split(reference)).toHaveLength(2);
+  expect(facts.querySelector('button, a, input, [tabindex], [hidden], [aria-hidden=true]')).toBeNull();
+  expect(facts.querySelectorAll(':scope > dt')).toHaveLength(7);
+  for (const term of facts.querySelectorAll(':scope > dt')) {
+    expect(term.getAttribute('aria-label')).toBe(term.textContent);
+    expect(term.nextElementSibling?.tagName).toBe('DD');
+  }
+  expect(facts.classList.contains('vacancy-facts')).toBe(false);
+  const stamps = facts.querySelectorAll(':scope > dd > time');
+  expect(stamps).toHaveLength(1);
+  expect(stamps[0]?.parentElement?.hasAttribute('aria-label')).toBe(false);
+  expect(stamps[0]?.hasAttribute('aria-label')).toBe(false);
+}
+
+describe('short descriptions in the saved manual goal article', () => {
+  const longUrl = 'https://work.example/jobs/' + 'a'.repeat(201);
+  const twoHundred = '🧪'.repeat(200);
+  const twoHundredOne = twoHundred + '🧪';
+
+  it.each([
+    { title: 'short plain values', employer: 'Water Research', excerpt: 'A short observation.', url: listing.url,
+      urlName: listing.url, excerptName: 'A short observation.' },
+    { title: 'missing values', employer: null, excerpt: null, url: listing.url,
+      urlName: listing.url, excerptName: 'No excerpt entered.' },
+    { title: 'exactly 200 code points', employer: twoHundred, excerpt: twoHundred, url: listing.url,
+      urlName: listing.url, excerptName: twoHundred },
+    { title: '201 code points and a long URL', employer: 'Water Research', excerpt: twoHundredOne, url: longUrl,
+      urlName: null, excerptName: null },
+    { title: 'a tab', employer: null, excerpt: 'First part\tsecond part', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a line break', employer: null, excerpt: 'First line\nsecond line', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a Unicode line separator', employer: null, excerpt: 'First line\u2028second line', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a Unicode paragraph separator', employer: null, excerpt: 'First paragraph\u2029second paragraph',
+      url: listing.url, urlName: listing.url, excerptName: null },
+  ])('preserves the single visible fact for $title', async ({ employer, excerpt, url, urlName, excerptName }) => {
+    const host = root();
+    const item = { ...listing, employer, excerpt, url };
+    expect(isManualListing(item)).toBe(true);
+    const api = createManualListings(async () => ({ listings: [item], nextAfterListingId: null }));
+    const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
+
+    try {
+      await settle();
+      host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+      const article = host.querySelector<HTMLElement>('article.manual-listing-evidence')!;
+      expectOriginalReference(article, item.listingId);
+      const facts = article.querySelector(':scope > dl')!;
+      const term = (caption: string) => {
+        const matches = [...facts.querySelectorAll(':scope > dt')].filter(node => node.textContent === caption);
+        expect(matches).toHaveLength(1);
+        return matches[0]!;
+      };
+      const employerText = employer ?? 'Unknown';
+      for (const [caption, text, name] of [
+        ['Entry method', 'Entered manually', 'Entered manually'],
+        ['Original posting', url, urlName],
+        ['Employer', employerText, employerText],
+        ['Excerpt', excerpt ?? 'No excerpt entered.', excerptName],
+        ['Source status', 'Source unverified', 'Source unverified'],
+      ] as const) {
+        const value = term(caption).nextElementSibling!;
+        expect(value.tagName).toBe('DD');
+        expect(value.children).toHaveLength(0);
+        const selection = document.createRange();
+        selection.selectNodeContents(value);
+        expect([value.textContent, selection.toString(), value.getAttribute('aria-label')]).toEqual([text, text, name]);
+      }
+      expect(facts.querySelectorAll(':scope > dd')).toHaveLength(7);
+      const stamp = term('Entered in Kareero').nextElementSibling?.querySelector<HTMLTimeElement>(':scope > time');
+      expect(stamp?.dateTime).toBe(item.enteredAt);
+    } finally { mounted.dispose(); }
+  });
+});
+
 it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
   const host = root();
   invoke.mockImplementation(async (command: string) => {
@@ -355,6 +438,7 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
   expect(invoke).not.toHaveBeenCalled();
   const origin = button(host, 'Assess for this goal');
+  expectOriginalReference(host.querySelector<HTMLElement>('article.manual-listing-evidence')!, listing.listingId);
   origin.focus(); origin.click();
   await settle();
   expect(invoke.mock.calls).toContainEqual(['list_assessment_postings', {input: scope}]);
@@ -368,12 +452,108 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(evidence!.getAttribute('aria-labelledby')).toBe(heading?.id);
   expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading?.id)).toEqual([heading]);
   expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(listing.excerpt);
+  expect(evidence!.querySelector('dd[aria-label]')).toBeNull();
   expect(host.querySelector('option[value=advertised]')).toBeNull();
   button(host, 'Back to vacancy').click();
   expect(document.activeElement).toBe(origin);
   expect(host.textContent).toContain(listing.title);
   mounted.dispose();
 });
+it('identifies same-title saved listings before long excerpts and returns from each editor to its own action', async () => {
+  const host = root();
+  const original = { ...listing, employer: 'Water Research', excerpt: Array(150).fill('A complete observation.').join('\n') };
+  const sibling = { ...original, listingId: '123e4567-e89b-42d3-a456-426614174003' };
+  expect([sibling, original].every(isManualListing)).toBe(true);
+  const api = createManualListings(async () => ({ listings: [sibling, original], nextAfterListingId: null }));
+  const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
+  const pairs = (evidence: HTMLElement) => {
+    const facts = evidence.querySelector(':scope > dl')!;
+    const terms = [...facts.querySelectorAll(':scope > dt')];
+    return terms.map(term => {
+      const value = term.nextElementSibling;
+      expect(value?.tagName).toBe('DD');
+      return [term.textContent, value?.textContent];
+    });
+  };
+  const articleFor = (id: string) => {
+    const articles = [...host.querySelectorAll<HTMLElement>('article.manual-listing-evidence')];
+    const matches = articles.filter(article =>
+      pairs(article).some(([term, value]) => term === 'Listing ID' && value === id));
+    expect(matches).toHaveLength(1);
+    return matches[0]!;
+  };
+  try {
+    await settle();
+    host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+    expect(invoke).not.toHaveBeenCalled();
+    const articles = [articleFor(original.listingId), articleFor(sibling.listingId)];
+    expect(articles[0]).not.toBe(articles[1]);
+
+    for (const [item, label, command, back] of [
+      [original, 'Assess for this goal', 'list_assessment_postings', 'Back to vacancy'],
+      [sibling, 'Prepare application packet', 'get_packet_context', 'Back to listing'],
+    ] as const) {
+      const article = articleFor(item.listingId);
+      const actions = article.nextElementSibling as HTMLElement;
+      expect(actions.classList.contains('saved-actions')).toBe(true);
+      expect([...actions.querySelectorAll('button')].map(control => [control.textContent, control.tabIndex])).toEqual([
+        ['Assess for this goal', 0], ['Prepare application packet', 0],
+      ]);
+      const origin = button(actions, label);
+      expect(origin.getAttribute('aria-label')).toBe(
+        `${label} for ${item.title}, entered manually, listing ${item.listingId}`);
+      const selectedScope = { goalId, vacancyId: 'manual:' + item.listingId };
+      const selected = {
+        selection: { ...selection, ...selectedScope },
+        source: { ...source, ...selectedScope, listingId: item.listingId, manualObservation: item },
+      };
+      invoke.mockClear();
+      invoke.mockImplementation(async (name: string) => {
+        if (name === 'list_assessment_postings') return [selected];
+        if (name === 'list_vacancy_assessments') return [];
+        if (name === 'get_packet_context') return { postings: [selected], facts: [], history: [] };
+        throw new Error('Unexpected request ' + name);
+      });
+      origin.focus();
+      origin.click();
+      await settle();
+      expect(invoke.mock.calls).toContainEqual([command, { input: selectedScope }]);
+      const evidence = host.querySelector<HTMLElement>('section.manual-listing-evidence');
+      expect(evidence).not.toBeNull();
+      expect(pairs(evidence!)).toContainEqual(['Goal', source.goalTitle]);
+      expect(pairs(evidence!).filter(([term]) => term === 'Listing ID')).toEqual([['Listing ID', item.listingId]]);
+      expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(item.excerpt);
+      button(host, back).click();
+      await settle();
+      expect(document.activeElement).toBe(origin);
+      expect(articleFor(item.listingId)).toBe(article);
+      expect(article.closest('[hidden]')).toBeNull();
+    }
+
+    for (const [index, item] of [original, sibling].entries()) {
+      const article = articles[index]!;
+      const heading = article.querySelector(':scope > h3');
+      expect(heading?.textContent).toBe(item.title);
+      expect(heading?.nextElementSibling).toBe(article.querySelector(':scope > dl'));
+      expect(article.querySelector('time')?.dateTime).toBe(item.enteredAt);
+      expect(article.closest('[hidden], [aria-hidden=true]')).toBeNull();
+      expectOriginalReference(article, item.listingId);
+      const facts = pairs(article);
+      expect(facts.filter(([term]) => term === 'Listing ID')).toEqual([['Listing ID', item.listingId]]);
+      expect(facts).toEqual(expect.arrayContaining([
+        ['Entry method', 'Entered manually'], ['Source status', 'Source unverified'],
+        ['Original posting', item.url], ['Employer', item.employer], ['Excerpt', item.excerpt],
+      ]));
+      expect(facts[0]).toEqual(['Listing ID', item.listingId]);
+      const value = (caption: string) => [...article.querySelectorAll(':scope > dl > dt')]
+        .find(term => term.textContent === caption)?.nextElementSibling;
+      expect(value('Employer')?.getAttribute('aria-label')).toBe(item.employer);
+      expect(value('Original posting')?.getAttribute('aria-label')).toBe(item.url);
+      expect(value('Excerpt')?.hasAttribute('aria-label')).toBe(false);
+    }
+  } finally { mounted.dispose(); }
+});
+
 it('reopens a manual packet with local export and no delivery or Agent adoption action', async () => {
   const host = root();
   const operation = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174003', digest: 'b'.repeat(64) };

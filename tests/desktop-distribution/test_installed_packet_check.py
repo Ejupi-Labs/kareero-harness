@@ -327,6 +327,79 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                         self.assertIsNone(misplaced)
                         self.assertEqual(check.summary_exit(misplaced), 1)
 
+    def test_manual_shelf_refusals_apply_only_after_link_and_before_listing_open(self):
+        end = check.STEPS.index("manual-listing-opened")
+        reasons = (
+            "listing-shelf-focus", "listing-shelf-geometry", "listing-shelf-activation",
+            "listing-row-exposure", "listing-assessment-control", "listing-evidence",
+        )
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                receipt = check.new_receipt(self.pins)
+                receipt.update(outcome="FAIL", reason=reason, observations=list(check.STEPS[:end]),
+                               viewports=[{"width": 960, "height": 700}])
+                self.assertEqual(check.checked_result(receipt, self.pins, 0), receipt)
+                self.assertFalse(check.accepted(receipt))
+                self.assertIsNone(check.checked_result(receipt | {"reason": reason + "-private"}, self.pins, 0))
+                self.assertIsNone(check.checked_result(receipt | {"coordinates": [10, 10]}, self.pins, 0))
+                for wrong in (end - 1, end + 1):
+                    self.assertIsNone(check.checked_result(
+                        receipt | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
+
+    def test_manual_evidence_reason_grammar_requires_the_exact_linked_prefix(self):
+        end = check.STEPS.index("manual-listing-opened")
+        prefix = list(check.STEPS[:end])
+        receipt = check.new_receipt(self.pins)
+        receipt.update(observations=prefix, viewports=[{"width": 960, "height": 700}])
+        for detail in ("binding", "title", "employer-role", "address-bounds-unavailable",
+                       "excerpt-clipped", "source-status-outside", "entry-method-motion-unobserved",
+                       "excerpt-sampling"):
+            with self.subTest(detail=detail):
+                candidate = receipt | {"reason": "listing-evidence-" + detail}
+                self.assertEqual(check.checked_result(candidate, self.pins, 0), candidate)
+                for wrong in (prefix[:-1], list(check.STEPS[:end + 1])):
+                    self.assertIsNone(check.checked_result(candidate | {"observations": wrong}, self.pins, 0))
+        for detail in ("binding-clipped", "reference-role", "excerpt-unverified", "excerpt-clipped-outside"):
+            with self.subTest(detail=detail):
+                self.assertIsNone(check.checked_result(receipt | {"reason": "listing-evidence-" + detail},
+                                                       self.pins, 0))
+
+    def test_binding_diagnostics_are_closed_at_the_exact_failed_linked_prefix(self):
+        prefix = list(check.manual_shelf_prefix(check.STEPS))
+        receipt = check.new_receipt(self.pins)
+        receipt.update(observations=prefix, viewports=[{"width": 960, "height": 700}])
+        for detail in ("ancestry", "action-absent", "action-ambiguous", "owner-missing", "owner-flattened",
+                       "article-missing", "article-alternate", "article-ambiguous", "article-structure", "heading-missing",
+                       "description-missing", "description-alternate", "article-state", "reference-term",
+                       "reference-pair", "displayed-text", "identity", "node-state",
+                       "reference-term-alternate-adjacent", "reference-term-child-adjacent",
+                       "reference-term-nested-grouped", "reference-term-split-adjacent",
+                       "reference-term-decorated-adjacent", "reference-term-disagreement-adjacent",
+                       "reference-term-alternate-outside", "reference-term-disputed",
+                       "reference-term-conflict",
+                       "reference-term-heading-unverified",
+                       "reference-term-list-empty",
+                       "reference-term-caption-unobserved",
+                       "reference-term-caption-unobserved-with-value",
+                       "reference-term-caption-empty-with-value",
+                       "reference-term-caption-state",
+                       "reference-term-caption-fragments",
+                       "reference-term-value-unobserved",
+                       "reference-term-value-state",
+                       "reference-term-value-carrier",
+                       "reference-term-value-fragments"):
+            with self.subTest(detail=detail):
+                reason = "listing-evidence-binding-" + detail
+                failure = receipt | {"reason": reason}
+                self.assertEqual(check.checked_result(failure, self.pins, 0), failure)
+                for invalid in (
+                    failure | {"observations": prefix[:-1]},
+                    failure | {"observations": prefix + ["manual-listing-opened"]},
+                    failure | {"outcome": "PASS"},
+                    failure | {"reason": reason + "-private"},
+                ):
+                    self.assertIsNone(check.checked_result(invalid, self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)
