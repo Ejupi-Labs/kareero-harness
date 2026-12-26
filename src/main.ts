@@ -6,6 +6,7 @@ import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateG
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
+import { mountVacancySourceTrial } from './vacancy-source-trial';
 import { createNativeConnectionStatusReader } from './local-connection-status';
 import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
@@ -75,11 +76,11 @@ type FollowedCompaniesRoute = {
   status: string;
 };
 type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
-type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' })
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
 const isSettingsRoute = (route: Route): route is SettingsRoute =>
-  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion';
+  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources';
 type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<RetainedSearchEntry['list']> };
 type Options = {
   adapter?: GoalAdapter;
@@ -101,6 +102,7 @@ type Options = {
   readAgentChoices?: ReadAgentChoices;
   connectionInvoke?: Invoke;
   careerDocumentsInvoke?: Invoke;
+  vacancySourceInvoke?: Invoke;
   applicationDelivery?: ApplicationDelivery;
   companionInvoke?: Invoke;
   companionSetup?: CompanionSetup;
@@ -213,6 +215,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   });
   let connectionsMounted = false;
   let companionSettings: Mounted | null = null;
+  let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
@@ -389,6 +392,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
     if (agentTool && route.kind !== 'agent-tool') { agentTool.dispose(); agentTool = null; }
     if (companionSettings && route.kind !== 'browser-companion') { companionSettings.dispose(); companionSettings = null; }
+    if (vacancySourceTrial && route.kind !== 'vacancy-sources') { vacancySourceTrial.dispose(); vacancySourceTrial = null; }
     if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
     if (portalMounted && route.kind !== 'portal-passwords') { portalScreen.unmount(); portalMounted = false; }
     if (careerDocumentsMounted && route.kind !== 'career-documents') { careerDocumentsScreen.unmount(); careerDocumentsMounted = false; }
@@ -530,11 +534,24 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
       return;
     }
+    if (route.kind === 'vacancy-sources') {
+      const trial = route;
+      vacancySourceTrial ??= mountVacancySourceTrial(content, {
+        call: options.vacancySourceInvoke,
+        back: () => {
+          if (route !== trial) return;
+          route = { ...trial, kind: 'settings' };
+          render('open-vacancy-sources');
+        },
+      });
+      return;
+    }
     if (route.kind === 'settings') {
       content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
         + button('Connections', 'open-connections') + button('Portal passwords', 'open-portal-passwords')
         + button('Career documents', 'open-career-documents')
         + button('Kareero Companion', 'open-browser-companion')
+        + button('Vacancy sources', 'open-vacancy-sources')
         + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
       restoreFocus(focus ?? 'settings-heading');
       return;
@@ -1168,6 +1185,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'open-browser-companion':
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
         break;
+      case 'open-vacancy-sources':
+        if (route.kind === 'settings') { route = { ...route, kind: 'vacancy-sources' }; render(); }
+        break;
       case 'back-settings': leaveSettings(); break;
       case 'browser-inbox': openInbox(); break;
       case 'listings': openListingRoute('listings'); break;
@@ -1296,6 +1316,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     verifiedOpenings?.dispose();
     agentTool?.dispose();
     companionSettings?.dispose();
+    vacancySourceTrial?.dispose();
     connectionScreen.dispose();
     portalScreen.dispose();
     careerDocumentsScreen.dispose();
