@@ -121,6 +121,16 @@ pub(crate) fn read<T>(
     Ok(result)
 }
 
+fn original_is_empty(binding: &StoreFile, root: &Path, leaf: &str) -> Result<bool, VacancyError> {
+    let identity = binding.witness().map_err(|_| VacancyError::store())?.1;
+    let metadata = fs::symlink_metadata(root.join(leaf)).map_err(|_| VacancyError::store())?;
+    if (metadata.dev(), metadata.ino()) != identity {
+        return Err(VacancyError::store());
+    }
+    binding.recheck().map_err(|_| VacancyError::store())?;
+    Ok(metadata.len() == 0)
+}
+
 pub(crate) fn write<T, U>(
     destination: RetainedProfile<'_>,
     leaf: &str,
@@ -149,14 +159,31 @@ pub(crate) fn write<T, U>(
     original_handle(&db)?;
     db.busy_timeout(Duration::from_millis(500))?;
     check_read_snapshot(&binding, root, leaf)?;
+    let empty = original_is_empty(&binding, root, leaf)?;
     db.pragma_update(None, "synchronous", "EXTRA")?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_read_snapshot(&binding, root, leaf)?;
+    let tx = db.transaction_with_behavior(if empty {
+        TransactionBehavior::Deferred
+    } else {
+        TransactionBehavior::Immediate
+    })?;
+    if empty {
+        // An immediate transaction on an empty file can create its journal
+        // while initializing page one. Hold a real read before the first write.
+        let objects: i64 = tx.query_row("SELECT count(*) FROM main.sqlite_schema", [], |row| {
+            row.get(0)
+        })?;
+        if objects != 0 || !original_is_empty(&binding, root, leaf)? {
+            return Err(VacancyError::store());
+        }
+    }
     original_handle(&tx)?;
     let mode: String = tx.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(VacancyError::store());
     }
+    check_read_snapshot(&binding, root, leaf)?;
+    original_handle(&tx)?;
     destination.verify()?;
     let effect = mutate(&tx)?;
     // The transaction may now own its rollback journal.
