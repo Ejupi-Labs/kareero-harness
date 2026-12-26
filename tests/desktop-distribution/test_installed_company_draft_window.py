@@ -969,6 +969,113 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     keys.append(("Return",))
                 self.assertEqual([call.args for call in app.key.call_args_list], keys)
 
+        structural_roles = ("application", "frame", "document", "document frame", "document web", "scroll pane")
+        base = (0,) * len(structural_roles)
+
+        def rooted_inventory(state):
+            ancestors = [dict(row(base[:index + 1], role), identity=("container", index))
+                         for index, role in enumerate(structural_roles)]
+            content = inventory("editing" if state == "editing" else "reading")
+            for item in content:
+                item["path"] = base + item["path"]
+            if state == "pending":
+                content[2]["states"].add("BUSY")
+            if state == "editing":
+                parent = content[6]["path"][:-1]
+                content.insert(6, dict(row(parent, "section"), identity=("form parent", parent)))
+            control = next(item for item in content if item["name"] in ("Add note", "Your private note"))
+            return ancestors + content, control
+
+        cases = [(stage, role, None) for stage in ("add", "pending", "first", "last")
+                 for role in (*structural_roles, "all structural roles")]
+        cases += [
+            ("add", "solitary structural owner", "focus-rival"),
+            ("add", "multiple owners without target", "focus-rival"),
+            ("add", "offscreen target", "control-unavailable"),
+            ("first", "offscreen target", "control-unavailable"),
+            ("add", "focusable competing input", "focus-rival"),
+            ("pending", "nonfocusable competing input", "focus-rival"),
+            ("first", "editable ancestor", "focus-rival"),
+            ("last", "unrelated container", "focus-rival"),
+            ("last", "missing parent", "focus-ancestor"),
+            ("first", "ancestor path duplicated", "focus-ancestor"),
+            ("first", "ancestor identity aliased", "focus-ancestor"),
+            ("add", "root identity missing", "focus-ancestor"),
+            ("add", "landmark root", "focus-ancestor"),
+            ("pending", "empty path", "focus-ancestor"),
+        ]
+        for stage, fault, expected in cases:
+            with self.subTest(rooted_stage=stage, focus_shape=fault):
+                app = Mock(window="0x29", _word_draft_exact_inventory=False)
+                initial, _ = rooted_inventory("reading")
+                add, add_target = rooted_inventory("reading")
+                pending, pending_target = rooted_inventory("pending")
+                first, first_target = rooted_inventory("editing")
+                last, last_target = rooted_inventory("editing")
+                sample, target = {"add": (add, add_target), "pending": (pending, pending_target),
+                                  "first": (first, first_target), "last": (last, last_target)}[stage]
+                if fault in structural_roles:
+                    sample[structural_roles.index(fault)]["states"].add("FOCUSED")
+                elif fault == "all structural roles":
+                    for ancestor in sample[:len(structural_roles)]:
+                        ancestor["states"].add("FOCUSED")
+                else:
+                    root = sample[0]
+                    root["states"].add("FOCUSED")
+                    if fault in ("solitary structural owner", "multiple owners without target"):
+                        target["states"].remove("FOCUSED")
+                        if fault == "multiple owners without target":
+                            sample[1]["states"].add("FOCUSED")
+                    if fault == "offscreen target":
+                        target["rect"] = (20, 900, 100, 30)
+                    if fault.endswith("competing input"):
+                        outside = row((0, 9), "entry", "Outside employer")
+                        outside.update(identity="other input", rect=(20, 900, 100, 30))
+                        outside["states"].update({"FOCUSED", "EDITABLE"})
+                        if fault == "focusable competing input":
+                            outside["states"].add("FOCUSABLE")
+                        sample.append(outside)
+                    if fault == "editable ancestor":
+                        root["states"].add("EDITABLE")
+                    if fault == "unrelated container":
+                        sample.append(dict(row((0, 9), "frame"), identity="unrelated frame"))
+                        sample[-1]["states"].add("FOCUSED")
+                    if fault == "missing parent":
+                        del sample[2]
+                    if fault == "ancestor path duplicated":
+                        sample.append(dict(sample[1], identity="other native row at same path"))
+                    if fault == "ancestor identity aliased":
+                        sample.append(dict(sample[1], path=(0, 9)))
+                    if fault == "root identity missing":
+                        root["identity"] = None
+                    if fault == "landmark root":
+                        root["role"] = "landmark"
+                    if fault == "empty path":
+                        root["path"] = ()
+
+                def visible(candidate):
+                    if candidate["rect"][1] >= 700:
+                        raise CheckFailure("control-unavailable")
+
+                app.visible.side_effect = visible
+                desktop = SimpleNamespace(input_command=Mock(return_value="41"))
+                with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                      patch.object(driver, "snapshot", side_effect=[initial, add, pending, first, last]) as reads,
+                      patch.object(driver.time, "monotonic", return_value=100),
+                      patch.object(driver.time, "sleep")):
+                    if expected is None:
+                        self.assertIs(driver.open_empty_note_editor(app, panel), last_target)
+                    else:
+                        step = "add" if stage == "add" else "editing"
+                        reason = expected if expected == "control-unavailable" else f"company-draft-private-note-{step}-{expected}"
+                        with self.assertRaisesRegex(CheckFailure, f"^{reason}$"):
+                            driver.open_empty_note_editor(app, panel)
+                keys = [] if expected and stage == "add" else [("Return",)]
+                self.assertEqual([call.args for call in app.key.call_args_list], keys)
+                self.assertEqual(reads.call_count, 5 if expected is None else ("add", "pending", "first", "last").index(stage) + 2)
+                for call in desktop.input_command.call_args_list:
+                    self.assertEqual(call.args, ("xdotool", "getwindowfocus"))
+
         for fault in ("immediate", "pending", "expired", "changed waiting view", "tree failure",
                       "foreign company", "replaced company heading", "moved note", "replaced note heading",
                       "missing target", "duplicated target", "foreign target", "replaced target",
