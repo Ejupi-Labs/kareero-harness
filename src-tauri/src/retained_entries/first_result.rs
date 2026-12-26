@@ -1,6 +1,6 @@
 //! Passive first-page computation and final release under the native entry owner.
 use super::{Caller, Entries, Entry, Unavailable};
-use crate::vacancies::{Lead, UnresolvedLead, stamp};
+use crate::vacancies::{Lead, UnresolvedLead, source_time, stamp};
 use panta_source::{
     AccessError, ProviderFailure, ReadFailure, RetainedFirstFailure, RetainedFirstOutcome,
     RetainedFirstResult, RetainedFirstWitness, RetainedSearchHeader, RetainedShelfOrigin,
@@ -216,7 +216,7 @@ fn project_page(page: &SearchPage, observed: String) -> Result<Value, AccessErro
         "disposition": disposition,
         "observedMs": observed,
         "receivedAt": received_at,
-        "snapshotAt": page.snapshot_at,
+        "snapshotAt": source_time(page.snapshot_at.as_deref()),
         "echoedQuery": page.echoed_query,
         "interpretedTerms": page.interpreted_terms,
         "queryTruncated": page.query_truncated,
