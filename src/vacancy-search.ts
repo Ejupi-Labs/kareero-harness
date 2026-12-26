@@ -71,13 +71,18 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
   const options = { capture: true, signal: lifetime.signal };
   const range = () => ({ start: terms.selectionStart!, end: terms.selectionEnd!, direction: terms.selectionDirection });
   type Range = ReturnType<typeof range>;
-  const same = (left: Range, right: Range) => left.start === right.start && left.end === right.end && left.direction === right.direction;
+  const sameOffsets = (left: Range, right: Range) => left.start === right.start && left.end === right.end;
+  const same = (left: Range, right: Range) => sameOffsets(left, right) && left.direction === right.direction;
   const inBrief = (target: EventTarget | null) => target instanceof Node && (form.contains(target) ||
     (!comparison.hidden && comparison.contains(target)));
-  const resetByFocus = (current: Range) => current.start === current.end || (current.start === 0 && current.end === terms.value.length);
+  const wholeField = (current: Range) => current.start === 0 && current.end === terms.value.length;
+  const resetByFocus = (current: Range) => current.start === current.end || wholeField(current);
+  const isNativeReverseTab = (event: KeyboardEvent) =>
+    event.key === 'Unidentified' && event.code === 'Tab' && event.shiftKey && event.keyCode === 9;
+  const isTab = (event: KeyboardEvent) => event.key === 'Tab' || isNativeReverseTab(event);
   let saved: { value: string; range: Range } | null = null;
   let tab: KeyboardEvent | null = null;
-  let returning: { arrival: Range; reset?: Range; frame: number } | null = null;
+  let returning: { arrival: Range; reset?: Range; nativeZeroArrival: boolean; frame: number } | null = null;
   const forget = () => {
     saved = null;
     tab = null;
@@ -96,17 +101,18 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
     if (!returning || !saved) return;
     const current = range();
     const expected = returning.reset ?? returning.arrival;
-    if (same(current, expected)) return;
+    if (same(current, expected) || (returning.nativeZeroArrival && sameOffsets(current, expected))) return;
     // The browser can reset the selection after dispatching focus. Allow that
-    // reset once, while letting a later caret or selection own the field.
-    if (!returning.reset && resetByFocus(current)) returning.reset = current;
+    // reset once. The native reverse key can report a zero caret before select-all.
+    if ((returning.nativeZeroArrival && expected.end === 0 && wholeField(current)) ||
+      (!returning.reset && resetByFocus(current))) returning.reset = current;
     else forget();
   }
 
   doc.addEventListener('keydown', event => {
     if (!ownsForm()) { forget(); return; }
     const source = doc.activeElement;
-    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented
+    if (!isTab(event) || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented
         || event.target !== source || !inBrief(source)) {
       tab = null;
       if (source === terms || !inBrief(source)) forget();
@@ -123,7 +129,7 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
     // event listeners and their microtasks have finished.
     view.setTimeout(() => { if (tab === event) tab = null; }, 0);
   }, options);
-  doc.addEventListener('keyup', event => { if (event.key === 'Tab') tab = null; }, options);
+  doc.addEventListener('keyup', event => { if (isTab(event)) tab = null; }, options);
 
   doc.addEventListener('focusin', event => {
     const navigation = tab;
@@ -137,7 +143,8 @@ function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, c
     if (event.target !== terms) return;
     if (!navigation || navigation.defaultPrevented || !saved || !ownsForm() || doc.hidden) { forget(); return; }
     const arrival = range();
-    const visit = { arrival, reset: !same(arrival, saved.range) && resetByFocus(arrival) ? arrival : undefined, frame: 0 };
+    const visit = { arrival, reset: !same(arrival, saved.range) && resetByFocus(arrival) ? arrival : undefined,
+      nativeZeroArrival: isNativeReverseTab(navigation) && arrival.start === 0 && arrival.end === 0, frame: 0 };
     returning = visit;
     queueMicrotask(() => { if (returning === visit) observeFocusRange(); });
     visit.frame = view.requestAnimationFrame(() => {
