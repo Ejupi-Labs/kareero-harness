@@ -2816,6 +2816,126 @@ function pressPrivateNote(label: string) {
   return button;
 }
 
+it('keeps the introduction label and writing area in view when moving from either direction', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    return nativeCompanyRoute(command);
+  });
+  const filename = 'Application document for the regional services and rail operations programme.docx';
+  const documents = [31, 32].map(version => ({ ...provided(version), filename }));
+  const visit = vi.fn<Invoke>(async () => ({ status: 'ready', requestId: id(33), head: 0, documents }));
+  await openCompanyDetail(call, railCompany, false, false, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  clickCompany('Prepare an open application');
+  const editing = await vi.waitFor(() => {
+    const section = root.querySelector<HTMLElement>('[data-open-stage="editing"]:not([hidden])');
+    expect(section?.querySelector('select')?.options).toHaveLength(3);
+    return section!;
+  });
+  const select = editing.querySelector('select')!;
+  const field = editing.querySelector('textarea')!;
+  const [label] = Array.from(field.labels!);
+  const question = field.closest<HTMLElement>('[data-focus-context]');
+  expect(question).not.toBeNull();
+  expect([...question!.children]).toEqual([label, field]);
+  expect(label.textContent).toBe('Your introduction');
+  expect(label.htmlFor).toBe(field.id);
+  const help = document.getElementById(field.getAttribute('aria-describedby')!);
+  expect(help?.textContent).toBe('Write why you are interested and what you could offer.');
+  expect(help?.previousElementSibling).toBe(question);
+  const caption = question!.previousElementSibling!;
+  let pageTop = 100;
+  let height = 180;
+  let fieldHeight = 95;
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => pageTop);
+  vi.stubGlobal('visualViewport', { offsetTop: 0, get height() { return height; } });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number) => {
+    if (typeof options !== 'number' && options.top !== undefined) pageTop = options.top;
+  });
+  vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() => new DOMRect(20, 105 - pageTop, 220, 22));
+  vi.spyOn(field, 'getBoundingClientRect').mockImplementation(() => new DOMRect(20, 140 - pageTop, 220, fieldHeight));
+  vi.spyOn(question!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(20, 105 - pageTop, 220, 35 + fieldHeight));
+  const review = companyButton('Review draft');
+  function choose(index: number) {
+    select.value = documents[index].fileVersionId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(caption.textContent).toBe(filename + ' · Version ' + documents[index].fileVersionId);
+  }
+  select.focus();
+  scroll.mockClear();
+  choose(0);
+  choose(1);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(select);
+  expect(scroll).not.toHaveBeenCalled();
+
+  // jsdom needs the browser's focus move after Tab to be performed explicitly.
+  for (const [from, shiftKey, start] of [[select, false, 100], [review, true, 35]] as const) {
+    from.focus();
+    pageTop = start;
+    scroll.mockClear();
+    from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true }));
+    field.focus();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(field);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+    expect(field.getBoundingClientRect().bottom + 6).toBeLessThanOrEqual(height);
+  }
+
+  select.focus();
+  pageTop = 0;
+  height = 125;
+  fieldHeight = 320;
+  scroll.mockClear();
+  field.focus();
+  await Promise.resolve();
+  expect(scroll).toHaveBeenCalledTimes(1);
+  expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+  expect(field.getBoundingClientRect().top + 35).toBeLessThanOrEqual(height);
+  expect(field.getBoundingClientRect().bottom).toBeGreaterThan(height);
+
+  const css = document.createElement('style');
+  css.textContent = readFileSync('src/followed-companies.css', 'utf8');
+  document.head.append(css);
+  try {
+    expect(getComputedStyle(field).resize).toBe('vertical');
+  } finally {
+    css.remove();
+  }
+  const workspaceCSS = readFileSync('src/styles.css', 'utf8');
+  expect(workspaceCSS).toMatch(/textarea:focus-visible[^{]*\{[^}]*outline:\s*3px solid[^}]*outline-offset:\s*3px/);
+
+  companyField<HTMLTextAreaElement>('Your introduction', 'I would contribute to the regional rail programme.');
+  field.setSelectionRange(3, 10, 'backward');
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }));
+  pageTop += 45;
+  scroll.mockClear();
+  window.dispatchEvent(new Event('resize'));
+  expect(scroll).not.toHaveBeenCalled();
+  expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([3, 10, 'backward']);
+
+  select.focus();
+  scroll.mockClear();
+  field.focus();
+  review.focus();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(review);
+  expect(scroll).not.toHaveBeenCalled();
+
+  clickCompany('Review draft');
+  const reviewed = root.querySelector('[data-open-stage="review"]:not([hidden])')!;
+  expect(reviewed.querySelector('[data-open-selected]')?.textContent).toBe(caption.textContent);
+  expect(reviewed.querySelector('[data-open-text]')?.textContent).toBe(field.value);
+  const introduction = field.value;
+  clickCompany('Back to editing');
+  expect(select.value).toBe(documents[1].fileVersionId);
+  expect(caption.textContent).toBe(filename + ' · Version ' + documents[1].fileVersionId);
+  expect(field.value).toBe(introduction);
+  expect(visit).toHaveBeenCalledTimes(1);
+});
+
 it('reviews the exact private introduction and selected CV in Direct, then checks a lost Save and reads history', async () => {
   const call = vi.fn<Invoke>(async command => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
