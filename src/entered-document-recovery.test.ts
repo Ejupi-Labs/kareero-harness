@@ -843,6 +843,48 @@ describe.each(surface)('keeping manual edits on Back from %s', entry => {
     return origin!;
   }
 
+  it.each(['Enter', 'NumpadEnter'] as const)('leaves the original Prepare idle until %s is released after Discard', async code => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const prepare = prepareOrigin(view);
+    type(input(panel, 'Why are you applying?'), motivation);
+    await activate(button(panel, 'Back to listing'));
+    const discard = button(panel, 'Discard edits and go back');
+    discard.focus();
+    const before = native.mock.calls.length;
+    const returnKey = (type: 'keydown' | 'keyup', repeat = false) => new KeyboardEvent(type, {
+      bubbles: true, cancelable: true, key: 'Enter', code, repeat,
+      location: code === 'NumpadEnter' ? KeyboardEvent.DOM_KEY_LOCATION_NUMPAD : KeyboardEvent.DOM_KEY_LOCATION_STANDARD,
+    });
+    const press = (control: HTMLButtonElement, repeat = false) => {
+      const down = returnKey('keydown', repeat);
+      control.dispatchEvent(down);
+      // jsdom omits the native button click on an uncanceled Enter keydown.
+      if (!down.defaultPrevented) control.click();
+      return down;
+    };
+
+    expect(press(discard).defaultPrevented).toBe(false);
+    expect(panel.isConnected).toBe(false);
+    expect(document.activeElement).toBe(prepare);
+    expect(native.mock.calls.slice(before)).toEqual([]);
+    const repeated = press(prepare, true);
+    await flush();
+    expect.soft(repeated.defaultPrevented).toBe(true);
+    expect.soft(native.mock.calls.slice(before)).toEqual([]);
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(document.activeElement).toBe(prepare);
+
+    expect(prepare.dispatchEvent(returnKey('keyup'))).toBe(true);
+    expect(press(prepare).defaultPrevented).toBe(false);
+    await flush();
+    expect(packet(view)).not.toBe(panel);
+    expect(input(packet(view), 'Why are you applying?').value).toBe('');
+    expect(native.mock.calls.slice(before)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+  });
+
   it('keeps the edited form on cancel and rejects a choice made before a later edit', async () => {
     const f = fixture();
     const view = f.mount();
