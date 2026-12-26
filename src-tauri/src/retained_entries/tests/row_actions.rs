@@ -346,6 +346,14 @@ async fn retained_eligibility_validates_the_original_protected_pair_without_send
                 .is_err()
         );
         assert_eq!(original_files(&f.caller.profile), before);
+        let ledger = provider.join("request-budget-v3.sqlite3");
+        let mut invalid = fs::read(&ledger).unwrap();
+        assert_eq!(&invalid[..16], b"SQLite format 3\0");
+        invalid[0] = 0;
+        fs::write(&ledger, invalid).unwrap();
+        let corrupt = original_files(&f.caller.profile);
+        assert!(probe().is_err());
+        assert_eq!(original_files(&f.caller.profile), corrupt);
         no_more_reads(&page).await;
     }
 }

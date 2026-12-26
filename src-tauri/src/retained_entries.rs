@@ -5,6 +5,8 @@ mod first_result;
 use crate::saved_goal_entries::{
     Caller, Entries, Entry, EntryInput, Move, Route, Unavailable, handle, transition,
 };
+#[cfg(target_os = "linux")]
+use panta_source::RetainedEligibility;
 use panta_source::{
     AccessError, CurrentRetainedGoal, RetainedSearchHeader, RetainedSearches, RetainedShelfOrigin,
 };
@@ -113,6 +115,72 @@ impl Entries {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "The internal eligibility probe is not registered for IPC"
+)]
+struct ComputedEligibility {
+    owner: Entry,
+    handle: Uuid,
+    origin: RetainedShelfOrigin,
+    kind: RetainedEligibility,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "The internal eligibility probe is not registered for IPC"
+)]
+impl Entries {
+    fn compute_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+    ) -> Result<ComputedEligibility, Unavailable> {
+        let owner = self.get(caller, handle)?;
+        let current = || self.get(caller, handle).is_ok();
+        let (origin, kind) = owner.with_original_retained(current, |active| {
+            let origin = active.pin_shelf()?;
+            let kind = active.retained_eligibility(&origin)?;
+            Ok((origin, kind))
+        })?;
+        self.get(caller, handle)?;
+        Ok(ComputedEligibility {
+            owner,
+            handle,
+            origin,
+            kind,
+        })
+    }
+
+    fn release_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        pending: ComputedEligibility,
+    ) -> Result<RetainedEligibility, Unavailable> {
+        if &pending.owner.caller != caller || pending.handle != handle {
+            return Err(Unavailable);
+        }
+        self.with_locked_entry(caller, handle, |entry| {
+            if !Arc::ptr_eq(&entry.goal, &pending.owner.goal) {
+                return Err(Unavailable);
+            }
+            entry.with_original_retained(
+                || true,
+                |active| {
+                    let kind = active.retained_eligibility(&pending.origin)?;
+                    if kind != pending.kind {
+                        return Err(AccessError::NoCurrentReview);
+                    }
+                    Ok(kind)
+                },
+            )
+        })
+    }
+}
+
 impl Entry {
     fn with_current<T>(
         &self,
@@ -166,33 +234,3 @@ pub(crate) async fn list_retained_panta_collections(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
-
-// Test-first comparison using the existing shelf boundary without classification.
-#[cfg(all(test, target_os = "linux"))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RetainedEligibility {
-    Fresh,
-    Protected,
-    Ordinary,
-}
-
-#[cfg(all(test, target_os = "linux"))]
-impl Entries {
-    fn compute_retained_eligibility(
-        &self,
-        caller: &Caller,
-        handle: Uuid,
-    ) -> Result<ComputedShelf, Unavailable> {
-        self.list(caller, handle, || ())
-    }
-
-    fn release_retained_eligibility(
-        &self,
-        caller: &Caller,
-        handle: Uuid,
-        pending: ComputedShelf,
-    ) -> Result<RetainedEligibility, Unavailable> {
-        self.release_list(caller, handle, pending)?;
-        Ok(RetainedEligibility::Ordinary)
-    }
-}

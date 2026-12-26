@@ -127,6 +127,10 @@ impl ProtectedBudget {
         })
     }
 
+    pub(crate) fn validate_for_retention(&self) -> Result<(), AccessError> {
+        self.read_accounting(|_| Ok(()))
+    }
+
     pub(crate) fn check_start(
         &self,
         brief: Uuid,
