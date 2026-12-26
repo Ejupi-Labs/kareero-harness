@@ -17,8 +17,7 @@ import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
-from receipt import GUARD_FIRST_SEQUENCE_REFUSALS
-from visit_progress import VisitTimeout
+from visit_progress import GUARD_FIRST_SEQUENCE_REFUSALS, VisitTimeout
 
 
 COUNTS = {
@@ -329,6 +328,7 @@ class WriterActor(publication.Actor):
             "WRITER BEFORE store-open": "WRITER_RESUME_STORE_OPEN" if resumed else "WRITER_STORE_OPEN",
             "WRITER BEFORE store-begin": "WRITER_RESUME_STORE_BEGIN" if resumed else "WRITER_STORE_BEGIN",
             "WRITER BLOCKED": "WRITER_BLOCKED",
+            # After release only the final completion has a dedicated result label.
             "RESERVATION WRITER COMPLETE": "WRITER_COMPLETION",
         }.get(expected)
         sequence_require(self.nonempty() == expected, boundary)

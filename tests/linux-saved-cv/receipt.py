@@ -6,7 +6,7 @@ import re
 import sys
 
 from case_results import CASES as PARENT_CASES
-from visit_progress import STEPS as VISIT_STEPS, last_progress
+from visit_progress import GUARD_FIRST_SEQUENCE_REFUSALS, STEPS as VISIT_STEPS, last_progress
 
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
@@ -88,16 +88,6 @@ INTERRUPTED_EXPECTED = {
     "interruptedReservationForceLoss": 2, "interruptedReservationUnconfirmed": 4,
     "interruptedReservationReserved": 12,
 }
-GUARD_FIRST_SEQUENCE_REFUSALS = frozenset(
-    "RESERVATION_SEQUENCE_" + boundary for boundary in (
-        "CHOICE_CONFIRMATION", "CHOICE_CORRECTION", "CHOICE_COMPLETION",
-        "WINNER_REOPEN", "WINNER_PROPOSAL", "WINNER_COMMITMENT", "WINNER_REPLY", "WINNER_COMPLETION",
-        "COMPETITOR_REFUSAL", "COMPETITOR_COMPLETION",
-        "WRITER_READY", "WRITER_STORE_OPEN", "WRITER_STORE_BEGIN", "WRITER_BLOCKED",
-        "WRITER_RESUME_STORE_OPEN", "WRITER_RESUME_STORE_BEGIN", "WRITER_COMPLETION",
-        "COLD_FIRST_READ", "COLD_FIRST_COMPLETION", "COLD_SECOND_READ", "COLD_SECOND_COMPLETION",
-    )
-)
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
                         "RESERVATION_COUNTS", "RESERVATION_LOCK"}
 RESERVATION_PROCESS_REFUSALS = frozenset(

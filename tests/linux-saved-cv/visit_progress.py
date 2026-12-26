@@ -16,6 +16,16 @@ STEPS = tuple((phase, ordinal) for phase, count in (
 ) for ordinal in range(1, count + 1))
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
+GUARD_FIRST_SEQUENCE_REFUSALS = frozenset(
+    "RESERVATION_SEQUENCE_" + boundary for boundary in (
+        "CHOICE_CONFIRMATION", "CHOICE_CORRECTION", "CHOICE_COMPLETION",
+        "WINNER_REOPEN", "WINNER_PROPOSAL", "WINNER_COMMITMENT", "WINNER_REPLY", "WINNER_COMPLETION",
+        "COMPETITOR_REFUSAL", "COMPETITOR_COMPLETION",
+        "WRITER_READY", "WRITER_STORE_OPEN", "WRITER_STORE_BEGIN", "WRITER_BLOCKED",
+        "WRITER_RESUME_STORE_OPEN", "WRITER_RESUME_STORE_BEGIN", "WRITER_COMPLETION",
+        "COLD_FIRST_READ", "COLD_FIRST_COMPLETION", "COLD_SECOND_READ", "COLD_SECOND_COMPLETION",
+    )
+)
 
 def line(executable, step):
     phase, ordinal = step
