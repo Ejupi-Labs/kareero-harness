@@ -414,8 +414,7 @@ fn the_shared_minute_and_operation_limits_include_ordinary_reads_and_retries() {
         for started in 32..=34 {
             ordinary(db, Uuid::new_v4(), 42, started, "finished", 0);
         }
-        db.execute("UPDATE provider SET last_clock=34,hold_until=60030", [])
-            .unwrap();
+        db.execute("UPDATE provider SET last_clock=34", []).unwrap();
     });
     let edge = attempt(2, first.consent, 2, false, 60029);
     let next = attempt(2, first.consent, 2, false, 60030);
@@ -427,12 +426,12 @@ fn the_shared_minute_and_operation_limits_include_ordinary_reads_and_retries() {
         PreparedPairResult::RolledBack
     );
     assert_eq!(main_bytes(&store), before);
-    assert_eq!(accounting(&store), (34, 60030, 6, 0, 1, 0));
+    assert_eq!(accounting(&store), (34, 0, 6, 0, 1, 0));
     assert_eq!(
         charge(&store, &first, &next, |_| Ok(())),
         PreparedPairResult::CommittedCandidate(())
     );
-    assert_eq!(accounting(&store), (60030, 60030, 7, 1, 1, 0));
+    assert_eq!(accounting(&store), (60030, 0, 7, 1, 1, 0));
 
     let (store, first) = opened_first();
     assert_eq!(
@@ -588,4 +587,105 @@ fn removed_chains_keep_only_contiguous_opaque_links_and_original_accounting() {
     assert_eq!(main_bytes(&store), before);
     edit_between_visits(&store, |db| raw_outcome(db, first.consent));
     cold_refusal(&store);
+}
+
+#[test]
+fn retry_and_provider_hold_refuse_before_the_exact_edge_without_writing() {
+    for retry_at in [33, i64::MAX] {
+        let (store, first) = opened_first();
+        assert_eq!(
+            settle(
+                &store,
+                &first,
+                PantaLiveAttempt::First,
+                30,
+                retryable(retry_at, 0),
+                |_| Ok(())
+            ),
+            PreparedPairResult::CommittedCandidate(())
+        );
+        edit_between_visits(&store, |db| {
+            db.execute("UPDATE provider SET hold_until=35", []).unwrap();
+        });
+        let before = main_bytes(&store);
+        for started in [32, 33, 34] {
+            let early = attempt(2, first.consent, 1, true, started);
+            assert_eq!(
+                charge(&store, &first, &early, |_| panic!(
+                    "ineligible retry charged"
+                )),
+                PreparedPairResult::RolledBack
+            );
+            assert_eq!(main_bytes(&store), before);
+        }
+        let edge = attempt(2, first.consent, 1, true, 35);
+        if retry_at == i64::MAX {
+            assert_eq!(
+                charge(&store, &first, &edge, |_| panic!(
+                    "indefinite response retried"
+                )),
+                PreparedPairResult::RolledBack
+            );
+            assert_eq!(main_bytes(&store), before);
+            assert_eq!(accounting(&store), (30, 35, 1, 0, 1, 0));
+        } else {
+            assert_eq!(
+                charge(&store, &first, &edge, |_| Ok(())),
+                PreparedPairResult::CommittedCandidate(())
+            );
+            assert_eq!(accounting(&store), (35, 35, 2, 1, 1, 0));
+        }
+    }
+}
+
+#[test]
+fn competing_claim_cannot_admit_another_debit_while_the_original_writer_holds_the_pair() {
+    use std::{sync::mpsc::sync_channel, thread, time::Duration};
+
+    let (store, first) = opened_first();
+    assert_eq!(
+        settle(
+            &store,
+            &first,
+            PantaLiveAttempt::First,
+            30,
+            finished(),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let winner = attempt(2, first.consent, 2, false, 31);
+    let rival = attempt(2, first.consent, 2, false, 31);
+    let (start, go) = sync_channel(1);
+    let (finished, result) = sync_channel(1);
+    thread::scope(|scope| {
+        let store_ref = &store;
+        let first_ref = &first;
+        scope.spawn(move || {
+            if go.recv_timeout(Duration::from_secs(5)).is_ok() {
+                let rival = charge(store_ref, first_ref, &rival, |_| Ok(()));
+                let _ = finished.send(rival);
+            }
+        });
+        let winner_result = charge(&store, &first, &winner, |_| {
+            start.send(()).map_err(|_| PrivateStoreUnavailable)?;
+            let rival = result
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| PrivateStoreUnavailable)?;
+            assert!(!matches!(rival, PreparedPairResult::CommittedCandidate(())));
+            Ok(())
+        });
+        drop(start);
+        assert_eq!(winner_result, PreparedPairResult::CommittedCandidate(()));
+    });
+    read_followup_fixture(&store, |rows| {
+        let actual: String =
+            rows.query_row("SELECT consent FROM retained_followups", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(actual, winner.consent.to_string());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(accounting(&store), (31, 0, 2, 1, 1, 0));
 }
