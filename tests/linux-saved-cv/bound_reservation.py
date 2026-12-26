@@ -1170,7 +1170,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
     for _ in range(2):
         with publication.Movement(case.root / publication.DATA) as movement:
             movement.watch_passive(case.root, inventory)
-            writer = first.WriterActor(run, case, "baseline")
+            writer = writer_actor_type()(run, case, "baseline")
             writer.environment["KAREERO_INSPECTION_WRITER_CASE"] = "draft-save"
             with writer:
                 writer.prepared()
