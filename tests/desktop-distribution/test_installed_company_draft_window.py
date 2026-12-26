@@ -1,5 +1,6 @@
 """Controls for the installed company draft driver's exact visible selection."""
 
+import importlib.util
 import sys
 import tempfile
 from pathlib import Path
@@ -19,6 +20,20 @@ def row(path, role, name='', text='', *, showing=True):
 
 def document(end):
     return {'filename': 'CV.pdf', 'fileVersionId': f'123e4567-e89b-42d3-a456-{end:012d}', 'contentDigest': str(end) * 64}
+
+
+def stock_applicant_window(accessibility):
+    """Use the installed reader with only its native dependencies replaced."""
+    location = Path(__file__).with_name('installed_applicant_window.py')
+    spec = importlib.util.spec_from_file_location('_company_stock_applicant_window', location)
+    stock = importlib.util.module_from_spec(spec)
+    glib = SimpleNamespace(Error=RuntimeError)
+    repository = SimpleNamespace(GLib=glib)
+    with patch.dict(sys.modules, {'pyatspi': accessibility, 'gi': SimpleNamespace(repository=repository),
+                                  'gi.repository': repository}):
+        spec.loader.exec_module(stock)
+    stock.belongs = lambda observed, expected: observed == expected
+    return stock
 
 
 class CompanyDraftWindowTests(unittest.TestCase):
@@ -612,7 +627,18 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.subTest(stage=stage, fault=fault, initial_route=route):
                 self.native_note_visit(stage, fault, route=route, traverse=True, wrapped=True)
 
-    def native_note_visit(self, stage, fault, *, route="form", traverse=False, wrapped=False):
+    def test_stock_description_takes_one_field_relation_inventory_at_each_edit_snapshot(self):
+        self.native_note_visit("first", "exact", route="structural", traverse=True, wrapped=True,
+                               stock_describe=True)
+
+    def test_stock_description_cannot_erase_the_first_relation_failure_with_a_second_read(self):
+        for stage in ("first", "recheck", "save"):
+            for fault in ("reversed first field relation", "split first field relation", "unavailable first field relation"):
+                with self.subTest(stage=stage, fault=fault):
+                    self.native_note_visit(stage, fault, route="structural", traverse=True, wrapped=True,
+                                           stock_describe=True)
+
+    def native_note_visit(self, stage, fault, *, route="form", traverse=False, wrapped=False, stock_describe=False):
         company = driver.company_heading(driver.ORIGINAL)
         privacy_text = driver.NOTE_PRIVACY
         context = company + " " + privacy_text
@@ -620,7 +646,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
         desktop.pyatspi.RELATION_DESCRIBED_BY = 77
         desktop.pyatspi.RELATION_LABELLED_BY = 78
         desktop.pyatspi.STATE_BUSY = 88
-        desktop.normalize = lambda text: " ".join(text.split())
+        if stock_describe:
+            desktop = stock_applicant_window(desktop.pyatspi)
+            for state in desktop.STATES:
+                setattr(desktop.pyatspi, "STATE_" + state, state)
+            desktop.pyatspi.DESKTOP_COORDS = 0
+        else:
+            desktop.normalize = lambda text: " ".join(text.split())
         app.window = "0x29"
         app._word_draft_note_result = None
         app._word_draft_exact_inventory = False
@@ -634,6 +666,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
             item.getState.return_value.contains.return_value = False
             item.getRelationSet.return_value = []
             roles[item] = (role, name, text)
+            if stock_describe:
+                item.getState.return_value.contains.side_effect = lambda state: state in describe(item)["states"]
+                item.queryText.return_value.characterCount = len(text)
+                item.queryText.return_value.getText.side_effect = lambda start, end: native_text(item)[start:end]
+                item.queryComponent.return_value.getExtents.return_value = SimpleNamespace(x=20, y=20, width=600, height=28)
             return item
 
         def children(parent, *items):
@@ -674,6 +711,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         focused = add
         hidden = None
         number = 0
+        field_reads = []
         stage_number = {"first": 1, "recheck": 2, "readback": 3, "traversal": 5,
                         "save": 6 if traverse else 4, "edit": 3}[stage]
 
@@ -690,9 +728,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 projected["name"] = item.name
             return projected
 
-        desktop.describe.side_effect = describe
-        desktop.get_text = lambda item, **_: roles[item][2] or roles[item][1]
-        desktop._writing_value = lambda _: text
+        def native_text(item):
+            return text if item is field else roles[item][2]
+
+        if not stock_describe:
+            desktop.describe.side_effect = describe
+            desktop.get_text = lambda item, **_: roles[item][2] or roles[item][1]
+            desktop._writing_value = lambda _: text
         stock_snapshot = driver.snapshot
 
         def snapshot(*args, **kwargs):
@@ -741,6 +783,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
                              form_slot if wrapped else active_form)
                 if damage == "field no longer owned":
                     field.get_process_id.return_value = 8
+                if stock_describe:
+                    field_reads.append(0)
+
+                    def field_relations():
+                        field_reads[-1] += 1
+                        current = field.getRelationSet.return_value
+                        if field_reads[-1] != 1:
+                            return current
+                        if damage == "reversed first field relation":
+                            return [link(77, privacy, employer), *current]
+                        if damage == "split first field relation":
+                            return [link(77, employer), link(77, privacy), *current]
+                        if damage == "unavailable first field relation":
+                            raise RuntimeError("synthetic native reader failure")
+                        return current
+
+                    field.getRelationSet.side_effect = field_relations
             return stock_snapshot(*args, **kwargs)
 
         def physical_input(tool, action, *arguments, **_):
@@ -807,6 +866,17 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertEqual(write.call_count, written)
                 self.assertEqual(sum(call.args[1] == "type" for call in desktop.input_command.call_args_list), written)
                 saved.assert_not_called()
+            if stock_describe:
+                self.assertEqual(field_reads, [1] * number)
+                if fault == "exact":
+                    self.assertEqual(form.getRelationSet.call_count, number)
+                    self.assertLessEqual(label.getRelationSet.call_count, number)
+                else:
+                    self.assertIn(str(refused.exception), (
+                        f"company-draft-private-note-editing-description-{stage}-reversed",
+                        "company-draft-private-note-editing-control", "company-draft-private-note-editing-tree-read",
+                        "company-draft-private-note-save-control", "company-draft-private-note-save-tree-read",
+                    ))
 
     def test_editor_description_defensively_classifies_captured_local_mismatch_and_unavailable_evidence(self):
         employer, privacy = object(), object()
