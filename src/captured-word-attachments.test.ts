@@ -569,7 +569,7 @@ describe('Save the two reviewed Word files locally', () => {
     }
   }
 
-  it('keeps one owned Word file receipt from pending through the literal folder result', async () => {
+  it.each(['immediate', 'delayed'] as const)('names the literal folder group after an %s Save', async timing => {
     const f = await opened();
     const save = f.button(saveBoth)!;
     const review = save.closest('.packet-editor')!;
@@ -588,37 +588,56 @@ describe('Save the two reviewed Word files locally', () => {
     };
     originalControls();
     expect(receipt!.children).toHaveLength(2);
-    expect(receipt!.querySelector('textarea')).toBeNull();
-
-    let finish!: (value: unknown) => void;
-    f.exported(() => new Promise(resolve => { finish = resolve; }));
-    await f.press(saveBoth);
-    expect(review.querySelector(receiptSelector)).toBe(receipt);
-    expect(receipt!.querySelector('[role=status]')).toBe(status);
-    originalControls();
-    expect(receipt!.children).toHaveLength(2);
-    expect(status.textContent).toBe('Saving the two Word files on this device…');
-    expect(receipt!.querySelector('textarea')).toBeNull();
+    expect(receipt!.querySelector('[role=group], textarea')).toBeNull();
 
     const literal = '/home/Résumé  and field notes/application-exports/packet-Ab12Cd34/Version 2';
-    finish({ ...request.input, attachments: valid.attachments, folder: literal });
-    await settle();
+    const result = { ...request.input, attachments: valid.attachments, folder: literal };
+    if (timing === 'delayed') {
+      let finish!: (value: unknown) => void;
+      f.exported(() => new Promise(resolve => { finish = resolve; }));
+      await f.press(saveBoth);
+      expect(review.querySelector(receiptSelector)).toBe(receipt);
+      expect(receipt!.querySelector('[role=status]')).toBe(status);
+      originalControls();
+      expect(receipt!.children).toHaveLength(2);
+      expect(status.textContent).toBe('Saving the two Word files on this device…');
+      expect(receipt!.querySelector('[role=group], textarea')).toBeNull();
+      expect(f.button(copyPath)).toBeUndefined();
+      finish(result);
+      await settle();
+    } else {
+      f.exported(() => result);
+      await f.press(saveBoth);
+    }
     expect(review.querySelector(receiptSelector)).toBe(receipt);
     expect(receipt!.querySelector('[role=status]')).toBe(status);
     expect(status.textContent).toBe('Saved CV.docx and Cover letter.docx in a new local folder.');
-    const field = receipt!.querySelector<HTMLTextAreaElement>('textarea')!;
-    const heading = document.getElementById(field.getAttribute('aria-labelledby')!);
-    expect(heading?.tagName).toBe('H3');
-    expect(heading?.textContent).toBe('Folder path for this visit');
-    expect(receipt!.contains(heading)).toBe(true);
+    const copy = f.button(copyPath)!;
+    const groups = receipt!.querySelectorAll('[role=group]');
+    expect(groups).toHaveLength(1);
+    const group = groups[0];
+    const fields = receipt!.querySelectorAll<HTMLTextAreaElement>('textarea');
+    expect(fields).toHaveLength(1);
+    const field = fields[0];
+    const [heading, path, instructions, feedback] = Array.from(group.children);
+    expect(group.children).toHaveLength(4);
+    expect([heading?.tagName, heading?.textContent]).toEqual(['H3', 'Folder path for this visit']);
+    expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(heading);
+    expect(document.getElementById(field.getAttribute('aria-labelledby')!)).toBe(heading);
+    expect(path).toBe(field);
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)).toBe(instructions);
+    expect(instructions?.textContent).toBe(
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.');
+    expect(feedback?.getAttribute('role')).toBe('status');
+    expect(feedback?.getAttribute('aria-atomic')).toBe('true');
+    expect(feedback?.textContent).toBe('');
     originalControls();
-    expect(receipt!.children).toHaveLength(4);
-    expect(status.nextElementSibling).toBe(f.button(copyPath));
-    expectReceiptButtonLine(f.button(copyPath)!);
-    expect(receipt!.lastElementChild).toBe(field.parentElement);
-    expect(heading?.nextElementSibling).toBe(field);
+    expect(Array.from(receipt!.children)).toEqual([save, status, copy, group]);
+    expectReceiptButtonLine(copy);
+    expect(field.dir).toBe('auto');
     expect(field.readOnly).toBe(true);
     expect(field.value).toBe(literal);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(save);
     expect(f.inputs(exportCommand)).toHaveLength(1);
   });
@@ -663,17 +682,27 @@ describe('Save the two reviewed Word files locally', () => {
       const pathField = f.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea');
       expect(pathField?.readOnly).toBe(true);
       expect(pathField?.value).toBe(folder);
+      const group = pathField!.closest('[role=group]')!;
+      expect(group).not.toBeNull();
+      const feedback = group.querySelector('[role=status]')!;
+      const savedStatus = save.nextElementSibling!;
+      const savedMessage = 'Saved CV.docx and Cover letter.docx in a new local folder.';
+      expect(savedStatus.textContent).toBe(savedMessage);
+      expect(feedback.textContent).toBe('');
       expect(document.getElementById(pathField!.getAttribute('aria-labelledby')!)?.textContent).toContain('Folder path');
       expect(f.host.textContent).toMatch(/paste.*file manager/i);
       expect(clipboard).not.toHaveBeenCalled();
       expect(f.available(saveBoth)).toBe(false);
       await f.press(copyPath);
       expect(clipboard).toHaveBeenCalledExactlyOnceWith(folder);
+      expect(feedback.textContent).toBe('Folder path copied.');
+      expect(savedStatus.textContent).toBe(savedMessage);
       clipboard.mockRejectedValueOnce(new Error('private clipboard diagnostic'));
       await f.press(copyPath);
       expect(f.host.textContent).toContain(folder);
-      expect(f.host.textContent).toMatch(/copy the path by hand/i);
-      expect(f.host.textContent).toContain('Saved CV.docx and Cover letter.docx in a new local folder.');
+      expect(feedback.textContent).toBe('Kareero could not copy the path. Select and copy the path by hand.');
+      expect(group.querySelector('[role=status]')).toBe(feedback);
+      expect(savedStatus.textContent).toBe(savedMessage);
       expect(f.host.querySelector('.packet-attachment-location textarea')).toBe(pathField);
       expect(pathField!.value).toBe(folder);
       expect(f.inputs(exportCommand)).toHaveLength(1);
