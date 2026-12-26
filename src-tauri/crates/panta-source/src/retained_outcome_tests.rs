@@ -208,16 +208,17 @@ fn counts_grouping_links_and_context_fail_closed() {
         },
     )
     .unwrap();
-    let Outcome::Page { page, .. } = decode(&binding, &encoded.bytes, &encoded.digest).unwrap()
+    let Outcome::Page { page: restored, .. } =
+        decode(&binding, &encoded.bytes, &encoded.digest).unwrap()
     else {
         panic!("expected page");
     };
     assert_eq!(
         (
-            page.unresolved,
-            page.unresolved_leads.len(),
-            page.disposition(),
-            page.has_more()
+            restored.unresolved,
+            restored.unresolved_leads.len(),
+            restored.disposition(),
+            restored.has_more()
         ),
         (1, 0, PageDisposition::Partial, false)
     );
@@ -276,8 +277,8 @@ fn format_one_frames_bound_rows_before_decoding() {
     let row = vec![0; 24 * 1024];
     assert!(frame_test(1, &metadata, &[&row]).is_ok());
     assert!(frame_test(1, &metadata, &[&vec![0; 24 * 1024 + 1]]).is_err());
-    assert!(frame_test(1, &metadata, &[&[0]; 6]).is_err());
-    assert!(frame_test(1, &metadata, &[&row; 3]).is_err());
+    assert!(frame_test(1, &metadata, &[&[0][..]; 6]).is_err());
+    assert!(frame_test(1, &metadata, &[row.as_slice(); 3]).is_err());
     let last = vec![0; 64 * 1024 - 12 - 2 * row.len()];
     assert_eq!(
         frame_test(1, &metadata, &[&row, &row, &last])

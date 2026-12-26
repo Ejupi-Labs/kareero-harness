@@ -652,7 +652,7 @@ fn the_current_native_goal_guard_covers_passive_access_and_the_protected_first_d
         )
         .unwrap();
     assert_eq!(
-        charged._operation.reviewed_identity(),
+        charged.charge.operation.reviewed_identity(),
         (fresh.brief_id, &fresh.url)
     );
     let prior = files(dir.path());
