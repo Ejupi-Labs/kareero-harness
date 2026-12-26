@@ -1131,27 +1131,35 @@ fn removed_first_charge_can_settle_only_via_its_dedicated_exact_binding() {
         ),
         PreparedPairResult::CommittedCandidate(())
     );
-    assert_eq!(
-        write_panta_history(
-            store.pair(&store.journal(true)),
-            &Current::default(),
-            &BINDING,
-            |rows| {
-                assert_eq!(record_first(rows, consent, 31)?, 0);
-                assert_eq!(
-                    rows.execute(SETTLE, params!["finished", 0, consent.to_string()])?,
-                    0
-                );
-                assert!(rows.execute("DELETE FROM retained_outcomes", []).is_err());
-                assert!(
-                    rows.execute("UPDATE retained_collections SET removed=0", [])
-                        .is_err()
-                );
-                Ok(())
-            }
-        ),
-        PreparedPairResult::CommittedCandidate(())
+    let original_bytes = main_bytes(&store);
+    let original_state = removal_state(&store);
+    let probed = Cell::new(false);
+    let ordinary_result = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Current::default(),
+        &BINDING,
+        |rows| {
+            assert_eq!(record_first(rows, consent, 31)?, 0);
+            assert_eq!(
+                rows.execute(SETTLE, params!["finished", 0, consent.to_string()])?,
+                0
+            );
+            assert!(rows.execute("DELETE FROM retained_outcomes", []).is_err());
+            assert!(
+                rows.execute("UPDATE retained_collections SET removed=0", [])
+                    .is_err()
+            );
+            probed.set(true);
+            Ok(())
+        },
     );
+    assert!(
+        probed.get(),
+        "the original writer never executed all four refusal probes"
+    );
+    assert_eq!(main_bytes(&store), original_bytes);
+    assert_eq!(removal_state(&store), original_state);
+    assert_eq!(ordinary_result, PreparedPairResult::CommittedCandidate(()));
     let payload = PantaRemovedSettlement {
         first,
         marker,
