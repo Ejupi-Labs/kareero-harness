@@ -239,6 +239,8 @@ pub struct PantaAccess {
     current: Mutex<Option<Pending>>,
     budget: Arc<Mutex<BudgetState>>,
     #[cfg(target_os = "linux")]
+    protected_review: bool,
+    #[cfg(target_os = "linux")]
     review_origin: Option<(
         Arc<crate::budget_file::linux::ReviewRoot>,
         std::path::PathBuf,
@@ -413,9 +415,14 @@ impl PantaAccess {
         budget: impl FnOnce() -> Result<BudgetState, AccessError>,
     ) -> Result<Self, AccessError> {
         let client = transport::client().map_err(|_| AccessError::TransportInitializationFailed)?;
+        let budget = budget()?;
+        #[cfg(target_os = "linux")]
+        let protected_review = matches!(&budget, BudgetState::Protected(_));
         Ok(Self {
             current: Mutex::new(None),
-            budget: Arc::new(Mutex::new(budget()?)),
+            budget: Arc::new(Mutex::new(budget)),
+            #[cfg(target_os = "linux")]
+            protected_review,
             #[cfg(any(target_os = "linux", windows))]
             review_origin: None,
             client,
@@ -441,11 +448,17 @@ impl PantaAccess {
             root.verify(profile)?;
         }
         #[cfg(target_os = "linux")]
-        if let BudgetState::Protected(budget) = &*self
-            .budget
-            .lock()
-            .map_err(|_| AccessError::LocalStateUnavailable)?
-        {
+        if self.protected_review {
+            // Ordinary deferred opening runs under the budget lock. Its preview
+            // only needs the original root check above. Protected access never
+            // transitions to or from the ordinary budget states.
+            let state = self
+                .budget
+                .lock()
+                .map_err(|_| AccessError::LocalStateUnavailable)?;
+            let BudgetState::Protected(budget) = &*state else {
+                return Err(AccessError::LocalStateUnavailable);
+            };
             budget.verify()?;
         }
         #[cfg(windows)]
