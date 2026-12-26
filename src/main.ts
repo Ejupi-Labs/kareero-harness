@@ -956,7 +956,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (isSettingsRoute(route)) return;
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
-    const active = opener ?? doc.activeElement;
+    const active = doc.activeElement;
     const focus = companyPage ? 'open-followed-companies' : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
     leaveCurrentGoal(() => {
       epoch++;

@@ -452,7 +452,8 @@ describe('linked manual listing pages', () => {
       await settle();
       toggle.click();
       const original = body.querySelector('article')!;
-      const more = body.querySelector('button')!;
+      const pagination = () => body.querySelector<HTMLButtonElement>('.saved-pagination button')!;
+      const more = pagination();
       expect(more.textContent).toBe('Load more linked listings');
       call.mockImplementationOnce(async () => pending);
       more.focus(); more.click();
@@ -472,7 +473,7 @@ describe('linked manual listing pages', () => {
       expect(body.querySelectorAll('article')).toHaveLength(accepted ? 2 : 1);
       expect(call).toHaveBeenCalledTimes(2);
       if (!accepted) {
-        const retry = body.querySelector('button')!;
+        const retry = pagination();
         expect(retry.textContent).toBe('Try reading linked listings again');
         call.mockResolvedValueOnce({ listings: [second], nextAfterListingId: null });
         retry.click();
