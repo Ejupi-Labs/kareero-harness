@@ -1100,6 +1100,31 @@ fn inspection_actor() {
     println!("INSPECTION COMPLETE");
 }
 
+#[derive(Clone, Copy)]
+enum FirstReservationCompletion {
+    Recorded,
+    Unpublished,
+}
+
+impl FirstReservationCompletion {
+    fn for_mode(mode: &str) -> Self {
+        match mode {
+            "bound-publication" | "bound-cold-recorded" => Self::Recorded,
+            _ => Self::Unpublished,
+        }
+    }
+}
+
+fn verify_reservation_completion(
+    child: &Path,
+    _mode: FirstReservationCompletion,
+    _verify_recorded: impl FnOnce() -> bool,
+) -> bool {
+    ["saved-cv-inspection.json", "saved-cv-inspection-admission"]
+        .iter()
+        .all(|leaf| !child.join(leaf).exists())
+}
+
 // Independently selected after the existing actor has settled ordinary setup.
 // A cold observer starts a separate process and resolves the original again.
 #[test]
@@ -1439,9 +1464,11 @@ fn first_reservation_actor() {
         );
     }
     let child = root.join("saved-cv-inspection");
-    for leaf in ["saved-cv-inspection.json", "saved-cv-inspection-admission"] {
-        assert!(!child.join(leaf).exists());
-    }
+    assert!(verify_reservation_completion(
+        &child,
+        FirstReservationCompletion::for_mode(&mode),
+        || false,
+    ));
     println!("FIRST RESERVATION COMPLETE");
 }
 
