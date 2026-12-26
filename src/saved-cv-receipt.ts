@@ -46,7 +46,7 @@ type PassageAttempt = PassageProof & { reference: Reference; binding: SavedBindi
 
 export type InspectionUnavailable = 'reference_unavailable' | 'workspace_unavailable' | 'original_save_unavailable' | 'inspection_unavailable';
 type InspectionUnconfirmed = { state: 'unconfirmed'; reason: InspectionUnavailable };
-export type InspectionRecordRead = { state: 'setup_available' | 'uninspected' | 'reserved'; binding: SavedBinding } | InspectionUnconfirmed;
+export type InspectionRecordRead = { state: 'setup_available' | 'uninspected' | 'reserved' | 'recorded'; binding: SavedBinding } | InspectionUnconfirmed;
 export type InspectionPreparation = { state: 'prepared'; binding: SavedBinding; workspace: string; confirmationId: string } | InspectionUnconfirmed;
 export type InspectionSetupResult = { state: 'setup_complete'; binding: SavedBinding; confirmationId: string }
   | { state: 'cancelled'; confirmationId: string } | InspectionUnconfirmed;
@@ -564,7 +564,7 @@ export class SavedCvReceipts {
           const response = await this.request(checkInspection, input, controller.signal);
           if (controller.signal.aborted || !inspectionCurrent(original, owned)) return inspectionUnavailable;
           if (keys(response, 'state', 'binding') && (response.state === 'setup_available' ||
-            response.state === 'uninspected' || response.state === 'reserved') &&
+            response.state === 'uninspected' || response.state === 'reserved' || response.state === 'recorded') &&
             exact(response.binding, original.binding)) {
             if (response.state === 'setup_available') setupAvailable = original;
             return { state: response.state, binding: structuredClone(original.binding) };
