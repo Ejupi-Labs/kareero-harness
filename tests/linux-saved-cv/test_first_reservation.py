@@ -446,5 +446,43 @@ class FirstReservationControls(unittest.TestCase):
                     actor.begin('WRITER HELD store-begin')
 
 
+class GuardFirstSequenceDiagnostics(unittest.TestCase):
+    def writer_failure(self, lines, label, *, ordinal=2, route="campaign",
+                       schema="linux-saved-cv-v9", teardown=False):
+        from first_reservation import WriterActor, guard_sequence
+
+        actor = object.__new__(WriterActor)
+        actor.attest = lambda: None
+        actor.reply = lambda: None
+        report = {"schema": schema, "case": "FIRST_RESERVATION"}
+        with patch.object(actor, "nonempty", side_effect=iter(lines)):
+            with self.assertRaisesRegex(observe.Refusal, f"^{label}$"):
+                with guard_sequence(report, route, ordinal):
+                    if teardown:
+                        try:
+                            actor.begin("WRITER BLOCKED")
+                        finally:
+                            raise observe.Refusal("ORDINARY_RETIREMENT")
+                    else:
+                        actor.begin("WRITER BLOCKED")
+
+    def test_actual_writer_markers_identify_the_first_failed_boundary_before_teardown(self):
+        for lines, label in (
+            (["unexpected"], "RESERVATION_SEQUENCE_WRITER_STORE_OPEN"),
+            (["WRITER BEFORE store-open", "unexpected"], "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN"),
+            (["WRITER BEFORE store-open", "WRITER BEFORE store-begin", "unexpected"],
+             "RESERVATION_SEQUENCE_WRITER_BLOCKED"),
+        ):
+            with self.subTest(label=label):
+                self.writer_failure(lines, label, teardown=True)
+
+    def test_wrong_ordinal_route_schema_and_no_line_failure_retain_original_refusal(self):
+        for options in ({"ordinal": 1}, {"route": "panta"}, {"schema": "linux-confirmed-passages-v2"}):
+            with self.subTest(options=options):
+                self.writer_failure(["unexpected"], "RESERVATION_SEQUENCE", **options)
+        self.writer_failure([observe.Refusal("RESERVATION_PROCESS_WRITER_CHECKPOINT_EOF")],
+                            "RESERVATION_PROCESS_WRITER_CHECKPOINT_EOF")
+
+
 if __name__ == '__main__':
     unittest.main()
