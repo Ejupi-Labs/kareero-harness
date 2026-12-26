@@ -144,6 +144,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let focusVersion = 0;
   let openingKey: string | null = null;
   let pendingOpeningPress: ListingEnterPress | undefined;
+  const goalDepartureKeys = new Map<string, { start: KeyboardEvent; departure: boolean }>();
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -324,6 +325,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
     if (disposed) return;
     if (goalDeparture && goalDeparture.route !== route) cancelGoalDeparture();
+    if (route.kind !== 'detail' || route.state !== 'ready') goalDepartureKeys.clear();
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
@@ -436,7 +438,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       materialHistory ??= mountGoalMaterialHistory(content, id, () => {
         // Opening history closed the previous native entry. A return must own a fresh one.
         if (route === page) void openGoal(id, origin, 'open-material-history', expandedSources);
-      }, options.careerDocumentsInvoke, page.letter);
+      }, options.careerDocumentsInvoke, page.letter, !page.letter);
       return;
     }
     if (route.kind === 'agent') {
@@ -669,8 +671,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     };
   }
 
-  function leaveCurrentGoal(enter: (activation?: HTMLButtonElement) => void,
+  function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null) {
+    for (const press of goalDepartureKeys.values()) {
+      if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
+    }
     if (goalDeparture && goalDeparture.route === route && goalDeparture.opener === opener) return;
     cancelGoalDeparture();
     const attempt = { route, opener, lifetime: new AbortController() };
@@ -679,13 +684,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const goalId = route.kind === 'detail' && route.state === 'ready' ? route.id : null;
     const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
     const approvals: PacketDepartureApproval[] = [];
-    let activation: HTMLButtonElement | undefined;
     const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
       && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current());
-    const remember = (approval: PacketDepartureApproval) => {
-      approvals.push(approval);
-      if (approval.activation) activation = approval.activation;
-    };
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
         if (!current()) return false;
@@ -693,10 +693,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (!approval) return false;
         if (approval instanceof Promise) return approval.then(answer => {
           if (!answer || !current() || !answer.current()) return false;
-          remember(answer);
+          approvals.push(answer);
           return checkPackets(index + 1);
         });
-        remember(approval);
+        approvals.push(approval);
       }
       return current();
     }
@@ -710,7 +710,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (goalDeparture !== attempt) return;
       const canLeave = allowed && approvals.length === requests.length && current();
       cancelGoalDeparture();
-      if (canLeave) enter(activation);
+      if (canLeave) enter();
     };
     try {
       const checked = checkPackets();
@@ -791,10 +791,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
-    leaveCurrentGoal(activation => {
+    leaveCurrentGoal(() => {
       epoch++;
       const view: AgentView = directSearch ? {
-        openSavedSearch: true, savedSearchOpeningPress: takeOpeningPress(activation ?? opener),
+        openSavedSearch: true,
+        savedSearchOpeningPress: [...goalDepartureKeys.values()].filter(press => press.departure).map(press => press.start),
       } : {};
       route = {
         kind: 'agent', from: rememberOpenSources(from), goal, view,
@@ -1276,12 +1277,29 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;
     }
   }
-  // The inbox and saved search can mount before Return is released.
-  // Transfer only the press that belonged to the outgoing focused opener.
+  // The inbox can mount before Return is released.
+  // Transfer only the press that belonged to its focused opener.
   function takeOpeningPress(active: Element | null) {
     const press = pendingOpeningPress;
     pendingOpeningPress = undefined;
     return press?.start.target === active ? press : undefined;
+  }
+  function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {
+    if (route.kind !== 'detail' || route.state !== 'ready' || event.key !== 'Enter' ||
+      !(target instanceof HTMLButtonElement) || target !== doc.activeElement) return;
+    const key = listingEnterKey(event);
+    const held = goalDepartureKeys.get(key);
+    const choice = !!goalDeparture && target.hasAttribute('data-packet-departure');
+    const opener = target === goalDeparture?.opener ||
+      target.matches('[data-action="open-agent"], [data-action="open-saved-search"], [data-action="open-material-history"]');
+    // WebKit can reset repeat after a modifier edge. Retain the actual key
+    // through focus moves and successive decisions until its own release.
+    if (held?.departure && !held.start.defaultPrevented) {
+      if (choice || opener) event.preventDefault();
+      return;
+    }
+    if (!event.repeat && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled'))
+      goalDepartureKeys.set(key, { start: event, departure: choice });
   }
   function onOpeningKeyDown(event: KeyboardEvent) {
     onEditorKeyDown(event);
@@ -1293,13 +1311,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       event.preventDefault();
       return;
     }
-    if (event.key !== 'Enter' || event.repeat) return;
+    trackGoalDepartureKey(event, target);
+    if (event.defaultPrevented || event.key !== 'Enter' || event.repeat) return;
     pendingOpeningPress = target instanceof HTMLButtonElement && target === doc.activeElement && !target.disabled &&
-      target.matches('[data-action="open-saved-search"], [data-packet-departure], [data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
+      target.matches('[data-action="browser-inbox"], [data-focus="review-inbox"], [data-agent-focus="source-inbox"]')
       ? { start: event, modifierChanged: false } : undefined;
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
+    if (event.key === 'Enter') goalDepartureKeys.delete(listingEnterKey(event));
     if (!pendingOpeningPress) return;
     if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(pendingOpeningPress.start)) pendingOpeningPress = undefined;
     else if (isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
@@ -1307,11 +1327,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function releaseOpeningKeys() {
     releaseOpeningKey();
     pendingOpeningPress = undefined;
+    goalDepartureKeys.clear();
     cancelGoalDeparture();
   }
   function onOpeningVisibility() {
     if (doc.hidden) {
       pendingOpeningPress = undefined;
+      goalDepartureKeys.clear();
       cancelGoalDeparture();
     }
   }

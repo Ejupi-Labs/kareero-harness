@@ -21,7 +21,7 @@ export type AgentView = {
   searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
   choosingSource?: boolean;
   // One deliberate arrival from the saved-goal heading, never a tool return.
-  openSavedSearch?: boolean; savedSearchOpeningPress?: ListingEnterPress;
+  openSavedSearch?: boolean; savedSearchOpeningPress?: ListingEnterPress | KeyboardEvent[];
   // Source tools can temporarily unmount this view. Await the same attempt on
   // return without sending it again or persisting any inspection evidence.
   pendingSearch?: SavedSearchAttempt;
@@ -152,9 +152,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   delete view.openSavedSearch;
   delete view.savedSearchOpeningPress;
   const heldSearchKeys = new Set<string>();
-  if (openingPress && !openingPress.start.defaultPrevented && !openingPress.start.isComposing &&
-      openingPress.start.key === 'Enter' && !openingPress.start.repeat) {
-    heldSearchKeys.add(listingEnterKey(openingPress.start));
+  for (const start of Array.isArray(openingPress) ? openingPress : openingPress ? [openingPress.start] : []) {
+    if (!start.defaultPrevented && !start.isComposing && start.key === 'Enter' && !start.repeat)
+      heldSearchKeys.add(listingEnterKey(start));
   }
   let composingSearch = false;
   let alive = true;

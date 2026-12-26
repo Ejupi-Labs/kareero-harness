@@ -24,7 +24,7 @@ import { revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
 
-export type PacketDepartureApproval = { current(): boolean; activation?: HTMLButtonElement };
+export type PacketDepartureApproval = { current(): boolean };
 export type PacketDepartureRequest = (signal: AbortSignal, opener: HTMLElement | null) =>
   PacketDepartureApproval | false | Promise<PacketDepartureApproval | false>;
 export type RegisterGoalPacket = (request: PacketDepartureRequest) => { changed(): void; dispose(): void };
@@ -42,7 +42,7 @@ export function mountApplicationPacket(
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
-  let closeApplication: (() => void) | null = null;
+  let application: { visit: ReturnType<typeof mountApplicationSend>; saved: Saved } | null = null;
   let visit: ReturnType<typeof followPacketVisit> | undefined;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
@@ -629,9 +629,17 @@ export function mountApplicationPacket(
       return false;
     }
     const version = goalVersion;
+    const currentVisit = () => !signal.aborted && alive && host.isConnected && goalVersion === version && safeGoalDeparture();
+    if (application) {
+      const owned = application;
+      const panel = owned.visit.departurePanel();
+      const current = () => currentVisit() && application === owned && saved === owned.saved && !changed &&
+        !pending && !!panel && owned.visit.departurePanel() === panel;
+      return current() ? { current } : false;
+    }
+
     const panel = host.querySelector<HTMLElement>('.packet-editor');
-    const current = () => !signal.aborted && alive && host.isConnected && goalVersion === version
-      && !!panel && host.contains(panel) && safeGoalDeparture();
+    const current = () => currentVisit() && !!panel && panel.parentElement === host;
     if (!panel || !current()) return false;
     if (!changed || pending) return { current };
 
@@ -659,19 +667,19 @@ export function mountApplicationPacket(
         if (opener?.isConnected) opener.focus({ preventScroll: true });
       }, false, true);
       const discard = button('Discard edits and continue', () => {
-        if (eligible()) finish({ current, activation: discard });
+        if (eligible()) finish({ current });
         else cancel();
       }, false, true);
       const warning = el('p', 'Leaving this goal will discard your unsaved edits for ' + title + '.');
       warning.id = 'packet-goal-departure-' + ++nextPacketLabel;
       for (const control of [keep, discard]) {
         control.setAttribute('data-packet-decision', '');
+        control.setAttribute('data-packet-departure', '');
         control.setAttribute('aria-describedby', warning.id);
         control.addEventListener('keydown', event => {
           if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
         });
       }
-      discard.setAttribute('data-packet-departure', '');
       group.append(warning, keep, discard);
       cancelGoalChoice = cancel;
       signal.addEventListener('abort', cancel, { once: true });
@@ -834,11 +842,14 @@ export function mountApplicationPacket(
           if (isPacketOperation(value.operation, scope)) useInSession(value);
         })
       : button('Review application', () => {
-          closeApplication = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
-            closeApplication?.();
-            closeApplication = null;
+          goalStateChanged();
+          const child = mountApplicationSend(host, { ...scope, operationId: value.operation.operationId }, () => {
+            if (application?.visit !== child) return;
+            application = null;
+            child();
             draw(true);
-          });
+          }, undefined, goalOwner ? goalStateChanged : undefined);
+          application = { visit: child, saved: value };
         }));
     if (!captured) panel.append(reviseButton);
     return { heading, time };
@@ -943,7 +954,7 @@ export function mountApplicationPacket(
       cancelFeedback?.();
       visit?.stop();
       host.removeAttribute('aria-busy');
-      closeApplication?.();
+      application?.visit();
     },
   };
 }
