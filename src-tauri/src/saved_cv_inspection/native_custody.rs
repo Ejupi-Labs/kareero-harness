@@ -1418,6 +1418,10 @@ mod tests {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+#[path = "native_custody/bound_publication.rs"]
+mod bound_publication;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "native_custody/ordinary_tests.rs"]
 mod ordinary_tests;
@@ -1427,7 +1431,7 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
-    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
+    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child, publish_bound_first_child,
     read_required_passages, read_settled_child, reserve_bound_first_child,
 };
 #[cfg(all(test, target_os = "linux"))]
