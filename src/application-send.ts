@@ -441,10 +441,13 @@ export function mountApplicationSend(
   }
   return Object.assign(dispose, {
     departurePanel() {
-      // Only a live, settled child with no local delivery edits can leave with its saved packet.
-      if (!alive || busy || awaiting || panel?.parentElement !== host || Object.values(form).some(Boolean)) return null;
-      if (pane === 'loading' || pane === 'review' || (pane === 'attempt' && !attempt)) return null;
-      return panel;
+      if (!alive || busy || awaiting || panel?.parentElement !== host || pane === 'loading' || pane === 'review') return null;
+      if (pane === 'attempt' && attempt?.state !== 'sent' && attempt?.state !== 'stopped') return null;
+      if (!Object.values(form).some(Boolean)) return panel;
+      // The exact sent receipt owns these submitted values. A different receipt cannot clear a local form.
+      return pane === 'attempt' && attempt?.state === 'sent' && review?.packetVersion === version.operationId &&
+        review.form.name === form.name && review.form.replyAddress === form.replyAddress && review.form.message === form.message
+        ? panel : null;
     },
   });
 }

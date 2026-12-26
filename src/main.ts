@@ -1,4 +1,4 @@
-import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
+import type { CvDraftWorkspace, CvWordingDeparture, CvWordingDepartureApproval, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
@@ -178,12 +178,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedSearchGoal: string | null = null;
   let goalDeparture: { route: Route; opener: HTMLElement | null; lifetime: AbortController } | undefined;
   const goalPackets = new Map<PacketDepartureRequest, string>();
-  let checkCvWordingLeave: (() => true | Promise<boolean>) | undefined;
+  let cvWordingDeparture: CvWordingDeparture | undefined;
   const localCvOrder = new Map<string, LocalOrderIntent>();
   const cvDraftWorkspace: CvDraftWorkspace = {
-    holdLeave(check) {
-      checkCvWordingLeave = check;
-      return () => { if (checkCvWordingLeave === check) checkCvWordingLeave = undefined; };
+    holdLeave(owner) {
+      cancelGoalDeparture();
+      cvWordingDeparture = owner;
+      return () => {
+        if (cvWordingDeparture !== owner) return;
+        cvWordingDeparture = undefined;
+        cancelGoalDeparture();
+      };
     },
     orderIntent(binding) { return localCvOrder.get(binding.draftId); },
     rememberOrder(binding, intent) {
@@ -684,8 +689,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const goalId = route.kind === 'detail' && route.state === 'ready' ? route.id : null;
     const requests = [...goalPackets].filter(([, owner]) => owner === goalId).map(([request]) => request);
     const approvals: PacketDepartureApproval[] = [];
+    const wording = cvWordingDeparture;
+    let wordingApproval: CvWordingDepartureApproval | undefined;
     const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
-      && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current());
+      && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current())
+      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current());
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
         if (!current()) return false;
@@ -702,13 +710,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const checkExistingDeparture = () => {
       if (!current()) return false;
-      const leaveSearch = () => current() && (mountedSearchGoal ? search.beforeLeave() : true);
-      const leaveWording = checkCvWordingLeave?.() ?? true;
-      return leaveWording === true ? leaveSearch() : leaveWording.then(allowed => allowed && leaveSearch());
+      const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
+      if (!wording) return leaveSearch();
+      const check = (approval: CvWordingDepartureApproval | false) => {
+        if (!approval || !current() || !approval.current()) return false;
+        wordingApproval = approval;
+        return leaveSearch();
+      };
+      const approval = wording.approve(attempt.lifetime.signal);
+      return approval instanceof Promise ? approval.then(check) : check(approval);
     };
     const finish = (allowed: boolean) => {
       if (goalDeparture !== attempt) return;
-      const canLeave = allowed && approvals.length === requests.length && current();
+      const canLeave = allowed && approvals.length === requests.length && (!wording || !!wordingApproval) && current();
       cancelGoalDeparture();
       if (canLeave) enter();
     };
@@ -721,7 +735,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     } catch { finish(false); }
   }
 
-  function openInbox() { openListingRoute('inbox'); }
+  function openInbox(opener?: HTMLButtonElement) { openListingRoute('inbox', opener); }
 
   function rememberOpenSources(detail: Detail): Detail {
     const expandedSources = ['browser-shelf', 'manual-shelf', 'panta-shelf'].filter(name =>
@@ -729,7 +743,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return { ...detail, expandedSources };
   }
 
-  function openListingRoute(kind: ListingRoute['kind']) {
+  function openListingRoute(kind: ListingRoute['kind'], opener?: HTMLButtonElement) {
     const previous = route;
     if (previous.kind !== 'today' && previous.kind !== 'detail') return;
     leaveCurrentGoal(() => {
@@ -737,7 +751,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       refreshAfterToday = false;
       route = { kind, from: previous.kind === 'detail' ? rememberOpenSources(previous) : null };
       render();
-    });
+    }, opener);
   }
 
   function leaveListingRoute() {
@@ -748,7 +762,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     } else showToday(route.kind);
   }
 
-  function openFollowedCompanies() {
+  function openFollowedCompanies(opener: HTMLButtonElement) {
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
@@ -775,7 +789,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         admitted => showStatus(admitted ? 'Saved company records are unavailable.' : heldStatus),
         () => showStatus(heldStatus),
       );
-    });
+    }, opener);
   }
 
   function returnFromFollowedCompanies() {
@@ -934,7 +948,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return packet;
   }
 
-  function openSettings(kind: SettingsRoute['kind'] = 'settings') {
+  function openSettings(kind: SettingsRoute['kind'] = 'settings', opener?: HTMLButtonElement) {
     if (isSettingsRoute(route)) return;
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
@@ -959,7 +973,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = from.kind === 'agent' || from.kind === 'agent-tool' ? from.entry?.move('suspend_person_agent_view') : undefined;
       route = { kind, from: from.kind === 'prior-application-history' ? from.from : from, focus, entry, direct: kind === 'connections' };
       render('settings-heading');
-    });
+    }, opener);
   }
 
   function leaveSettings() {
@@ -988,8 +1002,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render('open-connections');
   }
 
-  function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
-    leaveCurrentGoal(() => showToday(origin));
+  function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav', opener?: HTMLButtonElement) {
+    leaveCurrentGoal(() => showToday(origin), opener);
   }
 
   function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
@@ -1206,12 +1220,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           route = { kind: 'verified-openings', from: rememberOpenSources(from), goal,
             child: from.entry?.openFeature('verified_openings'), history };
           render();
-        });
+        }, target);
         break;
       }
       case 'open-agent': openAgent(target); break;
       case 'open-saved-search': openAgent(target, true); break;
-      case 'open-followed-companies': openFollowedCompanies(); break;
+      case 'open-followed-companies': openFollowedCompanies(target); break;
       case 'back-from-followed-companies': returnFromFollowedCompanies(); break;
       case 'open-material-history':
         if (route.kind === 'detail' && route.state === 'ready') {
@@ -1222,7 +1236,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           }, target);
         }
         break;
-      case 'settings': openSettings(); break;
+      case 'settings': openSettings('settings', target); break;
       case 'open-connections':
         if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
         break;
@@ -1236,18 +1250,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
         break;
       case 'back-settings': leaveSettings(); break;
-      case 'browser-inbox': openInbox(); break;
-      case 'listings': openListingRoute('listings'); break;
+      case 'browser-inbox': openInbox(target); break;
+      case 'listings': openListingRoute('listings', target); break;
       case 'applications':
         if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
         break;
       case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
-      case 'today': if (route.kind !== 'today') goToday('nav'); break;
+      case 'today': if (route.kind !== 'today') goToday('nav', target); break;
       case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
-      case 'back-editor': goToday('editor'); break;
-      case 'back-detail': goToday('detail'); break;
+      case 'back-editor': goToday('editor', target); break;
+      case 'back-detail': goToday('detail', target); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
       case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
@@ -1289,7 +1303,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       !(target instanceof HTMLButtonElement) || target !== doc.activeElement) return;
     const key = listingEnterKey(event);
     const held = goalDepartureKeys.get(key);
-    const choice = !!goalDeparture && target.hasAttribute('data-packet-departure');
+    const choice = !!goalDeparture && (target.hasAttribute('data-packet-departure') ||
+      cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
     const opener = target === goalDeparture?.opener ||
       target.matches('[data-action="open-agent"], [data-action="open-saved-search"], [data-action="open-material-history"]');
     // WebKit can reset repeat after a modifier edge. Retain the actual key
