@@ -199,8 +199,8 @@ pub(crate) struct RetainedAdmission {
 fn exceeds_capacity(
     db: &Rows<'_>,
     goal: Uuid,
-    goal_offset: usize,
-    profile_offset: usize,
+    goal_offset: i64,
+    profile_offset: i64,
 ) -> Result<bool, AccessError> {
     let query = if db.has_removal_index() {
         "SELECT EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
