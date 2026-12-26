@@ -70,7 +70,11 @@ class RouteReceiptTests(unittest.TestCase):
         receipt.update(outcome='FAIL', observations=list(expected[:end]),
                        viewports=[{'width': 960, 'height': 700}] * 2,
                        evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
-        for action in ('edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original'):
+        details = ('leave-traversal-control', 'leave-traversal-identity', 'leave-traversal-tree',
+                   'leave-traversal-text', 'leave-traversal-visibility', 'leave-traversal-focus',
+                   'leave-decision-ownership', 'leave-decision-identity', 'leave-decision-tree',
+                   'leave-decision-visibility', 'leave-decision-focus')
+        for action in ('edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original', *details):
             with self.subTest(action=action):
                 bounded = {**receipt, 'reason': 'company-draft-private-edit-' + action}
                 self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
