@@ -7,6 +7,9 @@ import { createAgentAdapter } from './local-agent-session';
 import { savedTime } from './saved-opportunities';
 import type { Goal } from './local-goals';
 import type { PacketDraft, Saved } from './local-packets';
+import type { AssessmentScope, PostingChoice } from './local-assessments';
+import type { SearchAdapter, WithdrawResult } from './local-search';
+import type { Posting, SavedVacancy } from './vacancy-reads';
 import {
   capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
@@ -112,13 +115,14 @@ function installPeer(peer: ReturnType<typeof capturedApplicationPeer>) {
   vi.stubGlobal('fetch', fetch);
   return { openedWindow, fetch };
 }
-function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
+function mount(peer: ReturnType<typeof capturedApplicationPeer>, overrides: Pick<NonNullable<Parameters<typeof mountApp>[1]>,
+  'searchAdapter' | 'careerDocumentsInvoke'> = {}) {
   const root = document.body.appendChild(document.createElement('main'));
   const app = mountApp(root, {
     entrance: false, makeId: () => requestId, adapter: peer.goals,
     inboxAdapter: createBrowserInbox(peer.native), agentAdapter: createAgentAdapter(peer.native),
     readAgentChoices: async () => ({ models: [], accounts: [] }),
-    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
+    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke, ...overrides,
   });
   function close() { app.dispose(); root.remove(); lives.delete(close); }
   lives.add(close);
@@ -530,6 +534,410 @@ describe('leaving a captured application with unsaved edits', () => {
     expect(button(view.panel(), 'Check this save')).toBeDefined();
     expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
     expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+  });
+});
+
+describe('leaving a goal with application edits', () => {
+  const exits = ['Open agent session', 'Search saved vacancies', 'Document review history'] as const;
+  type GoalExit = typeof exits[number];
+  const motivation = 'Why are you applying?';
+  const answer = 'I can keep careful notes on the water survey.';
+  const laterAnswer = 'I can also check the newer field notes.';
+  const marker = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+  const pantaScope = { goalId: goal.id, vacancyId: 'original-panta-placement' };
+  const pantaTitle = 'Synthetic water quality placement';
+  const observedAt = '2026-11-30T12:00:00.000Z';
+  const posts: Posting[] = ['River station', 'Laboratory station'].map((sourceName, index) => ({
+    sourceName, sourceUrl: `https://panta-fixture.example/posting/${index + 1}`, sourceId: null, postingId: null,
+    openKey: null, sourceKind: null, linkStatus: 'https', availability: 'unknown', freshness: null,
+    observedOpenAt: null, verifiedOpenAt: null, lastSeenAt: null, publishedAt: null,
+  }));
+  const panta: SavedVacancy = { ...pantaScope, provider: 'Panta', observedAt, lastCheckedAt: observedAt,
+    state: 'observed', previousObservation: null, lastCheckErrorCode: null,
+    lead: { listingId: 'panta-field-placement', title: pantaTitle, employer: 'Synthetic Water Lab',
+      locationClass: 'unknown', locationText: null, employmentType: null, jobUrl: null, jobOpenKey: null,
+      activeInIndex: null, sources: posts, countries: [], matchedLocation: null } };
+  const postings: PostingChoice[] = posts.map((source, postingIndex) => ({
+    selection: { ...pantaScope, postingIndex, revision: String(postingIndex + 1).repeat(64) },
+    source: { ...pantaScope, postingIndex, source, goalTitle: goal.title, listingId: panta.lead.listingId,
+      listingTitle: pantaTitle, provider: 'Panta', observedAt, lastCheckedAt: observedAt,
+      referenceState: 'observed', advertisedType: null },
+  }));
+
+  async function goalVisit(peer = capturedApplicationPeer(), searchAdapter?: SearchAdapter) {
+    const history = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      expect(command).toBe('list_campaign_materials');
+      expect(args).toEqual({ input: { goalId: goal.id, before: null } });
+      return { reviews: [], nextBefore: null };
+    });
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (command, args) => {
+      const input = args?.input as AssessmentScope | undefined;
+      if (command === 'list_goal_vacancies' && input?.goalId === goal.id) return { vacancies: [structuredClone(panta)] };
+      if (command === 'get_goal_vacancy') {
+        expect(input).toEqual(pantaScope);
+        return structuredClone(panta);
+      }
+      if (command === 'get_packet_context' && input?.vacancyId === pantaScope.vacancyId) {
+        expect(input).toEqual(pantaScope);
+        return structuredClone({ postings, facts, history: [] });
+      }
+      return native(command, args);
+    });
+    installPeer(peer);
+    const view = mount(peer, { careerDocumentsInvoke: history, searchAdapter });
+    await view.openGoal();
+    const target = () => expect(view.root.querySelector('h1')?.textContent).toBe(goal.title);
+    const stayed = () => {
+      target();
+      expect(history).not.toHaveBeenCalled();
+      expect(peer.requestsBy('get_goal_agent_session')).toEqual([]);
+    };
+    const noEffects = () => {
+      expect(peer.calls.filter(([name]) => packetCommands.includes(name) && name !== 'get_packet_context')).toEqual([]);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+      expect(peer.unexpected).toEqual([]);
+    };
+    async function openBrowser() {
+      await press(button(view.directRow(listing), resume));
+      const panel = view.browserShelf().body.querySelector<HTMLElement>(panelSelector)!;
+      capturedEvidence(panel, goal, listing);
+      return panel;
+    }
+    async function openPanta() {
+      await press(action(view.root, '.panta-shelf .saved-group > button'));
+      await press(button(view.root.querySelector('.panta-shelf')!, 'Open ' + pantaTitle));
+      await press(button(view.root.querySelector('.goal-panta')!, 'Prepare application packet'));
+      const panel = view.root.querySelector<HTMLElement>('.goal-panta ' + panelSelector)!;
+      expect(panel?.textContent).toContain(pantaTitle);
+      expect(panel.textContent).toContain(goal.title);
+      return panel;
+    }
+    function sourceStates() {
+      return ['browser-shelf', 'manual-shelf', 'panta-shelf'].map(name =>
+        action(view.root, '.' + name + ' .saved-group > button').getAttribute('aria-expanded'));
+    }
+    async function arriveAndReturn(exit: GoalExit, states: ReturnType<typeof sourceStates>) {
+      const heading = view.root.querySelector('h1');
+      expect(heading?.textContent).toBe(exit === 'Document review history' ? exit : 'Agent session');
+      expect(view.root.querySelector(panelSelector)).toBeNull();
+      if (exit === 'Search saved vacancies') {
+        const terms = field(view.root, 'Search terms for saved vacancies');
+        expect(terms.value).toBe('');
+        expect(document.activeElement).toBe(terms);
+      } else expect(document.activeElement).toBe(heading);
+      expect(history).toHaveBeenCalledTimes(exit === 'Document review history' ? 1 : 0);
+      expect(peer.requestsBy('get_goal_agent_session')).toEqual(exit === 'Document review history' ? [] : [{ input: { goalId: goal.id } }]);
+      await press(button(view.root, 'Back to goal'));
+      target();
+      expect(document.activeElement).toBe(button(view.root, exit));
+      expect(sourceStates()).toEqual(states);
+    }
+    return { view, openBrowser, openPanta, stayed, noEffects, sourceStates, arriveAndReturn };
+  }
+
+  function decision(root: HTMLElement, panel: HTMLElement, title: string) {
+    const keep = button(root, 'Keep editing');
+    expect(panel.contains(keep)).toBe(true);
+    expect(document.activeElement).toBe(keep);
+    const notice = keep.parentElement!;
+    expect(notice.textContent).toContain(title);
+    expect(notice.textContent).toMatch(/unsaved|not (?:been )?saved/i);
+    const discard = [...notice.querySelectorAll('button')].filter(item => visible(item) && /^Discard\b/.test(item.textContent ?? ''));
+    expect(discard).toHaveLength(1);
+    expect(discard[0].textContent).toMatch(/leave|continue|open/i);
+    expect(discard[0].textContent).not.toMatch(/go back|version/i);
+    return { keep, discard: discard[0] };
+  }
+
+  it.each(exits.flatMap(exit => [false, true].map(collapsed => ({ exit, collapsed }))))(
+    'keeps or deliberately discards exact Browser answers via $exit with collapsed=$collapsed', async ({ exit, collapsed }) => {
+      const f = await goalVisit();
+      const panel = await f.openBrowser();
+      const originalAnswer = field(panel, motivation);
+      const opener = button(f.view.root, exit);
+      setText(panel, motivation, answer);
+      originalAnswer.setSelectionRange(2, 9, 'backward');
+      tick(panel, 'I approve this motivation for the letter');
+      await press(action(f.view.root, '.manual-shelf .saved-group > button'));
+      if (collapsed) await press(f.view.browserShelf().toggle);
+      expect(visible(panel)).toBe(!collapsed);
+
+      const keyboard = exit === 'Search saved vacancies' && collapsed;
+      const enter = (target: HTMLElement, type: string, repeat = false) => target.dispatchEvent(new KeyboardEvent(type, {
+        key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat,
+      }));
+      if (keyboard) { opener.focus(); expect(enter(opener, 'keydown')).toBe(true); }
+      await press(opener);
+      f.stayed();
+      expect(f.view.browserShelf().toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(visible(panel)).toBe(true);
+      const first = decision(f.view.root, panel, listing.payload.title);
+      if (keyboard) {
+        expect(enter(first.keep, 'keydown', true)).toBe(false);
+        enter(first.keep, 'keyup');
+      }
+      await press(first.keep);
+      expect(buttons(f.view.root, 'Keep editing')).toHaveLength(0);
+      first.discard.click();
+      await settle();
+      f.stayed();
+      expect(field(panel, motivation)).toBe(originalAnswer);
+      expect(originalAnswer.value).toBe(answer);
+      expect([originalAnswer.selectionStart, originalAnswer.selectionEnd, originalAnswer.selectionDirection]).toEqual([2, 9, 'backward']);
+      expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(true);
+      capturedEvidence(panel, goal, listing);
+      f.noEffects();
+
+      await press(opener);
+      const old = decision(f.view.root, panel, listing.payload.title);
+      setText(panel, motivation, laterAnswer);
+      old.discard.click();
+      await settle();
+      f.stayed();
+      expect(originalAnswer.value).toBe(laterAnswer);
+      expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(false);
+
+      await press(opener);
+      const current = decision(f.view.root, panel, listing.payload.title);
+      const states = f.sourceStates();
+      await press(current.discard);
+      expect(panel.isConnected).toBe(false);
+      await f.arriveAndReturn(exit, states);
+      const fresh = await f.openBrowser();
+      expect(field(fresh, motivation).value).toBe('');
+      expect(localStorage.getItem(marker)).toBeNull();
+      f.noEffects();
+    },
+  );
+
+  it('treats a different original Panta posting as unsaved work before any answers change', async () => {
+    const f = await goalVisit();
+    let panel = await f.openPanta();
+    const selector = 'label select';
+    const original = panel.querySelector<HTMLSelectElement>(selector)!;
+    expect(original.value).toBe('0');
+    original.focus(); original.value = '1';
+    original.dispatchEvent(new Event('change', { bubbles: true }));
+    panel = f.view.root.querySelector<HTMLElement>('.goal-panta ' + panelSelector)!;
+    const selected = panel.querySelector<HTMLSelectElement>(selector)!;
+    expect(selected.selectedOptions[0].textContent).toBe(posts[1].sourceName);
+    expect(panel.textContent).toContain(posts[1].sourceUrl!);
+    expect(field(panel, motivation).value).toBe('');
+    const opener = button(f.view.root, 'Open agent session');
+    await press(opener);
+    f.stayed();
+    await press(decision(f.view.root, panel, pantaTitle).keep);
+    expect(panel.querySelector(selector)).toBe(selected);
+    expect(selected.value).toBe('1');
+    expect(panel.textContent).toContain(posts[1].sourceUrl!);
+    await press(opener);
+    const states = f.sourceStates();
+    await press(decision(f.view.root, panel, pantaTitle).discard);
+    await f.arriveAndReturn('Open agent session', states);
+    f.noEffects();
+  });
+
+  it.each(['second cancels', 'first changes'] as const)('preserves both dirty packet editors when the %s', async mode => {
+    const f = await goalVisit();
+    const browser = await f.openBrowser();
+    const pantaPanel = await f.openPanta();
+    setText(browser, motivation, answer);
+    setText(pantaPanel, motivation, laterAnswer);
+    const opener = button(f.view.root, 'Search saved vacancies');
+    const title = (panel: HTMLElement) => panel === browser ? listing.payload.title : pantaTitle;
+    const currentPanel = () => {
+      const current = [browser, pantaPanel].find(panel => panel.contains(document.activeElement));
+      expect(current, 'Keep editing belongs to one of the original live packets').toBeDefined();
+      return current!;
+    };
+    await press(opener);
+    f.stayed();
+    const first = currentPanel();
+    const earlier = decision(f.view.root, first, title(first));
+    await press(earlier.discard);
+    f.stayed();
+    expect(browser.isConnected && pantaPanel.isConnected).toBe(true);
+    const second = currentPanel();
+    expect(second).not.toBe(first);
+    const remaining = decision(f.view.root, second, title(second));
+
+    if (mode === 'second cancels') await press(remaining.keep);
+    else {
+      setText(first, motivation, 'The earlier approved draft changed.');
+      remaining.discard.click();
+      await settle();
+    }
+    earlier.discard.click();
+    await settle();
+    f.stayed();
+    expect(field(browser, motivation).value).toBe(mode === 'first changes' && first === browser
+      ? 'The earlier approved draft changed.' : answer);
+    expect(field(pantaPanel, motivation).value).toBe(mode === 'first changes' && first === pantaPanel
+      ? 'The earlier approved draft changed.' : laterAnswer);
+    f.noEffects();
+
+    await press(opener);
+    const again = currentPanel();
+    await press(decision(f.view.root, again, title(again)).discard);
+    f.stayed();
+    const last = currentPanel();
+    expect(last).not.toBe(again);
+    const states = f.sourceStates();
+    await press(decision(f.view.root, last, title(last)).discard);
+    await f.arriveAndReturn('Search saved vacancies', states);
+    f.noEffects();
+  });
+
+  it('requires a new goal departure choice when an earlier version choice was already open', async () => {
+    const f = await goalVisit(capturedApplicationPeer(true));
+    await f.openBrowser();
+    await press(button(f.view.panel(), 'Start a new version'));
+    const panel = f.view.panel();
+    setText(panel, motivation, answer);
+    await press(button(panel, 'Open saved version 1'));
+    const fromVersion = button(panel, 'Discard edits and open version 1');
+    await press(button(f.view.root, 'Document review history'));
+    f.stayed();
+    const current = decision(f.view.root, panel, listing.payload.title);
+    fromVersion.click();
+    await settle();
+    f.stayed();
+    expect(field(panel, motivation).value).toBe(answer);
+    expect(button(f.view.root, 'Keep editing')).toBe(current.keep);
+    await press(current.keep);
+    expect(field(panel, motivation).value).toBe(answer);
+    f.noEffects();
+  });
+
+  it.each(['failed search withdrawal', 'replaced exit and later answers'] as const)(
+    'keeps the packet when asynchronous departure meets %s', async scenario => {
+      let release!: (value: WithdrawResult) => void;
+      const held = new Promise<WithdrawResult>(resolve => { release = resolve; });
+      const withdraw = vi.fn<SearchAdapter['withdraw']>(() => held);
+      const start = vi.fn<SearchAdapter['start']>(async () => ({ status: 'unavailable' }));
+      const search: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
+        prepare: async () => ({ status: 'review', review: { reviewId: requestId, goalId: goal.id,
+          tool: 'local_listing_fixture_v1', fixtureInput: { title: goal.title, aim: goal.aim } } }) };
+      const f = await goalVisit(capturedApplicationPeer(), search);
+      const local = f.view.root.querySelector<HTMLElement>('.goal-search-host')!;
+      await press(button(local, 'Prepare search'));
+      await press(button(local, 'Review search'));
+      expect(button(local, 'Run search')).toBeDefined();
+      const panel = await f.openBrowser();
+      setText(panel, motivation, answer);
+      const rejected = scenario === 'failed search withdrawal';
+
+      try {
+        await press(button(f.view.root, 'Open agent session'));
+        if (buttons(f.view.root, 'Keep editing').length) await press(decision(f.view.root, panel, listing.payload.title).discard);
+        expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId: requestId });
+        f.stayed();
+        expect(panel.isConnected).toBe(true);
+        if (!rejected) {
+          setText(panel, motivation, laterAnswer);
+          await press(button(f.view.root, 'Document review history'));
+        }
+      } finally {
+        release({ status: rejected ? 'unavailable' : 'withdrawn' });
+        await settle();
+      }
+      f.stayed();
+      expect(field(panel, motivation).value).toBe(rejected ? answer : laterAnswer);
+      expect(start).not.toHaveBeenCalled();
+      f.noEffects();
+    },
+  );
+
+  it.each(['persisted marker', 'failed marker write'] as const)('keeps an active Save with a %s in the live packet', async durability => {
+    const peer = capturedApplicationPeer();
+    const native = peer.native.getMockImplementation()!;
+    const dispatched = vi.fn();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    peer.native.mockImplementation(async (name, args) => {
+      if (name === 'save_application_packet') { dispatched(args); await held; }
+      return native(name, args);
+    });
+    const f = await goalVisit(peer);
+    await f.openBrowser();
+    enterFirstDraft(f.view);
+    await press(button(f.view.panel(), review));
+    const panel = f.view.panel();
+    if (durability === 'failed marker write') {
+      const setItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key === marker) throw new DOMException('Synthetic storage failure', 'QuotaExceededError');
+        setItem.call(this, key, value);
+      });
+    }
+    try {
+      await press(button(panel, save));
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith({ input: version1.operation });
+      expect(localStorage.getItem(marker)).toBe(durability === 'persisted marker' ? JSON.stringify(version1.operation) : null);
+      await press(button(f.view.root, 'Open agent session'));
+      f.stayed();
+      expect(f.view.panel()).toBe(panel);
+      expect(peer.saved()).toEqual([]);
+    } finally { release(); await settle(); }
+    f.stayed();
+    expect(f.view.root.querySelector(panelSelector)).not.toBeNull();
+    expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+  });
+
+  it.each(['exact marker', 'missing marker', 'crossed marker'] as const)(
+    'uses the %s to decide whether a settled uncertain Save can leave the goal', async durability => {
+      const peer = capturedApplicationPeer();
+      const native = peer.native.getMockImplementation()!;
+      peer.native.mockImplementation(async (name, args) => {
+        const result = await native(name, args);
+        if (name === 'save_application_packet') throw Error('Synthetic missing reply');
+        return result;
+      });
+      const f = await goalVisit(peer);
+      await f.openBrowser();
+      enterFirstDraft(f.view);
+      await press(button(f.view.panel(), review));
+      await press(button(f.view.panel(), save));
+      const panel = f.view.panel();
+      expect(button(panel, 'Check this save')).toBeDefined();
+      const expected = JSON.stringify(version1.operation);
+      expect(localStorage.getItem(marker)).toBe(expected);
+      if (durability === 'missing marker') localStorage.removeItem(marker);
+      if (durability === 'crossed marker') localStorage.setItem(marker, JSON.stringify(version2.operation));
+      const stored = localStorage.getItem(marker);
+      const states = f.sourceStates();
+      await press(button(f.view.root, 'Open agent session'));
+      if (durability === 'exact marker') {
+        await f.arriveAndReturn('Open agent session', states);
+        const reopened = await f.openBrowser();
+        expect(button(reopened, 'Check this save')).toBeDefined();
+        expect(reopened).not.toBe(panel);
+      } else {
+        f.stayed();
+        expect(f.view.panel()).toBe(panel);
+        expect(button(panel, 'Check this save')).toBeDefined();
+      }
+      expect(localStorage.getItem(marker)).toBe(stored);
+      expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
+      expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+      expect(peer.saved()).toEqual([version1]);
+    },
+  );
+
+  it('keeps ordinary entry direct when the mounted packet is pristine', async () => {
+    const f = await goalVisit();
+    const panel = await f.openBrowser();
+    expect(field(panel, motivation).value).toBe('');
+    await press(f.view.browserShelf().toggle);
+    const states = f.sourceStates();
+    await press(button(f.view.root, 'Open agent session'));
+    expect(buttons(f.view.root, 'Keep editing')).toHaveLength(0);
+    await f.arriveAndReturn('Open agent session', states);
+    f.noEffects();
   });
 });
 
