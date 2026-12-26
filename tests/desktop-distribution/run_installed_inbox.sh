@@ -3,14 +3,18 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback && ${5:-} != saved-search ) ) && ( $# != 6 || ${5:-} != firefox || ${6:-} != /* ) ]]; then exit 2; fi
-# Reserve one additional bounded window only for the saved search.
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback && ${5:-} != saved-search && ${5:-} != saved-search-word-export ) ) && ( $# != 6 || ${5:-} != firefox || ${6:-} != /* ) ]]; then exit 2; fi
+# Reserve the fourth application window only for the two saved-search routes.
 # Only Firefox needs the independent browser's larger task allowance.
 visit_limit=480s
 task_limit=256
 if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
 if [[ ${5:-} == firefox ]]; then task_limit=768; fi
-if [[ ${5:-} == saved-search ]]; then visit_limit=960s; fi
+if [[ ${5:-} == saved-search || ${5:-} == saved-search-word-export ]]; then visit_limit=960s; fi
+if [[ ${5:-} == saved-search-word-export ]]; then
+    test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
+    test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
+fi
 readonly visit_limit task_limit
 extra_sources=()
 run_options=()

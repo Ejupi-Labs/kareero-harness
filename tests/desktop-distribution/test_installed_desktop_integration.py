@@ -136,7 +136,9 @@ class IntegratedVisitControls(unittest.TestCase):
             with self.subTest(args=args):
                 process = subprocess.run(['bash', '--noprofile', '--norc', '-c',
                     selection + 'echo "$visit_limit $task_limit"', 'visit', 'archive', 'package', 'revision', 'tree', *args],
-                    env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=5)
+                    env={'PATH': '/usr/bin:/bin', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                         'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness'},
+                    capture_output=True, text=True, timeout=5)
                 self.assertEqual(process.returncode, 0 if result else 2)
                 self.assertEqual(process.stdout.strip(), result)
                 self.assertFalse(process.stderr)

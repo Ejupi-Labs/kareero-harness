@@ -21,6 +21,9 @@ pub struct ExportedFiles {
     pub letter: PathBuf,
 }
 
+pub(crate) const CV_NAME: &str = "CV.docx";
+pub(crate) const LETTER_NAME: &str = "Cover letter.docx";
+
 const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
 const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 const DOC_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
@@ -113,6 +116,34 @@ pub(super) fn publish(
     result: &VersionDocuments,
     write: impl Fn(&Path, &[u8]) -> io::Result<()>,
 ) -> Result<ExportedFiles, VacancyError> {
+    publish_pair(dir, result, write, |_, _| Ok(())).map(|(files, ())| files)
+}
+
+pub(crate) fn export_reviewed(
+    dir: &Path,
+    result: &VersionDocuments,
+    current: impl FnOnce() -> Result<(), VacancyError>,
+) -> Result<String, VacancyError> {
+    let (_, folder) = publish_pair(dir, result, write_new, |stage, done| {
+        let folder = reviewed_folder(done, result.version.version)?;
+        #[cfg(unix)]
+        fs::File::open(stage)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| VacancyError::new("packet_export_unavailable"))?;
+        #[cfg(not(unix))]
+        let _ = stage;
+        current()?;
+        Ok(folder)
+    })?;
+    Ok(folder)
+}
+
+fn publish_pair<T>(
+    dir: &Path,
+    result: &VersionDocuments,
+    write: impl Fn(&Path, &[u8]) -> io::Result<()>,
+    before_publish: impl FnOnce(&Path, &Path) -> Result<T, VacancyError>,
+) -> Result<(ExportedFiles, T), VacancyError> {
     let error = |_: io::Error| VacancyError::new("packet_export_unavailable");
     directory(dir).map_err(error)?;
     let parent = dir.join("application-exports");
@@ -137,15 +168,86 @@ pub(super) fn publish(
     let stage = session.path().join(".writing");
     builder.create(&stage).map_err(error)?;
 
-    write(&stage.join("CV.docx"), &result.cv).map_err(error)?;
-    write(&stage.join("Cover letter.docx"), &result.letter).map_err(error)?;
+    write(&stage.join(CV_NAME), &result.cv).map_err(error)?;
+    write(&stage.join(LETTER_NAME), &result.letter).map_err(error)?;
     let done = session
         .path()
         .join(format!("Version {}", result.version.version));
+    let checked = before_publish(&stage, &done)?;
     fs::rename(&stage, &done).map_err(error)?;
     let _ = session.keep();
-    Ok(ExportedFiles {
-        cv: done.join("CV.docx"),
-        letter: done.join("Cover letter.docx"),
-    })
+    Ok((
+        ExportedFiles {
+            cv: done.join(CV_NAME),
+            letter: done.join(LETTER_NAME),
+        },
+        checked,
+    ))
+}
+
+fn reviewed_folder(folder: &Path, version: u32) -> Result<String, VacancyError> {
+    let unavailable = || VacancyError::new("packet_export_unavailable");
+    let text = folder.to_str().ok_or_else(unavailable)?;
+    if !folder.is_absolute()
+        || text.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return Err(unavailable());
+    }
+    #[cfg(windows)]
+    let components = {
+        let path = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let [drive, b':', b'\\', ..] = path.as_bytes() else {
+            return Err(unavailable());
+        };
+        if !drive.is_ascii_alphabetic() || path.contains('/') {
+            return Err(unavailable());
+        }
+        path[3..].split('\\')
+    };
+    #[cfg(not(windows))]
+    let components = text.strip_prefix('/').ok_or_else(unavailable)?.split('/');
+    if components
+        .clone()
+        .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(unavailable());
+    }
+    let mut tail = components.rev();
+    if tail.next() != Some(format!("Version {version}").as_str())
+        || !tail
+            .next()
+            .and_then(|part| part.strip_prefix("packet-"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        || tail.next() != Some("application-exports")
+    {
+        return Err(unavailable());
+    }
+    Ok(text.to_owned())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn reviewed_folder_text_rejects_an_unusable_path_before_export() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let ordinary =
+        "/home/application owner/Résumé \\ notes/application-exports/packet-A1/Version 2";
+    assert_eq!(reviewed_folder(Path::new(ordinary), 2).unwrap(), ordinary);
+    for path in [
+        "relative/application-exports/packet-A1/Version 2",
+        "/home//application-exports/packet-A1/Version 2",
+        "/home/../application-exports/packet-A1/Version 2",
+        "/home/./application-exports/packet-A1/Version 2",
+        "/home/\u{202e}private/application-exports/packet-A1/Version 2",
+        "/home/\u{2029}/application-exports/packet-A1/Version 2",
+        "/home/application-exports/packet--/Version 2",
+        "/home/application-exports/packet-A1/Version 3",
+    ] {
+        assert!(reviewed_folder(Path::new(path), 2).is_err());
+    }
+    let invalid = OsStr::from_bytes(b"/home/\xff/application-exports/packet-A1/Version 2");
+    assert!(reviewed_folder(Path::new(invalid), 2).is_err());
 }

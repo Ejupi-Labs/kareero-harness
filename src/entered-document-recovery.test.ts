@@ -54,6 +54,7 @@ const mounted = new Set<() => void>();
 afterEach(() => {
   for (const dispose of mounted) dispose();
   mounted.clear();
+  vi.restoreAllMocks();
   native.mockReset();
   localStorage.clear();
   document.body.replaceChildren();
@@ -86,6 +87,8 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
   let reviewStale = false;
   let closed = false;
   let unavailable = false;
+  let checkReply: ((saved: Saved | null) => unknown) | undefined;
+  let exportUnavailable = false;
   let versionUnavailable = false;
   let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
   let contextGate = contextReady;
@@ -229,9 +232,9 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
           checkAbsent = false;
           return null;
         }
-        return structuredClone(second ? newer : committed);
-      }
-      case 'close_unfinished_packet_save':
+        const receipt = structuredClone(second ? newer : committed);
+        return checkReply ? checkReply(receipt) : receipt;
+      }      case 'close_unfinished_packet_save':
         if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
           expect(input).toEqual(additionalSave.attempt);
           return newer ? { status: 'saved', version: structuredClone(newer) }
@@ -257,6 +260,7 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
         }
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
+        if (exportUnavailable) throw new Error('Export unavailable');
         return paths;
       default:
         // Unrelated application shelves can fail their passive reads in this
@@ -304,6 +308,8 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
       return version;
     },
     loseCurrentFacts() { unavailable = true; },
+    setCheckReply(reply?: (saved: Saved | null) => unknown) { checkReply = reply; },
+    setExportUnavailable(value: boolean) { exportUnavailable = value; },
     restoreCurrentFacts() { unavailable = false; },
     loseSavedVersion() { versionUnavailable = true; },
     replaceContext(replacement: Pick<PacketContext, 'facts' | 'history'>) { replacementContext = replacement; },
@@ -809,6 +815,167 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     }
     return { readCv, readLetter, cv, letter };
   }
+
+  async function retainedCopy(source: 'fresh Save' | 'cold Check') {
+    let acknowledge!: () => void;
+    const fresh = source === 'fresh Save';
+    const f = fixture(fresh ? { acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) } : {});
+    const writer = f.mount();
+    await enter(writer, fresh ? entry : entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(writer);
+    const remove = interceptRecoveryRemoval(() => {});
+    const save = button(packet(writer), 'Save reviewed version');
+    const previewRead = button(packet(writer), 'Read CV');
+    const focuses: EventTarget[] = [];
+    await activate(save);
+    let view = writer;
+    if (!fresh) {
+      writer.retire();
+      f.retainNewerVersion();
+      view = f.mount();
+      await enter(view, entry, original);
+      expect(packet(view).textContent).not.toContain('Read CV');
+      expect(packet(view).textContent).not.toContain('Read cover letter');
+      button(packet(view), 'Check this save').focus();
+    } else {
+      // Waiting for the receipt does not admit a reading action from the old review.
+      const unresolved = packet(view);
+      expect(unresolved.textContent).not.toContain('Saved copy');
+      expect(unresolved.textContent).not.toContain('Read CV');
+      expect(unresolved.textContent).not.toContain('Read cover letter');
+      const pendingFocus = document.activeElement;
+      const pendingCalls = native.mock.calls.length;
+      previewRead.click();
+      expect(document.activeElement).toBe(pendingFocus);
+      expect(native.mock.calls.slice(pendingCalls)).toEqual([]);
+    }
+    view.host.addEventListener('focusin', event => { if (event.target) focuses.push(event.target); });
+    if (fresh) {
+      acknowledge();
+      await flush();
+    } else await activate(button(packet(view), 'Check this save'));
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    return { f, view, remove, focuses };
+  }
+
+  it.each(['fresh Save', 'cold Check'] as const)('reads both exact documents with recovery retained after %s', async origin => {
+    const { f, view, remove, focuses } = await retainedCopy(origin);
+    const panel = packet(view);
+    const heading = confirmedReceiptHeading(view, f.saved!);
+    const destination = origin === 'fresh Save' ? heading : panel.querySelector('h2');
+    expect(document.activeElement).toBe(destination);
+    expect(focuses).toEqual([destination]);
+    if (origin === 'fresh Save') expect(heading.tabIndex).toBe(-1);
+    expect(panel.textContent).not.toMatch(/Latest saved|Earlier copy/);
+    const { readCv, readLetter, cv, letter } = readingControls(panel, f.saved!.reviewed.documents);
+    const before = native.mock.calls.length;
+    const cleanupAttempts = remove.mock.calls.length;
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const boxes = [cv, cv.nextElementSibling!, letter, letter.nextElementSibling!].map((node, index) =>
+      vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight + 20 + 30 * (index % 2), 200, 30)));
+    const selection = document.getSelection()!;
+    try {
+      await activate(readCv);
+      expect(document.activeElement).toBe(cv);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      const text = cv.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(text, 0, text, 6);
+      readLetter.click();
+      expect(document.activeElement).toBe(cv);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe('Mapped');
+      expect(scroll).toHaveBeenCalledTimes(1);
+      selection.removeAllRanges();
+      await activate(readLetter);
+      expect(document.activeElement).toBe(letter);
+      expect(scroll).toHaveBeenCalledTimes(2);
+      expect(native.mock.calls.slice(before)).toEqual([]);
+      expect(writes).not.toHaveBeenCalled();
+      expect(remove.mock.calls).toHaveLength(cleanupAttempts);
+      expect(recoveryMarker()).toEqual(operation);
+      assertConfirmedCopy(view, f.saved!);
+    } finally {
+      selection.removeAllRanges();
+      scroll.mockRestore();
+      boxes.forEach(box => box.mockRestore());
+      writes.mockRestore();
+    }
+    remove.mockRestore();
+    await activate(button(packet(view), 'Check this save'));
+    expect(native.mock.calls.slice(before)).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(recoveryMarker()).toBeNull();
+    expect(packetStatus(view)).not.toMatch(/clear|clean|remov/i);
+    assertEnteredDocuments(view, f.saved!.reviewed);
+    assertSingleSave(f);
+  });
+
+  it.each([
+    ['before activation', 'changed'], ['before activation', 'missing'], ['before activation', 'malformed'],
+    ['before activation', 'unreadable'], ['before activation', 'hidden panel'], ['before activation', 'detached action'],
+    ['during focus', 'changed'], ['during focus', 'unreadable'], ['during focus', 'later focus'],
+  ] as const)('refuses to reveal a retained document for %s with %s ownership', async (cut, fault) => {
+    const { f, view, remove } = await retainedCopy('cold Check');
+    const { readLetter, letter } = readingControls(packet(view), f.saved!.reviewed.documents);
+    const key = storageKey(original);
+    const replacement = { ...operation, operationId: newerOperation.operationId };
+    const read = Storage.prototype.getItem;
+    const erase = Storage.prototype.removeItem;
+    let unreadable = false;
+    const storage = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name: string) {
+      if (unreadable && name === key) throw new DOMException('The local slot is temporarily unreadable', 'SecurityError');
+      return read.call(this, name);
+    });
+    const elsewhere = view.host.appendChild(document.createElement('button'));
+    function interruptRead() {
+      if (fault === 'changed') localStorage.setItem(key, JSON.stringify(replacement));
+      else if (fault === 'missing') {
+        remove.mockRestore();
+        erase.call(localStorage, key);
+      } else if (fault === 'malformed') localStorage.setItem(key, '{');
+      else if (fault === 'unreadable') unreadable = true;
+      else if (fault === 'hidden panel') packet(view).hidden = true;
+      else if (fault === 'detached action') readLetter.remove();
+      else elsewhere.focus();
+    }
+    const focus = letter.focus.bind(letter);
+    const receivingFocus = vi.spyOn(letter, 'focus').mockImplementation(options => {
+      focus(options);
+      if (cut === 'during focus') interruptRead();
+    });
+    const box = vi.spyOn(letter, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight + 20, 200, 30));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const nativeBefore = native.mock.calls.length;
+    const removalsBefore = remove.mock.calls.length;
+    try {
+      readLetter.focus();
+      if (cut === 'before activation') interruptRead();
+      const focusBeforeClick = document.activeElement;
+      const write = vi.spyOn(Storage.prototype, 'setItem');
+      try {
+        readLetter.click();
+        await flush();
+        expect(receivingFocus).toHaveBeenCalledTimes(cut === 'during focus' ? 1 : 0);
+        if (cut === 'before activation') expect(document.activeElement).toBe(focusBeforeClick);
+        if (fault === 'later focus') expect(document.activeElement).toBe(elsewhere);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(native.mock.calls.slice(nativeBefore)).toEqual([]);
+        expect(write.mock.calls).toEqual(cut === 'during focus' && fault === 'changed'
+          ? [[key, JSON.stringify(replacement)]] : []);
+        if (fault !== 'missing') expect(remove.mock.calls).toHaveLength(removalsBefore);
+        expect(read.call(localStorage, key)).toBe(fault === 'changed' ? JSON.stringify(replacement)
+          : fault === 'missing' ? null : fault === 'malformed' ? '{' : JSON.stringify(operation));
+      } finally {
+        write.mockRestore();
+      }
+    } finally {
+      scroll.mockRestore();
+      box.mockRestore();
+      receivingFocus.mockRestore();
+      storage.mockRestore();
+    }
+  });
 
   function enterKey(node: HTMLElement, type: 'keydown' | 'keyup', repeat = false) {
     return node.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
@@ -2261,7 +2428,64 @@ describe('leaving a saved goal with an entered application', () => {
       expect(packet(view).textContent).not.toContain('Close unfinished save');
     });
 
-    it('can deliberately read and Check a second real save that acquires the slot during Resume', async () => {
+    it('reads a confirmed copy while cleanup is blocked and resumes the distinct newer draft', async () => {
+      const { f, view, key, pending } = await competingVisit(entry, 'Check');
+      const removal = interceptRecoveryRemoval(() => { throw new Error('Recovery removal unavailable'); });
+      await activate(button(pending, 'Check this save'));
+      const receipt = packet(view);
+      assertConfirmedCopy(view, f.saved!);
+      expect(packetStatus(view)).toMatch(/draft.*(?:still|retained|kept)/i);
+      expect(receipt.textContent).not.toContain(updated);
+      expect(receipt.textContent).not.toContain('Resume my draft');
+      const readCv = button(receipt, 'Read CV'), readLetter = button(receipt, 'Read cover letter');
+      const [cv, letter] = [...receipt.querySelectorAll<HTMLHeadingElement>('h3')]
+        .filter(node => node.textContent === 'CV' || node.textContent === 'Cover letter');
+      expect([cv?.textContent, letter?.textContent]).toEqual(['CV', 'Cover letter']);
+      await activate(readCv);
+      expect(document.activeElement).toBe(cv);
+      await activate(readLetter);
+      expect(document.activeElement).toBe(letter);
+      await activate(button(receipt, 'Export Word documents'));
+      expect(calls('export_application_packet')).toEqual([exportRequest]);
+
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const box = vi.spyOn(cv, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(10, window.innerHeight + 20, 200, 30));
+      cv.addEventListener('focus', () => localStorage.setItem(key, JSON.stringify(secondOperation)), { once: true });
+      try {
+        await activate(readCv);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      } finally {
+        box.mockRestore();
+        scroll.mockRestore();
+        localStorage.setItem(key, JSON.stringify(operation));
+      }
+
+      for (const reply of [() => null, (saved: Saved | null) => ({
+        ...saved!, reviewed: { ...saved!.reviewed, documents: {
+          ...saved!.reviewed.documents, cv: [{ style: 'body', text: 'Contradictory copy' }],
+        } },
+      })]) {
+        f.setCheckReply(reply);
+        await activate(button(packet(view), 'Check this save'));
+        assertConfirmedCopy(view, f.saved!);
+        expect(packet(view).textContent).not.toContain('Contradictory copy');
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      }
+      expect(removal.mock.calls.filter(([name]) => name === key)).toHaveLength(1);
+      removal.mockRestore();
+      f.setCheckReply();
+      await activate(button(packet(view), 'Check this save'));
+      expect(localStorage.getItem(key)).toBeNull();
+      expectWinner(view);
+      await activate(button(packet(view), 'Resume my draft'));
+      expectDraft(packet(view), newerDraft, [secondFact.contribution, fact.contribution]);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+      expect(calls('close_unfinished_packet_save')).toEqual([]);
+    });
+
+    it.each([false, true])('reads a second save during Resume with cleanup blocked %s', async cleanupBlocked => {
       const { f, view, key, pending } = await competingVisit(entry, 'Check');
       await activate(button(pending, 'Check this save'));
       expectWinner(view);
@@ -2291,9 +2515,24 @@ describe('leaving a saved goal with an entered application', () => {
       expect(checking.textContent).not.toContain(rivalDraft.narrative);
       expect(checking.textContent).not.toContain(updated);
       await activate(button(checking, 'Export Word documents'));
+      const removal = cleanupBlocked ? interceptRecoveryRemoval(() => {
+        throw new Error('Recovery removal unavailable');
+      }) : undefined;
       await activate(button(packet(view), 'Check this save'));
+      if (removal) {
+        const receipt = packet(view);
+        expect(receipt.textContent).toContain(rivalDraft.narrative);
+        expect(receipt.textContent).toContain(letterText);
+        expect(receipt.textContent).not.toContain(updated);
+        expect(receipt.textContent).not.toContain('Resume my draft');
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+        expect(packetStatus(view)).toMatch(/clear.*draft/i);
+        removal.mockRestore();
+        await activate(button(packet(view), 'Check this save'));
+      }
       expect(calls('check_application_packet_save')).toEqual([
         ['check_application_packet_save', { input: operation }], ['check_application_packet_save', { input: secondOperation }],
+        ...(cleanupBlocked ? [['check_application_packet_save', { input: secondOperation }]] : []),
       ]);
       expect(localStorage.getItem(key)).toBeNull();
       const confirmed = packet(view);
@@ -2762,6 +3001,326 @@ it.each(surface)('opens the exact late winner during Close from %s without rerea
   assertLocalOnly(packet(current));
   await back();
 });
+
+const exportRequest = ['export_application_packet', { input: {
+  ...scopeFor(original), operationId: operation.operationId,
+} }];
+
+function interceptRecoveryRemoval(removeMatch: (storage: Storage, key: string) => void) {
+  const remove = Storage.prototype.removeItem;
+  return vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+    if (key === storageKey(original)) removeMatch(this, key);
+    else remove.call(this, key);
+  });
+}
+
+function recoveryMarker() {
+  return JSON.parse(localStorage.getItem(storageKey(original)) ?? 'null');
+}
+
+function packetStatus(view: View) {
+  return packet(view).querySelector('[role=status]')?.textContent ?? '';
+}
+
+function assertNoSaveDecisions(view: View) {
+  const controls = [...packet(view).querySelectorAll('button')].map(control => control.textContent);
+  for (const label of ['Retry the same save', 'Close unfinished save', 'Save reviewed version', 'Revise this version',
+    'Review CV and cover letter', 'Review against latest version']) expect(controls).not.toContain(label);
+  assertLocalOnly(packet(view));
+}
+
+function confirmedReceiptHeading(view: View, saved: Saved) {
+  const headings = [...packet(view).querySelectorAll<HTMLHeadingElement>('h3')].filter(heading =>
+    heading.textContent === `CV and letter · Version ${saved.version} · Saved copy`);
+  expect(headings).toHaveLength(1);
+  const heading = headings[0];
+  expect(heading.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
+  expect(heading.nextElementSibling?.textContent).toBe(`Saved ${saved.savedAt} · evidence reviewed ${saved.reviewed.reviewedAt}`);
+  return heading;
+}
+
+function assertConfirmedCopy(view: View, saved: Saved) {
+  expect(packet(view).textContent).toContain('Version 1');
+  expect(packet(view).textContent).toContain(savedAt);
+  assertEnteredDocuments(view, saved.reviewed);
+  expect(packetStatus(view)).toMatch(/saved|confirmed/i);
+  expect(packetStatus(view)).toMatch(/clear|clean|remov/i);
+  expect(button(packet(view), 'Check this save')).toBeTruthy();
+  expect(button(packet(view), 'Export Word documents')).toBeTruthy();
+  assertNoSaveDecisions(view);
+}
+
+function assertSingleSave(f: ReturnType<typeof fixture>) {
+  expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+  expect(calls('preview_application_packet')).toHaveLength(1);
+  expect(f.unexpectedEffects).toEqual([]);
+  expect(f.agentMutations).toEqual(f.agentMutations.map(() => ({ kind: 'search_saved_vacancies', terms: title })));
+}
+
+for (const entry of surface) {
+  it.each(['no-op', 'throw'] as const)('shows the confirmed ' + entry + ' Save when recovery removal is a %s', async mode => {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const remove = interceptRecoveryRemoval(() => {
+      if (mode === 'throw') throw new Error('Recovery removal unavailable');
+    });
+    await activate(button(packet(view), 'Save reviewed version'));
+
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    expect(document.activeElement).toBe(confirmedReceiptHeading(view, f.saved!));
+    expect(calls('export_application_packet')).toHaveLength(0);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    expect(packetStatus(view)).toContain(paths.cv);
+    expect(packetStatus(view)).toContain(paths.letter);
+    assertConfirmedCopy(view, f.saved!);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it.each(['no-op', 'throw'] as const)('keeps the original ' + entry + ' pair on cold Check when recovery removal is a %s', async mode => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+    f.loseCurrentFacts();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    const remove = interceptRecoveryRemoval(() => {
+      if (mode === 'throw') throw new Error('Recovery removal unavailable');
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('get_packet_context')).toHaveLength(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toHaveLength(0);
+
+    const incompatibleReply = (saved: Saved | null) => ({ ...saved!, operation: { ...operation, digest: 'd'.repeat(64) } });
+    const contradictoryCopy = (saved: Saved | null) => ({
+      ...saved!,
+      reviewed: { ...saved!.reviewed, documents: { ...saved!.reviewed.documents, cv: [{ style: 'body', text: 'Different content' }] } },
+    });
+    for (const reply of [() => null, incompatibleReply, contradictoryCopy, () => { throw new Error('Check unavailable'); }]) {
+      f.setCheckReply(reply);
+      await activate(button(packet(view), 'Check this save'));
+      assertConfirmedCopy(view, f.saved!);
+      expect(recoveryMarker()).toEqual(operation);
+      expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    }
+    expect(calls('check_application_packet_save')).toEqual(Array.from({ length: 5 }, () =>
+      ['check_application_packet_save', { input: operation }]));
+
+    f.setExportUnavailable(true);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(packetStatus(view)).toMatch(/could not .+ export/i);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(set).not.toHaveBeenCalled();
+
+    remove.mockRestore();
+    f.setCheckReply();
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save').at(-1)).toEqual(['check_application_packet_save', { input: operation }]);
+    expect(calls('check_application_packet_save')).toHaveLength(6);
+    expect(recoveryMarker()).toBeNull();
+    expect(button(packet(view), 'Revise this version')).toBeTruthy();
+    expect(packetStatus(view)).not.toMatch(/clear|clean|remov/i);
+    assertEnteredDocuments(view, f.saved!.reviewed);
+    expect(set).not.toHaveBeenCalled();
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it('keeps the confirmed ' + entry + ' Close winner available when recovery removal fails', async () => {
+    let commit!: () => void;
+    const f = fixture({ beforeCommit: new Promise<void>(resolve => { commit = resolve; }) });
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await activate(button(packet(view), 'Check this save'));
+    const close = button(packet(view), 'Close unfinished save');
+    commit(); await flush();
+    interceptRecoveryRemoval(() => { throw new Error('Recovery removal unavailable'); });
+    await activate(close);
+
+    expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: operation }]]);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(calls('get_packet_context')).toHaveLength(1);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    assertConfirmedCopy(view, f.saved!);
+    assertSingleSave(f);
+    await back();
+  });
+
+  const replacement = { ...operation, operationId: id(90) };
+  const corrupt = { ...operation, extra: true };
+  it.each(['changed', 'lost', 'invalid', 'unreadable'] as const)(
+    'withholds a confirmed ' + entry + ' copy when cleanup leaves its slot %s', async slot => {
+      const f = fixture();
+      const first = f.mount();
+      await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+      await reviewEnteredPair(first);
+      await activate(button(packet(first), 'Save reviewed version'));
+      first.retire();
+
+      const view = f.mount();
+      const back = await enter(view, entry, original);
+      const get = Storage.prototype.getItem;
+      const remove = Storage.prototype.removeItem;
+      const set = Storage.prototype.setItem;
+      const cleanup = interceptRecoveryRemoval((storage, key) => {
+        if (slot === 'lost') remove.call(storage, key);
+        else if (slot === 'changed') set.call(storage, key, JSON.stringify(replacement));
+        else if (slot === 'invalid') set.call(storage, key, JSON.stringify(corrupt));
+        else vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, readKey) {
+          if (readKey === key) throw new Error('Recovery read unavailable');
+          return get.call(this, readKey);
+        });
+        throw new Error('Recovery removal unavailable');
+      });
+      const writes = vi.spyOn(Storage.prototype, 'setItem');
+      await activate(button(packet(view), 'Check this save'));
+
+      expect(packet(view).textContent).not.toContain(cvText);
+      expect(packet(view).textContent).not.toContain(letterText);
+      expect(packet(view).textContent).not.toContain('Export Word documents');
+      expect(button(packet(view), 'Read save status again')).toBeTruthy();
+      assertNoSaveDecisions(view);
+      expect(calls('export_application_packet')).toHaveLength(0);
+      expect(cleanup.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+      expect(writes).not.toHaveBeenCalled();
+      expect(JSON.parse(get.call(localStorage, storageKey(original)) ?? 'null')).toEqual(
+        slot === 'changed' ? replacement : slot === 'invalid' ? corrupt : slot === 'lost' ? null : operation);
+      assertSingleSave(f);
+      await back();
+    });
+
+  it('retains the confirmed ' + entry + ' receipt while its recovery record is temporarily unreadable', async () => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    let readUnavailable = false;
+    const get = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+      if (readUnavailable && key === storageKey(original)) throw new Error('Recovery read unavailable');
+      return get.call(this, key);
+    });
+    const cleanup = interceptRecoveryRemoval(() => {
+      readUnavailable = true;
+      throw new Error('Recovery removal unavailable');
+    });
+    await activate(button(packet(view), 'Check this save'));
+    expect(packet(view).textContent).not.toContain(cvText);
+    expect(packet(view).textContent).not.toContain(letterText);
+    expect(packet(view).textContent).not.toContain('Export Word documents');
+    assertNoSaveDecisions(view);
+
+    readUnavailable = false;
+    await activate(button(packet(view), 'Read save status again'));
+    assertConfirmedCopy(view, f.saved!);
+
+    f.setCheckReply(() => null);
+    await activate(button(packet(view), 'Check this save'));
+    assertConfirmedCopy(view, f.saved!);
+    expect(recoveryMarker()).toEqual(operation);
+
+    f.setCheckReply(saved => ({
+      ...saved!,
+      reviewed: { ...saved!.reviewed, documents: { ...saved!.reviewed.documents, cv: [{ style: 'body', text: 'Different content' }] } },
+    }));
+    await activate(button(packet(view), 'Check this save'));
+    assertConfirmedCopy(view, f.saved!);
+    expect(packet(view).textContent).not.toContain('Different content');
+    expect(recoveryMarker()).toEqual(operation);
+    expect(cleanup.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toEqual(Array.from({ length: 3 }, () =>
+      ['check_application_packet_save', { input: operation }]));
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it('refuses to export the confirmed ' + entry + ' copy after another operation takes its slot', async () => {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const remove = interceptRecoveryRemoval(() => {});
+    await activate(button(packet(view), 'Save reviewed version'));
+    assertConfirmedCopy(view, f.saved!);
+
+    const exportButton = button(packet(view), 'Export Word documents');
+    localStorage.setItem(storageKey(original), JSON.stringify(replacement));
+    await activate(exportButton);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(recoveryMarker()).toEqual(replacement);
+    expect(packet(view).textContent).not.toContain('Export Word documents');
+    expect(button(packet(view), 'Read save status again')).toBeTruthy();
+    assertNoSaveDecisions(view);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it('ignores a confirmed ' + entry + ' Check that arrives after keyboard return', async () => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    let resolveCheck!: (saved: Saved) => void;
+    f.setCheckReply(() => new Promise<Saved>(resolve => { resolveCheck = resolve; }));
+    const remove = interceptRecoveryRemoval(() => {});
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    await back();
+    const focus = document.activeElement;
+    const text = view.host.textContent;
+    resolveCheck(f.saved!); await flush();
+
+    expect(view.host.textContent).toBe(text);
+    expect(document.activeElement).toBe(focus);
+    expect(remove).not.toHaveBeenCalled();
+    expect(recoveryMarker()).toEqual(operation);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    assertSingleSave(f);
+  });
+}
 
 it.each(surface)('opens the %s editor before waiting and leaves later navigation alone', async entry => {
   let resume!: () => void;

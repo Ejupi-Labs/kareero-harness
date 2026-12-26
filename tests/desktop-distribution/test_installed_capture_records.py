@@ -106,6 +106,8 @@ class CaptureControls(unittest.TestCase):
     def exports(self, swap=False):
         parent = self.root / 'application-exports' / 'packet-synthetic' / 'Version 1'
         parent.mkdir(parents=True, mode=0o700)
+        parent.parent.chmod(0o700)
+        parent.parent.parent.chmod(0o700)
         for kind, filename in (('cv', 'CV.docx'), ('letter', 'Cover letter.docx')):
             selected = ('letter' if kind == 'cv' else 'cv') if swap else kind
             WordFixture.word(parent / filename, self.documents[selected])
@@ -162,6 +164,105 @@ class CaptureControls(unittest.TestCase):
         before = confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,),
                                    export_identity=identity, first_fact=True)
         return original, receipts, identity, before
+
+    def reviewed_export(self, first, session='packet-reviewed'):
+        second = first.parent.parent / session / 'Version 1'
+        second.parent.mkdir(mode=0o700)
+        second.mkdir(mode=0o700)
+        for original in first.iterdir():
+            copy = second / original.name
+            copy.write_bytes(original.read_bytes())
+            copy.chmod(0o600)
+        return second
+
+    def reviewed_visit(self):
+        original, receipts, identity, before = self.search_fixture()
+        self.search_after_selection()
+        first = self.root / 'application-exports' / 'packet-synthetic' / 'Version 1'
+
+        def verify(**kwargs):
+            capture_records.confirm_after_search(self.root, FIRST, SECOND, original, receipts,
+                                                 checks=(CHECK,), export_identity=identity,
+                                                 before_search=before, **kwargs)
+        return first, verify
+
+    def test_explicit_reviewed_copy_matches_the_fresh_folder_without_using_it_to_select(self):
+        first, verify = self.reviewed_visit()
+        verify()
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=None)
+        second = self.reviewed_export(first)
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        verify(reviewed_folder=str(second))
+        for wrong in (None, '', second, str(first), str(second.parent), second.name,
+                      str(second.parent) + '/./Version 1', str(second) + '/',
+                      str(second) + '\n' + str(first)):
+            with self.subTest(kind=type(wrong).__name__), self.assertRaises(VerificationError) as error:
+                verify(reviewed_folder=wrong)
+            self.assertEqual(str(error.exception), 'capture-or-word-pair-unconfirmed')
+        with self.assertRaises(VerificationError):
+            verify()
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+    def test_reviewed_export_refuses_partial_nonprivate_or_additional_entries(self):
+        first, verify = self.reviewed_visit()
+        second = self.reviewed_export(first)
+        verify(reviewed_folder=str(second))
+        document = second / 'CV.docx'
+        valid = document.read_bytes()
+        document.unlink()
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        document.write_bytes(valid + b'mismatched saved bytes')
+        document.chmod(0o600)
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        WordFixture.word(document, [{'style': 'title', 'text': 'CV from the same-title neighbour'}])
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        document.unlink()
+        document.hardlink_to(first / 'CV.docx')
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        document.unlink()
+        document.symlink_to(first / 'CV.docx')
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        document.unlink()
+        document.write_bytes(valid)
+        document.chmod(0o600)
+        second.chmod(0o755)
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        second.chmod(0o700)
+        stage = second.parent / '.writing'
+        stage.mkdir(mode=0o700)
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        stage.rmdir()
+        verify(reviewed_folder=str(second))
+        self.reviewed_export(first, 'packet-additional')
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+
+    def test_reviewed_export_keeps_the_original_directory_and_both_files(self):
+        first, verify = self.reviewed_visit()
+        second = self.reviewed_export(first)
+        verify(reviewed_folder=str(second))
+        changed = first / 'Cover letter.docx'
+        original_bytes = changed.read_bytes()
+        changed.write_bytes(original_bytes + b'changed')
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
+        changed.write_bytes(original_bytes)
+        verify(reviewed_folder=str(second))
+        held = first.rename(first.with_name('before-replacement'))
+        first.mkdir(mode=0o700)
+        for file in held.iterdir():
+            file.rename(first / file.name)
+        held.rmdir()
+        with self.assertRaises(VerificationError):
+            verify(reviewed_folder=str(second))
 
     def test_new_search_requires_exact_prior_three_events_and_only_one_distinct_query(self):
         original, receipts, identity, before = self.search_fixture()

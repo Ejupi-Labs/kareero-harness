@@ -161,6 +161,19 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
 }
 
 #[test]
+fn reviewed_word_export_has_only_the_local_packet_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let command = "export_captured_packet_attachments";
+    let all = permission_ids(&capabilities);
+    let grants: Vec<_> = all
+        .into_iter()
+        .filter(|permission| allow(&manifests, permission).any(|name| name == command))
+        .collect();
+    assert_eq!(grants, vec!["allow-application-packets"]);
+    assert!(registered_main_commands().contains(command));
+}
+
+#[test]
 fn manual_listing_permission_grants_only_the_bundled_listing_commands() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-manual-listings";

@@ -60,7 +60,8 @@ def cold_listing(root, goals=None, read_at=None, *, linked=False):
     actual = retained_goals(root, GOAL, OTHER_GOAL)
     require(all(row[2] is None for row in actual) and (goals is None or actual == goals),
             'firefox-goal-identity')
-    require(absent(root / 'application-history-recovery'), 'firefox-side-effect')
+    require(absent(root / 'application-history-recovery') and absent(root / 'application-exports'),
+            'firefox-side-effect')
     for store in ('application-packets.sqlite3', 'application-actions.sqlite3', 'application-followup.sqlite3',
                   'campaign-document-packets.sqlite3', 'campaign-reviewed-materials.sqlite3', 'campaigns.sqlite3',
                   'career-documents.sqlite3', 'prior-application-reports.sqlite3', 'manual-listings.sqlite3'):

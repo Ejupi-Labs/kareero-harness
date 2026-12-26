@@ -9,7 +9,7 @@ use crate::mail_request_observer::{DispatchOutcome, Operation};
 use crate::{
     application_packet::{self, VersionId},
     campaign, campaign_document_packet,
-    packet_export::VersionDocuments,
+    packet_export::{CV_NAME, LETTER_NAME, VersionDocuments},
     vacancy_assessment::EvidenceSource,
 };
 use provider_connections::{
@@ -383,11 +383,7 @@ impl Materials {
     fn attachments(&self) -> Vec<Attachment> {
         self.files
             .iter()
-            .map(|file| Attachment {
-                name: file.name.clone(),
-                sha256: sha_hex(&file.bytes),
-                bytes: file.bytes.len(),
-            })
+            .map(|file| attachment_receipt(&file.name, &file.bytes))
             .collect()
     }
     fn check_transport(&self, body: &str) -> Result<()> {
@@ -416,7 +412,7 @@ fn legacy_materials_from_documents(operation: &str, docs: VersionDocuments) -> M
         source: docs.version.reviewed.source,
         operation: operation.into(),
         version: docs.version.version,
-        files: [("CV.docx", docs.cv), ("Cover letter.docx", docs.letter)]
+        files: [(CV_NAME, docs.cv), (LETTER_NAME, docs.letter)]
             .into_iter()
             .map(|(name, bytes)| MailAttachment {
                 name: name.into(),
@@ -428,14 +424,19 @@ fn legacy_materials_from_documents(operation: &str, docs: VersionDocuments) -> M
     }
 }
 
-pub(super) fn captured_attachment_receipts(docs: VersionDocuments) -> CapturedPacketAttachments {
-    let packet = docs.version.clone();
-    let attachments =
-        legacy_materials_from_documents(&packet.operation.operation_id, docs).attachments();
-    CapturedPacketAttachments {
-        packet,
-        attachments,
+fn attachment_receipt(name: &str, bytes: &[u8]) -> Attachment {
+    Attachment {
+        name: name.into(),
+        sha256: sha_hex(bytes),
+        bytes: bytes.len(),
     }
+}
+
+pub(super) fn captured_attachment_receipts(docs: &VersionDocuments) -> [Attachment; 2] {
+    [
+        attachment_receipt(CV_NAME, &docs.cv),
+        attachment_receipt(LETTER_NAME, &docs.letter),
+    ]
 }
 
 fn campaign_materials(

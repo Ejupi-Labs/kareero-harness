@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     application_packet::{self, PacketVersion, VersionId},
+    goal_agent::captured_export::{export_reviewed, export_reviewed_checked, request},
     packet_export,
     packet_store::PacketStore,
     vacancies::GetInput,
@@ -80,6 +81,212 @@ fn save(f: &Fixture, goal: &str, vacancy: &str, narrative: &str) -> PacketVersio
 fn input(packet: &PacketVersion) -> CapturedPacketAttachmentsInput {
     serde_json::from_value(json!({"operation": packet.operation, "version": packet.version}))
         .unwrap()
+}
+
+fn export_input(f: &Fixture, packet: &PacketVersion) -> Value {
+    let reviewed = captured_packet_attachments(f.root(), input(packet)).unwrap();
+    json!({"input": {
+        "operation": reviewed.packet.operation,
+        "version": reviewed.packet.version,
+        "attachments": reviewed.attachments,
+    }})
+}
+
+#[test]
+fn captured_export_requires_named_envelopes_and_both_exact_receipts() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
+    let vacancy = capture(&f, FIRST, "Original synthetic capture.");
+    let other_vacancy = capture(&f, SECOND, "Synthetic namesake on another goal.");
+    let packet = save(&f, FIRST, &vacancy, "Original motivation.");
+    let other = save(&f, SECOND, &other_vacancy, "Namesake motivation.");
+    let valid = export_input(&f, &packet);
+    let before = stored_tree(f.root());
+    assert!(request("secondary", &valid).is_err());
+    let mut extra = valid.clone();
+    extra["path"] = json!("unexpected");
+    assert!(request("main", &extra).is_err());
+    for (field, substitute) in [
+        (
+            "operation",
+            json!([
+                packet.operation.goal_id,
+                packet.operation.vacancy_id,
+                packet.operation.operation_id,
+                packet.operation.digest
+            ]),
+        ),
+        ("attachments", json!([valid["input"]["attachments"][0]])),
+        (
+            "attachments",
+            json!({"0":valid["input"]["attachments"][0],
+            "1":valid["input"]["attachments"][1]}),
+        ),
+        (
+            "attachments",
+            json!([
+                ["CV.docx", 1, "0".repeat(64)],
+                valid["input"]["attachments"][1]
+            ]),
+        ),
+        ("version", json!("1")),
+        ("option", json!(true)),
+    ] {
+        let mut malformed = valid.clone();
+        malformed["input"][field] = substitute;
+        assert!(
+            request("main", &malformed).is_err(),
+            "accepted malformed {field}"
+        );
+    }
+    let mut extra_member = valid.clone();
+    extra_member["input"]["attachments"][0]["path"] = json!("unexpected");
+    assert!(request("main", &extra_member).is_err());
+    for (part, field, substitute) in [
+        (0, "name", json!("Cover letter.docx")),
+        (1, "bytes", json!(0)),
+        (0, "bytes", json!(9_007_199_254_740_992_u64)),
+        (1, "sha256", json!("F".repeat(64))),
+        (0, "sha256", json!("0".repeat(64))),
+    ] {
+        let mut changed = valid.clone();
+        changed["input"]["attachments"][part][field] = substitute;
+        assert!(
+            request("main", &changed)
+                .and_then(|input| export_reviewed(f.root(), input))
+                .is_err()
+        );
+    }
+    let mut reversed = valid.clone();
+    reversed["input"]["attachments"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert!(
+        request("main", &reversed)
+            .and_then(|input| export_reviewed(f.root(), input))
+            .is_err()
+    );
+    let mut crossed = valid;
+    crossed["input"]["operation"]["goalId"] = json!(other.operation.goal_id);
+    crossed["input"]["operation"]["operationId"] = json!(other.operation.operation_id);
+    assert!(
+        request("main", &crossed)
+            .and_then(|input| export_reviewed(f.root(), input))
+            .is_err()
+    );
+    assert_eq!(stored_tree(f.root()), before);
+}
+
+#[test]
+fn captured_export_publishes_the_reviewed_pair_and_preserves_every_previous_copy() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
+    let other = capture(&f, FIRST, "Namesake capture in the same goal.");
+    let vacancy = capture(&f, FIRST, "Original capture in the same goal.");
+    save(&f, FIRST, &other, "Namesake motivation.");
+    let packet = save(&f, FIRST, &vacancy, "Original motivation.");
+    let envelope = export_input(&f, &packet);
+    let source = stored_tree(f.root());
+    let expected = packet_export::version_documents(f.root(), &id(&packet)).unwrap();
+    let export = || {
+        let response = export_reviewed(f.root(), request("main", &envelope).unwrap()).unwrap();
+        let response = serde_json::to_value(response).unwrap();
+        assert_eq!(response.as_object().unwrap().len(), 4);
+        for field in ["operation", "version", "attachments"] {
+            assert_eq!(response[field], envelope["input"][field]);
+        }
+        let folder = std::path::PathBuf::from(response["folder"].as_str().unwrap());
+        assert!(folder.is_absolute() && folder.starts_with(f.root().join("application-exports")));
+        assert_eq!(folder.file_name().unwrap(), "Version 1");
+        assert_eq!(fs::read(folder.join("CV.docx")).unwrap(), expected.cv);
+        assert_eq!(
+            fs::read(folder.join("Cover letter.docx")).unwrap(),
+            expected.letter
+        );
+        assert_eq!(folder.read_dir().unwrap().count(), 2);
+        folder
+    };
+    let first = export();
+    let second = export();
+    assert_ne!(first, second);
+    assert_eq!(fs::read(first.join("CV.docx")).unwrap(), expected.cv);
+    assert_eq!(
+        fs::read(first.join("Cover letter.docx")).unwrap(),
+        expected.letter
+    );
+    let mut after = stored_tree(f.root());
+    after.retain(|path, _| !path.starts_with("application-exports"));
+    assert_eq!(source, after);
+}
+
+#[test]
+fn captured_export_rechecks_the_current_pair_after_staging_before_publication() {
+    let f = Fixture::new();
+    let fact = f.fact(
+        None,
+        "Documented synthetic observations of coastal conditions.",
+    );
+    let vacancy = capture(&f, FIRST, "Original synthetic capture.");
+    let original = save(&f, FIRST, &vacancy, "Original motivation.");
+    let envelope = export_input(&f, &original);
+    let parent = f.root().join("application-exports");
+    let result = export_reviewed_checked(f.root(), request("main", &envelope).unwrap(), || {
+        let stage = parent
+            .read_dir()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join(".writing");
+        assert_eq!(stage.read_dir().unwrap().count(), 2);
+        f.fact(Some(&fact), "Changed confirmed facts after staging.");
+    });
+    assert!(result.is_err());
+    assert_eq!(parent.read_dir().unwrap().count(), 0);
+    assert_eq!(
+        PacketStore::new(f.root()).get(&id(&original)).unwrap(),
+        Some(original)
+    );
+
+    let updated = save(&f, FIRST, &vacancy, "Motivation using updated facts.");
+    let envelope = export_input(&f, &updated);
+    let mut latest = None;
+    let result = export_reviewed_checked(f.root(), request("main", &envelope).unwrap(), || {
+        latest = Some(save(&f, FIRST, &vacancy, "A superseding reviewed version."));
+    });
+    assert!(result.is_err());
+    assert_eq!(parent.read_dir().unwrap().count(), 0);
+
+    let latest = latest.unwrap();
+    let envelope = export_input(&f, &latest);
+    let receipt = &latest
+        .reviewed
+        .source
+        .browser_observation
+        .as_ref()
+        .unwrap()
+        .commit_receipt_id;
+    let result = export_reviewed_checked(f.root(), request("main", &envelope).unwrap(), || {
+        let db = rusqlite::Connection::open(f.root().join("browser-listings.sqlite3")).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE listings SET goal_id=? WHERE receipt=?",
+                [SECOND, receipt.as_str()]
+            )
+            .unwrap(),
+            1
+        );
+    });
+    assert!(result.is_err());
+    assert_eq!(parent.read_dir().unwrap().count(), 0);
 }
 
 fn refusal(f: &Fixture, packet: &PacketVersion) -> &'static str {

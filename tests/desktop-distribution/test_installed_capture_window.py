@@ -1,18 +1,26 @@
 """Pure controls for the additional installed captured-document journey."""
 
+from contextlib import contextmanager, nullcontext
+import time
 import importlib.util
 from pathlib import Path
 import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
-from installed_inbox_check import SEARCH_STEPS
+import installed_form_reader as reader
+from installed_inbox_check import CheckFailure as ReaderFailure, SEARCH_STEPS
 from test_installed_inbox_window import (
     CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
 )
 
+
+
+def mock_session(snapshot):
+    observer = types.SimpleNamespace(snapshot=snapshot, before_tab=lambda: None, finish=lambda: time.monotonic() + 15)
+    return lambda _: nullcontext(observer)
 
 def load_window():
     driver = types.ModuleType("installed_desktop_window")
@@ -284,10 +292,602 @@ def attachment_tree():
             heading("Cover letter.docx"), paragraph("2 051 bytes"),
             summary(states={"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE", "FOCUSED"}),
             paragraph(FILES[1][2]), heading(ORIGINAL.letter[0][1]), paragraph(ORIGINAL.letter[1][1]),
-            record("Continue to Gmail in Agent")]
+            paragraph("Saving creates a new local copy in Kareero’s application data. Nothing is sent."),
+            record("Save both Word files"), record("Continue to Gmail in Agent"), record("Back to saved version")]
+
+
+def reviewed_save_tree(focused):
+    rows = attachment_tree()
+    rows[1:1] = [
+        record("Laboratory research · Browser", role="paragraph"),
+        record(SECOND.title, role="heading"),
+        record("Captured " + SECOND.observed_at, role="paragraph"),
+        record("Receipt " + SECOND.receipt_id, role="paragraph"),
+        record("Original listing", role="unknown", states={"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"}),
+        record(SECOND.url, role="paragraph"),
+        record(capture.SAVED_HEADING, role="heading"),
+        record("Saved " + ORIGINAL.packet_time + " · evidence reviewed " + REVIEW_TIME, role="paragraph"),
+        record("Saved operation · " + ORIGINAL.packet_operation, role="paragraph"),
+        record("These files are generated from saved wording.", role="paragraph"),
+    ]
+    for index, row in enumerate(rows):
+        row["native"] = (27, "42", ":1.27", f"/org/a11y/atspi/accessible/{index}")
+    digest = [row for row in rows if row["name"] == "SHA-256"][-1]
+    save = next(row for row in rows if row["name"] == capture.REVIEWED_SAVE)
+    save["states"].add("FOCUSABLE")
+    if focused == "save":
+        digest["states"].remove("FOCUSED")
+        save["states"].add("FOCUSED")
+    return rows, digest, save
+
+
+def strict_reviewed_rows(rows, *, structural_focus=False, unrelated_focus=False):
+    states = {"VISIBLE", "SHOWING"}
+    focused = states | {"FOCUSED", "FOCUSABLE"} if structural_focus else states
+    structure = [
+        dict(record("Kareero", role="application", states=states.copy()), id=0, parent=None, depth=0),
+        dict(record("Kareero", role="frame", states=states.copy()), id=1, parent=0, depth=1),
+        dict(record("", role="scroll pane", states=focused.copy()), id=2, parent=1, depth=2),
+        dict(record("", role="document web", states=focused.copy()), id=3, parent=2, depth=3),
+    ]
+    for row in structure:
+        row["native"] = (17, "42", ":1.17", f"/org/a11y/atspi/accessible/root_{row['id']}")
+    if unrelated_focus:
+        structure.append(dict(record("", role="scroll pane", states={"VISIBLE", "FOCUSED", "FOCUSABLE"}),
+                              id=4, parent=1, depth=2,
+                              native=(17, "42", ":1.17", "/org/a11y/atspi/accessible/other_pane")))
+    return [*structure, *(dict(row, id=index, parent=3, depth=4) for index, row in enumerate(rows, 5))]
 
 
 class CapturedAttachmentControls(unittest.TestCase):
+    def test_letter_stops_at_the_exact_export_explanation_before_the_one_save_button(self):
+        rows = attachment_tree()
+        boundary = len(rows) - 4
+        expected = capture.attachment_observations(rows, None, ORIGINAL, FILES)
+        self.assertIn(("Cover letter.docx", 1), expected)
+        for additions in ([record("unexpected text", role="paragraph")], [rows[boundary]], [rows[boundary + 1]]):
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(rows[:boundary] + additions + rows[boundary:], None, ORIGINAL, FILES)
+        for dropped in (boundary, boundary + 1):
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(rows[:dropped] + rows[dropped + 1:], None, ORIGINAL, FILES)
+
+    def test_reviewed_export_stops_on_the_first_contradiction_before_the_next_key(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        cases = (
+            ("digest conflicts", "digest-focus", False),
+            ("digest unrelated focus", "digest-focus", False),
+            ("digest clipped", "digest-focus", False),
+            ("duplicate save", "save-focus", False),
+            ("other posting", "origin", False),
+            ("listing closed", "origin", False),
+            ("extra paragraph", "origin", False),
+            ("disabled save", "save-focus", True),
+            ("save clipped", "save-focus", True),
+            ("save conflicts", "save-focus", True),
+            ("save unrelated focus", "save-focus", True),
+            ("save substituted", "save-focus", True),
+            ("digest substituted", "digest-focus", True),
+            ("operation substituted", "origin", True),
+            ("saved time changed", "origin", True),
+            ("letter changed", "origin", True),
+            ("keyboard window changed", "pre-return-keyboard", True),
+        )
+        for case, reason, after_tab in cases:
+            with self.subTest(case=case):
+                before, digest, save = reviewed_save_tree("digest")
+                after, next_digest, next_save = reviewed_save_tree("save")
+                desktop.input_command = Mock(side_effect=["41", "43"] if case == "keyboard window changed" else None,
+                                             return_value="41")
+                if case == "digest conflicts":
+                    save["states"].add("FOCUSED")
+                elif case == "digest clipped":
+                    digest["states"].remove("SHOWING")
+                elif case == "duplicate save":
+                    before.append(dict(save, native=("duplicate", 1)))
+                elif case == "other posting":
+                    before[6]["name"] = FIRST.url
+                elif case == "listing closed":
+                    before[6]["states"].clear()
+                elif case == "extra paragraph":
+                    before.insert(-4, dict(record("unreviewed wording", role="paragraph"), native=("extra", 1)))
+                elif case == "disabled save":
+                    next_save["states"].remove("ENABLED")
+                elif case == "save clipped":
+                    next_save["states"].remove("SHOWING")
+                elif case == "save conflicts":
+                    next_digest["states"].add("FOCUSED")
+                elif case == "save substituted":
+                    next_save["native"] = ("replacement", 1)
+                elif case == "digest substituted":
+                    next_digest["native"] = ("replacement", 2)
+                elif case == "operation substituted":
+                    after[9]["native"] = ("replacement", 3)
+                elif case == "saved time changed":
+                    after[8]["name"] = after[8]["name"].replace(TIME, REVIEW_TIME)
+                elif case == "letter changed":
+                    after[-5]["name"] += " edited"
+                mark = Mock()
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                snapshot = Mock(side_effect=[
+                    (strict_reviewed_rows(before, unrelated_focus=case == "digest unrelated focus"),
+                     driver.client.return_value),
+                    (strict_reviewed_rows(after, unrelated_focus=case == "save unrelated focus"),
+                     driver.client.return_value),
+                ])
+                with patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(
+                        capture, reviewed_word_session=mock_session(snapshot), read_reviewed_folder=Mock()):
+                    with self.assertRaisesRegex(CheckFailure, "^reviewed-word-" + reason + "$"):
+                        capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                    capture.read_reviewed_folder.assert_not_called()
+                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab", before_dispatch=ANY)] if after_tab else [])
+                self.assertEqual(snapshot.call_count, 2 if after_tab else 1)
+                mark.assert_not_called()
+
+    def test_the_pre_mark_wheel_scan_ends_on_the_same_fully_visible_digest_without_keys(self):
+        driver = Mock()
+        clipped, digest, _ = reviewed_save_tree("digest")
+        digest["states"].remove("SHOWING")
+        visible, _, _ = reviewed_save_tree("digest")
+
+        def scan(collect, done, reason):
+            self.assertEqual(reason, "attachment-digest-control")
+            # Shallow wheel snapshots only demonstrate that the existing
+            # focus is visible. They carry no native ancestry witness.
+            ancestor = record("", role="document web", states={"FOCUSED", "FOCUSABLE"})
+            collect([ancestor, *clipped], None)
+            self.assertFalse(done())
+            collect([ancestor, *visible], None)
+            self.assertTrue(done())
+
+        driver.scan.side_effect = scan
+        capture.finish_reviewed_pair(driver)
+        driver.scan.assert_called_once()
+        driver.key.assert_not_called()
+        driver.focus.assert_not_called()
+        driver.disclose.assert_not_called()
+
+    def test_reviewed_export_requires_one_complete_visible_read_only_path(self):
+        path = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        folder = record("Folder path for this visit", role="entry", text=path,
+                        states={"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"})
+        rows = [record("Saved CV.docx and Cover letter.docx in a new local folder.", role="status bar"),
+                record("Folder path for this visit", role="heading"), folder]
+        self.assertEqual(capture.reviewed_folder_projection(rows, None), folder)
+        for changed in (
+                [*rows, folder], rows[:2] + [dict(folder, states=folder["states"] | {"EDITABLE"})],
+                rows[:2] + [dict(folder, states=folder["states"] - {"SHOWING"})],
+                rows[:2] + [dict(folder, text=path.replace("Version 1", "Version 2"))],
+                rows[:2] + [dict(folder, text="file://" + path)],
+                rows[:1] + [folder]):
+            with self.assertRaises(CheckFailure):
+                capture.reviewed_folder_projection(changed, None)
+
+    # Browser receipt and attachment SHA-256 values belong to separate evidence.
+    folder_other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+
+    def scoped_reviewed_folder_rows(self, status=capture.REVIEWED_RESULT):
+        path = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        rows, _, save = reviewed_save_tree("save")
+        save["name"] = "Word files saved"
+        rows = strict_reviewed_rows(rows)
+
+        def add(name, role, parent, **options):
+            node = record(name, role=role, **options)
+            node.update(id=len(rows) + 1, parent=parent["id"], actual_parent=parent["id"],
+                        depth=parent["depth"] + 1, native=(27, "42", ":1.27",
+                        f"/org/a11y/atspi/accessible/receipt_{len(rows)}"))
+            rows.append(node)
+            return node
+
+        section = add("", "section", rows[3])
+        for node in rows[4:-1]:
+            node.update(parent=section["id"], actual_parent=section["id"], depth=5)
+        receipt = add("Word file save result", "section", section)
+        saved_action = next(row for row in rows if row["name"] == "Word files saved")
+        saved_action.update(parent=receipt["id"], actual_parent=receipt["id"], depth=receipt["depth"] + 1)
+        result = add(status, "status bar", receipt)
+        if status != capture.REVIEWED_RESULT:
+            return rows, receipt, result, None, None
+        location = add("", "section", receipt)
+        label = add(capture.REVIEWED_FOLDER, "heading", location)
+        field = add(capture.REVIEWED_FOLDER, "entry", location, text=path,
+                    states={"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"})
+        field.update(labelled_by=capture.REVIEWED_FOLDER, label_ids=(label["id"],))
+        add("Copy folder path", "push button", receipt)
+        return rows, receipt, result, label, field
+
+    def test_reviewed_folder_plan_pins_both_attachment_headings_and_digest_values(self):
+        rows, receipt, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        save = next(row for row in rows if row["name"] == "Word files saved")
+        save.update(name=capture.REVIEWED_SAVE, id=max(row["id"] for row in rows) + 1,
+                    parent=receipt["id"], actual_parent=receipt["id"], depth=receipt["depth"] + 1)
+        operation = next(row for row in rows if row["name"].startswith("Saved operation"))
+        summaries = [row for row in rows if row["name"] == "SHA-256"]
+        proof = ((operation["native"],), tuple(row["native"] for row in summaries), (save["native"],), None)
+        receipt_path, anchors, save_path = capture.folder_receipt_plan(rows, proof)
+        self.assertEqual(save_path[:-1], receipt_path)
+        self.assertEqual(dict(anchors)[save_path], (save["native"][:2], "push button", None, None))
+        leaves = [(role, name) for _, (_, role, name, _) in anchors]
+        self.assertIn(("heading", "CV.docx"), leaves)
+        self.assertIn(("heading", "Cover letter.docx"), leaves)
+        self.assertIn(("paragraph", FILES[0][2]), leaves)
+        self.assertIn(("paragraph", FILES[1][2]), leaves)
+
+    def landmark_receipt_plan_fixture(self, role="landmark"):
+        rows, receipt, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        receipt["role"] = role
+        save = next(row for row in rows if row["name"] == "Word files saved")
+        save.update(name=capture.REVIEWED_SAVE, id=max(row["id"] for row in rows) + 1)
+        operation = next(row for row in rows if row["name"].startswith("Saved operation"))
+        summaries = [row for row in rows if row["name"] == "SHA-256"]
+        proof = ((operation["native"],), tuple(row["native"] for row in summaries), (save["native"],), None)
+        return rows, receipt, save, proof
+
+    def test_reviewed_folder_landmark_is_the_unique_original_save_carrier_at_both_boundaries(self):
+        before, carrier, _, proof = self.landmark_receipt_plan_fixture()
+        route, anchors, save_path = capture.folder_receipt_plan(before, proof)
+        self.assertEqual(save_path[:-1], route)
+        self.assertEqual(dict(anchors)[route],
+                         (carrier["native"][:2], "landmark", "Word file save result", None))
+        after, receipt, _, _, field = self.scoped_reviewed_folder_rows()
+        receipt["role"] = "landmark"
+        observed = capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+        self.assertIs(observed, field)
+
+    def test_reviewed_folder_mixed_role_carriers_are_refused_before_return_and_after_save(self):
+        for other_role in ("landmark", "panel", "grouping"):
+            with self.subTest(other_role=other_role):
+                before, carrier, _, proof = self.landmark_receipt_plan_fixture("section")
+                before.append(dict(carrier, role=other_role, id=max(row["id"] for row in before) + 1,
+                                   native=(*carrier["native"][:3], "/org/a11y/atspi/accessible/other_carrier")))
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-origin$"):
+                    capture.folder_receipt_plan(before, proof)
+                after, receipt, _, _, _ = self.scoped_reviewed_folder_rows()
+                after.append(dict(receipt, role=other_role, id=max(row["id"] for row in after) + 1,
+                                  native=(*receipt["native"][:3], "/org/a11y/atspi/accessible/other_carrier")))
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-binding$"):
+                    capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_folder_landmark_cannot_borrow_a_save_from_its_sibling(self):
+        before, carrier, save, proof = self.landmark_receipt_plan_fixture()
+        capture.folder_receipt_plan(before, proof)
+        save.update(parent=carrier["parent"], actual_parent=carrier["parent"], depth=carrier["depth"])
+        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-origin$"):
+            capture.folder_receipt_plan(before, proof)
+        after, receipt, _, _, _ = self.scoped_reviewed_folder_rows()
+        receipt["role"] = "landmark"
+        save = next(row for row in after if row["name"] == "Word files saved")
+        save.update(parent=receipt["parent"], actual_parent=receipt["parent"], depth=receipt["depth"])
+        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-field$"):
+            capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_folder_receipt_reports_the_first_specific_failed_gate(self):
+        for fault in ("status", "binding", "field", "literal-text"):
+            with self.subTest(fault=fault):
+                rows, _, status, label, field = self.scoped_reviewed_folder_rows()
+                if fault == "status":
+                    status["name"] = "Kareero could not confirm the export."
+                elif fault == "binding":
+                    next(row for row in rows if row["name"].startswith("Saved operation"))["name"] += "-other"
+                elif fault == "field":
+                    field["label_ids"] = (label["id"] + 100,)
+                else:
+                    field["text"] = "relative/application-exports/packet-Ab123/Version 1"
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-" + fault + "$"):
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_folder_receipt_projects_literal_unicode_and_repeated_spaces_from_original_scope(self):
+        rows, _, _, _, field = self.scoped_reviewed_folder_rows()
+        result = capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
+        self.assertIs(result, field)
+        self.assertEqual(result["text"], "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1")
+
+    def test_reviewed_folder_receipt_rejects_foreign_or_unowned_result_controls(self):
+        for fault in ("foreign receipt", "wrong operation", "wrong pair", "status moved", "label moved",
+                      "missing label relation", "editable", "wrong owner", "duplicate field", "expired"):
+            with self.subTest(fault=fault):
+                rows, _, status, label, field = self.scoped_reviewed_folder_rows()
+                if fault == "foreign receipt":
+                    rows.append(record("Receipt " + self.folder_other.receipt_id, role="paragraph"))
+                elif fault == "wrong operation":
+                    next(row for row in rows if row["name"].startswith("Saved operation"))["name"] += "-other"
+                elif fault == "wrong pair":
+                    next(row for row in rows if row["name"] == "Cover letter.docx")["name"] = "Other letter.docx"
+                elif fault == "status moved":
+                    status.update(parent=3, actual_parent=3, depth=4)
+                elif fault == "label moved":
+                    label.update(parent=3, actual_parent=3, depth=4)
+                elif fault == "missing label relation":
+                    field.update(labelled_by="", label_ids=())
+                elif fault == "editable":
+                    field["states"].add("EDITABLE")
+                elif fault == "wrong owner":
+                    field["native"] = (19, "42", ":1.19", field["native"][3])
+                elif fault == "duplicate field":
+                    rows.append(dict(field, id=field["id"] + 20,
+                                     native=(*field["native"][:3], "/org/a11y/atspi/accessible/duplicate")))
+                else:
+                    status["name"] = "Kareero could not confirm the export. Check the saved version again."
+                with self.assertRaises(CheckFailure):
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_folder_receipt_pending_does_not_confirm_or_accept_a_malformed_path(self):
+        rows, _, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        self.assertIsNone(capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL))
+        for path in ("relative/application-exports/packet-Ab123/Version 1",
+                     "/home/../application-exports/packet-Ab123/Version 1",
+                     "/home//application-exports/packet-Ab123/Version 1",
+                     "/home/Résumé/application-exports/packet-Ab123/Version 2",
+                     "/home/" + "a" * 1024 + "/application-exports/packet-Ab123/Version 1"):
+            with self.subTest(path=path):
+                rows, _, _, _, field = self.scoped_reviewed_folder_rows()
+                field["text"] = path
+                with self.assertRaises(CheckFailure):
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_export_uses_one_tab_and_one_return_and_marks_confirmation_after_readback(self):
+        found = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        for agrees in (True, False):
+            driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+            mark = Mock()
+            before, _, _ = reviewed_save_tree("digest")
+            after, _, _ = reviewed_save_tree("save")
+            driver.client.return_value = (0, 0, 960, 700)
+            snapshot = Mock(side_effect=[(strict_reviewed_rows(before, structural_focus=True), driver.client.return_value),
+                                         (strict_reviewed_rows(after, structural_focus=True), driver.client.return_value)])
+            with self.subTest(agrees=agrees), patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(capture,
+                    reviewed_word_session=mock_session(snapshot),
+                    read_reviewed_folder=Mock(side_effect=None if agrees else CheckFailure("reviewed-word-folder"),
+                                              return_value=found)):
+                visit = Mock()
+                visit.attach_mock(driver.key, "key")
+                visit.attach_mock(snapshot, "snapshot")
+                if agrees:
+                    self.assertEqual(capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark), found)
+                else:
+                    with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder$"):
+                        capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                self.assertEqual([entry[0] for entry in visit.mock_calls], ["snapshot", "key", "snapshot", "key"])
+                self.assertEqual(driver.key.call_args_list,
+                                 [call("Tab", "reviewed-word-tab", before_dispatch=ANY), call("Return", "reviewed-word-save", before_dispatch=ANY)])
+                driver.focus.assert_not_called()
+                driver.disclose.assert_not_called()
+                driver.observe.assert_not_called()
+                driver.snapshot.assert_not_called()
+                self.assertEqual(mark.call_args_list, [call("reviewed-word-save-activated"),
+                    *([call("reviewed-word-folder-confirmed")] if agrees else [])])
+
+    def test_scrolled_review_checks_each_original_boundary_control_independently(self):
+        client = (0, 0, 960, 700)
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        for focused in ("digest", "save"):
+            for fault in (None, "not showing", "clipped", "disabled"):
+                with self.subTest(focused=focused, fault=fault):
+                    rows, digest, save = reviewed_save_tree(focused)
+                    target = digest if focused == "digest" else save
+                    rows = strict_reviewed_rows(rows, structural_focus=True)
+                    document = next(row for row in rows if row["role"] == "document web")
+                    document["states"] = {"VISIBLE", "ENABLED", "SENSITIVE", "FOCUSED", "FOCUSABLE"}
+                    document["rect"] = (0, -900, 960, 1600)
+                    boundary = next(row for row in rows if row["native"] == target["native"])
+                    boundary["states"] = set(boundary["states"])
+                    if fault == "not showing":
+                        boundary["states"].discard("SHOWING")
+                    elif fault == "clipped":
+                        boundary["rect"] = (0, 695, 120, 20)
+                    elif fault == "disabled":
+                        boundary["states"].discard("ENABLED")
+                    observer = types.SimpleNamespace(snapshot=Mock(return_value=(rows, client)))
+                    driver = Mock()
+                    with patch.object(capture, "reviewed_word_viewport", return_value=client):
+                        def proof():
+                            return capture.reviewed_save_proof(driver, object(), SECOND, other, ORIGINAL, FILES,
+                                                               on_save=focused == "save", observer=observer)
+
+                        if fault is None:
+                            self.assertEqual(proof()[-1], client)
+                        else:
+                            with self.assertRaises(CheckFailure):
+                                proof()
+                    observer.snapshot.assert_called_once_with(
+                        "reviewed-word-pre-tab" if focused == "digest" else "reviewed-word-pre-return")
+                    driver.key.assert_not_called()
+
+    def test_reviewed_export_retains_one_observer_through_tab_and_requires_retirement_before_return(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        for fault in ("none", "first protocol", "second protocol", "failed exit", "hanging reader", "stray child"):
+            with self.subTest(fault=fault):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+                before, _, _ = reviewed_save_tree("digest")
+                after, _, _ = reviewed_save_tree("save")
+                observations = [(strict_reviewed_rows(rows), driver.client.return_value) for rows in (before, after)]
+                events = []
+                prefix = "reviewed-word-pre-tab" if fault == "first protocol" else "reviewed-word-pre-return"
+                refusal = prefix + ("-reader-timeout" if fault == "hanging reader" else "-reader-unclassified")
+
+                def snapshot(boundary):
+                    events.append(boundary)
+                    if (fault == "first protocol" and boundary.endswith("pre-tab")
+                            or fault == "second protocol" and boundary.endswith("pre-return")):
+                        raise ReaderFailure(refusal)
+                    return observations[boundary.endswith("pre-return")]
+
+                def retire():
+                    events.append("retire")
+                    if fault in ("failed exit", "hanging reader", "stray child"):
+                        raise ReaderFailure(refusal)
+                    return time.monotonic() + 15
+
+                live = types.SimpleNamespace(snapshot=snapshot, before_tab=lambda: None, finish=retire)
+
+                @contextmanager
+                def session(window):
+                    self.assertIs(window, driver)
+                    events.append("start")
+                    try:
+                        yield live
+                    finally:
+                        events.append("exit")
+
+                driver.key.side_effect = lambda name, _, **kwargs: events.append(name)
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_session", side_effect=session, create=True) as launch,
+                      patch.object(reader, "read_once", side_effect=observations) as legacy,
+                      patch.object(capture, "read_reviewed_folder", return_value="verified folder") as folder):
+                    if fault == "none":
+                        self.assertEqual(capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark),
+                                         "verified folder")
+                        self.assertEqual(events, ["start", "reviewed-word-pre-tab", "Tab",
+                                                  "reviewed-word-pre-return", "retire", "exit", "Return"])
+                        folder.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ReaderFailure, "^" + refusal + "$"):
+                            capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                        expected = ["start", "reviewed-word-pre-tab"]
+                        if fault != "first protocol":
+                            expected += ["Tab", "reviewed-word-pre-return"]
+                        if fault in ("failed exit", "hanging reader", "stray child"):
+                            expected.append("retire")
+                        self.assertEqual(events, [*expected, "exit"])
+                        folder.assert_not_called()
+                        mark.assert_not_called()
+                    launch.assert_called_once_with(driver)
+                    legacy.assert_not_called()
+
+    def test_reviewed_export_refuses_if_final_active_check_exhausts_time_or_reader_exits(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        after, _, _ = reviewed_save_tree("save")
+        for fault in ("reader exits before Tab", "deadline before Return"):
+            with self.subTest(fault=fault):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+                now = 0
+                live_child = True
+                dispatched = []
+
+                def before_tab():
+                    if not live_child:
+                        raise ReaderFailure("reviewed-word-pre-tab-reader-transport")
+
+                def key(name, reason, *, before_dispatch=None):
+                    nonlocal live_child, now
+                    if name == "Tab" and fault == "reader exits before Tab":
+                        live_child = False
+                    if name == "Return" and fault == "deadline before Return":
+                        now = 15
+                    if before_dispatch is not None:
+                        before_dispatch()
+                    dispatched.append(name)
+
+                observer = types.SimpleNamespace(
+                    snapshot=Mock(side_effect=[(strict_reviewed_rows(rows), driver.client.return_value)
+                                               for rows in (before, after)]),
+                    before_tab=before_tab, finish=lambda: 15)
+                driver.key.side_effect = key
+                reason = "reviewed-word-pre-tab-reader-transport" if fault == "reader exits before Tab" else (
+                    "reviewed-word-pre-return-reader-timeout")
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_session", return_value=nullcontext(observer)),
+                      patch.object(capture.time, "monotonic", side_effect=lambda: now),
+                      patch.object(capture, "read_reviewed_folder") as folder,
+                      self.assertRaisesRegex(ReaderFailure if fault == "reader exits before Tab" else CheckFailure,
+                                             "^" + reason + "$")):
+                    capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                self.assertEqual(dispatched, ["Tab"] if fault == "deadline before Return" else [])
+                folder.assert_not_called()
+                mark.assert_not_called()
+
+    def test_reader_refusal_is_bound_to_the_actual_keyboard_boundary(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        for after_tab, fault in (
+            (after_tab, fault) for after_tab in (False, True) for fault in (
+                "local-parent", "process-generation", "process-account", "handle-process",
+                "handle-generation", "handle-bus", "handle-path", "handle-repeated",
+                "role-missing", "reverse-position", "handle-serialized")
+        ):
+            with self.subTest(after_tab=after_tab, fault=fault):
+                boundary = "reviewed-word-pre-return" if after_tab else "reviewed-word-pre-tab"
+                refusal = reader.diagnostic_reason(None, boundary, ("reader-fault:" + fault).encode())
+                self.assertEqual(refusal, boundary + "-reader-" + fault)
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+
+                def receive(stage):
+                    if stage == boundary:
+                        raise CheckFailure(refusal)
+                    self.assertTrue(after_tab)
+                    self.assertEqual(stage, "reviewed-word-pre-tab")
+                    return strict_reviewed_rows(before, structural_focus=True), driver.client.return_value
+
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_session", side_effect=mock_session(receive)),
+                      self.assertRaisesRegex(CheckFailure, "^" + refusal + "$")):
+                    capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab", before_dispatch=ANY)] if after_tab else [])
+                mark.assert_not_called()
+
+    def test_an_untitled_owned_window_stops_input_at_either_reviewed_export_boundary(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = ReaderFailure
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        after, _, _ = reviewed_save_tree("save")
+        for boundary in ("reviewed-word-pre-tab", "reviewed-word-pre-return"):
+            with self.subTest(boundary=boundary):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+
+                def command(tool, option, *, reason):
+                    if (tool, option) == ("xdotool", "getwindowfocus"):
+                        return "41"
+                    self.assertEqual((tool, option), ("wmctrl", "-lp"))
+                    listing = "0x29 0 17 synthetic Kareero"
+                    if reason == boundary + "-inventory":
+                        listing += "\n0x2a 0 17 synthetic"
+                    return listing
+
+                desktop.input_command = command
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(reader.ReviewedWordReader, "before_tab"),
+                      patch.object(reader.ReviewedWordReader, "request", side_effect=[
+                          strict_reviewed_rows(before), strict_reviewed_rows(after)]) as read,
+                      patch.object(capture, "read_reviewed_folder") as folder):
+                    with self.assertRaisesRegex(ReaderFailure, "^" + boundary + "-inventory$"):
+                        capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                    folder.assert_not_called()
+                if boundary == "reviewed-word-pre-tab":
+                    driver.key.assert_not_called()
+                    read.assert_not_called()
+                else:
+                    driver.key.assert_called_once_with("Tab", "reviewed-word-tab", before_dispatch=ANY)
+                    read.assert_called_once()
+                    self.assertEqual(read.call_args.args[0], "reviewed-word-pre-tab")
+                mark.assert_not_called()
+
     def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):
         rows = attachment_tree()
         all_marks = {(name, label) for name, _, _ in FILES for label in ("name", "size", "digest", 0, 1)}
@@ -427,6 +1027,40 @@ class CapturedAttachmentControls(unittest.TestCase):
                     if fail is None:
                         self.assertEqual(clicked, actions)
                     driver.type.assert_called_once_with('Search terms for saved vacancies', 'laboratoire', 'saved-search-query')
+
+    def test_saved_search_export_marker_stays_between_matching_pair_and_return(self):
+        driver, mark = Mock(), Mock()
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver.snapshot.return_value = [record("Open saved version 1")]
+        folder = "/home/synthetic/application-exports/packet-Ab123/Version 1"
+        def saved(*args):
+            mark("reviewed-word-save-activated")
+            mark("reviewed-word-folder-confirmed")
+            return folder
+        with patch.multiple(capture, earlier_goal=Mock(), read_search_listing=Mock(),
+                            search_results_ready=Mock(return_value=True), packet_identity=Mock(), read_packet=Mock(),
+                            packet_time=Mock(return_value=TIME), read_attachment_pair=Mock(), verify_search_selection=Mock(),
+                            finish_reviewed_pair=Mock(),
+                            save_reviewed_word_files=Mock(side_effect=saved)):
+            path = Mock()
+            path.attach_mock(capture.read_attachment_pair, "read")
+            path.attach_mock(capture.finish_reviewed_pair, "finish")
+            path.attach_mock(mark, "mark")
+            path.attach_mock(capture.save_reviewed_word_files, "save")
+            result = capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark, save_word_files=True)
+        self.assertEqual(result, folder)
+        steps = [event.args[0] for event in mark.call_args_list]
+        index = steps.index("saved-search-word-pair-matched")
+        self.assertEqual(steps[index:index + 4], [
+            "saved-search-word-pair-matched", "reviewed-word-save-activated",
+            "reviewed-word-folder-confirmed", "saved-search-version-returned",
+        ])
+        self.assertEqual([step for step in steps if not step.startswith("reviewed-word-")], list(SEARCH_STEPS))
+        pair = path.mock_calls.index(call.mark("saved-search-word-pair-matched"))
+        self.assertEqual(path.mock_calls[pair - 2:pair + 2], [
+            call.read(driver, ORIGINAL, FILES), call.finish(driver), call.mark("saved-search-word-pair-matched"),
+            call.save(driver, FIRST, second, ORIGINAL, FILES, mark),
+        ])
 
     def test_only_the_additional_mode_continues_after_no_account(self):
         second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)

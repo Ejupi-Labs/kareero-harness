@@ -32,6 +32,158 @@ def choice(name="Include a confirmed fact", **changes):
     return row
 
 
+class LiveReferenceControls(unittest.TestCase):
+    def test_reviewed_owner_diagnostics_are_closed_at_both_boundaries_and_stay_out_of_legacy_readers(self):
+        expected = {
+            "owner-roots", "owner-family", "owner-app-family", "owner-app-proxy",
+            "owner-desktop-app", "owner-web-app", "owner-crossing-absent",
+            "owner-crossing-inventory", "owner-crossing-binding", "owner-frame-document",
+            "owner-document-binding", "owner-local-transition", "owner-final-generation",
+        }
+        self.assertEqual(reader.LIVE_OWNER_DIAGNOSTICS, expected)
+        for fault in expected | {"owner"}:
+            with self.subTest(fault=fault):
+                failure = ValueError("reader-" + fault)
+                expected_wire = ("reader-fault:" + fault).encode()
+                self.assertEqual(reader.failure_message(failure, reviewed=True), expected_wire)
+                if fault != "owner":
+                    self.assertEqual(reader.failure_message(failure), b"reader-fault:unclassified")
+                for boundary in reader.LIVE_STEPS:
+                    self.assertEqual(reader.diagnostic_reason(None, boundary, expected_wire), boundary + "-reader-" + fault)
+                    self.assertIn(boundary + "-reader-" + fault, reader.REVIEWED_READER_FAILURES)
+                    self.assertEqual(reader.diagnostic_reason(None, boundary, expected_wire + b"-native-value"),
+                                     boundary + "-reader-unclassified")
+
+    def test_equal_independent_proxies_retain_the_reference_without_serializing_the_transport(self):
+        class Proxy:
+            __hash__ = None
+
+            def __init__(self, identity):
+                self.identity = identity
+
+            def __eq__(self, other):
+                return isinstance(other, Proxy) and self.identity == other.identity
+
+            def __str__(self):
+                raise AssertionError("Native identity cannot be read from a proxy string")
+
+        generation = (42, "original")
+        for protected in ("owner root", "embedding seam", "attachment", "digest", "save"):
+            with self.subTest(protected=protected):
+                session = reader.LiveReferences()
+                native = object()
+                original = Proxy(native)
+                reference = session.reference(original, generation)
+                self.assertEqual(session.reference(Proxy(native), generation), reference)
+                self.assertNotEqual(session.reference(Proxy(object()), generation), reference)
+                with self.assertRaises((ValueError, RuntimeError)):
+                    session.reference(Proxy(native), (42, "replaced"))
+
+
+    def test_retained_transport_refuses_malformed_out_of_order_or_repeated_frames(self):
+        from installed_inbox_check import CheckFailure
+
+        window = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29")
+        client = (0, 0, 960, 700)
+        for command, payload, extra in (
+            (reader.LIVE_STEPS[1], b"[]", b""),
+            (reader.LIVE_STEPS[0], b"[]", b""),
+            (reader.LIVE_STEPS[0], b"not-json", b""),
+            (reader.LIVE_STEPS[0], b"[]", b"unsolicited"),
+        ):
+            with self.subTest(command=command, payload=payload, extra=extra):
+                session = reader.ReviewedWordReader(window)
+                instance = Mock()
+                instance.poll.return_value = None
+
+                def receive():
+                    session.buffer.extend(extra)
+                    challenge = b"b" * 32 if payload == b"[]" and not extra else b"a" * 32
+                    return command.encode() + b" " + challenge + b" " + payload
+
+                with (patch.object(reader.subprocess, "Popen", return_value=instance) as launch,
+                      patch.object(reader.secrets, "token_hex", return_value="a" * 32),
+                      patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(session, "recv", side_effect=receive),
+                      self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-tab-reader-")):
+                    session.request(reader.LIVE_STEPS[0], client, 15)
+                launch.assert_called_once()
+                self.assertEqual(session.step, 0)
+
+    def test_live_first_transient_requires_two_complete_agreeing_rechecks_with_same_deadline(self):
+        from installed_inbox_check import CheckFailure
+
+        client = (0, 0, 960, 700)
+        window = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29",
+                                 active=Mock(), client=Mock(return_value=client))
+        first = [{"native": (42, "123", "a" * 32, "a" * 32), "states": {"FOCUSED"}}]
+        for transient, agrees in ((False, True), (True, True), (True, False)):
+            with self.subTest(transient=transient, agrees=agrees):
+                desktop = SimpleNamespace(input_command=lambda name, *_args, **_kwargs:
+                                          "41" if name == "xdotool" else "0x29 0 42 synthetic Kareero")
+                second = first if agrees else [dict(first[0], states=set())]
+                responses = [None, first, second] if transient else [first]
+                live = SimpleNamespace(request=Mock(side_effect=responses))
+                window.active.reset_mock()
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(reader.time, "sleep") as sleep):
+                    if agrees:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, reader.LIVE_STEPS[0], session=live),
+                                         (first, client))
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-tab-disagreement$"):
+                            reader.reviewed_word_snapshot(window, reader.LIVE_STEPS[0], session=live)
+                self.assertEqual(live.request.call_args_list, [call(reader.LIVE_STEPS[0], client, 15)] * len(responses))
+                self.assertGreaterEqual(window.active.call_count, len(responses) + 1)
+                sleep.assert_not_called()
+
+    def test_live_wire_rejects_consistent_sibling_application_for_the_root_and_frame(self):
+        def node(index, parent, role, owner, token, app):
+            return {"id": index, "parent": parent, "depth": index, "role": role,
+                    "name": "Kareero" if role == "frame" else "", "native": (owner, "123", token * 32, app * 32),
+                    "states": {"VISIBLE", "SHOWING"}, "rect": (0, 0, 960, 700)}
+
+        for app in ("a", "e"):
+            with self.subTest(app=app):
+                rows = [node(0, None, "application", 42, "a", app), node(1, 0, "frame", 42, "b", app),
+                        node(2, 1, "document web", 43, "c", "f"), node(3, 2, "push button", 43, "d", "f")]
+                rows[-1]["states"].add("FOCUSED")
+                index = reader.tree_index(rows)
+                for _ in range(2):
+                    if app == "a":
+                        reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "^reader-owner-frame-document$"):
+                            reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
+
+    def test_retirement_requires_eof_zero_exit_and_no_process_group(self):
+        from installed_inbox_check import CheckFailure
+
+        for fault in ("none", "surplus", "failed-exit", "stray-child", "blocked-eof"):
+            with self.subTest(fault=fault):
+                subject = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29")
+                session = reader.ReviewedWordReader(subject)
+                session.step = 2
+                session.child = Mock()
+                session.child.wait.return_value = int(fault == "failed-exit")
+                session.deadline = 15
+                session.client = (0, 0, 960, 700)
+                session.witness = Mock(return_value=session.client)
+                with (patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(reader.select, "select", return_value=([] if fault == "blocked-eof" else [object()], [], [])),
+                      patch.object(reader.os, "read", return_value=b"x" if fault == "surplus" else b""),
+                      patch.object(reader, "group_gone", return_value=fault != "stray-child")):
+                    if fault == "none":
+                        self.assertEqual(session.finish(), 15)
+                        session.witness.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-return-"):
+                            session.finish()
+                        session.witness.assert_not_called()
+                session.child.stdin.close.assert_called_once()
+
+
 class CachedNode:
     """Simulate a bus proxy retaining properties from an editor that was just replaced."""
 
@@ -104,7 +256,7 @@ def read_cached_fields(*fields, include_targets=True):
     return read_cached_roots(root)
 
 
-def read_cached_roots(*roots, read=reader.read_form, args=(42, 'generation'), options=None):
+def read_cached_roots(*roots, read=reader.read_form, args=(42, '42'), options=None, reviewed_client=None):
     desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index], clear_cache=lambda: None)
     for root in roots:
         root.parent = desktop
@@ -114,10 +266,15 @@ def read_cached_roots(*roots, read=reader.read_form, args=(42, 'generation'), op
     with patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}), \
             patch.object(reader, 'original_process') as original, \
             patch.object(reader, 'owned', return_value=True), \
-            patch.object(reader, 'proc_identity', return_value=(1000, 1, 'generation')):
-        result = read(*args, **(options or {}))
-        original.assert_has_calls([call(*args[:2]), call(*args[:2])])
-    return reader.decode_rows(json.dumps(result).encode())
+            patch.object(reader, 'proc_identity', return_value=(1000, 1, '42')):
+        settings = dict(options or {})
+        if reviewed_client is not None:
+            settings['reviewed_client'] = reviewed_client
+        reviewed = settings.get('reviewed_client') is not None
+        result = read(*args, **settings)
+        expected = call(*args[:2], reviewed=True) if reviewed else call(*args[:2])
+        original.assert_has_calls([expected, expected])
+    return reader.decode_rows(json.dumps(result).encode(), reviewed=reviewed)
 
 
 class EmbeddedNode(CachedNode):
@@ -151,6 +308,836 @@ def embedded_view():
     root = EmbeddedNode('application', 42, children=[frame])
     return SimpleNamespace(root=root, host=host, forward=forward, returned=returned, pane=pane,
                            document=document, field=field)
+
+
+def reviewed_view():
+    client = (10, 12, 120, 20)
+    button = EmbeddedNode('push button', 84, name='Save both Word files',
+                          states=choice()['states'])
+    document = EmbeddedNode('document web', 84, children=[button], states={'VISIBLE', 'SHOWING'})
+    frame = EmbeddedNode('frame', 42, name='Kareero', children=[document], states={'VISIBLE', 'SHOWING'})
+    root = EmbeddedNode('application', 42, children=[frame])
+    for index, node in enumerate((root, frame, document, button)):
+        node.path = f'/org/a11y/atspi/accessible/{index}'
+        node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+    return SimpleNamespace(root=root, frame=frame, document=document, button=button, client=client)
+
+
+def reviewed_embedded_view(locator='fixture.socket'):
+    view = embedded_view()
+    view.frame = view.root.children[0]
+    view.frame.actual_name = 'Kareero'
+    view.frame.actual_states = {'VISIBLE', 'SHOWING'}
+    view.document.actual_states = {'VISIBLE', 'SHOWING'}
+    view.pane.actual_states = {'VISIBLE', 'SHOWING'}
+    view.field.role = 'push button'
+    view.field.actual_name = 'Save both Word files'
+    for index, node in enumerate((view.root, view.frame, view.host, view.forward, view.pane,
+                                  view.returned, view.document, view.field)):
+        node.path = f'/org/a11y/atspi/accessible/{index}'
+        node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+    view.forward.app = SimpleNamespace(bus_name=locator)
+    view.client = (10, 12, 120, 20)
+    return view
+
+
+def live_embedded_view(*, original_application):
+    view = reviewed_embedded_view()
+    view.web_app = EmbeddedNode('application', 84)
+    view.web_app.application = view.web_app
+    for node in (view.root, view.frame, view.host):
+        node.application = view.root
+    for node in (view.forward, view.returned, view.pane, view.document, view.field):
+        node.application = view.root if original_application else view.web_app
+    return view
+
+
+def read_live_view(view, references, **options):
+    desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+    view.root.parent = desktop
+    at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                         DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+    gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+    with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+          patch.object(reader, 'original_process') as original,
+          patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+          patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+        rows = reader.read_form(42, '42', reviewed_client=view.client, references=references, **options)
+        original.assert_has_calls([call(42, '42', reviewed=True)] * 2)
+    return reader.decode_rows(json.dumps(rows).encode(), live=True)
+
+
+class ReviewedWordReaderTests(unittest.TestCase):
+    def test_live_embedded_witness_keeps_both_real_generations_in_each_coherent_application_shape(self):
+        for original_application in (True, False):
+            with self.subTest(original_application=original_application):
+                view = live_embedded_view(original_application=original_application)
+                references = reader.LiveReferences()
+                first = read_live_view(view, references)
+                second = read_live_view(view, references)
+                self.assertEqual(first, second)
+                root, frame, host, forward, pane, document, button = first
+                root_token = root['native'][2]
+                for row in (root, frame, host):
+                    self.assertEqual(row['native'][:2], (42, '42'))
+                    self.assertEqual(row['native'][3], root_token)
+                web_rows = (forward, pane, document, button)
+                for row in web_rows:
+                    self.assertEqual(row['native'][:2], (84, '84'))
+                    self.assertEqual(row['native'][3], forward['native'][3])
+                self.assertEqual(forward['native'][3] == root_token, original_application)
+
+    def test_scoped_landmark_reproves_observable_binding_and_keeps_identity_within_its_own_reader(self):
+        view = live_embedded_view(original_application=True)
+        path = (0, 0, 0, 0, 0, 0, 0)
+        name = "Word file save result"
+
+        def carrier(role="landmark", title=name):
+            node = EmbeddedNode(role, 84, name=title, children=[view.field], states={"VISIBLE", "SHOWING"})
+            node.parent = view.document
+            node.application = view.root
+            view.document.children = [node]
+            return node
+
+        original = carrier()
+        scope = path, {path: ((84, "84"), "landmark", name, None)}
+        references = reader.LiveReferences()
+        bindings = {}
+        first = read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings)
+        self.assertEqual(read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings), first)
+        for fault in ("role", "name", "replacement", "position"):
+            with self.subTest(fault=fault):
+                if fault == "role":
+                    carrier(role="section")
+                elif fault == "name":
+                    carrier(title="Another result")
+                elif fault == "replacement":
+                    carrier()
+                else:
+                    view.document.children = []
+                closed_reason = "^reader-identity$" if fault == "replacement" else "^reader-tree-final$"
+                with self.assertRaisesRegex(ValueError, closed_reason):
+                    read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings)
+        view.document.children = [original]
+        view.field.parent = original
+        fresh = read_live_view(view, reader.LiveReferences(), receipt_scope=scope, receipt_identity={})
+        self.assertEqual([(row["role"], row["name"], row["native"][:2]) for row in first],
+                         [(row["role"], row["name"], row["native"][:2]) for row in fresh])
+
+    def test_scoped_read_only_folder_field_rechecks_literal_text_and_its_label(self):
+        view = live_embedded_view(original_application=True)
+        literal = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        label = EmbeddedNode('heading', 84, name='Folder path for this visit', states={'VISIBLE', 'SHOWING'})
+        field = EmbeddedNode('entry', 84, name='Folder path for this visit', text=literal,
+                             states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE'}, labels=(label,))
+        field.index = 1
+        view.field.index = 2
+        view.field.actual_states |= {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+        view.field.actual_name = 'Word files saved'
+        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[label, field, view.field])
+        for node in (label, field, receipt):
+            node.application = view.root
+        view.document.children = [receipt]
+        receipt.parent = view.document
+        path = (0, 0, 0, 0, 0, 0, 0)
+        scope = path, {path: ((84, '84'), 'section', receipt.actual_name, '')}
+        desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+        view.root.parent = desktop
+        at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                             DESKTOP_COORDS='desktop',
+                             **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+              patch.object(reader, 'original_process'),
+              patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+              patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+            references = reader.LiveReferences()
+            first = reader.read_form(42, '42', reviewed_client=view.client, references=references,
+                                     receipt_scope=scope)
+            second = reader.read_form(42, '42', reviewed_client=view.client, references=references,
+                                      receipt_scope=scope)
+        first_field, = (row for row in first if row['role'] == 'entry')
+        second_field, = (row for row in second if row['role'] == 'entry')
+        self.assertEqual(first_field, second_field)
+        self.assertEqual(first_field['text'], literal)
+        self.assertEqual(first_field['labelled_by'], label.actual_name)
+
+    def final_folder_read(self, *, child_target=True, fault=None, when="first"):
+        # Supply one already scoped snapshot. Decode, receipt projection and both
+        # final live checks use the real reader.
+        from io import BytesIO
+
+        caption = "Folder path for this visit"
+        literal = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        operation = "synthetic-packet-operation"
+        visible = {"VISIBLE", "SHOWING"}
+
+        def element(role, name="", **options):
+            return EmbeddedNode(role, 84, name=name, states=visible, **options)
+
+        child = element("label", text=caption)
+        heading = element("heading", caption, children=[child] if child_target else [])
+        field = EmbeddedNode("entry", 84, name=caption, text=literal,
+                             states=visible | {"FOCUSABLE", "ENABLED", "SENSITIVE"},
+                             labels=(child if child_target else heading,))
+        folder = element("panel", children=[heading, field])
+        copy = element("push button", "Copy folder path")
+        receipt = element("landmark", "Word file save result", children=[
+            element("push button", "Word files saved"),
+            element("status bar", "Saved CV.docx and Cover letter.docx in a new local folder."),
+            copy, folder,
+        ])
+        document = element("document web", children=[element("section", children=[
+            element("heading", "Review Word attachments"),
+            element("paragraph", "Saved operation · " + operation),
+            element("heading", "CV.docx"), element("heading", "Cover letter.docx"), receipt,
+        ])])
+
+        replacement = element("label", text=caption)
+        replacement.parent = heading
+        replacement.get_process_id()
+        replacement.clear_cache()
+        reverse = (field,)
+        last = None
+        generation_changed = False
+        for member in (heading, field, child):
+            def identify(node=member, process=member.get_process_id):
+                nonlocal last
+                last = node
+                return process()
+            member.get_process_id = identify
+
+        def identity(pid):
+            return 1000, 1, "99" if last is child and generation_changed else str(pid)
+
+        child.getRelationSet = lambda: [
+            SimpleNamespace(getRelationType=lambda: "label-for",
+                            getNTargets=lambda: len(reverse), getTarget=lambda i: reverse[i]),
+        ] if reverse else []
+
+        def mutate():
+            nonlocal generation_changed, reverse
+            if fault == "unheld substitute":
+                heading.children = [replacement]
+                field.labels = (replacement,)
+            elif fault == "not sole":
+                heading.children = [child, replacement]
+            elif fault == "moved":
+                child.parent = folder
+            elif fault == "nonzero index":
+                child.index = 1
+            elif fault == "reverse child":
+                heading.getChildAtIndex = lambda _: replacement
+            elif fault == "foreign process":
+                child.pid = 93
+            elif fault == "changed generation":
+                generation_changed = True
+            elif fault == "target changed":
+                field.labels = (heading,)
+            elif fault == "missing target":
+                field.labels = ()
+            elif fault == "additional target":
+                field.labels = (child, heading)
+            elif fault == "additional relation":
+                relation, = field.getRelationSet()
+                field.getRelationSet = lambda: [relation, relation]
+            elif fault == "wrong role":
+                child.role = "paragraph"
+            elif fault == "contradictory name":
+                child.actual_name = "Different caption"
+            elif fault == "changed caption":
+                child.actual_text = "Different caption"
+            elif fault in ("VISIBLE", "SHOWING"):
+                child.actual_states.discard(fault)
+            elif fault in ("EDITABLE", "FOCUSED", "FOCUSABLE"):
+                child.actual_states.add(fault)
+            elif fault == "conflicting label-for":
+                reverse = (copy,)
+            elif fault == "multiple label-for":
+                reverse = (field, copy)
+            elif fault == "no reverse relation":
+                reverse = ()
+            elif fault == "changed path":
+                field.actual_text = literal.replace("  ", " ")
+
+        def read_form(pid, generation, *, references, receipt_scope, receipt_identity, receipt_save_path, reviewed_client):
+            self.assertEqual((pid, generation, reviewed_client), (42, "42", (0, 0, 850, 690)))
+            self.assertEqual((receipt_scope, receipt_save_path), (((0, 4), {}), (0, 4, 0)))
+            self.assertEqual(receipt_identity, {})
+            owner = (1000, 1, "84")
+            app = references.reference(document, owner)
+            rows = []
+
+            def visit(node, parent=None, depth=0):
+                node.get_process_id()
+                node.clear_cache()
+                index = len(rows)
+                rows.append(dict(role=node.role, name=node.name, text=node.actual_text,
+                                 labelled_by=caption if node is field else "", states=sorted(node.actual_states),
+                                 rect=[10, 12, 120, 20], id=index, parent=parent, depth=depth,
+                                 native=(84, "84", references.reference(node, owner), app)))
+                for slot, member in enumerate(node.children):
+                    member.index = slot
+                    visit(member, index, depth + 1)
+
+            visit(document)
+            if when == "first":
+                mutate()
+            return rows
+
+        reads = Mock(wraps=field.queryText)
+
+        def literal_read():
+            if when == "second" and reads.call_count == 1:
+                mutate()
+            return reads()
+
+        field.queryText = literal_read
+        if when == "second" and fault != "changed path":
+            original_relations = field.getRelationSet
+
+            def relations():
+                if reads.call_count == 1:
+                    mutate()
+                return original_relations()
+
+            field.getRelationSet = relations
+        request = {"plan": [[0, 4], [], [0, 4, 0]], "operation": operation, "deadline": 100,
+                   "other": {"posting_id": "separate-posting", "url": "https://separate.invalid/other",
+                             "receipt_id": "separate-receipt", "operation_id": "separate-operation",
+                             "digest": "a" * 64}}
+        stdin, stdout = BytesIO(json.dumps(request).encode()), BytesIO()
+        at = SimpleNamespace(RELATION_LABELLED_BY="labelled-by", RELATION_LABEL_FOR="label-for",
+                             **{"STATE_" + flag: flag for flag in reader.STATES | {"ACTIVE", "DEFUNCT"}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {"pyatspi": at, "gi": SimpleNamespace(repository=gi), "gi.repository": gi}),
+              patch.object(reader.sys, "stdin", SimpleNamespace(buffer=stdin)),
+              patch.object(reader.sys, "stdout", SimpleNamespace(buffer=stdout)),
+              patch.object(reader.time, "monotonic", return_value=0),
+              patch.object(reader, "read_form", side_effect=read_form) as acquire,
+              patch.object(reader, "original_process") as original_process,
+              patch.object(reader, "proc_identity", side_effect=identity)):
+            if fault not in (None, "no reverse relation"):
+                reason = "reviewed-word-folder-literal-text" if fault == "changed path" else "reviewed-word-folder-field"
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    reader.serve_reviewed_folder(42, "42", (0, 0, 850, 690))
+                self.assertEqual(stdout.getvalue(), b"")
+                original_process.assert_not_called()
+                if when == "second":
+                    self.assertEqual(reads.call_count, 2 if fault == "changed path" else 1)
+            else:
+                self.assertEqual(reader.serve_reviewed_folder(42, "42", (0, 0, 850, 690)), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), literal)
+                self.assertEqual(reads.call_count, 2)
+                original_process.assert_called_once_with(42, "42", reviewed=True)
+            acquire.assert_called_once()
+
+    def test_final_folder_accepts_the_bound_heading_or_its_exact_native_caption_child(self):
+        for child_target, fault in ((False, None), (True, None), (True, "no reverse relation")):
+            with self.subTest(child_target=child_target, reverse=fault):
+                self.final_folder_read(child_target=child_target, fault=fault)
+
+    def test_final_folder_refuses_a_substitute_or_unproved_native_caption_child(self):
+        for fault in ("unheld substitute", "not sole", "moved", "nonzero index", "reverse child",
+                      "foreign process", "changed generation", "missing target", "additional target", "additional relation",
+                      "wrong role", "contradictory name", "changed caption", "VISIBLE", "SHOWING",
+                      "EDITABLE", "FOCUSED", "FOCUSABLE", "conflicting label-for", "multiple label-for"):
+            with self.subTest(fault=fault):
+                self.final_folder_read(fault=fault)
+
+    def test_final_folder_refuses_changed_caption_target_or_literal_on_the_second_read(self):
+        for fault in ("unheld substitute", "target changed", "changed caption",
+                      "conflicting label-for", "changed path"):
+            with self.subTest(fault=fault):
+                self.final_folder_read(child_target=fault != "changed path", fault=fault, when="second")
+
+    def test_receipt_only_acquisition_retains_the_original_bridge_and_refuses_a_bad_receipt_parent(self):
+        view = live_embedded_view(original_application=True)
+        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[view.field])
+        unrelated = EmbeddedNode('section', 84, name='Unrelated')
+        receipt.application = unrelated.application = view.root
+        view.document.children = [receipt, unrelated]
+        receipt.parent = view.document
+        unrelated.parent = receipt
+        # The complete pre-Save proof supplies these ordered, owner-bound paths.
+        path = (0, 0, 0, 0, 0, 0, 0)
+        scope = path, {path: ((84, '84'), 'section', receipt.actual_name, '')}
+        desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+        view.root.parent = desktop
+        at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                             DESKTOP_COORDS='desktop',
+                             **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+              patch.object(reader, 'original_process'),
+              patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+              patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+            def scoped():
+                return reader.read_form(42, '42', reviewed_client=view.client,
+                                        references=reader.LiveReferences(), receipt_scope=scope)
+            rows = scoped()
+            self.assertIn(receipt.actual_name, [row['name'] for row in rows])
+            self.assertNotIn(unrelated.actual_name, [row['name'] for row in rows])
+            with self.assertRaisesRegex(ValueError, '^reader-local-parent$'):
+                reader.read_form(42, '42', reviewed_client=view.client, references=reader.LiveReferences())
+            view.field.parent = unrelated
+            with self.assertRaisesRegex(ValueError, '^reader-local-parent$'):
+                scoped()
+
+    def passive_save_view(self):
+        view = live_embedded_view(original_application=True)
+        view.client = (0, 0, 850, 690)
+        view.document.actual_states = {"VISIBLE", "ENABLED", "SENSITIVE", "FOCUSED", "FOCUSABLE"}
+        view.field.actual_states = {"VISIBLE", "SHOWING", "FOCUSED", "FOCUSABLE"}
+
+        def geometry(node, x, y, width, height):
+            node.queryComponent = lambda: SimpleNamespace(getExtents=lambda _: SimpleNamespace(
+                x=x, y=y, width=width, height=height))
+
+        geometry(view.frame, *view.client)
+        geometry(view.document, 0, -1765, 850, 2455)
+        geometry(view.field, 20, 491, 810, 23)
+        status = EmbeddedNode("status bar", 84, name="Saving the two Word files on this device…",
+                              states={"VISIBLE", "SHOWING"})
+        receipt = EmbeddedNode("landmark", 84, name="Word file save result", children=[view.field, status],
+                               states={"VISIBLE", "SHOWING"})
+        status.index = 1
+        status.application = receipt.application = view.root
+        receipt.parent = view.document
+        view.document.children = [receipt]
+        path = (0, 0, 0, 0, 0, 0, 0)
+        save_path = (*path, 0)
+        scope = path, {
+            path: ((84, "84"), "landmark", "Word file save result", None),
+            save_path: ((84, "84"), "push button", None, None),
+        }
+        return view, receipt, status, scope, save_path, geometry
+
+    def test_passive_receipt_retains_the_original_disabled_save_from_pending_to_confirmed(self):
+        view, _, status, scope, save_path, _ = self.passive_save_view()
+        references = reader.LiveReferences()
+        bindings = {}
+
+        def read():
+            rows = read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings,
+                                  receipt_save_path=save_path)
+            focused, = (row for row in rows if row["role"] == "push button" and "FOCUSED" in row["states"])
+            self.assertEqual(focused["states"], {"VISIBLE", "SHOWING", "FOCUSED", "FOCUSABLE"})
+            return focused
+
+        pending = read()
+        self.assertEqual(pending["name"], "Save both Word files")
+        view.field.actual_name = "Word files saved"
+        status.actual_name = "Saved CV.docx and Cover letter.docx in a new local folder."
+        saved = read()
+        self.assertEqual(saved["name"], "Word files saved")
+        self.assertEqual(saved["native"], pending["native"])
+        self.assertEqual(saved["parent"], pending["parent"])
+
+    def test_passive_receipt_cannot_accept_a_different_focus_or_borrow_another_save_status(self):
+        for fault in (
+            "missing focus", "competing focus", "ENABLED", "SENSITIVE", "EDITABLE", "DEFUNCT",
+            "not visible", "not showing", "not focusable", "clipped", "role", "owner",
+            "reparented", "reverse position", "wrong slot", "competing label",
+            "saved while pending", "pending after success", "refused status", "competing status", "pending copy",
+        ):
+            with self.subTest(fault=fault):
+                view, receipt, status, scope, save_path, geometry = self.passive_save_view()
+                if fault in {"ENABLED", "SENSITIVE", "EDITABLE", "DEFUNCT"}:
+                    view.field.actual_states.add(fault)
+                elif fault in {"missing focus", "not visible", "not showing", "not focusable"}:
+                    view.field.actual_states.remove({
+                        "missing focus": "FOCUSED", "not visible": "VISIBLE",
+                        "not showing": "SHOWING", "not focusable": "FOCUSABLE",
+                    }[fault])
+                elif fault == "competing focus":
+                    status.actual_states.add("FOCUSED")
+                elif fault == "clipped":
+                    geometry(view.field, 20, 680, 810, 23)
+                elif fault == "role":
+                    view.field.role = "entry"
+                elif fault == "owner":
+                    view.field.pid = 42
+                elif fault == "reparented":
+                    view.field.parent = view.document
+                elif fault == "reverse position":
+                    view.field.index = 1
+                elif fault == "wrong slot":
+                    save_path = (*scope[0], 1)
+                elif fault == "competing label":
+                    view.field.actual_text = "Save a different version"
+                    view.field.labels = (status,)
+                elif fault == "saved while pending":
+                    view.field.actual_name = "Word files saved"
+                elif fault == "pending after success":
+                    status.actual_name = "Saved CV.docx and Cover letter.docx in a new local folder."
+                elif fault == "refused status":
+                    status.actual_name = "Kareero could not confirm the export."
+                else:
+                    role, name = (("status bar", "Checking the two reviewed Word files…")
+                                  if fault == "competing status" else ("push button", "Copy folder path"))
+                    competing = EmbeddedNode(role, 84, name=name, states={"VISIBLE", "SHOWING"})
+                    competing.application = view.root
+                    competing.parent = receipt
+                    competing.index = 2
+                    receipt.children.append(competing)
+                with self.assertRaises((ValueError, RuntimeError)):
+                    read_live_view(view, reader.LiveReferences(), receipt_scope=scope, receipt_identity={},
+                                   receipt_save_path=save_path)
+
+    def test_unscoped_and_unanchored_scrolled_reads_still_refuse_the_disabled_save(self):
+        view, _, _, scope, _, _ = self.passive_save_view()
+        for options in ({}, {"receipt_scope": scope, "receipt_identity": {}}):
+            with self.subTest(scoped=bool(options)), self.assertRaisesRegex(ValueError, "^reader-state$"):
+                read_live_view(view, reader.LiveReferences(), **options)
+
+    def test_scrolled_live_review_keeps_the_original_embedding_and_contained_focus(self):
+        for fault in (None, 'showing counterpart', 'nonlive', 'unbridged document', 'wrong document role',
+                      'sibling focus', 'unscrolled', 'outside client', 'short bottom', 'short width',
+                      'clipped focused leaf', 'hidden focused leaf', 'disabled focused leaf', 'unshowing frame', 'VISIBLE', 'ENABLED', 'SENSITIVE',
+                      'FOCUSED', 'FOCUSABLE'):
+            with self.subTest(fault=fault):
+                view = live_embedded_view(original_application=True)
+                references = reader.LiveReferences()
+                view.client = (0, 0, 850, 690)
+                view.document.actual_states = {'VISIBLE', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+                view.field.actual_states |= {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+                view.field.actual_name = 'SHA-256'
+
+                def geometry(node, x, y, width, height):
+                    node.queryComponent = lambda: SimpleNamespace(getExtents=lambda _: SimpleNamespace(
+                        x=x, y=y, width=width, height=height))
+
+                geometry(view.frame, *view.client)
+                geometry(view.document, 0, -1765, 850, 2455)
+                geometry(view.field, 20, 491, 810, 23)
+                if fault == 'showing counterpart':
+                    view.document.actual_states.add('SHOWING')
+                elif fault == 'unbridged document':
+                    view.frame.children = [view.document]
+                    view.document.parent = view.frame
+                elif fault == 'wrong document role':
+                    view.document.role = 'document frame'
+                elif fault == 'sibling focus':
+                    view.host.actual_states.add('FOCUSED')
+                    view.document.actual_states.remove('FOCUSED')
+                elif fault == 'unscrolled':
+                    geometry(view.document, *view.client)
+                elif fault == 'outside client':
+                    geometry(view.document, 0, -1765, 850, 1500)
+                elif fault == 'short bottom':
+                    geometry(view.document, 0, -1765, 850, 2454)
+                elif fault == 'short width':
+                    geometry(view.document, 1, -1765, 849, 2455)
+                elif fault == 'clipped focused leaf':
+                    geometry(view.field, 20, 680, 810, 23)
+                elif fault == 'hidden focused leaf':
+                    view.field.actual_states.remove('SHOWING')
+                elif fault == 'disabled focused leaf':
+                    view.field.actual_states.remove('ENABLED')
+                elif fault == 'unshowing frame':
+                    view.frame.actual_states.remove('SHOWING')
+                elif fault in view.document.actual_states:
+                    view.document.actual_states.remove(fault)
+
+                if fault in (None, 'showing counterpart'):
+                    first = read_live_view(view, references)
+                    self.assertEqual(read_live_view(view, references), first)
+                elif fault == 'nonlive':
+                    view.forward.app = SimpleNamespace(bus_name='fixture.socket')
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        read_cached_roots(view.root, reviewed_client=view.client)
+                else:
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        read_live_view(view, references)
+
+    def test_live_embedded_witness_refuses_mixed_missing_and_unproved_application_bindings(self):
+        expected = {
+            'same-process impostor': 'owner-desktop-app', 'crossed descendant': 'owner-crossing-binding',
+            'unbridged web control': 'owner-crossing-inventory', 'missing declaration': 'identity',
+            'invalid application role': 'owner-app-proxy', 'foreign declared application': 'owner-app-family',
+            'other owned application': 'owner-web-app', 'foreign node': 'owner-family',
+            'changed reverse filler': 'bridge-final', 'changed application after read': 'identity',
+        }
+        for fault, reason in expected.items():
+            with self.subTest(fault=fault):
+                view = live_embedded_view(original_application=False)
+                references = reader.LiveReferences()
+                if fault == 'same-process impostor':
+                    impostor = EmbeddedNode('application', 42)
+                    impostor.application = impostor
+                    view.frame.application = impostor
+                elif fault == 'crossed descendant':
+                    view.field.application = view.root
+                elif fault == 'unbridged web control':
+                    # The verified embedding remains. A second web-owned branch
+                    # under the desktop frame cannot borrow its application.
+                    control = EmbeddedNode('push button', 84, name='Save both Word files')
+                    control.parent = view.frame
+                    control.index = 1
+                    control.application = view.web_app
+                    view.frame.children = [view.host, control]
+                elif fault == 'missing declaration':
+                    view.document.application = None
+                elif fault == 'invalid application role':
+                    view.web_app.role = 'panel'
+                elif fault == 'foreign declared application':
+                    view.field.application = EmbeddedNode('application', 99)
+                elif fault == 'other owned application':
+                    impostor = EmbeddedNode('application', 42)
+                    impostor.application = impostor
+                    view.field.application = impostor
+                elif fault == 'foreign node':
+                    view.field.pid = 99
+                else:
+                    read_live_view(view, references)
+                    if fault == 'changed reverse filler':
+                        substitute = EmbeddedNode('filler', 84, children=[view.pane])
+                        substitute.parent = view.host
+                        substitute.application = view.web_app
+                    else:
+                        for node in (view.forward, view.returned, view.pane, view.document, view.field):
+                            node.application = view.root
+                with self.assertRaisesRegex(ValueError, '^reader-' + reason + '$'):
+                    read_live_view(view, references)
+
+    def test_complete_native_rows_are_stable_across_fresh_observations(self):
+        view = reviewed_view()
+        first = read_cached_roots(view.root, reviewed_client=view.client)
+        second = read_cached_roots(reviewed_view().root, reviewed_client=view.client)
+        self.assertEqual(first, second)
+        self.assertEqual([item['role'] for item in first],
+                         ['application', 'frame', 'document web', 'push button'])
+        self.assertEqual(len({item['native'] for item in first}), 4)
+        self.assertEqual(first[-1]['rect'], list(view.client))
+        self.assertEqual(first[-1]['name'], 'Save both Word files')
+
+    def test_reviewed_bridge_locator_has_one_exact_forward_identity_across_fresh_reads(self):
+        view = reviewed_embedded_view()
+        first = read_cached_roots(view.root, reviewed_client=view.client)
+        second = read_cached_roots(reviewed_embedded_view().root, reviewed_client=view.client)
+        self.assertEqual(first, second)
+        self.assertEqual([row['role'] for row in first],
+                         ['application', 'frame', 'filler', 'filler', 'scroll pane', 'document web', 'push button'])
+        self.assertEqual([row['parent'] for row in first], [None, 0, 1, 2, 3, 4, 5])
+        self.assertEqual(len({row['native'] for row in first}), 7)
+        self.assertEqual(first[-1]['name'], 'Save both Word files')
+        self.assertTrue(question.owns_keyboard(first, first[-1]))
+        self.assertGreaterEqual(view.returned.refreshes, 2)
+        changed = read_cached_roots(reviewed_embedded_view('fixture.other').root, reviewed_client=view.client)
+        self.assertNotEqual(first[3]['native'], changed[3]['native'])
+        self.assertEqual(first[:3] + first[4:], changed[:3] + changed[4:])
+        self.assertEqual(reader.failure_message(ValueError('reader-handle-bus'), reviewed=True),
+                         b'reader-fault:handle-bus')
+
+    def test_reviewed_bridge_does_not_admit_an_invalid_or_unproved_locator(self):
+        for fault in ('empty', 'non-string', 'overlong', 'whitespace', 'control', 'non-ascii',
+                      'invalid path', 'ordinary action', 'strict host required', 'strict pane required',
+                      'interactive filler', 'wrong filler position', 'wrong pane position', 'wrong owner',
+                      'return on forward traversal', 'different pane', 'changed locator', 'changed path', 'second candidate'):
+            with self.subTest(fault=fault):
+                view = reviewed_embedded_view()
+                if fault in ('empty', 'non-string', 'overlong', 'whitespace', 'control', 'non-ascii'):
+                    view.forward.app.bus_name = {'empty': '', 'non-string': object(), 'overlong': 'x' * 65,
+                                                'whitespace': 'fixture socket', 'control': 'fixture\x7f',
+                                                'non-ascii': 'fixture.é'}[fault]
+                elif fault == 'invalid path':
+                    view.forward.path = '/invalid-path'
+                elif fault in ('ordinary action', 'strict host required', 'strict pane required'):
+                    node = {'ordinary action': view.field, 'strict host required': view.host,
+                            'strict pane required': view.pane}[fault]
+                    node.app.bus_name = 'fixture.other'
+                elif fault == 'interactive filler':
+                    view.forward.actual_states.add('FOCUSABLE')
+                elif fault == 'wrong filler position':
+                    view.forward.index = 1
+                elif fault == 'wrong pane position':
+                    view.pane.index = 1
+                elif fault == 'wrong owner':
+                    view.forward.pid = 93
+                elif fault == 'return on forward traversal':
+                    view.host.children.append(view.returned)
+                elif fault == 'different pane':
+                    view.returned.children = [EmbeddedNode('scroll pane', 84)]
+                elif fault == 'second candidate':
+                    leaf = EmbeddedNode('filler', 84)
+                    leaf.parent, leaf.index = view.document, 1
+                    leaf.path, leaf.app = '/org/a11y/atspi/accessible/9', SimpleNamespace(bus_name='fixture.other')
+                    view.document.children.append(leaf)
+                else:
+                    refresh = view.forward.clear_cache
+
+                    def change_after_initial_read():
+                        refresh()
+                        if view.forward.refreshes == 3:
+                            if fault == 'changed locator':
+                                view.forward.app.bus_name = 'fixture.changed'
+                            else:
+                                view.forward.path = '/org/a11y/atspi/accessible/10'
+
+                    view.forward.clear_cache = change_after_initial_read
+                with self.assertRaisesRegex(ValueError, '^reader-[a-z-]+$'):
+                    read_cached_roots(view.root, reviewed_client=view.client)
+
+    def test_reviewed_wire_bridge_identity_cannot_move_or_borrow_strict_anchors(self):
+        for fault in ('moved to action', 'duplicated', 'changed host', 'changed pane', 'interactive filler'):
+            with self.subTest(fault=fault):
+                view = reviewed_embedded_view()
+                rows = read_cached_roots(view.root, reviewed_client=view.client)
+                for row in rows:
+                    row['states'] = sorted(row['states'])
+                if fault == 'moved to action':
+                    rows[3]['native'], rows[-1]['native'] = rows[-1]['native'], rows[3]['native']
+                elif fault == 'duplicated':
+                    rows[-1]['native'] = rows[3]['native']
+                elif fault in ('changed host', 'changed pane'):
+                    row = rows[2 if fault == 'changed host' else 4]
+                    row['native'] = (*row['native'][:3], '/other_anchor')
+                elif fault == 'interactive filler':
+                    rows[3]['states'] = ['FOCUSABLE', 'VISIBLE']
+                with self.assertRaisesRegex(ValueError, '^reader-handle-(?:serialized|repeated)$'):
+                    reader.decode_rows(json.dumps(rows).encode(), reviewed=True)
+
+    def test_missing_focus_geometry_ownership_or_accessibility_fails_closed(self):
+        for fault in ('duplicate root', 'wrong window', 'second document', 'missing focus', 'foreign focus',
+                      'missing geometry', 'broken text', 'missing native id', 'duplicate native id',
+                      'changed focus', 'changed geometry', 'changed registration', 'defunct'):
+            with self.subTest(fault=fault):
+                view = reviewed_view()
+                roots = [view.root]
+                if fault == 'duplicate root':
+                    roots.append(reviewed_view().root)
+                elif fault == 'wrong window':
+                    view.frame.actual_name = 'An unrelated window'
+                elif fault == 'second document':
+                    second = reviewed_view().document
+                    second.parent = view.frame
+                    second.path += 'extra'
+                    view.frame.children.append(second)
+                elif fault == 'missing focus':
+                    view.button.actual_states.discard('FOCUSED')
+                elif fault == 'foreign focus':
+                    view.frame.actual_states.update({'FOCUSED', 'FOCUSABLE'})
+                    view.button.actual_states.discard('FOCUSED')
+                elif fault == 'missing geometry':
+                    view.button.queryComponent = Mock(side_effect=NotImplementedError)
+                elif fault == 'broken text':
+                    view.button.queryText = Mock(side_effect=RuntimeError('Private native value'))
+                elif fault == 'missing native id':
+                    view.button.path = None
+                elif fault == 'duplicate native id':
+                    view.button.path = view.document.path
+                elif fault == 'changed focus':
+                    states = set(view.button.actual_states)
+                    view.button.getState = Mock(side_effect=[
+                        SimpleNamespace(contains=states.__contains__),
+                        SimpleNamespace(contains=lambda state: state != 'FOCUSED' and state in states)])
+                elif fault == 'changed geometry':
+                    view.button.queryComponent = Mock(side_effect=[
+                        view.button.queryComponent(),
+                        SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=11, y=12, width=120, height=20))])
+                elif fault == 'changed registration':
+                    clear = view.button.clear_cache
+
+                    def change_bus():
+                        clear()
+                        if view.button.refreshes == 2:
+                            view.button.app = SimpleNamespace(bus_name=':1.999')
+
+                    view.button.clear_cache = change_bus
+                elif fault == 'defunct':
+                    view.button.actual_states.add('DEFUNCT')
+                with self.assertRaises((ValueError, RuntimeError)):
+                    read_cached_roots(*roots, reviewed_client=view.client)
+
+    def test_wrapper_requires_the_original_active_x11_client_before_and_after_the_child(self):
+        class Failure(Exception):
+            pass
+
+        def check(condition, reason):
+            if not condition:
+                raise Failure(reason)
+
+        for fault in (None, 'foreign focus', 'other owned window', 'changed client', 'child failure'):
+            with self.subTest(fault=fault):
+                view = reviewed_view()
+                window = Mock(window='0x12', process=SimpleNamespace(pid=42), generation='42')
+                window.client.side_effect = [view.client, (10, 12, 123, 20) if fault == 'changed client' else view.client]
+                rows = [{'native': (42, '42', ':1.42', '/org/a11y/atspi/accessible/1')}]
+
+                def command(tool, *_args, **_):
+                    if tool == 'xdotool':
+                        return '25' if fault == 'foreign focus' else '18'
+                    listing = '0x12 0 42 synthetic Kareero'
+                    return listing + '\n0x19 0 42 synthetic Another Window' if fault == 'other owned window' else listing
+
+                modules = {'installed_desktop_window': SimpleNamespace(input_command=command),
+                           'installed_inbox_check': SimpleNamespace(CheckFailure=Failure, require=check)}
+                with patch.dict(sys.modules, modules), patch.object(reader, 'read_once', return_value=rows) as live:
+                    if fault == 'child failure':
+                        live.side_effect = Failure('Native data must stay private')
+                    stage = 'reviewed-word-pre-tab'
+                    reason = {None: None, 'foreign focus': 'keyboard', 'other owned window': 'inventory',
+                              'changed client': 'client', 'child failure': 'reader-unclassified'}[fault]
+                    if reason is None:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), (rows, view.client))
+                    else:
+                        with self.assertRaisesRegex(Failure, '^' + stage + '-' + reason + '$'):
+                            reader.reviewed_word_snapshot(window, stage)
+                    if fault in ('foreign focus', 'other owned window'):
+                        live.assert_not_called()
+                    else:
+                        live.assert_called_once()
+                        self.assertEqual(live.call_args.args, (window, check, stage))
+                        self.assertEqual(live.call_args.kwargs['reviewed_client'], view.client)
+
+    def test_reviewed_snapshot_settles_only_one_positive_local_parent_refusal(self):
+        class Failure(Exception):
+            pass
+
+        def check(condition, reason):
+            if not condition:
+                raise Failure(reason)
+
+        client = (0, 0, 960, 700)
+        complete = [{'native': (42, '42', ':1.42', '/org/a11y/atspi/accessible/1'), 'text': 'original'}]
+        stage = 'reviewed-word-pre-tab'
+        for replies, refusal in (
+            ([complete], None),
+            ([None, complete, complete], None),
+            ([None, None], 'reader-local-parent'),
+            ([None, complete, [{**complete[0], 'text': 'changed'}]], 'disagreement'),
+            ([Failure(stage + '-reader-parent-other')], 'reader-parent-other'),
+            ([Failure('private diagnostic')], 'reader-unclassified'),
+        ):
+            with self.subTest(refusal=refusal, count=len(replies)):
+                window = Mock(window='0x12', process=SimpleNamespace(pid=42), generation='42')
+                window.client.return_value = client
+                commands = lambda tool, *_args, **_kwargs: '18' if tool == 'xdotool' else '0x12 0 42 synthetic Kareero'
+                modules = {'installed_desktop_window': SimpleNamespace(input_command=commands),
+                           'installed_inbox_check': SimpleNamespace(CheckFailure=Failure, require=check)}
+                with (patch.dict(sys.modules, modules),
+                      patch.object(reader, 'read_once', side_effect=replies) as observe,
+                      patch.object(reader.time, 'sleep')):
+                    if refusal:
+                        with self.assertRaisesRegex(Failure, '^' + stage + '-' + refusal + '$'):
+                            reader.reviewed_word_snapshot(window, stage)
+                    else:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), (complete, client))
+                self.assertEqual(observe.call_count, len(replies))
+                deadlines = {call.kwargs['deadline'] for call in observe.call_args_list}
+                self.assertEqual(len(deadlines), 1)
+                self.assertEqual([call.kwargs['defer'] for call in observe.call_args_list],
+                                 [True] + [False] * (len(replies) - 1))
+                self.assertTrue(all(call.kwargs['reviewed_client'] == client for call in observe.call_args_list))
+                window.key.assert_not_called()
+
+    def test_reader_refuses_native_fields_in_the_ordinary_reply(self):
+        row = dict(choice(states=['VISIBLE']), native=[84, '42', ':1.84', '/org/a11y/atspi/accessible/4'])
+        raw = json.dumps([row]).encode()
+        with self.assertRaisesRegex(ValueError, 'reader-row'):
+            reader.decode_rows(raw)
+        self.assertEqual(reader.decode_rows(raw, reviewed=True)[0]['native'], tuple(row['native']))
 
 
 class FormReaderTests(unittest.TestCase):
@@ -570,6 +1557,29 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(reader.failure_message(RuntimeError('Applicant name and source')), b'reader-fault:unclassified')
         self.assertEqual(reader.failure_message(ValueError('reader-tree-final', 'Applicant name')), b'reader-fault:unclassified')
 
+    def test_reviewed_live_handle_has_closed_faults_in_validation_order(self):
+        for handle, fault in (
+            ((False, None, None, None), 'handle-process'),
+            ((17, '١', None, None), 'handle-generation'),
+            ((17, '29', ':1.private', None), 'handle-bus'),
+            ((17, '29', ':1.2', '/private-value'), 'handle-path'),
+        ):
+            with self.subTest(fault=fault):
+                self.assertEqual(reader.native_handle_fault(handle), fault)
+                error = ValueError('reader-' + fault)
+                self.assertEqual(reader.failure_message(error, reviewed=True), ('reader-fault:' + fault).encode())
+                self.assertEqual(reader.failure_message(error), b'reader-fault:unclassified')
+        self.assertIsNone(reader.native_handle_fault((17, '29', ':1.2', '/valid_path')))
+
+    def test_reviewed_serialized_handle_refusal_is_distinct(self):
+        row = dict(name='', labelled_by='', role='entry', text='', states=[], rect=None,
+                   id=0, parent=None, depth=0, native=[17, '29', ':1.2', '/hostile-value'])
+        with self.assertRaisesRegex(ValueError, '^reader-handle-serialized$'):
+            reader.decode_rows(json.dumps([row]).encode(), reviewed=True)
+        row['native'] = [17, '29', ':1.2', '/valid_path']
+        with self.assertRaisesRegex(ValueError, '^reader-handle-repeated$'):
+            reader.decode_rows(json.dumps([row, dict(row, id=1)]).encode(), reviewed=True)
+
     def test_only_a_proved_local_parent_difference_can_defer_the_first_empty_read(self):
         for kind, expected in (("local", "local-parent"), ("missing", "parent-absent"),
                                ("foreign", "parent-other"), ("application", "parent-other"),
@@ -593,6 +1603,13 @@ class FormReaderTests(unittest.TestCase):
                     view.returned.actual_states.add("FOCUSABLE")
                 with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
                     read_cached_roots(view.root)
+                view_nodes = (view.root, view.root.children[0], view.host, view.forward, view.pane,
+                              view.document, view.field)
+                for index, node in enumerate(view_nodes):
+                    node.path = f'/org/a11y/atspi/accessible/{index}'
+                    node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+                with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
+                    read_cached_roots(view.root, reviewed_client=(10, 12, 120, 20))
                 if kind == "foreign":
                     self.assertEqual(alternate.refreshes, 0)
 

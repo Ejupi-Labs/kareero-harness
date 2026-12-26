@@ -270,6 +270,27 @@ export function validCapturedAttachmentReply(value: unknown): value is { packet:
   });
 }
 
+// A confirmed export must describe this exact comparison. The only new data
+// is a display location, never a path that we pass back to the desktop.
+export function confirmedAttachmentFolder(value: unknown, review: CapturedAttachments): string {
+  const { operation, version } = review.packet;
+  if (!fields(value, ['operation', 'version', 'attachments', 'folder']) ||
+      !exact(value.operation, operation) || value.version !== version || !exact(value.attachments, review.attachments) ||
+      typeof value.folder !== 'string' ||
+      /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value.folder)) throw unavailable();
+
+  const path = value.folder;
+  const windowsDrive = /^(?:\\\\\?\\)?[A-Za-z]:\\/u.exec(path);
+  const parts = windowsDrive
+    ? path.slice(windowsDrive[0].length).split('\\')
+    : path.slice(1).split('/');
+  if ((windowsDrive ? path.includes('/') : !path.startsWith('/')) ||
+      parts.some(part => !part || part === '.' || part === '..') ||
+      parts.at(-3) !== 'application-exports' || !/^packet-[A-Za-z0-9]+$/u.test(parts.at(-2) ?? '') ||
+      parts.at(-1) !== 'Version ' + version) throw unavailable();
+  return path;
+}
+
 export function selectedPacketVersion(context: PacketContext, entry?: CapturedPacketEntry, opened?: Saved): number | null {
   if (entry?.origin !== 'agent' || !entry.packet?.operationId || entry.packet.version === null) return null;
   const packet = entry.packet;

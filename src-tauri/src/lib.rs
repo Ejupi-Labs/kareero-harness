@@ -473,6 +473,7 @@ pub fn run() {
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
             goal_agent::get_captured_packet_attachments,
+            goal_agent::captured_export::export_captured_packet_attachments,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
             goal_agent::run_goal_agent_turn,

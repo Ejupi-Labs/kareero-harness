@@ -1,5 +1,6 @@
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod campaign_history;
+pub(crate) mod captured_export;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
@@ -25,6 +26,7 @@ mod types;
 use crate::{
     model_proposals::{self, LocalModel},
     model_transport::ModelServer,
+    packet_export::VersionDocuments,
 };
 use delivery::Mail;
 use providers::Connections;
@@ -491,6 +493,18 @@ fn captured_packet_attachments_checked(
     input: CapturedPacketAttachmentsInput,
     after_read: impl FnOnce(),
 ) -> Result<CapturedPacketAttachments> {
+    let (documents, attachments) = checked_captured_documents(root, &input, after_read)?;
+    Ok(CapturedPacketAttachments {
+        packet: documents.version,
+        attachments: attachments.into(),
+    })
+}
+
+fn checked_captured_documents(
+    root: &Path,
+    input: &CapturedPacketAttachmentsInput,
+    after_read: impl FnOnce(),
+) -> Result<(VersionDocuments, [Attachment; 2])> {
     let operation = &input.operation;
     if input.version == 0
         || operation.digest.len() != 64
@@ -531,17 +545,16 @@ fn captured_packet_attachments_checked(
     {
         return Err(AgentError::new("stale_fact"));
     }
-    let result = delivery::captured_attachment_receipts(docs);
-    if result
-        .attachments
+    let attachments = delivery::captured_attachment_receipts(&docs);
+    if attachments
         .iter()
         .any(|file| file.bytes == 0 || file.bytes as u64 > 9_007_199_254_740_991)
     {
         return Err(unavailable());
     }
     after_read();
-    tools::recheck_documents(root, &result.packet)?;
-    Ok(result)
+    tools::recheck_documents(root, &docs.version)?;
+    Ok((docs, attachments))
 }
 
 #[tauri::command]

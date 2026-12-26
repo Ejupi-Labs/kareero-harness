@@ -101,7 +101,7 @@ pub(crate) struct CapturedPacketAttachmentsInput {
 
 // Serde's default struct reader also accepts positional arrays. The comparison
 // command requires named fields for both the request and its saved operation.
-fn named_fields<'de, D, T>(reader: D) -> std::result::Result<T, D::Error>
+pub(super) fn named_fields<'de, D, T>(reader: D) -> std::result::Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

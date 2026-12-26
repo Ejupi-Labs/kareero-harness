@@ -1,0 +1,14 @@
+# Keep my draft while reading a confirmed copy
+
+A person has revised a manual application in Direct or Agent. A different save for this same listing wins the local recovery slot. Its receipt is confirmed, but the device cannot clear the record. The person needs the saved CV and letter now and the exact newer draft when recovery succeeds.
+
+## Distinguish the three records
+
+- Keep the unsaved draft, its selected facts and the person's own wording together in this visit. A verified saved version, an unresolved operation and a local draft are different records. Prove the version by the original operation, exact listing and evidence. Display a saved-copy receipt with both readable documents, its time, the recovery warning, the separate unsaved-draft notice and **Check this save**. Do not lose one notice while refreshing another.
+- A jump into a confirmed copy needs the same live readable recovery record before focus and again before revealing its text. Apply this to both documents. Never substitute a different copy, reveal a changed or unreadable record, treat a contradictory check as absence, or infer the current rank from a receipt. Keep the independent earlier verified copy available under its original safeguards when checking a different save. Withhold another Save, replacement, conflicting export and Resume while the slot needs checking.
+- If a check returns the same confirmed copy and the exact record clears, present that copy once, keep the different newer draft dirty, and offer **Resume my draft**. Require the current empty slot, same listing, live admitted facts and fresh history before restoring the draft. Preserve literal wording, including excluded text for changed facts. Only the exact acknowledged draft revision can retire its own wording. A missing or changed receipt, replaced slot, unreadable storage, stale view, hidden origin or failed read cannot retire or silently replace the newer draft.
+- Keep the Browser Word-pair choice, its exact attachment review, one local save and optional folder copy independent from Gmail. Keep return to the exact attachment button. Changing a mail field, a Career edit, a pending manual draft, removal or a later selection must continue to prevent a stale return. Nothing in this integration sends mail or makes a provider request.
+
+## Verify the joined behavior
+
+Reproduce the two-record conflict through the real mounted manual editor in both entry modes. Refuse recovery cleanup, inspect the distinct texts, notices, both document destinations and Check, then allow cleanup and resume the exact newer words. Also exercise a conflicting or absent answer, changed slot while reading and no second save. Run the existing recovery, draft, Career, attachment, mail handoff and Word export controls and the installed saved-search return. Keep the interrupted cleanup case distinct from an ordinary completed export.

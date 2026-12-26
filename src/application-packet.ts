@@ -37,7 +37,12 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus, updateUnselectedPacketText } from './application-packet-visit';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
+import {
+  focusWithoutMovingReadingPosition,
+  focusWorkspaceControl,
+  measureWorkspaceFocus,
+  revealWorkspaceControl,
+} from './workspace-focus';
 
 export type ApplicationProfile = {
   factVisitState(): 'new' | 'resume' | 'review';
@@ -120,6 +125,7 @@ export function mountApplicationPacket(
   let personalTaken = false;
   const excludedWording = new Map<string, { title: string; reason: string; cv: string; letter: string }>();
   let pending: Operation | null = null, checkedAbsent = false;
+  let confirmedPendingCopy: Saved | null = null;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
   let enteredTitleHeading: HTMLHeadingElement | undefined;
@@ -138,6 +144,9 @@ export function mountApplicationPacket(
   let attachmentReview: CapturedAttachments | null = null;
   const reviewedAttachments = new Map<string, CapturedAttachments>();
   let continuationSequence = 0;
+  let attachmentEffect = false;
+  let refreshAttachmentActions: (() => void) | undefined;
+  let closeAttachmentActions: (() => void) | undefined;
   let returning = captured && resume ? structuredClone(resume) : undefined;
   let returnedVersion: Saved | undefined;
 
@@ -145,6 +154,7 @@ export function mountApplicationPacket(
     goalStateChanged();
     if (manual) retire();
     else continuationSequence++;
+    closeAttachmentActions?.();
     back();
   }
   const activationLifetime = new AbortController();
@@ -269,6 +279,15 @@ export function mountApplicationPacket(
     return false;
   }
   function open() {
+    if (confirmedPendingCopy && pending) {
+      // Keep this visit tied to the operation whose receipt it confirmed.
+      if (stillCurrent(pending)) {
+        unreadable = false;
+        notice = '';
+      }
+      draw(true);
+      return;
+    }
     if (recovery) {
       const current = recovery.read();
       checkedAbsent = false;
@@ -361,15 +380,20 @@ export function mountApplicationPacket(
     checkedAbsent = false;
     return true;
   }
+  function statusText() {
+    const confirmed = !unreadable && confirmedPendingCopy
+      ? 'Version ' + confirmedPendingCopy.version + ' was saved on this device. Kareero could not clear its recovery record. ' +
+        'Use Check this save to try clearing it again.'
+      : '';
+    return [confirmed, notice, storageWarning, retainedManualDraft && (pending || unreadable || freshReviewReason)
+      ? retainedDraftNotice : ''].filter(Boolean).join(' ');
+  }
+
   function announce(text: string) {
     notice = text;
     const status = host.querySelector<HTMLElement>('.packet-editor [role=status]');
     cancelFeedback?.();
     if (status) cancelFeedback = updatePacketStatus(status, statusText());
-  }
-  function statusText() {
-    return [notice, storageWarning, retainedManualDraft && (pending || unreadable || freshReviewReason)
-      ? retainedDraftNotice : ''].filter(Boolean).join(' ');
   }
   function retainDifferentDraft(attempt?: Operation) {
     if (!manual || retainedManualDraft || !changed || !context || !draft) return;
@@ -504,7 +528,7 @@ export function mountApplicationPacket(
   function documentText(section: HTMLElement, paragraphs: Reviewed['documents']['cv']) {
     for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
   }
-  function exact(review: Reviewed, canRead = localListing) {
+  function exact(review: Reviewed, canRead = localListing, ownsConfirmedCopy?: () => boolean) {
     const part = el('section');
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
@@ -526,9 +550,9 @@ export function mountApplicationPacket(
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
         const read = button(label, () => {
-          const canJump = () => alive && (!pending || (manual && saved?.reviewed === review)) &&
-            host.contains(heading) && doc.getSelection()?.isCollapsed !== false
-            && (!manual || visibleManualPacket(heading));
+          const canJump = () => alive && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
+            && (!manual || visibleManualPacket(heading))
+            && (ownsConfirmedCopy ? visibleManualPacket(read) && ownsConfirmedCopy() : !pending || (manual && saved?.reviewed === review));
           if (!canJump()) return;
           if (manual) focusWithoutMovingReadingPosition(heading);
           else heading.focus({ preventScroll: true });
@@ -1067,9 +1091,10 @@ export function mountApplicationPacket(
       const result = await read();
       if (!here() || !ownsResult()) return;
       if (kind !== 'export' && !mayFinish()) {
-        report(pending ? 'Check this save to confirm the result.' : reloadReason
-          ? reloadReason + ' Your place was kept. Load the packet again to continue.'
-          : 'Your place was kept. Choose the action again to continue.');
+        report(confirmedPendingCopy ? 'Your place was kept. You can check the receipt again.' :
+          pending ? 'Check this save to confirm the result.' : reloadReason
+            ? reloadReason + ' Your place was kept. Load the packet again to continue.'
+            : 'Your place was kept. Choose the action again to continue.');
         return;
       }
       finish(result);
@@ -1111,7 +1136,9 @@ export function mountApplicationPacket(
           notice = feedback;
           draw(true);
         } else announce(feedback);
-      } else if (pending && kind !== 'load') {
+      } else if (confirmedPendingCopy && kind === 'check') {
+        report('Kareero could not verify the receipt again.');
+      } else if (pending && kind !== 'load' && !(confirmedPendingCopy && kind === 'export')) {
         report('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
@@ -1239,6 +1266,7 @@ export function mountApplicationPacket(
     });
   }
   function accept(value: Saved, operation: Operation, focusReceipt = false) {
+    if (manual && pending !== operation) return;
     if (!stillCurrent(operation)) {
       draw(true);
       return;
@@ -1254,10 +1282,23 @@ export function mountApplicationPacket(
         throw new Error('packet_response_unavailable');
     }
     const replacedDraft = manual && !retainedManualDraft && pendingDraftRevision === draftRevision;
-    if (!remember(null)) {
-      announce('Another save needs checking. Return to this listing to check it.');
+    if (confirmedPendingCopy && !sameCapturedVersion(confirmedPendingCopy, value)) {
+      announce('The new receipt disagrees with the confirmed version.');
       return;
     }
+    if (!remember(null)) {
+      if (manual) {
+        // Keep the receipt even if the record is temporarily unreadable.
+        // Rendering and export still require the live matching record.
+        confirmedPendingCopy ??= value;
+        preview = null;
+        const retained = stillCurrent(operation);
+        if (retained) notice = '';
+        draw(focusReceipt && retained ? 'saved receipt' : true);
+      } else announce('Another save needs checking. Return to this listing to check it.');
+      return;
+    }
+    confirmedPendingCopy = null;
     if (replacedDraft) {
       excludedWording.clear();
       personalWording.clear();
@@ -1348,7 +1389,9 @@ export function mountApplicationPacket(
         return;
       }
       if (value) accept(value, op);
-      else if (localListing && (context?.history.some(row => row.operationId === op.operationId) ||
+      else if (confirmedPendingCopy) {
+        announce('The check did not find the previously confirmed receipt.');
+      } else if (localListing && (context?.history.some(row => row.operationId === op.operationId) ||
         observedManualVersions.has(op.operationId))) {
         announce('Saved history and the receipt disagree. Check this save again before continuing.');
       } else {
@@ -1733,6 +1776,30 @@ export function mountApplicationPacket(
     part.append(byline, receipt, details);
     return part;
   }
+  function confirmedCopyView(panel: HTMLElement, value: Saved, operation: Operation) {
+    const heading = el('h3', manualSavedPrefix(value) + 'Saved copy');
+    const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
+    const ownsView = () => confirmedPendingCopy === value && pending === operation && !unreadable &&
+      visibleManualPacket(heading);
+    const current = () => ownsView() && recovery?.matches(operation) === true;
+    panel.append(
+      heading, time,
+      exact(value.reviewed, true, current),
+      button('Check this save', () => { if (ownsView()) check(operation); }, true),
+      button('Export Word documents', () => {
+        if (!ownsView()) return;
+        if (!stillCurrent(operation)) {
+          draw(true);
+          return;
+        }
+        void action('export', () => api.export(scope, value.operation.operationId), paths => {
+          announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
+        });
+      }),
+    );
+    return { heading, time, current };
+  }
+
   function savedView(panel: HTMLElement, value: Saved) {
     const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
@@ -1783,11 +1850,25 @@ export function mountApplicationPacket(
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured && !!context);
     if (captured) panel.append(reviseButton);
     if (review && returnedVersion !== value) panel.append(review);
-    panel.append(button('Export Word documents', () => {
+    const exportVersion = button('Export Word documents', () => {
+      if (attachmentEffect) return;
       void action('export', () => api.export(scope, value.operation.operationId), paths => {
         announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
       });
-    }, !captured));
+    }, !captured);
+    panel.append(exportVersion);
+    if (attachmentEffect) {
+      // Back ends that review, but cannot undo an accepted native write.
+      // Keep this separate action and any later keyboard focus in place.
+      exportVersion.setAttribute('aria-disabled', 'true');
+      refreshAttachmentActions = () => {
+        if (!attachmentEffect && host.contains(exportVersion)) exportVersion.removeAttribute('aria-disabled');
+      };
+      closeAttachmentActions = () => {
+        closeAttachmentActions = undefined;
+        refreshAttachmentActions = undefined;
+      };
+    }
     if (current) panel.append(useInSession
       ? button('Use this version in agent session', () => {
           if (isPacketOperation(value.operation, scope)) useInSession(value);
@@ -1826,24 +1907,228 @@ export function mountApplicationPacket(
       panel.append(section);
     }
     const actions = el('div');
-    actions.className = 'actions';
-    if (continueToGmail) {
-      const next = button('Continue to Gmail in Agent', () => {
-        const sequence = ++continuationSequence;
-        const stillHere = () => alive && host.isConnected && host.contains(next) && continuationSequence === sequence &&
-          attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
-        if (stillHere()) continueToGmail(structuredClone(review), stillHere, next);
-      }, true);
-      next.dataset.packetFocus = 'continue-to-gmail';
-      actions.append(next);
+    actions.className = 'packet-word-copy-actions';
+    const local = el('div');
+    local.className = 'packet-word-copy-local';
+    const decisions = el('div');
+    decisions.className = 'actions';
+    const receipt = el('section');
+    receipt.className = 'packet-word-copy-receipt';
+    receipt.setAttribute('aria-label', 'Word file save result');
+    const explanation = el('p', 'Saving creates a new local copy in Kareero’s application data. Nothing is sent.');
+    explanation.id = 'packet-word-copy-explanation-' + ++nextPacketLabel;
+    const outcome = el('p');
+    outcome.setAttribute('role', 'status');
+    outcome.setAttribute('aria-atomic', 'true');
+    outcome.dataset.focusIdentity = '';
+    const location = el('div');
+    location.className = 'packet-attachment-location';
+    const folderLabel = el('h3');
+    const folderCaption = el('label', 'Folder path for this visit');
+    folderLabel.append(folderCaption);
+    folderLabel.id = 'packet-word-copy-folder-' + nextPacketLabel;
+    location.setAttribute('role', 'group');
+    location.setAttribute('aria-labelledby', folderLabel.id);
+    const instructions = el('p',
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.');
+    instructions.id = 'packet-word-copy-instructions-' + nextPacketLabel;
+    const folderText = el('textarea');
+    folderText.id = 'packet-word-copy-path-' + nextPacketLabel;
+    folderCaption.htmlFor = folderText.id;
+    folderText.dir = 'auto';
+    folderText.rows = 2;
+    folderText.readOnly = true;
+    folderText.spellcheck = false;
+    folderText.setAttribute('aria-describedby', instructions.id);
+    const copyOutcome = el('p');
+    copyOutcome.setAttribute('role', 'status');
+    copyOutcome.setAttribute('aria-atomic', 'true');
+    location.append(folderLabel, folderText, instructions, copyOutcome);
+    let folder: string | null = null;
+    let state: 'ready' | 'reading' | 'writing' | 'saved' | 'held' = 'ready';
+    let clearStatus: (() => void) | undefined;
+    let clearCopyStatus: (() => void) | undefined;
+    let closeOperation: (() => void) | undefined;
+    let closed = false;
+    const mounted = () => !closed && alive && host.isConnected && host.contains(actions) &&
+      !doc.hidden && !actions.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      attachmentReview === review && !!saved && !pending &&
+      sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
+    const report = (message: string) => {
+      clearStatus?.();
+      clearStatus = updatePacketStatus(outcome, message);
+    };
+    const reportCopy = (message: string) => {
+      clearCopyStatus?.();
+      clearCopyStatus = updatePacketStatus(copyOutcome, message);
+    };
+    const sync = () => {
+      saveCopy.setAttribute('aria-disabled', String(state !== 'ready' || attachmentEffect));
+      copy.setAttribute('aria-disabled', String(!folder || attachmentEffect));
+      next?.setAttribute('aria-disabled', String(attachmentEffect || state === 'reading'));
+    };
+
+    // It is possible to detach and reattach this same DOM before a reply.
+    // Remember the departure even when the nodes are connected again.
+    function protectVisit(reading?: ReturnType<typeof followPacketVisit>) {
+      let departed = false;
+      const hidden = () => { if (doc.hidden) departed = true; };
+      const inspect = (records: MutationRecord[]) => {
+        for (const record of records) {
+          if (record.type === 'attributes' && (record.target as Element).contains(actions) ||
+              Array.from(record.removedNodes).some(node => node.contains(actions))) departed = true;
+        }
+      };
+      const observer = new MutationObserver(inspect);
+      observer.observe(doc.documentElement, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'inert', 'aria-hidden'],
+      });
+      doc.addEventListener('visibilitychange', hidden);
+      const release = () => {
+        observer.disconnect();
+        doc.removeEventListener('visibilitychange', hidden);
+        reading?.stop();
+        if (closeOperation === release) closeOperation = undefined;
+      };
+      closeOperation = release;
+      return {
+        owns() { inspect(observer.takeRecords()); return !departed && mounted(); },
+        release,
+      };
     }
-    actions.append(button('Back to saved version', () => {
+
+    async function saveFiles() {
+      if (!mounted() || state !== 'ready' || attachmentEffect) return;
+      const sequence = ++continuationSequence;
+      const original = structuredClone(review);
+      const reading = followPacketVisit(host);
+      const owner = protectVisit(reading);
+      const view = doc.defaultView;
+      const left = view?.scrollX, top = view?.scrollY;
+      state = 'reading';
+      sync();
+      report('Checking the two reviewed Word files…');
+      let invoked = false;
+      try {
+        const fresh = await api.attachments(original.packet);
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        if (!sameCapturedAttachments(original, fresh) || attachmentEffect) {
+          state = 'held';
+          report('The reviewed Word files changed or could not be verified. Go back to the saved version and review them again.');
+          return;
+        }
+        invoked = attachmentEffect = true;
+        state = 'writing';
+        sync();
+        report('Saving the two Word files on this device…');
+        const result = await api.exportAttachments(original);
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        const unselected = doc.getSelection()?.isCollapsed !== false;
+        const stillOnSave = doc.activeElement === saveCopy;
+        const revealResult = stillOnSave && unselected && doc.hasFocus() && reading.current() &&
+          view?.scrollX === left && view?.scrollY === top;
+        const keepLaterFocus = !stillOnSave && unselected ? measureWorkspaceFocus(panel) : undefined;
+        folder = result;
+        state = 'saved';
+        folderText.defaultValue = folder;
+        receipt.append(copy, location);
+        saveCopy.textContent = 'Word files saved';
+        report('Saved CV.docx and Cover letter.docx in a new local folder.');
+        if (revealResult) revealWorkspaceControl(saveCopy, receipt);
+        else keepLaterFocus?.();
+      } catch {
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        state = 'held';
+        report(invoked
+          ? 'Kareero could not confirm the export. The files may already exist. Check the saved version again before exporting another copy.'
+          : 'The reviewed Word files changed or could not be verified. Go back to the saved version and review them again.');
+      } finally {
+        owner.release();
+        if (state === 'reading' || state === 'writing') {
+          state = 'held';
+          if (!closed && alive && attachmentReview === review && host.contains(actions)) report(invoked
+            ? 'The files may already exist. Check the saved version again before exporting another copy.'
+            : 'The review changed before saving. Go back to the saved version and review the files again.');
+        }
+        if (invoked) attachmentEffect = false;
+        refreshAttachmentActions?.();
+      }
+    }
+
+    async function copyFolder() {
+      if (!mounted() || !folder || attachmentEffect) return;
+      const owner = protectVisit();
+      const path = folder;
+      const sequence = ++continuationSequence;
+      attachmentEffect = true;
+      sync();
+      try {
+        const clipboard = doc.defaultView?.navigator.clipboard;
+        if (!clipboard?.writeText) throw new Error();
+        await clipboard.writeText(path);
+        if (owner.owns() && sequence === continuationSequence) reportCopy('Folder path copied.');
+      } catch {
+        if (owner.owns() && sequence === continuationSequence)
+          reportCopy('Kareero could not copy the path. Select and copy the path by hand.');
+      } finally {
+        owner.release();
+        attachmentEffect = false;
+        refreshAttachmentActions?.();
+      }
+    }
+
+    const saveCopy = button('Save both Word files', () => void saveFiles());
+    saveCopy.setAttribute('aria-describedby', explanation.id);
+    const copy = button('Copy folder path', () => void copyFolder());
+    saveCopy.addEventListener('focus', () => {
+      if (state === 'saved' && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(saveCopy, receipt);
+    });
+    copy.addEventListener('focus', () => {
+      if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(copy, outcome);
+    });
+    folderText.addEventListener('focus', () => {
+      if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(folderText, folderLabel);
+    });
+    receipt.append(saveCopy, outcome);
+    local.append(explanation, receipt);
+    actions.append(local, decisions);
+    let next: HTMLButtonElement | undefined;
+    if (continueToGmail) {
+      const opener = button('Continue to Gmail in Agent', () => {
+        if (attachmentEffect || state === 'reading') return;
+        const sequence = ++continuationSequence;
+        const stillHere = () => mounted() && actions.contains(opener) &&
+          !attachmentEffect && continuationSequence === sequence;
+        if (stillHere()) continueToGmail(structuredClone(review), stillHere, opener);
+      }, true);
+      next = opener;
+      opener.dataset.packetFocus = 'continue-to-gmail';
+      decisions.append(opener);
+    }
+    decisions.append(button('Back to saved version', () => {
       continuationSequence++;
       attachmentReview = null;
       notice = '';
       draw();
       panelFocus('review-attachments', returnedVersion === value);
     }));
+    actions.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+    actions.addEventListener('click', event => {
+      if (event.detail > 1 && (event.target === saveCopy || event.target === copy)) event.stopPropagation();
+    }, true);
+    closeAttachmentActions = () => {
+      closed = true;
+      closeOperation?.();
+      clearStatus?.();
+      clearCopyStatus?.();
+      refreshAttachmentActions = undefined;
+      closeAttachmentActions = undefined;
+    };
+    refreshAttachmentActions = sync;
+    sync();
     panel.append(actions);
   }
   function admitDraftContext(current: PacketContext, facts: PacketContext['facts']) {
@@ -1949,8 +2234,10 @@ export function mountApplicationPacket(
   }
   function draw(focus: boolean | 'saved receipt' = false) {
     if (!here()) return;
+    if (confirmedPendingCopy && pending && !unreadable) stillCurrent(pending);
     goalStateChanged();
     cancelFeedback?.();
+    closeAttachmentActions?.();
     confirmation = null;
     departureFrom = null;
     enteredTitleHeading = undefined;
@@ -1974,9 +2261,9 @@ export function mountApplicationPacket(
     const message = el('p', statusText());
     message.setAttribute('role', 'status');
     panel.append(message);
-    let receipt: ReturnType<typeof savedView> | undefined;
+    let receipt: (ReturnType<typeof savedView> & { current?: () => boolean }) | undefined;
     const keptCopy = !!saved && !!retainedManualDraft;
-    if (manual && !keptCopy && (unreadable || pending || freshReviewReason || (!context && !saved))) {
+    if (manual && !keptCopy && (unreadable || (!confirmedPendingCopy && (pending || freshReviewReason || (!context && !saved))))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         enteredTitleHeading = el('h3', entry.listing.title);
@@ -1995,6 +2282,15 @@ export function mountApplicationPacket(
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed, captured));
       if (saved && keptCopy) savedView(panel, saved);
+    } else if (confirmedPendingCopy && pending) {
+      receipt = confirmedCopyView(panel, confirmedPendingCopy, pending);
+      if (saved && keptCopy && saved.operation.operationId !== confirmedPendingCopy.operation.operationId) {
+        const earlier = el('section');
+        earlier.append(el('h3', manualSavedPrefix(saved) + manualSavedLabel(saved)),
+          el('p', 'Saved ' + saved.savedAt + ' · evidence reviewed ' + saved.reviewed.reviewedAt),
+          exact(saved.reviewed));
+        panel.append(earlier);
+      }
     } else if (pending) {
       const op = pending;
       panel.append(
@@ -2027,10 +2323,6 @@ export function mountApplicationPacket(
       attachmentsView(panel, attachmentReview);
     } else if (saved) {
       receipt = savedView(panel, saved);
-      if (focus === 'saved receipt') {
-        receipt.heading.tabIndex = -1;
-        receipt.heading.classList.add('packet-saved-receipt-heading');
-      }
     } else if (preview?.operation) {
       const op = preview.operation;
       const saveButton = button('Save reviewed version', () => save(op, false, captured ? saveButton : undefined), true);
@@ -2055,11 +2347,15 @@ export function mountApplicationPacket(
     const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
+    if (focus === 'saved receipt' && receipt) {
+      receipt.heading.tabIndex = -1;
+      receipt.heading.classList.add('packet-saved-receipt-heading');
+    }
     host.replaceChildren(panel);
     if (focus === 'saved receipt' && receipt) {
-      const { heading: resultHeading, time } = receipt;
+      const { heading: resultHeading, time, current } = receipt;
       const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading) &&
-        (!manual || (visibleManualPacket(resultHeading) && !readingPacket()));
+        (!manual || (visibleManualPacket(resultHeading) && !readingPacket())) && (!current || current());
       if (!isCurrent()) return;
       if (manual) focusWithoutMovingReadingPosition(resultHeading);
       else resultHeading.focus({ preventScroll: true });
@@ -2294,6 +2590,7 @@ export function mountApplicationPacket(
     manualHistoryBusyPanel?.removeAttribute('aria-busy');
     manualHistoryBusyPanel = undefined;
     cancelFeedback?.();
+    closeAttachmentActions?.();
     visit?.stop();
     host.removeAttribute('aria-busy');
     closeFact?.();

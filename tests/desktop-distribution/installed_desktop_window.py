@@ -406,8 +406,10 @@ class Window:
         tree = self.wait(lambda rows: bool(controls(rows, name, roles)), reason)
         return unique_control(tree, name, roles, reason)
 
-    def key(self, key, reason="control-unavailable"):
+    def key(self, key, reason="control-unavailable", *, before_dispatch=None):
         self.active()
+        if before_dispatch is not None:
+            before_dispatch()
         input_command("xdotool", "key", "--clearmodifiers", key, reason=reason)
 
     def visible(self, node, reason="control-unavailable"):
