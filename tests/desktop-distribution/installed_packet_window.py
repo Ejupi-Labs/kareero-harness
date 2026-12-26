@@ -540,6 +540,9 @@ class ManualListingDiagnostic:
             elif matches and (cause := manual_field_geometry(matches[0], viewport)):
                 self.causes[field].add(cause)
 
+        # A retained rectangle cannot vouch for a step once either anchor stops showing.
+        if not {"VISIBLE", "SHOWING"} <= (heading["states"] & action["states"]):
+            return
         heading_bounds = diagnostic_bounds(heading)
         action_bounds = diagnostic_bounds(action)
         if heading_bounds is None or action_bounds is None:
