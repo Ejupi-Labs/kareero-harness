@@ -5,10 +5,10 @@ use crate::{
     retained_search::{
         RetainedAdmission,
         retained_settlement::{
-            FirstCharge, FirstSettlement, RetainedForgetReview, RetainedForgetStatus,
-            has_removed_charge, prepare_forget, prepare_removed_settlement, settle_first_rows,
-            validate_first_structure, validate_links, verify_first_in_flight, verify_first_settled,
-            verify_forgotten, verify_removed_settlement,
+            FirstCharge, FirstSendRead, FirstSettlement, RetainedForgetReview,
+            RetainedForgetStatus, checked_first_send, has_removed_charge, prepare_forget,
+            prepare_removed_settlement, settle_first_rows, validate_first_structure,
+            validate_links, verify_first_settled, verify_forgotten, verify_removed_settlement,
         },
     },
 };
@@ -270,11 +270,12 @@ impl ProtectedBudget {
         &self,
         charge: &FirstCharge,
         wall_now: impl FnOnce() -> Result<i64, AccessError>,
-        poll: impl FnOnce() -> Result<(), AccessError>,
-    ) -> Result<(), AccessError> {
+        decide: impl FnOnce(&FirstSendRead) -> Result<(), AccessError>,
+    ) -> Result<FirstSendRead, AccessError> {
         self.read_accounting(|rows| {
-            verify_first_in_flight(rows, self.binding(), charge, wall_now()?)?;
-            poll()
+            let decision = checked_first_send(rows, self.binding(), charge, wall_now()?)?;
+            decide(&decision)?;
+            Ok(decision)
         })
     }
 

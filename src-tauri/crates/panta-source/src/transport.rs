@@ -212,14 +212,18 @@ mod retained_send {
             }
         }
 
+        pub(crate) fn still_current(&self) -> bool {
+            retained_now() < self.until
+        }
+
         /// Invoked only inside the native authority callback. Construct and poll
         /// the actual request together, preserving that future for the wait.
         pub(crate) fn start(&self, cx: &mut Context<'_>) -> Result<StartedSend, ReadFailure> {
-            if retained_now() >= self.until {
+            if !self.still_current() {
                 return Err(ReadFailure::Timeout);
             }
             let mut future: SendFuture = Box::pin(send_request(&self.client, self.url.clone()));
-            if retained_now() >= self.until {
+            if !self.still_current() {
                 return Err(ReadFailure::Timeout);
             }
             let first = future.as_mut().poll(cx);
