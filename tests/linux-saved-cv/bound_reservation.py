@@ -762,9 +762,6 @@ def run_case(run, case, route, order, journey, deadline, allowances):
             peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
         stage("producer-ready", protocol=True)
         producer = stack.enter_context(Actor(run, case, route, "bound-" + order))
-        if order == "inspection-first" and peer is None:
-            stage("competitor-ready", protocol=True)
-            peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
         stage("producer-ready", protocol=True)
         confirmations_ready(producer)
         stage("confirmed-readings")
@@ -810,15 +807,19 @@ def run_case(run, case, route, order, journey, deadline, allowances):
 
         stage("confirmed-readings")
         if order == "inspection-first":
-            require(producer.case is case and producer.run is run and peer is not None)
+            require(producer.case is case and producer.run is run and (peer is not None) == (route == "panta"))
             allowances.confirm(route, producer, producer_current, unchanged_confirmations,
                                inside=stale_comparison)
             observed["insideStaleRefusals"] += 1
         else:
             prior_choices_refused(producer, producer_current, unchanged_confirmations)
         event("current", producer, requestDigest=producer_current)
-        if peer is not None:
+        if order == "inspection-first":
             stage("competitor-ready", protocol=True)
+            if route == "campaign":
+                require(peer is None)
+                peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
+            require(peer is not None and peer.case is case and peer.run is run and peer.mode == "bound-contender")
             peer.reply()
             peer.paused("current", contender_current)
             event("current", peer, requestDigest=contender_current)
