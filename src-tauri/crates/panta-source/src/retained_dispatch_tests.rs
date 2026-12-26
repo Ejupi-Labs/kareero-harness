@@ -378,3 +378,253 @@ async fn replaced_profile_does_not_send_or_settle_withdrawal() {
     assert_eq!(std::fs::read_dir(profile).unwrap().count(), 0);
     assert_eq!(std::fs::read(original_ledger).unwrap(), before);
 }
+
+#[tokio::test]
+async fn authorized_page_has_one_first_poll_and_one_arrival_across_concurrent_launches_and_cold_reads()
+ {
+    use std::sync::{Barrier, Mutex, atomic::AtomicBool};
+
+    let dir = tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let stamp = RetainedEntryStamp::issue();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let destination = listener.local_addr().unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let arrivals = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let entry = Arc::new(Mutex::new(true));
+
+    let receiver = {
+        let polls = Arc::clone(&polls);
+        let arrivals = Arc::clone(&arrivals);
+        let done = Arc::clone(&done);
+        let entry = Arc::clone(&entry);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        socket.set_nonblocking(false).unwrap();
+                        socket
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
+                        let mut parser = BufReader::new(&socket);
+                        let mut line = String::new();
+                        parser.read_line(&mut line).unwrap();
+                        assert_eq!(
+                            line,
+                            "GET /api/v1/jobs?q=synthetic+engineer&limit=5 HTTP/1.1\r\n"
+                        );
+                        loop {
+                            line.clear();
+                            assert!(parser.read_line(&mut line).unwrap() > 0);
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        assert_eq!(arrivals.fetch_add(1, Ordering::SeqCst), 0);
+                        // Actual departure wins after native send and before the reply.
+                        *entry.lock().unwrap() = false;
+                        assert_eq!(polls.load(Ordering::Acquire), 1);
+                        let body = br#"{"count":null,"page_count":1,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch"}]}"#;
+                        write!(&mut socket,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()).unwrap();
+                        socket.write_all(body).unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("controlled receiver: {error}"),
+                }
+            }
+        })
+    };
+
+    let mut searches = RetainedSearches::new(dir.path());
+    let charged = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let dismissed = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                assert!(current.dismiss(dismissed.consent));
+                assert!(matches!(
+                    current.reserve_start_for_entry(dismissed.consent, clock(), &stamp),
+                    Err(AccessError::NoCurrentReview)
+                ));
+                assert_eq!(polls.load(Ordering::Acquire), 0);
+                assert_eq!(arrivals.load(Ordering::Acquire), 0);
+                let review = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                current.reserve_start_for_entry(review.consent, clock(), &stamp)
+            },
+        )
+        .unwrap();
+    let mut stale = charged.clone();
+    stale.consent = Uuid::new_v4();
+    assert!(matches!(
+        stale.launch_first_observed_fixture(destination, Arc::clone(&polls), |_| panic!(
+            "crossed public ID spent original charge"
+        )),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+
+    let runtime = tokio::runtime::Handle::current();
+    let start = Barrier::new(2);
+    let path = dir.path().to_owned();
+    let launch = || {
+        let _runtime = runtime.enter();
+        start.wait();
+        let entry = Arc::clone(&entry);
+        let path = path.clone();
+        let stamp = stamp.clone();
+        charged.launch_first_observed_fixture(destination, Arc::clone(&polls), move |send| {
+            let active = entry.lock().unwrap();
+            assert!(*active);
+            RetainedSearches::new(&path)
+                .with_current_goal(
+                    goal,
+                    |_, _| Ok(()),
+                    |current| send.poll_current(current, &stamp, true),
+                )
+                .unwrap();
+            HandoffDecision::Authorized
+        })
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let competitor = scope.spawn(&launch);
+        let other = launch();
+        (competitor.join().unwrap(), other)
+    });
+    let owner = match (a, b) {
+        (Ok(owner), Err(AccessError::AlreadyAttempted))
+        | (Err(AccessError::AlreadyAttempted), Ok(owner)) => owner,
+        _ => panic!("exactly one native claim must win"),
+    };
+    assert_eq!(owner.wait().await, RetainedDispatchStatus::Settled);
+    assert!(!*entry.lock().unwrap());
+
+    for _ in 0..2 {
+        let mut cold = RetainedSearches::new(dir.path());
+        let result = cold
+            .with_current_goal(
+                goal,
+                |_, _| Ok(()),
+                |current| {
+                    let origin = current.pin_shelf()?;
+                    current.with_original_first_result(
+                        &origin,
+                        charged.collection,
+                        charged.consent,
+                        Ok,
+                    )
+                },
+            )
+            .unwrap();
+        let RetainedFirstResult::Settled {
+            outcome: RetainedFirstOutcome::Page { page, request_id },
+            ..
+        } = result
+        else {
+            panic!("original first page required")
+        };
+        assert_eq!(request_id.as_deref(), Some("first-observed"));
+        assert_eq!(page.loaded, 1);
+        assert_eq!(page.echoed_query, "synthetic engineer");
+        assert_eq!(page.leads[0].id(), "native-original");
+        assert!(
+            page.next_page_url()
+                .unwrap()
+                .query_pairs()
+                .any(|(key, value)| key == "offset" && value == "18")
+        );
+    }
+    done.store(true, Ordering::Release);
+    receiver.join().unwrap();
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    assert_eq!(arrivals.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn unpolled_authorization_and_rolled_back_clock_have_zero_send_edges() {
+    for rollback in [false, true] {
+        let dir = tempdir().unwrap();
+        let goal = Uuid::new_v4();
+        let stamp = RetainedEntryStamp::issue();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut searches = RetainedSearches::new(dir.path());
+        let charged = searches
+            .with_current_goal(
+                goal,
+                |_, _| Ok(()),
+                |current| {
+                    let review = current
+                        .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                        .unwrap();
+                    current.reserve_start_for_entry(review.consent, clock(), &stamp)
+                },
+            )
+            .unwrap();
+        if rollback {
+            let db = rusqlite::Connection::open(
+                dir.path()
+                    .join("swiss-listing-access/request-budget-v3.sqlite3"),
+            )
+            .unwrap();
+            let mode: String = db
+                .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "persist");
+            assert_eq!(
+                db.execute(
+                    "UPDATE provider SET last_clock=?1 WHERE singleton=1",
+                    [clock() + 60_000]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        let ledger = dir
+            .path()
+            .join("swiss-listing-access/request-budget-v3.sqlite3");
+        let before = std::fs::read(&ledger).unwrap();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let path = dir.path().to_owned();
+        let wait = charged
+            .launch_first_observed_fixture(
+                listener.local_addr().unwrap(),
+                Arc::clone(&polls),
+                move |send| {
+                    if rollback {
+                        RetainedSearches::new(&path)
+                            .with_current_goal(
+                                goal,
+                                |_, _| Ok(()),
+                                |current| {
+                                    assert!(send.poll_current(current, &stamp, true).is_err());
+                                    Ok(())
+                                },
+                            )
+                            .unwrap();
+                        HandoffDecision::Withdrawn
+                    } else {
+                        HandoffDecision::Authorized
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
+        assert_eq!(polls.load(Ordering::Acquire), 0);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(std::fs::read(ledger).unwrap(), before);
+    }
+}
