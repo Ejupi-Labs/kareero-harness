@@ -206,7 +206,6 @@ export function mountApplicationPacket(
       if (selection.getRangeAt(index).intersectsNode(host)) return true;
     return false;
   }
-  let visit: ReturnType<typeof followPacketVisit> | undefined;
   function open() {
     if (recovery) {
       const current = recovery.read();
