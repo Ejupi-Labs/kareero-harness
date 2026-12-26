@@ -3,8 +3,10 @@
 import json
 import socket
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+import controlled_receiver
 from controlled_receiver import ADDRESS, ControlledReceiver, ReceiverFailure
 
 
@@ -150,6 +152,41 @@ class ControlledReceiverTests(unittest.TestCase):
         self.assertEqual(receiver.counts().accepted, 1)
         with self.assertRaisesRegex(ReceiverFailure, "^receiver observation refused$"):
             receiver.close()
+
+    def test_each_required_native_header_is_mandatory(self):
+        for required in (b"Host:", b"Accept:", b"User-Agent:"):
+            request = b"\r\n".join(
+                line for line in APPROVED.split(b"\r\n") if not line.startswith(required)
+            )
+            with self.subTest(header=required.decode("ascii")):
+                receiver = ControlledReceiver()
+                try:
+                    receiver.begin(1)
+                    self.assertEqual(exchange(request), b"")
+                    with self.assertRaises(ReceiverFailure):
+                        receiver.finish()
+                    counts = receiver.counts()
+                    self.assertEqual((counts.accepted, counts.arrivals, counts.approved), (1, 1, 0))
+                finally:
+                    receiver.abort()
+
+    def test_quiet_drain_must_finish_strictly_before_the_deadline(self):
+        start = 100.0
+        deadline = start + controlled_receiver._DRAIN_TIMEOUT
+        for ended, refused in (
+            (deadline - 0.001, False),
+            (deadline, True),
+            (deadline + 0.001, True),
+        ):
+            with self.subTest(ended=ended):
+                state = SimpleNamespace(
+                    _worker_failed=False, _accept=Mock(), _activity=start,
+                    _clients={}, _violation=Mock(), _changed=SimpleNamespace(wait=Mock()),
+                )
+                with patch.object(controlled_receiver.time, "monotonic", side_effect=[start, start, ended]):
+                    ControlledReceiver._drain(state)
+                state._changed.wait.assert_called_once()
+                self.assertEqual(state._violation.call_count, int(refused))
 
 
 if __name__ == "__main__":
