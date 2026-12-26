@@ -111,6 +111,28 @@ impl MatchedPassages {
         })
     }
 
+    pub(crate) fn current_inspection_evidence(
+        &self,
+        generation: Uuid,
+        operation: Option<Uuid>,
+        confirmation: Option<&PassageConfirmation>,
+    ) -> Result<Option<InspectionPassageEvidence>, Reason> {
+        if operation.is_some() {
+            return Ok(None);
+        }
+        confirmation
+            .map(|latest| {
+                self.inspection_evidence(
+                    &self.review,
+                    generation,
+                    &self.claim,
+                    latest,
+                    latest.operation,
+                )
+            })
+            .transpose()
+    }
+
     pub(crate) fn inspection_evidence(
         &self,
         review: &ReviewKey,

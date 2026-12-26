@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::{collections::HashSet, ops::Range};
 
 pub use super::plain_content::{Provenance, RetainedReview};
-pub use crate::saved_cv_inspection::role_evidence::{
+pub use super::role_evidence::{
     ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping,
 };
 

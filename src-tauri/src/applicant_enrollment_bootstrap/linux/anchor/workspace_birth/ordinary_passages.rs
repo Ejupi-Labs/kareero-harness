@@ -118,23 +118,9 @@ pub(crate) fn read(
     {
         return Err(Failure::Inspection);
     }
-    let inspection = if operation.is_none() {
-        confirmation
-            .as_ref()
-            .map(|entry| {
-                matched.inspection_evidence(
-                    &source.version().binding().review,
-                    setup.generation,
-                    &matched.claim,
-                    entry,
-                    entry.operation,
-                )
-            })
-            .transpose()
-            .map_err(|_| Failure::Inspection)?
-    } else {
-        None
-    };
+    let inspection = matched
+        .current_inspection_evidence(setup.generation, operation, confirmation.as_ref())
+        .map_err(|_| Failure::Inspection)?;
     let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);

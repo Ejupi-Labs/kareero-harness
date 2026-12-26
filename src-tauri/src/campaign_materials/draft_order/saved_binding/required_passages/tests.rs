@@ -261,3 +261,40 @@ fn inspection_roles_refuse_foreign_claims_and_invalid_occurrences() {
         );
     }
 }
+
+#[test]
+fn inspection_roles_are_passive_current_evidence_only() {
+    let source = verified(&binding());
+    let retained = review();
+    let matched =
+        MatchedPassages::compare(&source, original_bytes(), &retained, "1".repeat(64)).unwrap();
+    let historical = confirmation(choices());
+    let current = PassageConfirmation {
+        operation: uuid::Uuid::new_v4(),
+        predecessor: Some(historical.operation),
+        revision: 2,
+        ..historical.clone()
+    };
+    let generation = uuid::Uuid::new_v4();
+
+    let latest = matched
+        .current_inspection_evidence(generation, None, Some(&current))
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.operation, current.operation);
+    assert_eq!(latest.revision, current.revision);
+    for explicit in [&historical, &current] {
+        assert!(
+            matched
+                .current_inspection_evidence(generation, Some(explicit.operation), Some(explicit))
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        matched
+            .current_inspection_evidence(generation, None, None)
+            .unwrap()
+            .is_none()
+    );
+}
