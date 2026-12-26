@@ -931,9 +931,11 @@ impl AdmissionProvenance for NativeInspectionCustody {
                 let latest =
                     latest_for_file(db, &binding.file_version_id, &self.profile.record, state)?;
                 if operation.as_ref().is_some_and(|entry| {
-                    Some(reservation_store(&entry.value.reservation)) != state.store
+                    entry.value.reservation.passage_commitment.is_some()
+                        || Some(reservation_store(&entry.value.reservation)) != state.store
                 }) || latest.as_ref().is_some_and(|entry| {
-                    &entry.value.reservation.request.binding != binding
+                    entry.value.reservation.passage_commitment.is_some()
+                        || &entry.value.reservation.request.binding != binding
                         || entry.proof != self.legacy
                 }) {
                     return Err(CustodyUnavailable);

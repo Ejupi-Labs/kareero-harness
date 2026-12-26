@@ -296,6 +296,7 @@ fn read_unpublished_ledger(
     child: &Child<'_>,
     saved: &VerifiedSavedVersion,
     locked: (AdmissionLockWitness, Option<&MatchedPassages>),
+    retained: Option<&[passages::StoredPassage]>,
     intact: &dyn Fn() -> bool,
 ) -> Result<SettledInspection> {
     let root = child.profile.root();
@@ -314,6 +315,7 @@ fn read_unpublished_ledger(
         } else {
             Vec::new()
         };
+        require(retained.is_none_or(|rows| rows == passages.as_slice()))?;
         if provision.version == passages::VERSION && count == 0 && !passages.is_empty() {
             require(first.is_none() && career_document_db::original_handle(&tx) && intact())?;
             tx.commit().checked()?;
@@ -384,7 +386,7 @@ pub(super) fn read_unpublished_child(
                 };
                 let result = (|| {
                     require(observe_lock(lock) && intact())?;
-                    read_unpublished_ledger(child, saved, (witness, matched), &intact)
+                    read_unpublished_ledger(child, saved, (witness, matched), None, &intact)
                 })();
                 let held = intact();
                 let released = lock.unlock().checked();
@@ -468,6 +470,7 @@ fn exact_custody(
             .ok_or(CustodyUnavailable)?;
             require(
                 first.proof.is_none()
+                    && first.value.reservation.passage_commitment.is_none()
                     && first.value.phase == ReservationPhase::Unpublished
                     && first.value.reservation.first_snapshot
                     && Some(reservation_store(&first.value.reservation)) == state.store,
@@ -754,12 +757,13 @@ fn commit_bound_first(
         require(attempts == 1 && before == after && stored.proof.is_none()
             && stored.value == entry && current_commitment(matched, profile.generation, &after)? == *expected
             && store.check_unpublished_first(saved, &entry, lock).is_ok() && reserved())?;
-        Ok(())
+        Ok(before)
     });
-    if let Err(outcome) = written {
-        return outcome;
-    }
-    match read_unpublished_ledger(child, saved, (lock, Some(matched)), intact) {
+    let retained = match written {
+        Ok(rows) => rows,
+        Err(outcome) => return outcome,
+    };
+    match read_unpublished_ledger(child, saved, (lock, Some(matched)), Some(&retained), intact) {
         Ok(SettledInspection::Reserved(proof)) if proof.entry == entry && intact() => Confirmed,
         _ => Uncertain,
     }
