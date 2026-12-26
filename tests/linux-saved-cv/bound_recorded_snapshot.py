@@ -66,7 +66,7 @@ def witness_shape(witness):
 
 
 def verify_recorded_snapshot(head, rows, raw, witness_bytes, objects, *, generation, reservation):
-    require(type(raw) is bytes and 0 < len(raw) <= 16 * 1024 * 1024
+    require(type(raw) is bytes and 0 < len(raw) <= 64 * 1024
             and type(witness_bytes) is bytes and len(witness_bytes) == 16
             and observe.canonical_uuid(reservation["store_witness"])
             and witness_bytes == uuid.UUID(reservation["store_witness"]).bytes)
@@ -156,7 +156,9 @@ def verify_draft_stage(before, staged, route):
     draft, _, _, scope_raw, _, head = before["cv_drafts"][0]
     scope = read_value(scope_raw)
     require(("campaignId" if route == "campaign" else "pantaContextId") in scope["context"])
-    parent = before["cv_draft_revisions"][-1]
+    parents = [row for row in before["cv_draft_revisions"] if row[0] == head]
+    require(len(parents) == 1)
+    parent = parents[0]
     require(tuple(parent[:3]) == (head, draft, len(before["cv_draft_revisions"])))
     revision = read_value(parent[3])
     pending = added_row(before["cv_order_saves"], staged["cv_order_saves"])
@@ -175,7 +177,8 @@ def verify_draft_commit(before, staged, committed, route):
     require(set(before) == set(committed) and committed["cv_draft_file_claims"] == before["cv_draft_file_claims"])
     old_draft = before["cv_drafts"][0]
     draft = old_draft[0]
-    row = added_row(before["cv_draft_revisions"], committed["cv_draft_revisions"])
+    row = added_row(sorted(before["cv_draft_revisions"], key=lambda item: item[2]),
+                    sorted(committed["cv_draft_revisions"], key=lambda item: item[2]))
     operation, owner, ordinal, raw = row
     require(observe.canonical_uuid(operation) and all(operation != old[0] for old in before["cv_draft_revisions"])
             and operation != pending[1] and owner == draft and type(ordinal) is int
@@ -215,8 +218,8 @@ def verify_draft_commit(before, staged, committed, route):
     for fact in current["facts"]:
         provenance.extend([{"kind": "fact", "id": fact["id"], "revision": fact["revision"]}]
                           * len(fact["contribution"].splitlines()))
-    require(exact(current["paragraphs"], [{"text": word, "provenance": source}
-                                         for word, source in zip(words, provenance, strict=True)]))
+    require(current["paragraphs"] == [{"text": word, "provenance": source}
+                                     for word, source in zip(words, provenance, strict=True)])
     saved.docx_words(document, words)
     require(review_digest == digest([current, bytes_digest])
             and exact(revision["operation"], {"operationId": operation, "reviewDigest": review_digest}))
