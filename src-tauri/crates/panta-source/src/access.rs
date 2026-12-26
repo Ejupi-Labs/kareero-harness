@@ -108,6 +108,41 @@ impl ReadOperation {
             query: Query::First(brief),
         }
     }
+    /// Reconstruct the exact operation of an independently verified saved
+    /// search. A retry of the original request retains the original brief ID.
+    #[cfg(test)]
+    pub(crate) fn retained_page_operation(
+        brief_id: Uuid,
+        brief: &ReviewedBrief,
+        original: Option<&SearchPage>,
+    ) -> Option<Self> {
+        if brief_id.is_nil() {
+            return None;
+        }
+        match original {
+            None => Some(Self {
+                brief: brief_id,
+                url: brief.first_page_url(),
+                query: Query::First(brief.clone()),
+            }),
+            Some(page) if &page.brief == brief && page.offset == 0 => PageRead {
+                brief: brief_id,
+                page: Arc::new(page.clone()),
+            }
+            .next(),
+            Some(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_page_context(&self) -> Option<(&ReviewedBrief, Option<&SearchPage>)> {
+        match &self.query {
+            Query::First(brief) => Some((brief, None)),
+            Query::Next(page) => Some((&page.brief, Some(page))),
+            Query::Detail(_) => None,
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn first_brief(&self) -> Option<&ReviewedBrief> {
         match &self.query {

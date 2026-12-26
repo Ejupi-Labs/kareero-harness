@@ -4,7 +4,7 @@ use super::{
     PAGE_BYTES, UNAVAILABLE,
     retained_outcome::{
         self, Binding, Encoded, Failure, Outcome,
-        followup::{self, Observation, Repeat},
+        followup::{self, Repeat},
     },
     validate_collection_lengths,
 };
@@ -12,7 +12,43 @@ use crate::{AccessError, ReviewedBrief, SearchPage};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[path = "retained_next_read.rs"]
+mod worker;
+pub(super) use worker::{CompletedRead, IssuedRead};
+
 const FORMAT: u8 = 2;
+const ORIGINAL_DOMAIN: &[u8] = b"Panta retained continuation origin v2";
+
+/// Private context kept by the original worker. It can recheck an opaque
+/// surviving link after a removal without retaining the query or the rows.
+struct ChargeProof {
+    store: [u8; 32],
+    charge: Continuation,
+    prefix: Sha256,
+}
+
+impl ChargeProof {
+    fn matches(&self, store: &[u8; 32], candidate: &Continuation) -> bool {
+        &self.store == store
+            && self.charge == *candidate
+            && origin(self.prefix.clone(), candidate) == candidate.origin
+    }
+}
+
+fn origin(prefix: Sha256, link: &Continuation) -> [u8; 32] {
+    with_link(prefix, link).finalize().into()
+}
+
+fn with_link(prefix: Sha256, link: &Continuation) -> Sha256 {
+    prefix
+        .chain_update(link.predecessor.as_bytes())
+        .chain_update(link.predecessor_digest)
+        .chain_update(link.consent.as_bytes())
+        .chain_update(link.operation)
+        .chain_update([link.ordinal, link.page, u8::from(link.retry)])
+        .chain_update(link.offset.to_be_bytes())
+        .chain_update(link.started.to_be_bytes())
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Continuation {
@@ -163,14 +199,11 @@ impl<'a> History<'a> {
             started,
             origin: [0; 32],
         };
-        link.origin = self
-            .context(&link, b"Panta retained continuation origin v2")
-            .finalize()
-            .into();
+        link.origin = origin(self.original_context(ORIGINAL_DOMAIN), &link);
         Ok(link)
     }
 
-    fn context(&self, link: &Continuation, domain: &[u8]) -> Sha256 {
+    fn original_context(&self, domain: &[u8]) -> Sha256 {
         let first = self.original;
         Sha256::new()
             .chain_update(domain)
@@ -180,13 +213,10 @@ impl<'a> History<'a> {
             .chain_update(first.brief_id.as_bytes())
             .chain_update(Sha256::digest(first.header))
             .chain_update(first.origin)
-            .chain_update(link.predecessor.as_bytes())
-            .chain_update(link.predecessor_digest)
-            .chain_update(link.consent.as_bytes())
-            .chain_update(link.operation)
-            .chain_update([link.ordinal, link.page, u8::from(link.retry)])
-            .chain_update(link.offset.to_be_bytes())
-            .chain_update(link.started.to_be_bytes())
+    }
+
+    fn context(&self, link: &Continuation, domain: &[u8]) -> Sha256 {
+        with_link(self.original_context(domain), link)
     }
 
     fn binding(&self, link: &Continuation, observed: i64) -> Result<Binding<'a>, AccessError> {
@@ -219,9 +249,10 @@ impl<'a> History<'a> {
         &self,
         link: &Continuation,
         observed: i64,
-        data: &Observation,
+        completed: &CompletedRead,
     ) -> Result<Encoded, AccessError> {
         let binding = self.binding(link, observed)?;
+        let data = completed.verified(&self.original.store, link, observed)?;
         let bytes = followup::encode(&binding, self.first_page(), data)?;
         let digest = self.digest(link, observed, &bytes);
         Ok(Encoded { bytes, digest })
