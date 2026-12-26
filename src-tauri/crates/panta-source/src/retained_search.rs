@@ -983,7 +983,7 @@ use retained_settlement::FirstSettlement;
 #[cfg(target_os = "linux")]
 pub use retained_settlement::{
     RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWitness,
-    RetainedForgetReview, RetainedForgetStatus,
+    RetainedForgetReview, RetainedForgetStatus, RetainedNextCandidate,
 };
 
 #[cfg(target_os = "linux")]
