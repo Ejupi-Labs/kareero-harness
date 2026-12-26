@@ -45,8 +45,10 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
           # The workspace excludes these two crates and their own tests.
           export TMPDIR="$fixture_root"
-          cargo clippy --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib
+          # Keep this standalone build out of the source tree checked during browser pairing.
+          private_build="$(mktemp -d "$RUNNER_TEMP/kareero-private-sqlite.XXXXXXXX")"
+          cargo clippy --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --target-dir "$private_build" --locked --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --target-dir "$private_build" --locked --lib
           cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
           cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
