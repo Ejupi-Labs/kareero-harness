@@ -25,6 +25,7 @@ from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, F
                                    FIREFOX_PERMISSION_MENU_REFUSALS,
                                    FIREFOX_POPUP_GEOMETRY_DETAILS,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
+                                   LateQuitNoticeEvidence, firefox_late_quit_notice_refusal,
                                    QuitChoiceReason, QuitChoiceStage, firefox_quit_choice_refusal,
                                    QuitPermissionReason, QuitPermissionStage, firefox_quit_permission_refusal,
                                    QuitNoticeScope, QuitNoticeEvidence, firefox_quit_notice_refusal,
@@ -2112,7 +2113,35 @@ def quit_notice_retired_descendants(branch, prior, departure):
                for _, tree, _ in departure)
 
 
-def quit_permission_presentation(branch, notice, chrome, viewport, prior, departure):
+def late_permission_ambiguity(branch, viewport, marks, wording, conflicting):
+    ambiguous = QuitNoticeEvidence.PERMISSION_AMBIGUOUS
+    if any(row.get("permission_marks_complete") is not True
+           or row.get("permission_attributes") not in ("complete-marked", "complete-unmarked") for row in branch):
+        return ambiguous
+    exact_mark = marks.intersection({"notification", "permissions", "collection"})
+    exact_text = wording.intersection((PERMISSION_CAPTION, *PERMISSION_LABELS[-2:], *PERMISSION_ITEMS))
+    if not exact_mark and not exact_text:
+        shared = marks.intersection({"caption", "description", "list-item", "button-host", "allow", "deny",
+                                     "inner-button"})
+        return LateQuitNoticeEvidence.SHARED_MARKUP if shared else ambiguous
+    if conflicting:
+        return LateQuitNoticeEvidence.CONFLICTING_EVIDENCE
+
+    client = {"rect": viewport}
+    limits = set()
+    for row in branch:
+        if not VISIBLE <= row["states"]:
+            limits.add(LateQuitNoticeEvidence.PARTIAL_PRESENTATION)
+        elif not typed_bounds(row.get("rect"), positive=True):
+            limits.add(LateQuitNoticeEvidence.GEOMETRY_UNAVAILABLE)
+        elif not quit_contains(row, client):
+            limits.add(LateQuitNoticeEvidence.GEOMETRY_OUTSIDE)
+    if len(limits) > 1:
+        return LateQuitNoticeEvidence.MIXED_EVIDENCE
+    return next(iter(limits), ambiguous)
+
+
+def quit_permission_presentation(branch, notice, chrome, viewport, prior, departure, explain=None):
     ambiguous = QuitNoticeEvidence.PERMISSION_AMBIGUOUS
     if any(row.get("permission_marks_complete") is False
            or row.get("permission_attributes") in ("unreadable", "malformed", "duplicate")
@@ -2126,7 +2155,7 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
         return QuitNoticeEvidence.PERMISSION_HIDDEN_UNBOUND
     client = {"rect": viewport}
     if not all(row.get("rect") is not None and quit_contains(row, client) for row in branch):
-        return ambiguous
+        return explain(False) if explain is not None else ambiguous
 
     choices = []
     labels = set()
@@ -2136,11 +2165,11 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
         if not words:
             continue
         if row["role"] not in BUTTONS or len(words) != 1 or any(value and value not in words for value in values):
-            return ambiguous
+            return explain(True) if explain is not None else ambiguous
         label = next(iter(words))
         if (label in labels or not quit_contains(row, notice)
                 or has_permission_mark(row, "allow" if label == "Deny" else "deny")):
-            return ambiguous
+            return explain(True) if explain is not None else ambiguous
         labels.add(label)
         choices.append(row)
     other_notices = [row for row in chrome if row is not notice and row["role"] == "notification"
@@ -2151,7 +2180,7 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
             or any(permission_rectangles_overlap(row, other) for row in choices for other in other_controls)
             or any(permission_rectangles_overlap(row, other)
                    for index, row in enumerate(choices) for other in choices[index + 1:])):
-        return ambiguous
+        return explain(True) if explain is not None else ambiguous
     # Selection affordances are exhausted earlier. This read observes the
     # shown control, with no current native action or authority to use it.
     if any(ENABLED <= row["states"] for row in choices):
@@ -2159,7 +2188,7 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
     return QuitNoticeEvidence.PERMISSION_PRESENTED
 
 
-def quit_notice_evidence(rows, chrome, tree, notice, owner, viewport, prior, departure):
+def quit_notice_evidence(rows, chrome, tree, notice, owner, viewport, prior, departure, *, late=False):
     # The complete inventory is already held. A row absent from either
     # representation cannot describe an inactive notification.
     branch = [row for row in chrome if row is notice or descends(row, notice)]
@@ -2180,7 +2209,12 @@ def quit_notice_evidence(rows, chrome, tree, notice, owner, viewport, prior, dep
     wording = set().union(*(caption_values(row) | {row["description"]} for row in branch))
     if marks or wording.intersection((*PERMISSION_LABELS, *PERMISSION_ITEMS, *PERMISSION_ACTIONS,
                                      PERMISSION_CAPTION, PERMISSION_CAPTION_SUFFIX)):
-        return quit_permission_presentation(branch, notice, chrome, viewport, prior, departure)
+
+        def explain(conflicting):
+            return late_permission_ambiguity(branch, viewport, marks, wording, conflicting)
+
+        return quit_permission_presentation(branch, notice, chrome, viewport, prior, departure,
+                                            explain if late else None)
 
     interactive = any(permission_interactive(row) or "ACTIVE" in row["states"] for row in branch)
     if (not interactive and len(branch) == 1 and notice.get("empty_native") is True
@@ -5176,14 +5210,24 @@ class FirefoxSession:
         unknown = [notice for notice in notices if native_identity(notice)[1:] not in known]
         if unknown:
             scope = QuitNoticeScope.SOLE if len(notices) == 1 else QuitNoticeScope.ADDITIONAL
+            late = (self.close_started and stage is QuitPermissionStage.BEFORE_DISMISSAL
+                    and scope is QuitNoticeScope.ADDITIONAL)
             evidence = {quit_notice_evidence(rows, chrome, tree, notice, self.process.pid, viewport,
-                                             prior, self.permission_departure) for notice in unknown}
-            if len(evidence) == 1:
-                category = next(iter(evidence))
-            elif evidence.intersection(QUIT_PERMISSION_PRESENTATIONS):
+                                             prior, self.permission_departure, late=late) for notice in unknown}
+            # Keep the original refusal decision before refining its published category.
+            coarse = {QuitNoticeEvidence.PERMISSION_AMBIGUOUS if isinstance(item, LateQuitNoticeEvidence) else item
+                      for item in evidence}
+            if len(coarse) == 1:
+                category = next(iter(coarse))
+            elif coarse.intersection(QUIT_PERMISSION_PRESENTATIONS):
                 category = QuitNoticeEvidence.PERMISSION_AMBIGUOUS
             else:
                 category = QuitNoticeEvidence.AMBIGUOUS
+            if late and category is QuitNoticeEvidence.PERMISSION_AMBIGUOUS and not evidence.intersection(
+                    {QuitNoticeEvidence.AMBIGUOUS, QuitNoticeEvidence.PERMISSION_AMBIGUOUS}):
+                detail = LateQuitNoticeEvidence.MIXED_EVIDENCE if len(evidence) > 1 else next(iter(evidence))
+                if isinstance(detail, LateQuitNoticeEvidence):
+                    raise CheckFailure(firefox_late_quit_notice_refusal(detail))
             raise CheckFailure(firefox_quit_notice_refusal(stage, scope, category))
         if not notices:
             clear_fragments(chrome)

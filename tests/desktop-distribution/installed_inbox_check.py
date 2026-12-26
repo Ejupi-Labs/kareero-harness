@@ -390,6 +390,19 @@ def firefox_quit_notice_refusal(stage: QuitPermissionStage, scope: QuitNoticeSco
     return f"firefox-close-permission-{stage.value}-notification-{scope.value}-{evidence.value}"
 
 
+class LateQuitNoticeEvidence(Enum):
+    SHARED_MARKUP = "shared-markup"
+    PARTIAL_PRESENTATION = "partial-presentation"
+    GEOMETRY_UNAVAILABLE = "geometry-unavailable"
+    GEOMETRY_OUTSIDE = "geometry-outside"
+    CONFLICTING_EVIDENCE = "conflicting-evidence"
+    MIXED_EVIDENCE = "mixed-evidence"
+
+
+def firefox_late_quit_notice_refusal(evidence: LateQuitNoticeEvidence) -> str:
+    return f"firefox-close-permission-before-dismissal-notification-additional-permission-{evidence.value}"
+
+
 FIREFOX_CLOSE_ACTOR_DETAILS = (
     "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
     "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
@@ -398,6 +411,7 @@ FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     *(firefox_quit_permission_refusal(stage, reason) for stage in QuitPermissionStage for reason in QuitPermissionReason),
     *(firefox_quit_notice_refusal(stage, scope, evidence) for stage in QuitPermissionStage
       for scope in QuitNoticeScope for evidence in QuitNoticeEvidence),
+    *(firefox_late_quit_notice_refusal(evidence) for evidence in LateQuitNoticeEvidence),
     *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
     "firefox-close-before-tab-row",
     *(f"firefox-close-after-tab-{detail}" for detail in
