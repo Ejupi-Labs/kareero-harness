@@ -6,6 +6,7 @@ import { createManualListings, type ManualListing } from './local-manual-listing
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
+import type { ConfirmationIntent, Fact } from './local-profile-facts';
 import type { SearchAdapter, WithdrawResult } from './local-search';
 
 const native = vi.hoisted(() => vi.fn());

@@ -2081,7 +2081,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       const read = deferred();
       const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
         const leave = document.createElement('button'); leave.textContent = 'Back to listing'; leave.onclick = back;
-        host.append(leave); leave.focus(); return { dispose() {}, requestBack: back };
+        host.append(leave); leave.focus(); return { dispose() {}, requestBack: back, interruptGoalDeparture: vi.fn() };
       });
       const scroller = document.documentElement;
       const viewport = document.defaultView!;
@@ -2251,7 +2251,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       field.setAttribute('aria-label', 'Local application answer');
       host.append(field);
       field.focus();
-      return { dispose: retire, requestBack: back };
+      return { dispose: retire, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     try {
       edit(view.root, 'agent-saved-terms', 'coastal team');
@@ -2323,7 +2323,7 @@ describe('inspecting local saved vacancies from the current session', () => {
 
   it.each(['source missing', 'result changed'] as const)('refuses preparation when the %s before the deliberate action', async changed => {
     const view = await opened();
-    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(() => ({ dispose: vi.fn(), requestBack: vi.fn() }));
+    const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(() => ({ dispose: vi.fn(), requestBack: vi.fn(), interruptGoalDeparture: vi.fn() }));
     try {
       const original = view.button('View browser listing');
       original.click(); await flush();
@@ -2349,7 +2349,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const field = document.createElement('input'); host.append(field); field.focus();
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose: retire, requestBack: back };
+      return { dispose: retire, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2372,7 +2372,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const retire = vi.fn();
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose: retire, requestBack: back };
+      return { dispose: retire, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2394,7 +2394,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const dispose = vi.fn();
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((host, _scope, back) => {
       const exit = document.createElement('button'); exit.textContent = 'Back to listing'; exit.onclick = back; host.append(exit);
-      return { dispose, requestBack: back };
+      return { dispose, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     try {
       edit(view.root, 'agent-saved-terms', 'coastal team');
@@ -2432,7 +2432,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     const dispose = vi.fn();
     const field = document.createElement('input');
     const install = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation(host => {
-      host.append(field); field.focus(); return { dispose, requestBack: vi.fn() };
+      host.append(field); field.focus(); return { dispose, requestBack: vi.fn(), interruptGoalDeparture: vi.fn() };
     });
     try {
       view.button('View browser listing').click(); await flush();
@@ -2466,7 +2466,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       button.onclick = back;
       host.append(button);
       button.focus();
-      return { dispose() {}, requestBack: back };
+      return { dispose() {}, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     const key = (node: Element, type: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(
       new KeyboardEvent(type, { key: 'Enter', code, repeat, bubbles: true, cancelable: true }),
@@ -2514,7 +2514,7 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(scope).toEqual({ goalId, vacancyId: browser.id });
       const input = document.createElement('input'); host.append(input); input.focus();
       returnFromPacket = back;
-      return { dispose: retire, requestBack: back };
+      return { dispose: retire, requestBack: back, interruptGoalDeparture: vi.fn() };
     });
     try {
       await flush(); view.action('toggle-earlier-goals').click(); await flush();
