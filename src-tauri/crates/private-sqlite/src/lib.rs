@@ -855,6 +855,8 @@ mod linux {
     pub use vacancy_history::*;
 
     mod prepared_pair;
+    #[cfg(test)]
+    pub(crate) use prepared_pair::initialize_prior_panta_history_fixture;
     pub use prepared_pair::*;
 
     /// Release a read only while the original product authority, directory and

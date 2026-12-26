@@ -1244,3 +1244,95 @@ fn an_indexed_table_without_its_exact_partial_index_is_not_prior_version_three()
     assert!(!called.get());
     assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
 }
+
+#[test]
+fn the_exact_prior_v3_is_still_readable_and_settleable_without_forget() {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    assert_eq!(
+        crate::linux::initialize_prior_panta_history_fixture(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            &first,
+            |rows| {
+                assert!(!rows.panta_has_removal_index());
+                first_rows(rows, first, true)
+            }
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        cold(&store, &BINDING),
+        Ok((first.to_string(), "in_flight".into()))
+    );
+    let called = Cell::new(false);
+    assert_eq!(
+        forget_panta_first(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |_| {
+                called.set(true);
+                Err(PrivateStoreUnavailable)
+            },
+            |_| Ok(())
+        ),
+        PreparedPairResult::RolledBack
+    );
+    assert!(!called.get());
+    assert_eq!(
+        write_panta_history(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |rows| {
+                assert!(!rows.panta_has_removal_index());
+                assert_eq!(record_first(rows, first, 31)?, 1);
+                assert_eq!(
+                    rows.execute(SETTLE, params!["finished", 0, first.to_string()])?,
+                    1
+                );
+                assert_eq!(rows.execute(ADVANCE, params![31, 0])?, 1);
+                Ok(())
+            }
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(cold_outcome_count(&store), Ok(1));
+}
+
+#[test]
+fn the_original_first_consent_cannot_lose_its_link() {
+    let (store, consent) = funded();
+    edit_between_visits(&store, |db| {
+        db.execute(
+            "DELETE FROM collection_attempts WHERE consent=?1",
+            [consent.to_string()],
+        )
+        .unwrap();
+        db.execute("DELETE FROM retained_collections", []).unwrap();
+    });
+    let called = Cell::new(false);
+    let read = read_panta_history(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        &BINDING,
+        |_| {
+            called.set(true);
+            Ok(())
+        },
+    );
+    assert!(read.is_err());
+    let write = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Current::default(),
+        &BINDING,
+        |_| {
+            called.set(true);
+            Ok(())
+        },
+    );
+    assert!(!matches!(write, PreparedPairResult::CommittedCandidate(_)));
+    assert!(!called.get());
+}

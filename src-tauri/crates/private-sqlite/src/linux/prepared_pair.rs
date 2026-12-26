@@ -3,6 +3,8 @@
 use super::*;
 
 mod panta_history;
+#[cfg(test)]
+pub(crate) use panta_history::initialize_prior_panta_history_fixture;
 pub use panta_history::{
     PantaFirstIdentity, PantaForget, PantaOutcomeWitness, PantaRemovedAccounting,
     PantaRemovedSettlement, forget_panta_first, initialize_panta_history, read_panta_history,
@@ -67,10 +69,12 @@ pub enum PreparedPairResult<T> {
 pub struct PreparedRows<'a> {
     db: &'a Connection,
     permitted_changes: Option<&'static [&'static str]>,
+    panta_removal_index: bool,
 }
 impl PreparedRows<'_> {
+    /// True only for a provider snapshot whose complete indexed definitions were validated.
     pub fn panta_has_removal_index(&self) -> bool {
-        false
+        self.panta_removal_index
     }
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
         if let Some(permitted) = self.permitted_changes
@@ -82,6 +86,11 @@ impl PreparedRows<'_> {
         {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        let sql = if self.panta_removal_index && self.permitted_changes.is_some() {
+            panta_history::indexed_accounting_statement(sql)
+        } else {
+            sql
+        };
         self.db.execute(sql, params)
     }
 
@@ -265,6 +274,7 @@ pub fn write_prepared_pair<T>(
         change(&PreparedRows {
             db,
             permitted_changes: None,
+            panta_removal_index: false,
         })
     })
 }
@@ -338,6 +348,7 @@ pub fn read_prepared_pair<T>(
     let result = read(&PreparedRows {
         db: &connection.db,
         permitted_changes: None,
+        panta_removal_index: false,
     })?;
     connection
         .db
