@@ -596,6 +596,145 @@ class BoundProcessDeadlineControls(unittest.TestCase):
                                        lambda: bound.prior_choices_refused(producer, digest(ORIGINAL), lambda: None))
                 self.assertEqual(process.stdin.flush.call_count, index + 1)
 
+    def confirmed_allowance_fixture(self, route="campaign"):
+        import bound_reservation as bound
+
+        producer = self.bound_producer(route)
+        producer.launched_at = 10
+        producer.identity = (41 if route == "campaign" else 42, "1000")
+        producer.process.pid = producer.identity[0]
+        latest = bound.current_request_digest(route, "confirmed", digest("configuration"), ORIGINAL)
+        producer.point = "confirmations-ready"
+        producer.buffer = bytearray(
+            f"INSPECTION stale-refused -\nINSPECTION sibling-refused -\nINSPECTION current {latest}\n",
+            "ascii",
+        )
+        return producer, latest
+
+    def test_only_ordered_distinct_verified_inspection_first_producers_get_one_launch_allowance(self):
+        from unittest.mock import Mock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        campaign, campaign_digest = self.confirmed_allowance_fixture()
+        panta, panta_digest = self.confirmed_allowance_fixture("panta")
+        rogue, rogue_digest = self.confirmed_allowance_fixture("panta")
+        rogue.identity = campaign.identity
+        rogue.process.pid = campaign.process.pid
+        sample = Mock(return_value=129.999)
+        allowances = bound.InspectionProducerAllowances(sample)
+        audit = []
+
+        def unchanged(producer):
+            audit.append(("unchanged", producer.point))
+            self.assertEqual(producer.deadline, producer.launched_at + 120)
+
+        with (patch.object(publication.time, "monotonic", return_value=129.999),
+              patch.object(publication.Actor, "attest",
+                           side_effect=lambda **_: audit.append(("attest", None)))):
+            with self.assertRaises(observe.Refusal):
+                allowances.complete()
+            for route, producer, latest in (
+                ("panta", panta, panta_digest), ("campaign", panta, panta_digest),
+            ):
+                with self.assertRaises(observe.Refusal):
+                    allowances.confirm(route, producer, latest, lambda: self.fail("crossed evidence"))
+                producer.process.stdin.write.assert_not_called()
+            allowances.confirm("campaign", campaign, campaign_digest, lambda: unchanged(campaign))
+            self.assertEqual(campaign.deadline, 190)
+            self.assertEqual(audit, [
+                ("attest", None), ("unchanged", "stale-refused"),
+                ("attest", None), ("unchanged", "sibling-refused"),
+                ("attest", None), ("unchanged", "current"),
+                ("attest", None),
+            ])
+            sample.assert_called_once_with()
+            with self.assertRaises(observe.Refusal):
+                allowances.complete()
+            for route, producer, latest in (
+                ("campaign", campaign, campaign_digest), ("panta", rogue, rogue_digest),
+            ):
+                with self.assertRaises(observe.Refusal):
+                    allowances.confirm(route, producer, latest, lambda: self.fail("reused evidence"))
+            self.assertEqual(rogue.deadline, 130)
+            allowances.confirm("panta", panta, panta_digest, lambda: unchanged(panta))
+            allowances.complete()
+        self.assertEqual(sample.call_count, 2)
+        self.assertEqual(panta.deadline, 190)
+
+    def test_allowance_refuses_missing_or_crossed_current_evidence_before_timing(self):
+        from unittest.mock import Mock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        for fault in ("wrong-mode", "missing-choice", "crossed-digest", "changed-original"):
+            with self.subTest(fault=fault):
+                producer, latest = self.confirmed_allowance_fixture()
+                sample = Mock(return_value=129)
+                unchanged = Mock()
+                if fault == "wrong-mode":
+                    producer.mode = "bound-writer-first"
+                elif fault == "missing-choice":
+                    del producer.buffer[producer.buffer.index(b"INSPECTION sibling"):]
+                    producer.eof = True
+                elif fault == "crossed-digest":
+                    latest = digest("another request")
+                else:
+                    unchanged.side_effect = (None, None, observe.Refusal("BOUND_RESERVATION"))
+                with (patch.object(publication.time, "monotonic", return_value=129),
+                      patch.object(publication.Actor, "attest"),
+                      self.assertRaises(observe.Refusal)):
+                    bound.InspectionProducerAllowances(sample).confirm("campaign", producer, latest, unchanged)
+                self.assertEqual(producer.deadline, 130)
+                sample.assert_not_called()
+
+    def test_allowance_samples_the_live_visit_after_all_checks_and_rejects_both_equalities(self):
+        from unittest.mock import Mock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+        from visit_progress import VisitProgress, VisitTimeout
+
+        for boundary, actor_cutoff, visit_cutoff, completed_at in (
+            ("both live", 130, 130, 129.999),
+            ("actor", 130, 131, 130),
+            ("visit", 130, 129.75, 129.75),
+            ("both", 130, 130, 130),
+        ):
+            with self.subTest(boundary=boundary):
+                producer, latest = self.confirmed_allowance_fixture()
+                self.assertEqual(producer.deadline, actor_cutoff)
+                timer = VisitProgress("a" * 64, None)
+                timer.deadline = visit_cutoff
+                sample = Mock(wraps=timer._time)
+                now = 129
+                attestations = 0
+
+                def attest(**_):
+                    nonlocal attestations, now
+                    attestations += 1
+                    if attestations == 4:
+                        now = completed_at
+
+                allowances = bound.InspectionProducerAllowances(sample)
+                with (patch.object(publication.time, "monotonic", side_effect=lambda: now),
+                      patch.object(publication.Actor, "attest", side_effect=attest)):
+                    action = lambda: allowances.confirm("campaign", producer, latest, lambda: None)
+                    if boundary == "actor":
+                        self.assert_cutoff("current-request", "verify", action)
+                    elif boundary in ("visit", "both"):
+                        with self.assertRaises(VisitTimeout):
+                            action()
+                    else:
+                        action()
+                sample.assert_called_once_with()
+                self.assertEqual(attestations, 4)
+                self.assertEqual(producer.deadline, 190 if boundary == "both live" else 130)
+                self.assertEqual(timer.deadline, visit_cutoff)
+                self.assertEqual(timer.timed_out, boundary in ("visit", "both"))
+
     def test_bound_producer_final_completion_is_separate_from_the_campaign_answer(self):
         from unittest.mock import patch
 
