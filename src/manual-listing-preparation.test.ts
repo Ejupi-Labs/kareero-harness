@@ -66,8 +66,8 @@ it('reveals the entire posting excerpt on the open goal without pulling a reader
     await settle();
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
     await settle();
-    const group = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    group.open = true;
+    const group = host.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    group.querySelector<HTMLButtonElement>(':scope > button')!.click();
     button(group, 'Assess for this goal').click();
     await settle();
     group.querySelector<HTMLInputElement>('[name=wantPlacement]')!.click();
@@ -109,8 +109,8 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     await settle();
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
     await settle();
-    const group = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    group.open = true;
+    const group = host.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    group.querySelector<HTMLButtonElement>(':scope > button')!.click();
     const origin = button(group, 'Prepare application packet');
     origin.focus(); origin.click(); await settle();
     const packet = group.querySelector<HTMLElement>('.packet-editor')!;
@@ -238,8 +238,8 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     await settle();
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
     await settle();
-    const shelf = host.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    shelf.open = true;
+    const shelf = host.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    shelf.querySelector<HTMLButtonElement>(':scope > button')!.click();
     button(shelf, 'Prepare application packet').click();
     await settle();
     const packet = shelf.querySelector<HTMLElement>('.packet-editor')!;
@@ -352,7 +352,7 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   const api = createManualListings(async () => ({ listings: [listing], nextAfterListingId: null }));
   const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
   await settle();
-  host.querySelector('details')!.open = true;
+  host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
   expect(invoke).not.toHaveBeenCalled();
   const origin = button(host, 'Assess for this goal');
   origin.focus(); origin.click();

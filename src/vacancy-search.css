@@ -105,6 +105,8 @@
 .packet-attachment summary { color: var(--action); cursor: pointer; }
 .packet-attachment-digest { font-variant-numeric: tabular-nums; user-select: all; }
 
+.packet-excluded-wording dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .panta-start .actions { margin-block-start: 1rem; }
 .saved-group .vacancy-saved-row {
   gap: .8rem 1.2rem;

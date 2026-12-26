@@ -6,7 +6,7 @@ import { createManualListings, type ManualListing } from './local-manual-listing
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
-import type { ConfirmationIntent, Fact } from './local-profile-facts';
+import type { SearchAdapter, WithdrawResult } from './local-search';
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(...args) }));
@@ -59,18 +59,32 @@ afterEach(() => {
 });
 
 function fixture({ acknowledgement, contextReady, saveReply, versionReply, versionReady, beforeCommit, fromEmptyProfile = false }: {
+function fixture({ acknowledgement, checkReady, contextReady, saveReply, versionReply, versionReady,
+  searchAdapter, additionalDraft, initialFacts = [fact], firstWrite }: {
   acknowledgement?: Promise<void>;
+  checkReady?: Promise<void>;
   contextReady?: Promise<void>;
   saveReply?: (receipt: Saved) => Saved;
   versionReply?: (receipt: Saved) => Saved | null;
   versionReady?: Promise<void>;
   beforeCommit?: Promise<void>;
   fromEmptyProfile?: boolean;
+  searchAdapter?: SearchAdapter;
+  additionalDraft?: string;
+  initialFacts?: PacketContext['facts'];
+  firstWrite?: Promise<boolean>;
 } = {}) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let newer: Saved | null = null;
-  let review: Reviewed | undefined;
+  let additionalSave: { attempt: Operation; publish: boolean } | undefined;
+  const reviews = new Map<string, Reviewed>();
+  const plannedReviews = new Map<string, { draft: PacketDraft; attempt: Operation }>();
+  let originalWrites = 0;
+  let checkUnavailable = false;
+  let checkAbsent = false;
+  let reviewStale = false;
+  let closed = false;
   let unavailable = false;
   let versionUnavailable = false;
   let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
@@ -98,6 +112,8 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
       case 'get_goal_manual_listing':
         return listings.find(item => item.goalId === args.goalId && item.listingId === args.listingId) ?? null;
       case 'get_goal_agent_session': return structuredClone(session(input.goalId));
+      case 'list_campaign_materials':
+        return { reviews: [], nextBefore: null };
       case 'update_goal_agent_session': {
         const mutation = args.input as { goalId: string; expectedRevision: number; action: unknown };
         agentMutations.push(mutation.action);
@@ -121,7 +137,7 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
           ? [newer, committed].filter(v => v !== null).map(v => ({
             version: v.version, operationId: v.operation.operationId, savedAt: v.savedAt,
           })) : [];
-        return { postings: [choiceFor(item)], facts: confirmedFact ? [confirmedFact] : [], history };
+        return { postings: [choiceFor(item)], facts: fromEmptyProfile ? (confirmedFact ? [confirmedFact] : []) : initialFacts, history };
       }
       case 'list_profile_facts':
         if (!fromEmptyProfile) throw new Error('Unavailable in the controlled local profile');
@@ -140,11 +156,26 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
       }
       case 'preview_application_packet': {
         const draft = structuredClone(args.input as PacketDraft);
-        expect(confirmedFact).not.toBeNull();
+        if (reviewStale) {
+          reviewStale = false;
+          throw { code: 'stale_fact' };
+        }
+        const newerDraft = additionalDraft !== undefined && draft.narrative === additionalDraft;
+        const planned = plannedReviews.get(draft.narrative);
+        const attempt = planned?.attempt ?? (newerDraft ? newerOperation : operation);
         const name = fromEmptyProfile ? applicantName : '', contact = fromEmptyProfile ? applicantContact : '';
-        expect(draft).toEqual({ selection: choiceFor(original).selection, baseVersion: 0, name, contact,
-          narrative: motivation, narrativeApproved: true, facts: [{ id: confirmedFact!.id, revision: confirmedFact!.revision,
+        const expectedFact = fromEmptyProfile ? confirmedFact : fact;
+        expect(expectedFact).not.toBeNull();
+        expect(draft).toEqual(planned?.draft ?? { selection: choiceFor(original).selection, baseVersion: 0, name, contact,
+          narrative: newerDraft ? additionalDraft : motivation, narrativeApproved: true, facts: [{ id: expectedFact!.id, revision: expectedFact!.revision,
             cv: cvText, letter: letterText, wordingApproved: true }] });
+        const available = replacementContext?.facts ?? (fromEmptyProfile ? [expectedFact!] : initialFacts);
+        const facts = draft.facts.map(pick => {
+          const current = available.find(item => item.id === pick.id && item.revision === pick.revision);
+          expect(current).toBeDefined();
+          return current!;
+        });
+        const paragraphs = (words: string[]) => words.filter(Boolean).map(text => ({ style: 'body' as const, text }));
         const documents: Reviewed['documents'] = fromEmptyProfile ? {
           cv: [{ style: 'title', text: name }, { style: 'body', text: contact }, { style: 'heading', text: title },
             { style: 'heading', text: 'Project' }, { style: 'body', text: cvText }],
@@ -152,36 +183,78 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
             { style: 'body', text: motivation }, { style: 'body', text: letterText },
             { style: 'body', text: 'Thank you for considering my application.' }, { style: 'body', text: name },
             { style: 'body', text: contact }],
-        } : { cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: motivation }, { style: 'body', text: letterText }] };
-        review = { draft, source: choiceFor(original).source, reviewedAt: when, facts: [confirmedFact!], documents };
-        return { operation, questions: [], reviewed: structuredClone(review) };
+        } : { cv: paragraphs(draft.facts.map(pick => pick.cv)),
+          letter: paragraphs([draft.narrative, ...draft.facts.map(pick => pick.letter)]) };
+        const review: Reviewed = { draft, source: choiceFor(original).source, reviewedAt: when, facts, documents };
+        reviews.set(attempt.operationId, review);
+        return { operation: attempt, questions: [], reviewed: structuredClone(review) };
       }
-      case 'save_application_packet':
+      case 'save_application_packet': {
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual(additionalSave.attempt);
+          const review = reviews.get(additionalSave.attempt.operationId)!;
+          expect(committed).not.toBeNull();
+          expect(newer).toBeNull();
+          expect(review.draft.baseVersion).toBe(committed!.version);
+          if (additionalSave.publish) newer = {
+            operation: additionalSave.attempt, version: committed!.version + 1,
+            savedAt: newerSavedAt, reviewed: structuredClone(review),
+          };
+          throw new Error('Second acknowledgement unavailable');
+        }
         expect(input).toEqual(operation);
         expect(committed).toBeNull();
+        const review = reviews.get(operation.operationId);
         expect(review).toBeDefined();
         if (beforeCommit) await beforeCommit;
+        const first = originalWrites++ === 0;
+        if (first && firstWrite && !(await firstWrite)) throw new Error('Original acknowledgement unavailable before publication');
+        expect(closed).toBe(false);
         // The native receipt is durable before the delayed or lost acknowledgement.
         committed = { operation, version: 1, savedAt, reviewed: structuredClone(review!) };
+        if (!first && firstWrite) return structuredClone(committed);
         if (!acknowledgement) throw new Error('Acknowledgement unavailable');
         await acknowledgement;
         return saveReply ? saveReply(structuredClone(committed)) : structuredClone(committed);
-      case 'check_application_packet_save':
-        expect(input).toEqual(operation);
-        return committed && structuredClone(committed);
+      }
+      case 'check_application_packet_save': {
+        const second = additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId;
+        expect(input).toEqual(second ? additionalSave?.attempt : operation);
+        if (checkReady) await checkReady;
+        if (checkUnavailable) {
+          checkUnavailable = false;
+          throw new Error('Check unavailable');
+        }
+        if (checkAbsent) {
+          checkAbsent = false;
+          return null;
+        }
+        return structuredClone(second ? newer : committed);
+      }
       case 'close_unfinished_packet_save':
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual(additionalSave.attempt);
+          return newer ? { status: 'saved', version: structuredClone(newer) }
+            : { status: 'closed', operation: additionalSave.attempt };
+        }
         expect(input).toEqual(operation);
+        if (!committed) closed = true;
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
       case 'get_application_packet': {
         const selected = (input as Operation).operationId;
-        const version = selected === newerOperation.operationId ? newer : committed;
-        expect(input).toEqual({ ...scopeFor(original), operationId: selected === newerOperation.operationId
-          ? newerOperation.operationId : operation.operationId });
+        const secondId = additionalSave?.attempt.operationId ?? newerOperation.operationId;
+        const version = selected === secondId ? newer : committed;
+        expect(input).toEqual({ ...scopeFor(original), operationId: selected === secondId ? secondId : operation.operationId });
         if (versionReady) await versionReady;
         if (versionUnavailable || !version) return null;
         return versionReply ? versionReply(structuredClone(version)) : structuredClone(version);
       }
       case 'export_application_packet':
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual({ ...scopeFor(original), operationId: additionalSave.attempt.operationId });
+          expect(newer?.operation).toEqual(additionalSave.attempt);
+          return paths;
+        }
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
         return paths;
@@ -205,7 +278,7 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
         create: async () => { throw new Error('Unexpected goal write'); },
       },
       manualListingsAdapter: createManualListings(native), agentAdapter: createAgentAdapter(native),
-      readAgentChoices: async () => ({ models: [], accounts: [] }),
+      readAgentChoices: async () => ({ models: [], accounts: [] }), searchAdapter,
     });
     const retire = () => { app.dispose(); host.remove(); mounted.delete(retire); };
     mounted.add(retire);
@@ -213,6 +286,11 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
     get confirmedFact() { return confirmedFact && structuredClone(confirmedFact); },
+    expectReview(draft: PacketDraft, attempt: Operation) { plannedReviews.set(draft.narrative, { draft, attempt }); },
+    expectAdditionalSave(attempt: Operation, publish = true) { additionalSave = { attempt, publish }; },
+    refuseNextCheck() { checkUnavailable = true; },
+    omitNextReceipt() { checkAbsent = true; },
+    refuseStaleReview() { reviewStale = true; },
     retainNewerVersion() {
       expect(committed).not.toBeNull();
       const version = structuredClone(committed!);
@@ -318,20 +396,23 @@ function expectOriginalPacketIdentity(panel: HTMLElement) {
   return identity;
 }
 
-async function enter(view: View, entry: Surface, item: Entered) {
+async function openEnteredGoal(view: View, item: Entered) {
   await flush();
   if (item.goalId === earlier.id) {
     await activate(action(view, 'toggle-earlier-goals'));
     await activate(action(view, 'open-earlier-goal'));
   } else await activate(action(view, 'open-recent'));
   expect(view.host.querySelector('h1')?.textContent).toBe(goalFor(item).title);
+}
+
+async function prepareEntered(view: View, entry: Surface, item: Entered, agentLaunch = 'open-agent') {
   let inspect: HTMLButtonElement | undefined;
   if (entry === 'Direct') {
-    const shelf = view.host.querySelector<HTMLDetailsElement>('.manual-shelf details');
-    expect(shelf).not.toBeNull();
-    shelf!.open = true;
+    const toggle = view.host.querySelector<HTMLButtonElement>('.manual-shelf .saved-group > button');
+    expect(toggle).not.toBeNull();
+    if (toggle!.getAttribute('aria-expanded') === 'false') await activate(toggle!);
   } else {
-    await activate(action(view, 'open-agent'));
+    await activate(action(view, agentLaunch));
     const search = view.host.querySelector<HTMLInputElement>('#agent-saved-terms')!;
     type(search, title);
     await activate(button(view.host, 'Search saved vacancies'));
@@ -365,11 +446,16 @@ async function enter(view: View, entry: Surface, item: Entered) {
   };
 }
 
+async function enter(view: View, entry: Surface, item: Entered, agentLaunch?: string) {
+  await openEnteredGoal(view, item);
+  return prepareEntered(view, entry, item, agentLaunch);
+}
+
 function calls(command: string) { return native.mock.calls.filter(([name]) => name === command); }
 
-async function reviewEnteredPair(first: View) {
+async function reviewEnteredPair(first: View, answer = motivation) {
   const editor = packet(first);
-  type(input(editor, 'Why are you applying?'), motivation);
+  type(input(editor, 'Why are you applying?'), answer);
   input(editor, 'I approve this motivation for the letter').click();
   input(editor, 'Include ' + fact.contribution).click();
   type(input(editor, 'CV wording'), cvText);
@@ -377,6 +463,7 @@ async function reviewEnteredPair(first: View) {
   input(editor, 'I confirm my revised wording matches this fact').click();
   await activate(button(editor, 'Review CV and cover letter'));
   expect(packet(first).textContent).toContain(cvText);
+  expect(packet(first).textContent).toContain(answer);
   expect(packet(first).textContent).toContain(letterText);
   expect(calls('save_application_packet')).toHaveLength(0);
 }
@@ -1414,6 +1501,1079 @@ describe.each(surface)('keeping manual edits on Back from %s', entry => {
     expect(localStorage.getItem(storageKey(original))).toBeNull();
     expect(native.mock.calls.slice(returning)).toEqual([['check_application_packet_save', { input: operation }]]);
     expect(calls('save_application_packet')).toHaveLength(1);
+  });
+});
+
+describe('leaving a saved goal with an entered application', () => {
+  const prompt = 'Why are you applying?';
+  const updated = 'My later answer describes the new freshwater survey.';
+  const packetCommands = new Set([
+    'get_packet_context', 'preview_application_packet', 'save_application_packet', 'check_application_packet_save',
+    'get_application_packet', 'close_unfinished_packet_save', 'export_application_packet',
+  ]);
+  const effects = () => native.mock.calls.filter(([name]) => packetCommands.has(name));
+  const heading = (view: View) => view.host.querySelector('h1');
+
+  function choice(view: View, panel: HTMLElement) {
+    const keep = button(view.host, 'Keep editing');
+    const discard = button(view.host, 'Discard edits and continue');
+    expect(panel.contains(keep) && panel.contains(discard)).toBe(true);
+    expect(keep.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+    expect(document.activeElement).toBe(keep);
+    const warning = keep.parentElement!;
+    expect(warning.contains(discard)).toBe(true);
+    expect(warning.textContent).toContain(title);
+    expect(warning.textContent).toMatch(/discard.*unsaved|unsaved.*discard/i);
+    return { keep, discard };
+  }
+
+  const directExits = [
+    { destination: 'Search saved vacancies', opener: 'open-saved-search', collapsed: true, code: 'NumpadEnter' },
+    { destination: 'Open agent session', opener: 'open-agent', collapsed: false, code: 'Enter' },
+    { destination: 'Document review history', opener: 'open-material-history', collapsed: false, code: 'Space' },
+  ] as const;
+
+  it.each(surface)('keeps the selected cover letter and reveals the departure and return controls from %s', async entry => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const panel = packet(view);
+    const opener = entry === 'Agent' ? button(view.host, 'Back to goal') : action(view, 'open-agent');
+    const letter = [...panel.querySelectorAll('h3')].find(node => node.textContent === 'Cover letter')!;
+    const text = letter.nextElementSibling!.firstChild!;
+    const selection = document.getSelection()!;
+    const before = effects();
+    const focus = HTMLElement.prototype.focus;
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    vi.stubGlobal('innerHeight', 480);
+    vi.stubGlobal('scrollY', 0);
+    // jsdom supplies no layout. Position the warning below the viewport beside the buttons.
+    const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = (top: number, height: number) => new DOMRect(45, top - window.scrollY, 500, height);
+      if (this === opener) return box(75, 50);
+      if (this.matches('.packet-confirm')) return box(715, 191);
+      if (this.matches('.packet-confirm > p')) return box(730, 60);
+      if (this.matches('.packet-confirm > button') && this.textContent === 'Keep editing') return box(804, 50);
+      return rect.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions) => {
+      if (typeof position === 'object' && position.top !== undefined) vi.stubGlobal('scrollY', position.top);
+    });
+    const nativeFocus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      focus.call(this, options);
+      // WebKit can collapse a selection when focus moves to a button in the decision.
+      if (this.matches('[data-packet-departure]') && !selection.isCollapsed) selection.collapseToEnd();
+    });
+    const visibleWithOutline = (control: HTMLElement) => {
+      const { top, bottom } = control.getBoundingClientRect();
+      return top >= 10 && bottom + 10 <= window.innerHeight;
+    };
+    try {
+      opener.focus();
+      selection.setBaseAndExtent(text, 12, text, 0);
+      opener.click();
+      await flush();
+      const { keep } = choice(view, panel);
+      const warning = document.getElementById(keep.getAttribute('aria-describedby')!)!;
+      expect(panel.contains(warning)).toBe(true);
+      expect(visibleWithOutline(warning)).toBe(true);
+      expect(visibleWithOutline(keep)).toBe(true);
+      expect.soft([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+        .toEqual([text, 12, text, 0]);
+      expect.soft(selection.toString()).toBe(motivation.slice(0, 12));
+      expect(visibleWithOutline(opener)).toBe(false);
+      selection.removeAllRanges();
+      await activate(keep);
+      expect(document.activeElement).toBe(opener);
+      expect(visibleWithOutline(opener)).toBe(true);
+      expect(packet(view)).toBe(panel);
+      expect(effects()).toEqual(before);
+    } finally {
+      selection.removeAllRanges();
+      nativeFocus.mockRestore();
+      scroll.mockRestore();
+      boxes.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(directExits)('keeps the original entered draft or deliberately opens $destination', async row => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Direct', original);
+    const panel = packet(view);
+    const answer = input(panel, prompt);
+    const approval = input(panel, 'I approve this motivation for the letter') as HTMLInputElement;
+    const opener = action(view, row.opener);
+    const shelf = view.host.querySelector<HTMLButtonElement>('.manual-shelf .saved-group > button')!;
+    const browser = view.host.querySelector<HTMLButtonElement>('.browser-shelf .saved-group > button')!;
+    const prepare = view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+    )!;
+    type(answer, motivation);
+    answer.setSelectionRange(2, 11, 'backward');
+    approval.click();
+    await activate(browser);
+    if (row.collapsed) await activate(shelf);
+    expect(!!panel.closest('[hidden]')).toBe(row.collapsed);
+    const before = effects();
+    const key = (node: HTMLElement, event: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(new KeyboardEvent(event, {
+      bubbles: true, cancelable: true, repeat, key: row.code === 'Space' ? ' ' : 'Enter', code: row.code,
+      location: row.code === 'NumpadEnter' ? KeyboardEvent.DOM_KEY_LOCATION_NUMPAD : KeyboardEvent.DOM_KEY_LOCATION_STANDARD,
+    }));
+
+    opener.focus();
+    expect(key(opener, 'keydown')).toBe(true);
+    // jsdom omits native activation. For Space the pointer opens the decision while the key is held.
+    await activate(opener);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(view.host.contains(panel)).toBe(true);
+    const first = choice(view, panel);
+    expect(shelf.getAttribute('aria-expanded')).toBe('true');
+    expect(browser.getAttribute('aria-expanded')).toBe('true');
+    expect(prepare.closest('[hidden]')).not.toBeNull();
+    first.discard.focus();
+    const repeatAllowed = key(first.discard, 'keydown', true);
+    if (repeatAllowed && row.code !== 'Space') first.discard.click();
+    expect(repeatAllowed).toBe(false);
+    key(first.discard, 'keyup');
+    await activate(first.keep);
+    expect(document.activeElement).toBe(opener);
+    expect(input(panel, prompt)).toBe(answer);
+    expect([answer.value, answer.selectionStart, answer.selectionEnd, answer.selectionDirection])
+      .toEqual([motivation, 2, 11, 'backward']);
+    expect(approval.checked).toBe(true);
+    expectEnteredSource(panel, 'Listing details');
+    first.discard.click();
+
+    await activate(opener);
+    const stale = choice(view, panel).discard;
+    type(answer, updated);
+    stale.click();
+    await flush();
+    expect(document.activeElement).toBe(answer);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(answer.value).toBe(updated);
+    expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+    expect(calls('get_goal_agent_session')).toEqual([]);
+    expect(calls('list_campaign_materials')).toEqual([]);
+
+    await activate(opener);
+    const discard = choice(view, panel).discard;
+    if (row.opener === 'open-saved-search') {
+      discard.focus();
+      expect(key(discard, 'keydown')).toBe(true);
+    }
+    await activate(discard);
+    expect(panel.isConnected).toBe(false);
+    const history = row.opener === 'open-material-history';
+    expect(heading(view)?.textContent).toBe(history ? row.destination : 'Agent session');
+    const destinationFocus = row.opener === 'open-saved-search' ? view.host.querySelector('#agent-saved-terms') : heading(view);
+    expect(document.activeElement).toBe(destinationFocus);
+    if (row.opener === 'open-saved-search') {
+      expect(key(destinationFocus as HTMLInputElement, 'keydown', true)).toBe(false);
+      key(destinationFocus as HTMLInputElement, 'keyup');
+    }
+    expect(calls('list_campaign_materials')).toEqual(history
+      ? [['list_campaign_materials', { input: { goalId: earlier.id, before: null } }]] : []);
+    expect(calls('get_goal_agent_session')).toEqual(history
+      ? [] : [['get_goal_agent_session', { input: { goalId: earlier.id } }]]);
+    expect(f.agentMutations).toEqual([]);
+    expect(effects()).toEqual(before);
+    await activate(button(view.host, 'Back to goal'));
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(document.activeElement).toBe(action(view, row.opener));
+    expect(view.host.querySelector('.manual-shelf .saved-group > button')?.getAttribute('aria-expanded')).toBe('true');
+    expect(view.host.querySelector('.browser-shelf .saved-group > button')?.getAttribute('aria-expanded')).toBe('true');
+    await prepareEntered(view, 'Direct', original);
+    expect(input(packet(view), prompt).value).toBe('');
+    expect(f.unexpectedEffects).toEqual([]);
+  });
+
+  it.each(['open-agent', 'open-saved-search'] as const)('guards Agent Back from %s while preserving the original goal entry', async launch => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Agent', original, launch);
+    const terms = view.host.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    const opportunities = terms.closest<HTMLElement>('.agent-saved')!;
+    const back = button(view.host, 'Back to goal');
+    await reviewEnteredPair(view);
+    const reviewed = packet(view);
+    const readLetter = button(reviewed, 'Read cover letter');
+    const before = effects();
+    await activate(back);
+    expect(heading(view)?.textContent).toBe('Agent session');
+    expect(opportunities.hidden).toBe(true);
+    const first = choice(view, reviewed);
+    await activate(first.keep);
+    expect(document.activeElement).toBe(back);
+    expect(button(reviewed, 'Read cover letter')).toBe(readLetter);
+    expect(reviewed.textContent).toContain(letterText);
+    expect(terms.value).toBe(title);
+    first.discard.click();
+    expect(packet(view)).toBe(reviewed);
+    expect(opportunities.hidden).toBe(true);
+    await activate(back);
+    await activate(choice(view, reviewed).discard);
+    expect(reviewed.isConnected).toBe(false);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(document.activeElement).toBe(action(view, launch));
+    expect(view.host.querySelector('#agent-saved-terms')).toBeNull();
+    expect(effects()).toEqual(before);
+    expect(f.agentMutations).toEqual([{ kind: 'search_saved_vacancies', terms: title }]);
+  });
+
+  it.each([
+    ['Open Connections', 'AI and Gmail connections'],
+    ['Settings', 'Settings'],
+  ] as const)('keeps Agent answers when cancelling %s and then opens only %s', async (label, destination) => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Agent', original);
+    const panel = packet(view);
+    const opener = button(view.host, label);
+    const answer = input(panel, prompt);
+    type(answer, motivation);
+    const before = effects();
+    await activate(opener);
+    expect(heading(view)?.textContent).toBe('Agent session');
+    await activate(choice(view, panel).keep);
+    expect(document.activeElement).toBe(opener);
+    expect(input(panel, prompt)).toBe(answer);
+    expect(answer.value).toBe(motivation);
+    expect(view.host.querySelector<HTMLElement>('.agent-saved')?.hidden).toBe(true);
+    await activate(opener);
+    await activate(choice(view, panel).discard);
+    expect(heading(view)?.textContent).toBe(destination);
+    expect(panel.isConnected).toBe(false);
+    expect(effects()).toEqual(before);
+    expect(f.unexpectedEffects).toEqual([]);
+  });
+
+  it.each(surface)('refuses departure during a save and reopens its exact unresolved Check from %s', async entry => {
+    let loseReply!: () => void;
+    let finishCheck!: () => void;
+    const acknowledgement = new Promise<void>((_resolve, reject) => {
+      loseReply = () => reject(new Error('Acknowledgement unavailable'));
+    });
+    const checkReady = new Promise<void>(resolve => { finishCheck = resolve; });
+    const f = fixture({ acknowledgement, checkReady });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const live = packet(view);
+    const before = effects();
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const leave = () => entry === 'Agent' ? button(view.host, 'Back to goal') : action(view, 'open-agent');
+    try {
+      await activate(leave());
+      expect(view.host.contains(live), 'the in-flight save retains its mounted packet').toBe(true);
+      expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+      expect(effects()).toEqual(before);
+    } finally {
+      loseReply();
+      await flush();
+    }
+    expect(packet(view)).toBe(live);
+    expect(button(live, 'Check this save')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+
+    await activate(leave());
+    expect(live.isConnected).toBe(false);
+    if (entry === 'Direct') await activate(button(view.host, 'Back to goal'));
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    await prepareEntered(view, entry, original);
+    const check = button(packet(view), 'Check this save');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+    const checking = packet(view);
+    try {
+      await activate(check);
+      await activate(leave());
+      expect(view.host.contains(checking), 'the in-flight Check retains its mounted packet').toBe(true);
+      expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    } finally {
+      finishCheck();
+      await flush();
+    }
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(packet(view).textContent).toContain(letterText);
+  });
+
+  it('requires a separate decision for newer work when an earlier exact save can be recovered', async () => {
+    const f = fixture({ additionalDraft: updated });
+    const earlierVisit = f.mount();
+    const laterVisit = f.mount();
+    await enter(earlierVisit, 'Direct', original);
+    await enter(laterVisit, 'Direct', original);
+    await reviewEnteredPair(laterVisit, updated);
+    await reviewEnteredPair(earlierVisit);
+    await activate(button(packet(earlierVisit), 'Save reviewed version'));
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const before = effects();
+    await activate(button(packet(laterVisit), 'Save reviewed version'));
+    const pending = packet(laterVisit);
+    const check = button(pending, 'Check this save');
+    expect(effects()).toEqual(before);
+    const opener = action(laterVisit, 'open-agent');
+    await activate(opener);
+    expect(laterVisit.host.contains(pending)).toBe(true);
+    await activate(choice(laterVisit, pending).keep);
+    expect(document.activeElement).toBe(opener);
+    expect(button(pending, 'Check this save')).toBe(check);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    expect(effects()).toEqual(before);
+    await activate(opener);
+    await activate(choice(laterVisit, pending).discard);
+    await activate(button(laterVisit.host, 'Back to goal'));
+    await prepareEntered(laterVisit, 'Direct', original);
+    await activate(button(packet(laterVisit), 'Check this save'));
+    expect(packet(laterVisit).textContent).toContain(motivation);
+    expect(packet(laterVisit).textContent).not.toContain(updated);
+    expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+  });
+
+  const secondFact = { ...fact, id: id(191), revision: id(192),
+    contribution: 'Compared measurements from two sampling stations.', source: 'Practice survey notes' };
+  const newerDraft: PacketDraft = {
+    selection: choiceFor(original).selection, baseVersion: 0, name: 'Synthetic Applicant', contact: 'Local contact notes',
+    narrative: updated, narrativeApproved: true, facts: [
+      { id: secondFact.id, revision: secondFact.revision, cv: 'Compared station measurements for the field report.',
+        letter: 'I compared readings from two stations.', wordingApproved: true },
+      { id: fact.id, revision: fact.revision, cv: 'Mapped the original sample area before the survey.',
+        letter: 'I mapped the original freshwater sample area.', wordingApproved: true },
+    ],
+  };
+  type RecoveryAction = 'Check' | 'Retry' | 'Close with a winner' | 'Close without a winner';
+  const wordings = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLFieldSetElement>('fieldset')]
+    .filter(group => group.querySelector('legend'));
+  const checked = (root: HTMLElement, label: string) => (input(root, label) as HTMLInputElement).checked;
+
+  function writeFact(group: HTMLFieldSetElement, wording: PacketDraft['facts'][number]) {
+    type(input(group, 'CV wording'), wording.cv);
+    type(input(group, 'Cover letter wording'), wording.letter);
+    input(group, 'I confirm my revised wording matches this fact').click();
+  }
+
+  function expectDraft(panel: HTMLElement, draft: PacketDraft, contributions: string[]) {
+    expect(input(panel, 'Name (optional)').value).toBe(draft.name);
+    expect(input(panel, 'Contact details (optional)').value).toBe(draft.contact);
+    expect(input(panel, prompt).value).toBe(draft.narrative);
+    expect(checked(panel, 'I approve this motivation for the letter')).toBe(draft.narrativeApproved);
+    expect(wordings(panel).map((group, i) => [
+      group.querySelector('legend')?.textContent,
+      input(group, 'CV wording').value, input(group, 'Cover letter wording').value,
+      checked(group, 'I confirm my revised wording matches this fact'),
+    ])).toEqual(draft.facts.map((wording, i) => [
+      `${i + 1}. ${contributions[i]}`, wording.cv, wording.letter, wording.wordingApproved,
+    ]));
+  }
+
+  function expectExcluded(panel: HTMLElement, ...references: PacketDraft['facts']) {
+    const region = [...panel.querySelectorAll<HTMLElement>('section, aside, details, [role="region"]')].reverse()
+      .find(node => references.every(words => node.textContent?.includes(words.cv) && node.textContent.includes(words.letter)) &&
+        /excluded|not included|reference only/i.test(node.textContent ?? ''));
+    expect(region, 'old wording is readable in a separate excluded reference').toBeDefined();
+    expect(region!.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
+    expect(region!.querySelector('input:not([readonly]), textarea:not([readonly]), select, [contenteditable=true]')).toBeNull();
+    return region!;
+  }
+
+  function expectNoExcludedDocuments(panel: HTMLElement, ...references: PacketDraft['facts']) {
+    const headings = [...panel.querySelectorAll('h3')].filter(node => node.textContent === 'CV' || node.textContent === 'Cover letter');
+    expect(headings.map(node => node.textContent)).toEqual(['CV', 'Cover letter']);
+    for (const heading of headings)
+      for (const words of references) {
+        expect(heading.parentElement?.textContent).not.toContain(words.cv);
+        expect(heading.parentElement?.textContent).not.toContain(words.letter);
+      }
+  }
+
+  function writeDraft(panel: HTMLElement, draft: PacketDraft) {
+    type(input(panel, 'Name (optional)'), draft.name);
+    type(input(panel, 'Contact details (optional)'), draft.contact);
+    type(input(panel, prompt), draft.narrative);
+    if (draft.narrativeApproved) input(panel, 'I approve this motivation for the letter').click();
+    for (const [index, wording] of draft.facts.entries()) {
+      const item = [fact, secondFact].find(candidate => candidate.id === wording.id)!;
+      input(panel, 'Include ' + item.contribution).click();
+      writeFact(wordings(panel)[index], wording);
+    }
+  }
+
+  async function competingVisit(entry: Surface, recovery: RecoveryAction, checkReady?: Promise<void>) {
+    let finishOriginal!: (published: boolean) => void;
+    const firstWrite = recovery === 'Check' ? undefined : new Promise<boolean>(resolve => { finishOriginal = resolve; });
+    const f = fixture({ initialFacts: [fact, secondFact], firstWrite, checkReady });
+    const prior = f.mount(), view = f.mount();
+    await enter(prior, 'Direct', original);
+    await enter(view, entry, original);
+    // Both operations must come from distinct reviews accepted before either Save.
+    await reviewEnteredPair(prior);
+    const draftPanel = packet(view);
+    writeDraft(draftPanel, newerDraft);
+    expectDraft(draftPanel, newerDraft, [secondFact.contribution, fact.contribution]);
+    f.expectReview(newerDraft, newerOperation);
+    await activate(button(draftPanel, 'Review CV and cover letter'));
+    const reviewed = packet(view);
+    expect(reviewed.textContent).toContain(updated);
+    expect(reviewed.textContent).toContain(newerDraft.facts[0].cv);
+    const staleSave = button(reviewed, 'Save reviewed version');
+    await activate(button(packet(prior), 'Save reviewed version'));
+    prior.retire();
+    if (recovery === 'Retry' || recovery === 'Close without a winner') finishOriginal(false);
+    const before = effects();
+    await activate(staleSave);
+    expect(effects()).toEqual(before);
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const pending = packet(view);
+    expect(pending.textContent).toContain(original.listingId);
+    expect(pending.textContent).toContain(earlier.title);
+    expect.soft(pending.querySelector('[role=status]')?.textContent).toMatch(/draft.*(?:still|retained|kept)|(?:still|retained|kept).*draft/i);
+    return { f, view, key, pending, staleSave, finishOriginal, before };
+  }
+
+  function expectWinner(view: View) {
+    const receipt = packet(view);
+    expect(receipt.textContent).toContain('Version 1');
+    expect([...receipt.querySelectorAll('p')].map(node => node.textContent))
+      .toContain(`Saved ${savedAt} · evidence reviewed ${when}`);
+    expect(receipt.textContent).toContain(earlier.title);
+    expect(receipt.textContent).toContain(title);
+    const documents = [...receipt.querySelectorAll('h3')].filter(node => ['CV', 'Cover letter'].includes(node.textContent ?? ''));
+    expect(documents.map(node => node.textContent)).toEqual(['CV', 'Cover letter']);
+    expect(documents.map(node => [...node.parentElement!.querySelectorAll('p')].map(part => part.textContent)))
+      .toEqual([[cvText], [motivation, letterText]]);
+    expect(receipt.textContent).toMatch(/unsaved draft|draft.*(?:still|retained|kept)/i);
+    expect(button(receipt, 'Resume my draft')).toBeTruthy();
+    assertLocalOnly(receipt);
+    return receipt;
+  }
+
+  const secondOperation = { ...newerOperation, operationId: id(195), digest: 'f'.repeat(64) };
+  const rivalDraft: PacketDraft = { ...newerDraft, baseVersion: 1, narrative: 'The other visit reviewed Saturday readings.',
+    facts: [{ ...newerDraft.facts[1], cv: 'Recorded the Saturday readings in a field notebook.',
+      letter: 'My Saturday field notes describe the levels at the stream.' }] };
+  async function reviewSecondAttempt(f: ReturnType<typeof fixture>, publish = true) {
+    const writer = f.mount();
+    await enter(writer, 'Direct', original);
+    const editor = packet(writer);
+    writeDraft(editor, rivalDraft);
+    f.expectReview(rivalDraft, secondOperation);
+    await activate(button(editor, 'Review CV and cover letter'));
+    f.expectAdditionalSave(secondOperation, publish);
+    expect(packet(writer).textContent).toContain(rivalDraft.narrative);
+    return writer;
+  }
+
+  async function dirtyEditorWithUnavailableHistory(entry: Surface) {
+    const f = fixture({ acknowledgement: Promise.resolve(), initialFacts: [fact, secondFact] });
+    const prior = f.mount();
+    await enter(prior, 'Direct', original);
+    await reviewEnteredPair(prior);
+    await activate(button(packet(prior), 'Save reviewed version'));
+    prior.retire();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    const editor = packet(view);
+    await activate(button(editor, 'Open version 1 · ' + savedAt));
+    const earlierDraft = { ...newerDraft, baseVersion: 1 };
+    writeDraft(editor, earlierDraft);
+    expectDraft(editor, earlierDraft, [secondFact.contribution, fact.contribution]);
+    const key = storageKey(original);
+    expect(localStorage.getItem(key)).toBeNull();
+    return { f, view, editor, earlierDraft, key };
+  }
+
+  describe.each(surface)('recovering an earlier save without losing the newer draft from %s', entry => {
+    it.each(['Check and Resume', 'Close without a winner'] as const)(
+      'keeps edits after an unreadable empty slot becomes editable again before %s', async resolution => {
+        const { f, view, editor, earlierDraft, key } = await dirtyEditorWithUnavailableHistory(entry);
+        const committed = resolution === 'Check and Resume';
+        const writer = await reviewSecondAttempt(f, committed);
+        const read = Storage.prototype.getItem;
+        const unreadable = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name: string) {
+          if (name === key) throw new DOMException('The local slot is temporarily unreadable', 'SecurityError');
+          return read.call(this, name);
+        });
+        const beforeLoad = effects();
+        try {
+          await activate(button(editor, 'Load packet'));
+          expect(effects()).toEqual(beforeLoad);
+          expect(packet(view).textContent).not.toContain('Check this save');
+          expect(button(packet(view), 'Read save status again')).toBeTruthy();
+        } finally {
+          unreadable.mockRestore();
+        }
+        expect(localStorage.getItem(key)).toBeNull();
+        await activate(button(packet(view), 'Read save status again'));
+        const live = packet(view);
+        expectDraft(live, earlierDraft, [secondFact.contribution, fact.contribution]);
+        expect(input(live, prompt).readOnly).toBe(false);
+        expect(input(live, prompt).disabled).toBe(false);
+        const latest: PacketDraft = { ...earlierDraft, name: 'Updated synthetic applicant', contact: 'New local contact notes',
+          narrative: 'My later answer describes the samples I compared after reading the save status.',
+          facts: [...earlierDraft.facts].reverse().map(words => ({ ...words,
+            cv: 'Updated CV: ' + words.cv, letter: 'Updated letter: ' + words.letter,
+          })),
+        };
+        input(live, 'Include ' + secondFact.contribution).click();
+        input(live, 'Include ' + fact.contribution).click();
+        writeDraft(live, latest);
+        expectDraft(live, latest, [fact.contribution, secondFact.contribution]);
+        f.expectReview(latest, newerOperation);
+        await activate(button(live, 'Review CV and cover letter'));
+        expect(packet(view).textContent).toContain(latest.narrative);
+        const staleSave = button(packet(view), 'Save reviewed version');
+
+        await activate(button(packet(writer), 'Save reviewed version'));
+        writer.retire();
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+        const beforeStaleSave = effects();
+        await activate(staleSave);
+        expect(effects()).toEqual(beforeStaleSave);
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+        await activate(button(packet(view), 'Check this save'));
+        expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: secondOperation }]]);
+        if (committed) {
+          const receipt = packet(view);
+          expect(receipt.textContent).toContain(rivalDraft.narrative);
+          expect(receipt.textContent).toContain(newerSavedAt);
+          expect(receipt.textContent).not.toContain(latest.narrative);
+          await activate(button(receipt, 'Resume my draft'));
+          expect(calls('close_unfinished_packet_save')).toEqual([]);
+        } else {
+          await activate(button(packet(view), 'Close unfinished save'));
+          expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: secondOperation }]]);
+        }
+        const continued = packet(view);
+        expectDraft(continued, latest, [fact.contribution, secondFact.contribution]);
+        const back = button(continued, 'Back to listing');
+        const beforeBack = effects();
+        await activate(back);
+        await activate(button(continued, 'Keep editing'));
+        expect(document.activeElement).toBe(back);
+        expectDraft(packet(view), latest, [fact.contribution, secondFact.contribution]);
+        expect(effects()).toEqual(beforeBack);
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(calls('save_application_packet')).toEqual([
+          ['save_application_packet', { input: operation }], ['save_application_packet', { input: secondOperation }],
+        ]);
+        expect(calls('export_application_packet')).toEqual([]);
+      },
+    );
+
+    it('can keep editing or leave after delayed Load finds an unreadable slot during Back', async () => {
+      const { f, view, editor, earlierDraft, key } = await dirtyEditorWithUnavailableHistory(entry);
+      const origin = view.host.querySelector<HTMLButtonElement>(
+        `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+      );
+      expect(origin).not.toBeNull();
+      const back = button(editor, 'Back to listing');
+      const beforeLoad = effects().length;
+      const finish = f.delayContext();
+      let earlierDiscard!: HTMLButtonElement;
+      try {
+        await activate(button(editor, 'Load packet'));
+        expect(editor.getAttribute('aria-busy')).toBe('true');
+        await activate(back);
+        expect(document.activeElement).toBe(button(editor, 'Keep editing'));
+        earlierDiscard = button(editor, 'Discard edits and go back');
+        expect(origin!.closest('[hidden]')).not.toBeNull();
+        localStorage.setItem(key, '{');
+      } finally {
+        finish();
+        await flush();
+      }
+      const current = packet(view);
+      expect(current.getAttribute('aria-busy')).not.toBe('true');
+      expect(button(current, 'Read save status again')).toBeTruthy();
+      expectDraft(current, earlierDraft, [secondFact.contribution, fact.contribution]);
+      expect(effects().slice(beforeLoad)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+      const afterLoad = effects();
+      if (!earlierDiscard.isConnected) {
+        earlierDiscard.click();
+        await flush();
+        expect(packet(view)).toBe(current);
+      }
+      const waitingBack = button(current, 'Back to listing');
+      await activate(waitingBack);
+      await activate(button(current, 'Keep editing'));
+      expect(packet(view)).toBe(current);
+      expect(document.activeElement).toBe(waitingBack);
+      expectDraft(current, earlierDraft, [secondFact.contribution, fact.contribution]);
+      await activate(waitingBack);
+      await activate(button(current, 'Discard edits and go back'));
+      expect(view.host.querySelector('.packet-editor')).toBeNull();
+      expect(document.activeElement).toBe(origin);
+      expect(localStorage.getItem(key)).toBe('{');
+      expect(effects()).toEqual(afterLoad);
+    });
+
+    it.each([
+      { draft: 'dirty', resolution: 'Check' },
+      { draft: 'clean', resolution: 'Check' },
+      { draft: 'dirty', resolution: 'Close' },
+      { draft: 'clean', resolution: 'Close' },
+      { draft: 'dirty', resolution: 'Check after unreadable status' },
+    ] as const)('protects the $draft editor when Load discovers another save before $resolution', async scenario => {
+      const f = fixture({ acknowledgement: Promise.resolve(), initialFacts: [fact, secondFact] });
+      const prior = f.mount();
+      await enter(prior, 'Direct', original);
+      await reviewEnteredPair(prior);
+      await activate(button(packet(prior), 'Save reviewed version'));
+      prior.retire();
+      const reader = f.mount();
+      await enter(reader, entry, original);
+      f.loseSavedVersion();
+      const editor = packet(reader);
+      await activate(button(editor, 'Open version 1 · ' + savedAt));
+      const oldDraft = { ...newerDraft, baseVersion: 1 };
+      if (scenario.draft === 'dirty') writeDraft(editor, oldDraft);
+      const narrative = input(editor, prompt);
+      const writer = await reviewSecondAttempt(f, scenario.resolution !== 'Close');
+      await activate(button(packet(writer), 'Save reviewed version'));
+      writer.retire();
+      const key = storageKey(original);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      const beforeLoad = effects();
+      if (scenario.resolution === 'Check after unreadable status') localStorage.setItem(key, '{');
+      await activate(button(editor, 'Load packet'));
+      expect(effects()).toEqual(beforeLoad);
+      const pending = packet(reader);
+      let expected: PacketDraft | null = scenario.draft === 'dirty' ? oldDraft : null;
+      const editable = (field: HTMLInputElement | HTMLTextAreaElement) => field.isConnected &&
+        !field.readOnly && !field.matches(':disabled') && !field.closest('[hidden], [inert], [aria-hidden=true]');
+      if (editable(narrative)) {
+        const latest = 'Keep the words I can still type after the new Check appears.';
+        type(narrative, latest);
+        const approval = input(pending, 'I approve this motivation for the letter');
+        if (editable(approval)) approval.click();
+        const updatedFact = { ...oldDraft.facts[0], cv: 'Compared the station readings again before the check.' };
+        let facts = expected?.facts ?? [];
+        const secondSelection = input(pending, 'Include ' + secondFact.contribution);
+        if (expected && editable(secondSelection)) {
+          secondSelection.click();
+          secondSelection.click();
+          const moved = wordings(pending).at(-1)!;
+          if (['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact']
+            .every(label => editable(input(moved, label)))) {
+            writeFact(moved, updatedFact);
+            facts = [...facts.slice(1), updatedFact];
+          } else {
+            facts = [...facts.slice(1), { ...updatedFact, cv: secondFact.contribution,
+              letter: secondFact.contribution, wordingApproved: false }];
+          }
+        }
+        expected = { ...oldDraft, name: expected?.name ?? '', contact: expected?.contact ?? '',
+          narrative: latest, narrativeApproved: checked(pending, 'I approve this motivation for the letter'), facts };
+      }
+      if (scenario.resolution === 'Check after unreadable status') {
+        expect(localStorage.getItem(key)).toBe('{');
+        expect(pending.textContent).not.toContain('Check this save');
+        localStorage.setItem(key, JSON.stringify(secondOperation));
+        await activate(button(pending, 'Read save status again'));
+        expect(effects()).toEqual(beforeLoad);
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      }
+      await activate(button(packet(reader), 'Check this save'));
+      expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: secondOperation }]]);
+      if (scenario.resolution === 'Close') {
+        await activate(button(packet(reader), 'Close unfinished save'));
+        expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: secondOperation }]]);
+      } else {
+        const receipt = packet(reader);
+        expect(receipt.textContent).toContain(rivalDraft.narrative);
+        expect(receipt.textContent).toContain(newerSavedAt);
+        if (expected) await activate(button(receipt, 'Resume my draft'));
+        else expect(receipt.textContent).not.toContain('Resume my draft');
+      }
+      if (expected) expectDraft(packet(reader), expected, expected.facts.map(wording =>
+        wording.id === secondFact.id ? secondFact.contribution : fact.contribution));
+      else if (scenario.resolution === 'Close') expect(input(packet(reader), prompt).value).toBe('');
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(calls('save_application_packet')).toEqual([
+        ['save_application_packet', { input: operation }], ['save_application_packet', { input: secondOperation }],
+      ]);
+      expect(calls('preview_application_packet')).toEqual(beforeLoad.filter(([name]) => name === 'preview_application_packet'));
+      expect(calls('export_application_packet')).toEqual([]);
+    });
+
+    it('does not offer Retry or Close when Check reports absence for a verified history row', async () => {
+      const f = fixture({ acknowledgement: Promise.resolve() });
+      const prior = f.mount();
+      await enter(prior, 'Direct', original);
+      await reviewEnteredPair(prior);
+      await activate(button(packet(prior), 'Save reviewed version'));
+      prior.retire();
+      const reader = f.mount();
+      await enter(reader, entry, original);
+      f.loseSavedVersion();
+      await activate(button(packet(reader), 'Open version 1 · ' + savedAt));
+      const key = storageKey(original);
+      localStorage.setItem(key, JSON.stringify(operation));
+      await activate(button(packet(reader), 'Load packet'));
+      f.omitNextReceipt();
+      await activate(button(packet(reader), 'Check this save'));
+      const pending = packet(reader);
+      expect(button(pending, 'Check this save')).toBeTruthy();
+      expect(pending.textContent).not.toContain('Retry the same save');
+      expect(pending.textContent).not.toContain('Close unfinished save');
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      expect(calls('close_unfinished_packet_save')).toEqual([]);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    });
+
+    it.each(['crossed', 'missing'] as const)('keeps the original draft and refuses a late Check when the slot is %s', async loss => {
+      let finish!: () => void;
+      const checkReady = new Promise<void>(resolve => { finish = resolve; });
+      const { view, key, pending } = await competingVisit(entry, 'Check', checkReady);
+      const replacement = loss === 'crossed' ? JSON.stringify({ ...operation, ...scopeFor(otherGoal) }) : null;
+      try {
+        await activate(button(pending, 'Check this save'));
+        if (replacement) localStorage.setItem(key, replacement); else localStorage.removeItem(key);
+      } finally {
+        finish();
+        await flush();
+      }
+      const current = packet(view);
+      expect(button(current, 'Read save status again')).toBeTruthy();
+      expect(current.textContent).toMatch(/draft.*(?:still|retained|kept)|(?:still|retained|kept).*draft/i);
+      expect(current.textContent).not.toContain('Export Word documents');
+      expect(localStorage.getItem(key)).toBe(replacement);
+      await activate(button(current, 'Read save status again'));
+      expect(localStorage.getItem(key)).toBe(replacement);
+      expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+      expect(packet(view).textContent).not.toContain('Retry the same save');
+      expect(packet(view).textContent).not.toContain('Close unfinished save');
+    });
+
+    it('can deliberately read and Check a second real save that acquires the slot during Resume', async () => {
+      const { f, view, key, pending } = await competingVisit(entry, 'Check');
+      await activate(button(pending, 'Check this save'));
+      expectWinner(view);
+      const writer = await reviewSecondAttempt(f);
+      const finish = f.delayContext();
+      try {
+        await activate(button(packet(view), 'Resume my draft'));
+        await activate(button(packet(writer), 'Save reviewed version'));
+        writer.retire();
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      } finally {
+        finish();
+        await flush();
+      }
+      expectWinner(view);
+      const held = effects();
+      await activate(button(packet(view), 'Resume my draft'));
+      expect(effects()).toEqual(held);
+      const readStatus = button(packet(view), 'Read save status again');
+      await activate(readStatus);
+      expect(effects()).toEqual(held);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      const checking = packet(view);
+      expect(checking.textContent).toContain(letterText);
+      expect(checking.textContent).toContain(savedAt);
+      expect(checking.textContent).toMatch(/draft.*(?:still|retained|kept)|(?:still|retained|kept).*draft/i);
+      expect(checking.textContent).not.toContain(rivalDraft.narrative);
+      expect(checking.textContent).not.toContain(updated);
+      await activate(button(checking, 'Export Word documents'));
+      await activate(button(packet(view), 'Check this save'));
+      expect(calls('check_application_packet_save')).toEqual([
+        ['check_application_packet_save', { input: operation }], ['check_application_packet_save', { input: secondOperation }],
+      ]);
+      expect(localStorage.getItem(key)).toBeNull();
+      const confirmed = packet(view);
+      expect(confirmed.textContent).toContain(rivalDraft.narrative);
+      expect(confirmed.textContent).toContain(newerSavedAt);
+      expect(confirmed.textContent).not.toContain(updated);
+      await activate(button(confirmed, 'Export Word documents'));
+      expect(calls('export_application_packet')).toEqual([operation, secondOperation].map(attempt =>
+        ['export_application_packet', { input: { ...scopeFor(original), operationId: attempt.operationId } }]));
+      await activate(button(packet(view), 'Resume my draft'));
+      const editor = packet(view);
+      expectDraft(editor, newerDraft, [secondFact.contribution, fact.contribution]);
+      const latest = { ...newerDraft, baseVersion: 2 };
+      const next = { ...newerOperation, operationId: id(196) };
+      f.expectReview(latest, next);
+      await activate(button(editor, 'Review CV and cover letter'));
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', { input: latest }]);
+      expect(calls('save_application_packet')).toEqual([operation, secondOperation].map(attempt =>
+        ['save_application_packet', { input: attempt }]));
+      expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it.each(['changed', 'removed'] as const)('keeps earlier excluded words through a failed reload when a second fact is %s', async fault => {
+      const { f, view, pending } = await competingVisit(entry, 'Check');
+      await activate(button(pending, 'Check this save'));
+      const receipt = expectWinner(view);
+      const history = [{ operationId: operation.operationId, version: 1, savedAt }];
+      const firstChanged = { ...fact, revision: id(197), contribution: 'Mapped a newly confirmed sample boundary.' };
+      f.replaceContext({ facts: [firstChanged, secondFact], history });
+      await activate(button(receipt, 'Resume my draft'));
+      const firstEditor = packet(view);
+      const excludedFirst = newerDraft.facts[1], excludedSecond = newerDraft.facts[0];
+      expectExcluded(firstEditor, excludedFirst);
+      expect(checked(firstEditor, 'Include ' + firstChanged.contribution)).toBe(false);
+      expectDraft(firstEditor, { ...newerDraft, facts: [excludedSecond] }, [secondFact.contribution]);
+
+      const secondChanged = { ...secondFact, revision: id(198), contribution: 'Confirmed new readings for the sampling stations.' };
+      f.replaceContext({ facts: fault === 'removed' ? [firstChanged] : [firstChanged, secondChanged], history });
+      f.refuseStaleReview();
+      await activate(button(firstEditor, 'Review CV and cover letter'));
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', {
+        input: { ...newerDraft, baseVersion: 1, facts: [excludedSecond] },
+      }]);
+      f.loseCurrentFacts();
+      await activate(button(firstEditor, 'Refresh listing and facts'));
+      expectExcluded(packet(view), excludedFirst);
+      f.restoreCurrentFacts();
+      await activate(button(packet(view), 'Refresh listing and facts'));
+      const current = packet(view);
+      expectExcluded(current, excludedFirst, excludedSecond);
+      expectDraft(current, { ...newerDraft, facts: [] }, []);
+      expect(checked(current, 'Include ' + firstChanged.contribution)).toBe(false);
+      if (fault === 'removed') expect(current.textContent).not.toContain('Include ' + secondFact.contribution);
+      else expect(checked(current, 'Include ' + secondChanged.contribution)).toBe(false);
+      const eligible = fault === 'removed' ? firstChanged : secondChanged;
+      const corrected = { ...excludedSecond, id: eligible.id, revision: eligible.revision,
+        cv: 'Recorded the new level comparisons.', letter: 'My current notes compare the confirmed readings.' };
+      input(current, 'Include ' + eligible.contribution).click();
+      writeFact(wordings(current)[0], corrected);
+      const accepted = { ...newerDraft, baseVersion: 1, facts: [corrected] };
+      const attempt = { ...newerOperation, operationId: id(199) };
+      f.expectReview(accepted, attempt);
+      await activate(button(current, 'Review CV and cover letter'));
+      const reviewed = packet(view);
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', { input: accepted }]);
+      expectExcluded(reviewed, excludedFirst, excludedSecond);
+      expectNoExcludedDocuments(reviewed, excludedFirst, excludedSecond);
+      const back = button(reviewed, 'Back to listing');
+      await activate(back);
+      await activate(button(reviewed, 'Keep editing'));
+      expect(document.activeElement).toBe(back);
+      expectExcluded(reviewed, excludedFirst, excludedSecond);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+      expect(calls('export_application_packet')).toEqual([]);
+    });
+
+    it.each(['Check', 'Retry', 'Close with a winner', 'Close without a winner'] as const)(
+      'preserves the mounted draft through %s and explicit departure choices', async recovery => {
+        const { f, view, key, pending, staleSave, finishOriginal, before } = await competingVisit(entry, recovery);
+        const originalCall = { input: operation };
+        try {
+          await activate(button(pending, 'Check this save'));
+          if (recovery !== 'Check') {
+            const absent = packet(view);
+            expect(button(absent, 'Retry the same save')).toBeTruthy();
+            expect(button(absent, 'Close unfinished save')).toBeTruthy();
+            expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+            expect(f.saved).toBeNull();
+            if (recovery === 'Close with a winner') {
+              finishOriginal(true);
+              await flush();
+              expect(f.saved?.operation).toEqual(operation);
+            }
+            await activate(button(absent, recovery === 'Retry' ? 'Retry the same save' : 'Close unfinished save'));
+          }
+          expect(localStorage.getItem(key)).toBeNull();
+          expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', originalCall]]);
+          expect(calls('close_unfinished_packet_save')).toEqual(recovery.startsWith('Close')
+            ? [['close_unfinished_packet_save', originalCall]] : []);
+          expect(calls('save_application_packet')).toEqual(Array(recovery === 'Retry' ? 2 : 1)
+            .fill(['save_application_packet', originalCall]));
+          if (recovery === 'Close without a winner') {
+            expect(f.saved).toBeNull();
+            const continued = packet(view);
+            expect(continued.querySelector('[role=status]')?.textContent).toMatch(/no new version/i);
+            expectDraft(continued, newerDraft, [secondFact.contribution, fact.contribution]);
+            expect(button(continued, 'Review CV and cover letter')).toBeTruthy();
+            expect(continued.textContent).not.toContain('Export Word documents');
+          } else {
+            const receipt = expectWinner(view);
+            expect(f.saved?.operation).toEqual(operation);
+            expect(f.saved?.reviewed.draft.narrative).toBe(motivation);
+            expect(calls('export_application_packet')).toEqual([]);
+            await activate(button(receipt, 'Export Word documents'));
+            expect(calls('export_application_packet')).toEqual([['export_application_packet', {
+              input: { ...scopeFor(original), operationId: operation.operationId },
+            }]]);
+            expect(receipt.querySelector('[role=status]')?.textContent).toContain(paths.cv);
+            expect(receipt.querySelector('[role=status]')?.textContent).toContain(paths.letter);
+            expect(button(receipt, 'Resume my draft')).toBeTruthy();
+            const revise = [...receipt.querySelectorAll('button')].find(control =>
+              control.textContent === 'Revise this version' && !control.disabled &&
+              control.getAttribute('aria-disabled') !== 'true' && !control.closest('[hidden]'));
+            if (revise) {
+              const beforeRevise = effects();
+              await activate(revise);
+              await activate(button(receipt, 'Keep editing'));
+              expect(packet(view)).toBe(receipt);
+              expect(effects()).toEqual(beforeRevise);
+            }
+          }
+          const current = packet(view);
+          const sinceResolution = effects();
+          staleSave.click();
+          expect(effects()).toEqual(sinceResolution);
+          const back = button(current, 'Back to listing');
+          await activate(back);
+          const staleDiscard = button(current, 'Discard edits and go back');
+          await activate(button(current, 'Keep editing'));
+          expect(document.activeElement).toBe(back);
+          staleDiscard.click();
+          expect(packet(view)).toBe(current);
+          const leave = entry === 'Agent' ? button(view.host, 'Back to goal') : action(view, 'open-agent');
+          await activate(leave);
+          await activate(choice(view, current).keep);
+          expect(document.activeElement).toBe(leave);
+          expect(packet(view)).toBe(current);
+          expect(effects()).toEqual(sinceResolution);
+          expect(calls('preview_application_packet')).toEqual(before.filter(([name]) => name === 'preview_application_packet'));
+          await activate(back);
+          await activate(button(current, 'Discard edits and go back'));
+          expect(view.host.querySelector('.packet-editor')).toBeNull();
+          expect(document.activeElement?.getAttribute('aria-label')).toContain(original.listingId);
+          expect(effects()).toEqual(sinceResolution);
+          expect(f.unexpectedEffects).toEqual([]);
+        } finally {
+          if (recovery === 'Close with a winner') finishOriginal(false);
+        }
+      },
+    );
+
+    it('keeps both choices through refused reads and resumes only with current exact evidence', async () => {
+      const { f, view, key, pending } = await competingVisit(entry, 'Check');
+      const check = button(pending, 'Check this save');
+      f.refuseNextCheck();
+      await activate(check);
+      expect(packet(view)).toBe(pending);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      expect(pending.textContent).not.toContain('Resume my draft');
+      expect(pending.textContent).not.toContain('Retry the same save');
+      await activate(check);
+      const receipt = expectWinner(view);
+      const resume = button(receipt, 'Resume my draft');
+      const exact = { operationId: operation.operationId, version: 1, savedAt };
+      const revisedFact = { ...fact, revision: id(193), contribution: 'Mapped the freshwater habitat and checked its sample boundaries.' };
+      const currentFacts = [revisedFact, secondFact];
+      const before = effects();
+      f.loseCurrentFacts();
+      await activate(resume);
+      expectWinner(view);
+      f.restoreCurrentFacts();
+      f.replaceContext({ facts: currentFacts, history: [{ ...exact, savedAt: newerSavedAt }] });
+      await activate(button(packet(view), 'Resume my draft'));
+      expectWinner(view);
+
+      f.replaceContext({ facts: currentFacts, history: [exact] });
+      const finish = f.delayContext();
+      const staleResume = button(packet(view), 'Resume my draft');
+      try {
+        await activate(staleResume);
+        // A second writer now owns the slot. Neither choice may silently adopt or clear it.
+        localStorage.setItem(key, JSON.stringify(newerOperation));
+      } finally {
+        finish();
+        await flush();
+      }
+      expectWinner(view);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(newerOperation));
+      const refused = effects();
+      await activate(button(packet(view), 'Resume my draft'));
+      expect(effects()).toEqual(refused);
+      expectWinner(view);
+      localStorage.removeItem(key);
+      await activate(button(packet(view), 'Resume my draft'));
+      const editor = packet(view);
+      expect(editor.querySelector('[role=status]')?.textContent).toMatch(/changed|current revision/i);
+      expect(editor.textContent).toContain(revisedFact.contribution);
+      expect(checked(editor, 'Include ' + revisedFact.contribution)).toBe(false);
+      expectDraft(editor, { ...newerDraft, facts: [newerDraft.facts[0]] }, [secondFact.contribution]);
+      expectExcluded(editor, newerDraft.facts[1]);
+      expect(effects().slice(before.length)).toEqual(Array(4).fill(['get_packet_context', { input: scopeFor(original) }]));
+      staleResume.click();
+      expect(effects().slice(before.length)).toHaveLength(4);
+      expect(editor.textContent).not.toContain('Save reviewed version');
+      const corrected = { ...newerDraft.facts[1], revision: revisedFact.revision,
+        cv: 'Mapped and checked the current sample boundaries.', letter: 'I confirmed the boundaries in the newest survey.' };
+      input(editor, 'Include ' + revisedFact.contribution).click();
+      writeFact(wordings(editor)[1], corrected);
+      const request = { ...newerDraft, baseVersion: 1, facts: [newerDraft.facts[0], corrected] };
+      const fresh = { ...newerOperation, operationId: id(194), digest: 'e'.repeat(64) };
+      f.expectReview(request, fresh);
+      await activate(button(editor, 'Review CV and cover letter'));
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', { input: request }]);
+      const reviewed = packet(view);
+      expect(reviewed.textContent).toContain(updated);
+      expect(reviewed.textContent).toContain(corrected.cv);
+      expectExcluded(reviewed, newerDraft.facts[1]);
+      expectNoExcludedDocuments(reviewed, newerDraft.facts[1]);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+      expect(calls('check_application_packet_save')).toEqual(Array(2).fill(['check_application_packet_save', { input: operation }]));
+      expect(calls('export_application_packet')).toEqual([]);
+      expect(localStorage.getItem(key)).toBeNull();
+      await activate(button(reviewed, 'Back to listing'));
+      await activate(button(reviewed, 'Discard edits and go back'));
+      expect(view.host.querySelector('.packet-editor')).toBeNull();
+      expect(document.activeElement?.getAttribute('aria-label')).toContain(original.listingId);
+      expect(f.unexpectedEffects).toEqual([]);
+    });
+  });
+
+  it('refuses a substituted save reference while a prepared search decision settles', async () => {
+    const reviewId = id(190);
+    let finish!: (result: WithdrawResult) => void;
+    const withdrawal = new Promise<WithdrawResult>(resolve => { finish = resolve; });
+    const withdraw = vi.fn<SearchAdapter['withdraw']>(() => withdrawal);
+    const start = vi.fn<SearchAdapter['start']>(async () => ({ status: 'unavailable' }));
+    const searchAdapter: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
+      prepare: async () => ({ status: 'review', review: { reviewId, goalId: earlier.id,
+        tool: 'local_listing_fixture_v1', fixtureInput: { title: earlier.title, aim: earlier.aim } } }) };
+    const f = fixture({ searchAdapter });
+    const view = f.mount();
+    await openEnteredGoal(view, original);
+    const search = view.host.querySelector<HTMLElement>('.goal-search-host')!;
+    await activate(button(search, 'Prepare search'));
+    await activate(button(search, 'Review search'));
+    expect(button(search, 'Run search')).toBeTruthy();
+    await prepareEntered(view, 'Direct', original);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const pending = packet(view);
+    const before = effects();
+    expect(button(pending, 'Check this save')).toBeTruthy();
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const replacement = { ...operation, digest: newerOperation.digest };
+    try {
+      await activate(action(view, 'open-agent'));
+      expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId });
+      expect(view.host.contains(pending)).toBe(true);
+      localStorage.setItem(key, JSON.stringify(replacement));
+    } finally {
+      finish({ status: 'withdrawn' });
+      await flush();
+    }
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(view.host.contains(pending)).toBe(true);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(replacement);
+    expect(effects()).toEqual(before);
+    expect(calls('get_goal_agent_session')).toEqual([]);
+    expect(start).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile } from './application-packet';
+import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
 import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
@@ -532,9 +532,10 @@ export function mountManualListings(
 export function mountGoalManualListings(
   host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host, goalTitle?: string,
   profile?: ApplicationProfile,
+  registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'Entered manually');
   const reads = savedSourceReads(group);
   const list = node(doc, 'div');
   const controls = node(doc, 'div');
@@ -547,29 +548,36 @@ export function mountGoalManualListings(
   const seen = new Set<string>();
   let live = true;
   let busy = false;
-  let preparation: { dispose(): void } | null = null;
+  let preparation: { dispose(): void; interruptGoalDeparture(): void } | null = null;
+  toggle.addEventListener('click', () => { if (body.hidden) preparation?.interruptGoalDeparture(); });
 
   function prepare(item: ManualListing, action: HTMLButtonElement, kind: 'assessment' | 'packet') {
-    if (!live || busy || preparation || !group.open || !list.contains(action) ||
+    if (!live || busy || preparation || !group.isConnected || body.hidden || !list.contains(action) ||
       item.goalId !== goalId || !seen.has(item.listingId)) return;
     const editor = node(doc, kind === 'packet' ? 'div' : 'section');
     editor.className = 'vacancy-search';
+    let mounted: { dispose(): void; interruptGoalDeparture?(): void } | undefined;
+    const visit = { dispose: () => mounted?.dispose(), interruptGoalDeparture: () => mounted?.interruptGoalDeparture?.() };
+    preparation = visit;
     list.hidden = controls.hidden = true;
     body.append(editor);
     const scope = { goalId, vacancyId: 'manual:' + item.listingId };
     const expected = { listing: item, goalTitle };
     const back = () => {
-      if (!live || !preparation || !body.contains(editor)) return;
-      preparation.dispose();
+      if (!live || preparation !== visit || !body.contains(editor)) return;
+      visit.dispose();
       preparation = null;
       editor.remove();
       list.hidden = controls.hidden = false;
-      if (group.open) focusWorkspaceControl(action);
-      else focusWorkspaceControl(summary);
+      if (body.hidden) focusWorkspaceControl(toggle);
+      else focusWorkspaceControl(action);
     };
-    preparation = kind === 'assessment'
+    const instance = kind === 'assessment'
       ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
-      : mountEnteredApplication(editor, scope, back, expected, profile);
+      : mountEnteredApplication(editor, scope, back, expected, profile,
+        registerPacket && { register: registerPacket, reveal: () => setExpanded(true) });
+    if (live && preparation === visit) mounted = instance;
+    else instance.dispose();
   }
 
   function record(item: ManualListing) {
@@ -594,7 +602,7 @@ export function mountGoalManualListings(
 
   function pageAction(label: string, after: string | null) {
     const action = button(doc, label, () => {
-      if (controls.contains(action)) void load(after, action);
+      if (group.isConnected && !body.hidden && controls.contains(action)) void load(after, action);
     });
     controls.replaceChildren(action);
     return action;
@@ -607,7 +615,7 @@ export function mountGoalManualListings(
     owner?.setAttribute('aria-disabled', 'true');
     const loaded = seen.size ? `${seen.size} loaded · ` : '';
     read.update(() => report(loaded + 'Checking linked listings…', 'checking'));
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const { listings, nextAfterListingId: next } = await api.list(goalId, after);
       if (!live) return;
@@ -633,10 +641,10 @@ export function mountGoalManualListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
     }
   }
 
   void load(null);
-  return { dispose() { live = false; preparation?.dispose(); reads.dispose(); } };
+  return { setExpanded, dispose() { live = false; preparation?.dispose(); reads.dispose(); } };
 }

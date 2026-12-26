@@ -117,6 +117,7 @@ export function mountApplicationSend(
   version: Version,
   back: () => void,
   call: Invoke = invoke,
+  onChange?: () => void,
 ) {
   const doc = host.ownerDocument;
   let alive = true,
@@ -129,6 +130,7 @@ export function mountApplicationSend(
     awaiting = false,
     hideCheckpoint: (() => void) | null = null;
   const form: Form = { name: '', replyAddress: '', message: '' };
+  let panel: HTMLElement | null = null;
   const native = (cmd: string, input?: unknown) =>
     waitForNativeResponse(call(cmd, input === undefined ? undefined : { input }), 15_000);
   function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
@@ -327,7 +329,9 @@ export function mountApplicationSend(
         t.maxLength = limit;
         t.disabled = busy;
         t.oninput = () => {
+          if (panel !== p || p.parentElement !== host || form[key] === t.value) return;
           form[key] = t.value;
+          onChange?.();
         };
         l.append(t);
         p.append(l);
@@ -423,14 +427,27 @@ export function mountApplicationSend(
     const status = node('p', busy ? 'Checking this operation…' : note);
     status.setAttribute('role', 'status');
     p.append(status, button('Back to saved packet', back));
+    panel = p;
     host.replaceChildren(p);
+    onChange?.();
     if (focus) title.focus();
   }
   void run(load);
-  return () => {
+  function dispose() {
     alive = false;
     hideCheckpoint?.();
     if (pane === 'review' && review)
       void native('dismiss_application_review', identity(review)).catch(() => {});
-  };
+  }
+  return Object.assign(dispose, {
+    departurePanel() {
+      if (!alive || busy || awaiting || panel?.parentElement !== host || pane === 'loading' || pane === 'review') return null;
+      if (pane === 'attempt' && attempt?.state !== 'sent' && attempt?.state !== 'stopped') return null;
+      if (!Object.values(form).some(Boolean)) return panel;
+      // The exact sent receipt owns these submitted values. A different receipt cannot clear a local form.
+      return pane === 'attempt' && attempt?.state === 'sent' && review?.packetVersion === version.operationId &&
+        review.form.name === form.name && review.form.replyAddress === form.replyAddress && review.form.message === form.message
+        ? panel : null;
+    },
+  });
 }
