@@ -331,11 +331,20 @@ fn first_reservation_commits_to_the_current_confirmation_of_the_exact_saved_file
             .unwrap()
     };
     let evidence = reopen(&original_binding, &latest);
-    assert_eq!(evidence.claim.file_version_id, original_binding.file_version_id);
+    assert_eq!(
+        evidence.claim.file_version_id,
+        original_binding.file_version_id
+    );
     assert_eq!(evidence.operation, latest.operation);
     let sealed = evidence.commitment().unwrap();
-    assert_eq!(sealed, reopen(&original_binding, &latest).commitment().unwrap());
-    assert_ne!(sealed, reopen(&original_binding, &first).commitment().unwrap());
+    assert_eq!(
+        sealed,
+        reopen(&original_binding, &latest).commitment().unwrap()
+    );
+    assert_ne!(
+        sealed,
+        reopen(&original_binding, &first).commitment().unwrap()
+    );
 
     let mut sibling = original_binding.clone();
     sibling.file_version_id = "same-word-bytes-other-version".into();

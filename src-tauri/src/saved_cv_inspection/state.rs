@@ -2961,7 +2961,9 @@ mod tests {
         assert_eq!(
             *checked_continuation(cold.check(
                 &saved,
-                &AdmissionCheck::OriginalReservation { reservation: proof.clone() },
+                &AdmissionCheck::OriginalReservation {
+                    reservation: proof.clone()
+                },
                 &ARTIFACTS,
             )),
             proof
