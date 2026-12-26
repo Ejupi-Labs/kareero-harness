@@ -1,5 +1,6 @@
 mod competing_removal;
 mod lost_reply;
+mod next_page;
 mod original_profile;
 mod recovery_final_decisions;
 mod recovery_process;
