@@ -890,6 +890,74 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 entry.update(identity=entry["path"], rect=(20, 40, 100, 30))
             return tree
 
+        for stage, fault, expected in (
+            ("add", "stable", None), ("add", "moved", None),
+            ("add", "replaced", "focus-identity"), ("add", "window", "focus-keyboard-window"),
+            ("add", "expired", "focus-deadline"), ("add", "hidden", "focus-target"),
+            ("add", "ancestor", "focus-ancestor"), ("add", "mixed", "focus-rival"),
+            ("add", "unrelated", "focus-rival"), ("pending", "missing", None),
+            ("pending", "rival", "focus-rival"), ("first", "missing", "focus-target"),
+            ("first", "ancestor", "focus-ancestor"), ("last", "unrelated", "focus-rival"),
+            ("last", "window", "focus-keyboard-window"),
+        ):
+            with self.subTest(stage=stage, fault=fault):
+                app = Mock(window="0x29", _word_draft_exact_inventory=False)
+                initial, add = inventory("reading"), inventory("reading")
+                pending, first, last = inventory("reading"), inventory("editing"), inventory("editing")
+                target, sample = {"add": (add[7], add), "pending": (pending[7], pending),
+                                  "first": (first[6], first), "last": (last[6], last)}[stage]
+                later = []
+                if fault == "moved":
+                    later = [inventory("reading")]
+                    target["states"].remove("FOCUSED")
+                elif fault == "replaced":
+                    target["identity"] = "replacement"
+                elif fault == "hidden":
+                    target["states"].remove("SHOWING")
+                elif fault == "missing":
+                    target["states"].remove("FOCUSED")
+                    if stage == "pending":
+                        pending[2]["states"].add("BUSY")
+                if fault in ("ancestor", "mixed"):
+                    sample.append(row((0, 1, 3) if stage == "first" else (), "document"))
+                    sample[-1].update(identity="structural-ancestor")
+                    sample[-1]["states"].add("FOCUSED")
+                if fault in ("unrelated", "mixed", "rival"):
+                    sample.append(row((2,), "frame" if fault == "unrelated" else "push button"))
+                    sample[-1].update(identity="outside-company")
+                    sample[-1]["states"].add("FOCUSED")
+                    if stage == "pending":
+                        pending[2]["states"].add("BUSY")
+                samples = [initial, add, *later]
+                if stage == "pending":
+                    samples.append(pending)
+                samples.extend((first, last))
+                windows = 0
+
+                def input_command(*args, **kwargs):
+                    nonlocal windows
+                    self.assertEqual(args, ("xdotool", "getwindowfocus"))
+                    windows += 1
+                    return "42" if fault == "window" and windows == (1 if stage == "add" else 4) else "41"
+
+                desktop = SimpleNamespace(input_command=input_command)
+                clock = [100, 100, 100, 100, 124] if fault == "expired" else None
+                with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                      patch.object(driver, "snapshot", side_effect=samples),
+                      patch.object(driver.time, "monotonic", side_effect=clock,
+                                   return_value=100),
+                      patch.object(driver.time, "sleep")):
+                    if expected is None:
+                        self.assertIs(driver.open_empty_note_editor(app, panel), last[6])
+                    else:
+                        step = "add" if stage == "add" else "editing"
+                        with self.assertRaisesRegex(CheckFailure, f"^company-draft-private-note-{step}-{expected}$"):
+                            driver.open_empty_note_editor(app, panel)
+                keys = [("Tab",)] if fault == "moved" else []
+                if expected is None or stage != "add":
+                    keys.append(("Return",))
+                self.assertEqual([call.args for call in app.key.call_args_list], keys)
+
         for fault in ("immediate", "pending", "expired", "changed waiting view", "tree failure",
                       "foreign company", "replaced company heading", "moved note", "replaced note heading",
                       "missing target", "duplicated target", "foreign target", "replaced target",
