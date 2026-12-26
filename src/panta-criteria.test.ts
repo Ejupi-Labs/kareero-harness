@@ -714,3 +714,45 @@ it('does not repopulate the Agent form from an earlier comparison after navigati
   expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
   expect(data.provider.mock.calls.every(([cmd]) => cmd === 'list_goal_vacancies')).toBe(true);
 });
+
+it.each(['direct', 'agent'] as const)('keeps the saved comparison outside the unchanged %s search form', async path => {
+  for (const hasSaved of [false, true]) {
+    const data = fixture();
+    if (hasSaved) data.records.set(goal.id, saved());
+    const view = mount(data); await view.open(path); view.enter(second);
+    const controls = view.controls();
+    const form = controls.terms.form!;
+    const trigger = view.button('Saved criteria');
+    const review = view.button('Review search');
+    expect(form.contains(trigger)).toBe(true);
+    expect(review.form).toBe(form);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    view.click('Saved criteria'); await flush();
+    const panel = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+    expect(panel).not.toBeNull();
+    expect(form.nextElementSibling).toBe(panel);
+    expect(form.contains(panel)).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe(panel.id);
+    expect(view.root.querySelectorAll('#saved-panta-criteria')).toHaveLength(1);
+    expect(panel.getAttribute('aria-labelledby')).toBe(panel.querySelector('h3')?.id);
+    expect(panel.querySelectorAll('[role=status]')).toHaveLength(1);
+    expect(panel.firstElementChild).toBe(panel.querySelector('h3'));
+    for (const button of panel.querySelectorAll('button')) expect(button.form).toBeNull();
+    expect(view.controls()).toEqual(controls);
+    expect(view.values()).toEqual(second);
+    const action = hasSaved ? 'Fill form' : 'Save current criteria';
+    view.click(action); view.click('Cancel');
+    expect(document.activeElement).toBe(view.button(action));
+    expect(panel.hidden).toBe(false);
+    expect(view.values()).toEqual(second);
+    view.click('Cancel');
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(view.controls()).toEqual(controls);
+    expect(view.values()).toEqual(second);
+    expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+    expect(providerOperations(data)).toEqual([]);
+    view.dispose(); await flush();
+  }
+});
