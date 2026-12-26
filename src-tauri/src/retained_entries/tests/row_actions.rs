@@ -744,3 +744,93 @@ async fn durable_destination_check_reopens_by_operation_after_forget_without_a_r
         no_more_reads(&page).await;
     }
 }
+
+#[tokio::test]
+async fn acknowledgement_rechecks_the_destination_and_retires_only_the_original_reference() {
+    use RetainedRowStatus::*;
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let view = released(&page.owner, caller, page.entry, page.selection);
+        let owner = &page.owner;
+        let entry = page.entry;
+        let first = view.pending.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, view.display, &view.pending)
+                .unwrap(),
+            SourceKept
+        );
+        let second_view = released(&owner, caller, entry, page.selection);
+        let second = second_view.pending.operation;
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, second_view.display, &second_view.pending)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(
+            owner.check_retained_recovery(caller, entry, first).unwrap(),
+            SourceKept
+        );
+        let (stale, status) = owner
+            .review_retained_recovery_ack(caller, entry, first)
+            .unwrap();
+        assert_eq!(status, SourceKept);
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, second, stale)
+                .is_err()
+        );
+        let goal = f.first.to_string();
+        let sources = pending_source_store::list(&caller.profile, &goal).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(pending_source_store::remove(&caller.profile, &goal, &sources[0].id).unwrap());
+        assert_eq!(
+            owner.check_retained_recovery(caller, entry, first).unwrap(),
+            SourceRemoved
+        );
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, first, stale)
+                .is_err()
+        );
+        let (current, status) = owner
+            .review_retained_recovery_ack(caller, entry, first)
+            .unwrap();
+        assert_eq!(status, SourceRemoved);
+        let provider = caller.profile.join("swiss-listing-access");
+        let before = original_files(&provider);
+        let destination = caller.profile.join("pending-panta-sources-v2.sqlite3");
+        let destination_before = fs::read(&destination).unwrap();
+        owner
+            .ack_retained_recovery(caller, entry, first, current)
+            .unwrap();
+        assert!(
+            owner
+                .ack_retained_recovery(caller, entry, first, current)
+                .is_err()
+        );
+        assert!(owner.check_retained_recovery(caller, entry, first).is_err());
+        assert_eq!(
+            owner
+                .check_retained_recovery(caller, entry, second)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(original_files(&provider), before);
+        assert_eq!(fs::read(destination).unwrap(), destination_before);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), page.listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}

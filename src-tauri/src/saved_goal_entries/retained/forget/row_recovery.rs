@@ -354,6 +354,27 @@ impl Binding {
 }
 
 impl Entries {
+    #[cfg(test)]
+    pub(crate) fn review_retained_recovery_ack(
+        &self,
+        _: &Caller,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<(Uuid, RetainedRowStatus), Unavailable> {
+        Err(Unavailable)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ack_retained_recovery(
+        &self,
+        _: &Caller,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
     pub(crate) fn list_retained_recovery(
         &self,
         caller: &Caller,
