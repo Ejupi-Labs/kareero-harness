@@ -1455,6 +1455,8 @@ class Run:
             self.progress.mark("inspection", ordinal)
             self.inspection(case, route, journey)
         import first_reservation
+        require(all(self.report[key] == count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
+        self.no_actors()
         require(all(self.report[key] == 0 for key in first_reservation.COUNTS), "RESERVATION_COUNTS")
         self.report["case"] = "FIRST_RESERVATION"
         for ordinal, (route, writer_first, case, journey) in enumerate(journeys, 1):
@@ -1462,6 +1464,8 @@ class Run:
             qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
             qualify(self, case, route, journey)
         import later_word_save
+        require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
+        self.no_actors()
         require(all(self.report[key] == 0 for key in later_word_save.COUNTS), "RESERVATION_COUNTS")
         earlier_journeys = [journey for _, _, _, journey in journeys]
         for route in ("campaign", "panta"):

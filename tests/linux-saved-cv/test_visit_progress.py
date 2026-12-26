@@ -15,6 +15,7 @@ STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
     ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("interrupted-reservation", 8), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
+RESERVATION_TRANSITION = STEPS.index(("first-reservation", 1))
 TRANSITION = STEPS.index(("later-word-save", 1))
 REORDER_TRANSITION = STEPS.index(("reorder", 1))
 INTERRUPTION_TRANSITION = STEPS.index(("interrupted-reservation", 1))
@@ -25,7 +26,57 @@ def wire(steps=STEPS, digest=DIGEST):
 
 
 class VisitBudgetTests(unittest.TestCase):
-    def test_exact_first_deadline_prevents_transition_and_cannot_restart(self):
+    def test_exact_reservation_start_earns_one_non_sliding_window(self):
+        import visit_progress as progress
+
+        self.assertEqual(RESERVATION_TRANSITION, 78)
+        self.assertEqual(len(STEPS), 111)
+        for start_at in (729.0, 730.0):
+            with self.subTest(start_at=start_at):
+                trace = StringIO()
+                now = [10.0]
+                with (patch.object(progress.time, "monotonic", side_effect=lambda: now[0]),
+                      patch.object(progress.signal, "setitimer") as timer):
+                    with progress.VisitProgress(DIGEST, trace) as visit:
+                        for step in STEPS[:RESERVATION_TRANSITION]:
+                            visit.mark(*step)
+                        self.assertEqual(visit.deadline, 730.0)
+                        now[0] = start_at
+                        if start_at == 730.0:
+                            with self.assertRaises(progress.VisitTimeout):
+                                visit.mark("first-reservation", 1)
+                            self.assertEqual(trace.getvalue().encode(), wire(STEPS[:RESERVATION_TRANSITION]))
+                            continue
+                        for invalid in (("first-reservation", 2), ("later-word-save", 1)):
+                            with self.assertRaises(ValueError):
+                                visit.mark(*invalid)
+                            self.assertEqual(visit.deadline, 730.0)
+                        visit.mark("first-reservation", 1)
+                        self.assertEqual(visit.deadline, start_at + 720)
+                        with self.assertRaises(ValueError):
+                            visit.mark("first-reservation", 1)
+                        now[0] += 719
+                        visit._alarm()
+                        timer.assert_called_with(progress.signal.ITIMER_REAL, 1)
+                        for step in STEPS[RESERVATION_TRANSITION + 1:TRANSITION]:
+                            visit.mark(*step)
+                        visit.mark("later-word-save", 1)
+                        self.assertEqual(visit.deadline, now[0] + 840)
+                        self.assertEqual(trace.getvalue().encode(), wire(STEPS[:TRANSITION + 1]))
+
+    def test_separate_bound_observer_without_v9_marks_has_only_original_window(self):
+        import visit_progress as progress
+
+        with (patch.object(progress.time, "monotonic", side_effect=(10, 10, 730)),
+              patch.object(progress.signal, "setitimer")):
+            trace = StringIO()
+            with progress.VisitProgress(DIGEST, trace) as visit:
+                self.assertEqual(visit.deadline, 730)
+                with self.assertRaises(progress.VisitTimeout):
+                    visit._time()
+        self.assertEqual(trace.getvalue(), "")
+
+    def test_exact_reservation_deadline_prevents_later_transition_and_cannot_restart(self):
         import visit_progress as progress
         source = StringIO()
         now = [30.0]
@@ -112,7 +163,8 @@ class VisitBudgetTests(unittest.TestCase):
 
     def test_each_budget_interrupts_a_blocking_wait(self):
         import visit_progress as progress
-        for boundary, length in (("ORIGINAL_SECONDS", 1), ("LATER_SECONDS", TRANSITION + 1),
+        for boundary, length in (("ORIGINAL_SECONDS", 1), ("RESERVATION_SECONDS", RESERVATION_TRANSITION + 1),
+                                 ("LATER_SECONDS", TRANSITION + 1),
                                  ("REORDER_SECONDS", REORDER_TRANSITION + 1),
                                  ("INTERRUPTION_SECONDS", INTERRUPTION_TRANSITION + 1)):
             with self.subTest(boundary=boundary), patch.object(progress, boundary, 0.05):

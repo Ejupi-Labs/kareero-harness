@@ -243,5 +243,79 @@ class ActivityRefusals(unittest.TestCase):
                     publication.closed_catalogue(path)
 
 
+class ReservationWindowRunControls(unittest.TestCase):
+    def test_real_matrix_earns_both_marks_only_with_exact_counts_and_no_actors(self):
+        import first_reservation
+        import later_word_save
+
+        class ReachedLaterSave(Exception):
+            pass
+
+        for fault in (None, "inspection-count", "inspection-survivor", "reservation-count", "reservation-survivor"):
+            with self.subTest(fault=fault):
+                run = object.__new__(publication.Run)
+                run.report = dict.fromkeys((*publication.EXPECTED_COUNTS, *publication.NATIVE_CHOICE_COUNTS,
+                                            *publication.PUBLISHED_SAVE_COUNTS, *publication.INSPECTION_COUNTS,
+                                            *first_reservation.COUNTS, *later_word_save.COUNTS), 0)
+                run.specimen = Mock()
+                run.publish = Mock(return_value=True)
+                for name in ("cold", "remember", "early", "race", "native_choice"):
+                    setattr(run, name, Mock())
+                run.publish.side_effect = lambda *args: args[-1] not in (
+                    "transient", "gap-empty", "gap-populated", "sibling-substitution", "sibling-content")
+                run.race.side_effect = lambda *args: run.report.update(publication.EXPECTED_COUNTS)
+                run.native_choice.side_effect = lambda *args: run.report.update(publication.NATIVE_CHOICE_COUNTS)
+
+                def entered_publication(route):
+                    run.report.update(publication.PUBLISHED_SAVE_COUNTS)
+                    return object(), object()
+
+                def inspected(*args):
+                    run.report.update(publication.INSPECTION_COUNTS)
+                    if fault == "inspection-count":
+                        run.report["inspectionActors"] -= 1
+
+                run.published_save = Mock(side_effect=entered_publication)
+                run.inspection = Mock(side_effect=inspected)
+                events = []
+
+                def mark(phase, ordinal):
+                    events.append((phase, ordinal))
+                    if phase == "later-word-save":
+                        raise ReachedLaterSave
+
+                def no_actors():
+                    reached_reservation = ("first-reservation", 1) in events
+                    phase = "reservation" if reached_reservation else "inspection"
+                    events.append((phase + "-retired", 0))
+                    if fault == phase + "-survivor":
+                        raise observe.Refusal("ORDINARY_RETIREMENT")
+
+                def reserved(*args):
+                    run.report.update(first_reservation.COUNTS)
+                    if fault == "reservation-count":
+                        run.report["reservationActors"] -= 1
+
+                run.progress = Mock()
+                run.progress.mark.side_effect = mark
+                run.no_actors = Mock(side_effect=no_actors)
+                with (patch.object(observe, "distinct_journeys"),
+                      patch.object(first_reservation, "writer_first", side_effect=reserved),
+                      patch.object(first_reservation, "guard_first", side_effect=reserved)):
+                    with self.assertRaises(ReachedLaterSave if fault is None else observe.Refusal):
+                        run.execute()
+
+                starts = [(phase, count) for phase, count in events if phase in ("first-reservation", "later-word-save")]
+                if fault is None:
+                    self.assertEqual(starts, [("first-reservation", ordinal) for ordinal in range(1, 5)]
+                                     + [("later-word-save", 1)])
+                    self.assertLess(events.index(("inspection-retired", 0)), events.index(("first-reservation", 1)))
+                    self.assertLess(events.index(("reservation-retired", 0)), events.index(("later-word-save", 1)))
+                elif fault.startswith("inspection"):
+                    self.assertEqual(starts, [])
+                else:
+                    self.assertEqual(starts, [("first-reservation", ordinal) for ordinal in range(1, 5)])
+
+
 if __name__ == "__main__":
     unittest.main()

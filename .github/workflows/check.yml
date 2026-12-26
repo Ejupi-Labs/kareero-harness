@@ -21,7 +21,7 @@ permissions:
 jobs:
   linux-native:
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv' && github.run_attempt == 1 && 85 || 50 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv' && github.run_attempt == 1 && 100 || 50 }}
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:

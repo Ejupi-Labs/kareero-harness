@@ -32,6 +32,41 @@ def deadline_refusal(role, observed_steps):
     return None
 
 
+INSPECTION_FIRST_STAGES = {
+    "prepare-original": ("check",),
+    "confirmed-readings": ("protocol", "check"),
+    "producer-ready": ("protocol", "check"),
+    "competitor-ready": ("protocol", "check"),
+    "writer-ready": ("protocol", "check"),
+    "materials-hold": ("protocol", "check"),
+    "proposal-payload": ("protocol", "check"),
+    "held-inventory": ("check",),
+    "held-locks": ("check",),
+    "held-comparison": ("check",),
+    "held-events": ("check",),
+    "competitor-refusal": ("protocol", "check"),
+    "writer-blocked": ("protocol", "check"),
+    "commit": ("protocol", "check"),
+    "release": ("protocol", "check"),
+    "response": ("protocol", "check"),
+    "writer-resumed": ("protocol", "check"),
+    "cold-first": ("protocol", "check"),
+    "cold-second": ("protocol", "check"),
+}
+
+
+def eligible_refusals(observed_steps):
+    steps = tuple(observed_steps)
+    deadlines = tuple(category for role in DEADLINE_ROLES
+                      if (category := deadline_refusal(role, steps)) is not None)
+    if len(steps) not in (3, 4) or steps != STEPS[:len(steps)]:
+        return deadlines
+    route = ("campaign", "panta")[len(steps) - 3]
+    return deadlines + tuple(f"inspection-first-{route}-{stage}-{kind}"
+                             for stage, kinds in INSPECTION_FIRST_STAGES.items()
+                             for kind in kinds)
+
+
 def deadline_trace(executable, refusal):
     return f"BOUND-VISIT-1 {executable} refusal {refusal}\n".encode("ascii")
 
@@ -59,7 +94,7 @@ def verify_receipt(raw, *, revision, tree, executable, observed_steps, cleanup, 
         require(payload.get("outcome") == "INCOMPLETE")
     if refusal is not None:
         require(payload.get("outcome") == "INCOMPLETE" and not any(cleanup.values())
-                and any(deadline_refusal(role, steps) == refusal for role in DEADLINE_ROLES))
+                and refusal in eligible_refusals(steps))
         expected["refusal"] = refusal
         require(raw == (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"))
     require(payload == expected)

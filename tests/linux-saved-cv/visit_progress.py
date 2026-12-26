@@ -6,6 +6,7 @@ import time
 
 
 ORIGINAL_SECONDS = 12 * 60
+RESERVATION_SECONDS = 12 * 60
 LATER_SECONDS = 14 * 60
 REORDER_SECONDS = 20 * 60
 INTERRUPTION_SECONDS = 14 * 60
@@ -76,7 +77,10 @@ class VisitProgress:
         if (self.completed or self.position == len(STEPS) or type(ordinal) is not int
                 or step != STEPS[self.position]):
             raise ValueError("unexpected visit step")
-        if step == ("later-word-save", 1):
+        if step == ("first-reservation", 1):
+            self.deadline = now + RESERVATION_SECONDS
+            self._arm()
+        elif step == ("later-word-save", 1):
             self.deadline = now + LATER_SECONDS
             self.later_started = True
             self._arm()

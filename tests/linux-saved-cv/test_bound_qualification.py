@@ -213,3 +213,36 @@ class BoundQualificationTests(unittest.TestCase):
                 self.assertEqual(out.getvalue().encode(), encode(receipt))
                 trace = inputs["trace"] if expected else b"".join(TRACE.splitlines(keepends=True)[:3])
                 self.assertEqual(err.getvalue().encode(), trace)
+
+    def test_guard_first_failure_requires_matching_route_stage_and_both_retired_streams(self):
+        lines = TRACE.splitlines(keepends=True)
+        for preceding, route in ((3, "campaign"), (4, "panta")):
+            for stage, kind in (("prepare-original", "check"), ("materials-hold", "protocol"),
+                                ("proposal-payload", "protocol"), ("held-locks", "check"),
+                                ("cold-first", "check"), ("cold-second", "check")):
+                with self.subTest(route=route, stage=stage):
+                    category = f"inspection-first-{route}-{stage}-{kind}"
+                    prefix = b"".join(lines[:preceding])
+                    suffix = f"BOUND-VISIT-1 {IMAGE} refusal {category}\n".encode()
+                    receipt = {key: value for key, value in PASS.items() if key != "counts"}
+                    receipt.update(outcome="INCOMPLETE", cleanup=False, refusal=category,
+                                   lastStep=STEPS[preceding - 1])
+                    inputs = dict(trace=prefix + suffix, status=1, raw=encode(receipt))
+                    self.assertEqual(self.result(**inputs), receipt)
+                    for changes in (
+                        dict(status=0), dict(status=124), dict(status=137), dict(cleanup="unconfirmed"),
+                        dict(raw=b""), dict(raw=inputs["raw"].rstrip()), dict(raw=encode(PASS)),
+                        dict(raw=encode({**receipt, "counts": COUNTS})),
+                        dict(raw=encode({**receipt, "cleanup": True})),
+                        dict(raw=encode({**receipt, "tree": "d" * 40})),
+                        dict(trace=prefix), dict(trace=prefix + suffix * 2),
+                        dict(trace=prefix + suffix.replace(IMAGE.encode(), b"d" * 64)),
+                        dict(trace=b"".join(lines[:2]) + suffix),
+                        dict(trace=b"".join(lines[:7 - preceding]) + suffix),
+                        dict(trace=TRACE + suffix),
+                    ):
+                        self.incomplete(**{**inputs, **changes})
+                    invalid = category.replace(stage, "unknown-stage")
+                    self.incomplete(**{**inputs, "trace": prefix + suffix.replace(category.encode(), invalid.encode()),
+                                       "raw": encode({**receipt, "refusal": invalid})})
+        self.assertEqual(self.result(), PASS)
