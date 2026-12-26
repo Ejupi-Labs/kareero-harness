@@ -45,11 +45,15 @@ fn step(chain: &mut History<'_>, next: Continuation, at: i64, data: Observation)
 }
 
 fn reply(chain: &History<'_>, at: i64, offset: u16) -> Observation {
+    reply_with_id(chain, at, offset, "already")
+}
+
+fn reply_with_id(chain: &History<'_>, at: i64, offset: u16, id: &str) -> Observation {
     let body = serde_json::to_vec(&json!({
         "count": null, "page_count": 1, "limit": 5, "offset": offset,
         "has_more": true, "next_offset": offset + 7, "snapshot_at": "2026-12-01T00:00:00Z",
         "query": "synthetic role", "interpreted_terms": ["synthetic", "role"],
-        "query_truncated": false, "jobs": [job("already", "physical_ch")],
+        "query_truncated": false, "jobs": [job(id, "physical_ch")],
     }))
     .unwrap();
     Observation::read(
@@ -222,6 +226,29 @@ fn later_observations_cannot_change_charge_or_link_and_cannot_replay() {
     let different = other.derive(next.consent, next.started).unwrap();
     assert_ne!(next.origin, different.origin);
     assert!(other.reopen(&different, receipt).is_err());
+    // Equal text, cursor and provider IDs do not authorize reuse of a worker's
+    // response on a different physical history, even when no row repeated.
+    for sample in [
+        reply(&chain, 3_000, 7),
+        reply_with_id(&chain, 3_000, 7, "another"),
+        Observation::failure(
+            Failure::Dispatched {
+                failure: ReadFailure::Timeout,
+                retry_at: Some(13_001),
+            },
+            None,
+        ),
+        Observation::failure(
+            Failure::Response {
+                failure: ProviderFailure::RateLimited(RetryDelay::Seconds(60)),
+                retry_at: Some(63_001),
+            },
+            Some("limited".into()),
+        ),
+    ] {
+        assert!(chain.seal(&next, 3_000, &sample).is_ok());
+        assert!(other.seal(&different, 3_000, &sample).is_err());
+    }
     // Equal context and cursor, different identity at the referenced row.
     let other_source = Outcome::Page {
         page: page(
