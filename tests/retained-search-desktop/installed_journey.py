@@ -1,0 +1,228 @@
+"""Keyboard-only visits to the original installed retained search."""
+
+import re
+from typing import Literal
+
+from journey_protocol import JourneyFailure, PreviousCut, Target, Window
+
+Origin = Literal["opportunities", "agent"]
+Phase = Literal["preview", "kept", "forgotten", "acknowledged"]
+_TITLE = "Synthetic search workshop"
+_AIM = "Search workshop"
+_TERMS = "synthetic engineer"
+_FILTERS = "All cantons · Any Swiss location · Internships only"
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_PRIOR_PHASE = {"preview": None, "kept": "preview", "forgotten": "kept", "acknowledged": "forgotten"}
+_SHELF_CARD = Target("article", "", anchor=Target("heading", _TERMS))
+_SHELF_OPEN_NAME = re.compile(rf"Open search for {_TERMS} · {_UUID}")
+_SHELF_OPEN = Target("button", _SHELF_OPEN_NAME, (_SHELF_CARD,))
+_SHELF_EMPTY = re.compile(r"No searches kept for this goal yet\.|Kareero could not check the retained searches for this goal\.")
+_CHECK_PANEL = Target("region", f"Saved item checks for {_TITLE}")
+_SAVED_ROW = Target("article", "", anchor=Target("heading", "Synthetic role"))
+_SOURCE_ROW = Target("article", "", anchor=Target("heading", "Synthetic lead"))
+
+
+def _button(name: str, *within: Target) -> Target:
+    return Target("button", name, within)
+
+
+def _observe(window: Window, role: str, name: str, *within: Target) -> None:
+    window.observe(Target(role, name, within))
+
+
+def _fact(window: Window, label: str, value: str) -> None:
+    window.observe(Target("definition", value, anchor=Target("term", label)))
+
+
+def _create_goal(window: Window, aim: str) -> None:
+    window.activate(_button("Create a goal"))
+    _observe(window, "heading", "Create a goal")
+    window.enter(Target("entry", "Goal title"), _TITLE)
+    window.enter(Target("entry", "Aim (optional)"), aim)
+    window.activate(_button("Save goal"))
+    _observe(window, "heading", _TITLE)
+    _observe(window, "heading", "Aim")
+    _observe(window, "text", aim)
+    window.activate(_button("Back to Today"))
+
+
+def _open_original(window: Window, origin: Origin) -> None:
+    window.activate(_button(f"Open goal, {_TITLE}, Most recent goal"))
+    _observe(window, "heading", _TITLE)
+    _observe(window, "text", _AIM)
+    window.assert_absent(Target("text", "Other workshop"))
+    if origin == "agent":
+        window.activate(_button("Open agent session"))
+        _observe(window, "heading", "Agent session")
+        window.activate(_button("Choose a source"))
+        window.activate(_button("Open Panta search"))
+
+
+def _review_scope(window: Window, internship: bool) -> None:
+    _observe(window, "heading", "Review your Panta request")
+    _observe(window, "text", f"{_TITLE} · Panta")
+    _fact(window, "Role terms", _TERMS)
+    _fact(window, "Results per page", "5")
+    if internship:
+        _fact(window, "Engagement", "internship")
+    else:
+        window.assert_absent(Target("term", "Engagement"))
+    window.assert_absent(Target("term", "Canton"))
+    _observe(window, "text", "Work location · Any Swiss location. Kareero applies this filter locally.")
+
+
+def _review(window: Window, origin: Origin, internship: bool) -> None:
+    if origin == "opportunities":
+        window.activate(_button("Open Panta search"))
+    _observe(window, "heading", "Find Swiss vacancies")
+    window.enter(Target("entry", "Role terms"), _TERMS)
+    window.toggle(Target("checkbox", "Internships only"), internship)
+    window.toggle(Target("checkbox", "Keep this search on this device"), True)
+    window.activate(_button("Review search"))
+    _review_scope(window, internship)
+
+
+def _page(window: Window) -> None:
+    _observe(window, "heading", "Page 1 result")
+    _observe(window, "heading", "Synthetic role", _SAVED_ROW)
+    _observe(window, "heading", "Synthetic lead", _SOURCE_ROW)
+    _observe(window, "text", "Panta reported another page. Only page 1 was requested.")
+
+
+def _destination_note(window: Window, row: Target, note: str) -> str:
+    pattern = re.compile(rf"{re.escape(note)} Local reference ({_UUID})")
+    observed = window.observe(Target("text", pattern, (row,)))
+    match = pattern.fullmatch(observed)
+    if not match:
+        raise JourneyFailure("scope")
+    return match[1]
+
+
+def _keep(window: Window) -> None:
+    confirm = _button("Search with Panta")
+
+    def mark_confirmation() -> None:
+        _review_scope(window, True)
+        window.observe(confirm, require_focus=True)
+        window.before_confirm()
+
+    window.activate(confirm, before_return=mark_confirmation)
+    _page(window)
+    window.activate(_button("Open retained search"))
+    _page(window)
+    window.activate(_button("Save with this goal · Synthetic role · native-original", _SAVED_ROW))
+    saved = _destination_note(window, _SAVED_ROW, "Saved with this goal.")
+    window.activate(_button("Keep source to verify · Synthetic lead · native-unresolved", _SOURCE_ROW))
+    source = _destination_note(window, _SOURCE_ROW, "Kept in Sources to verify. This is not a verified match.")
+    if saved == source:
+        raise JourneyFailure("scope")
+
+
+def _reference_row(operation: str) -> Target:
+    return Target("listitem", "", anchor=Target("text", f"Reference {operation}"))
+
+
+def _check_destination(window: Window, operation: str, *, saved: bool) -> None:
+    role = "saved match" if saved else "source to verify"
+    result = "This match is currently saved with this goal." if saved else "This source is still kept for verification."
+    row = _reference_row(operation)
+    window.activate(_button(f"Check {role} reference {operation}", _CHECK_PANEL, row))
+    _observe(window, "text", f"Last check · {result}", _CHECK_PANEL, row)
+
+
+def _open_checks(window: Window) -> None:
+    window.activate(_button("Check saved items"))
+    _observe(window, "region", f"Saved item checks for {_TITLE}")
+
+
+def _forget(window: Window) -> None:
+    window.activate(_SHELF_OPEN)
+    _page(window)
+    window.activate(_button("Forget retained search"))
+    _observe(window, "heading", "Review removal")
+    for label, value in (("Saved goal", _TITLE), ("Search terms", _TERMS),
+                         ("Filters", _FILTERS), ("Affected pages", "Only page 1")):
+        _fact(window, label, value)
+    window.activate(_button("Confirm removal"))
+    _observe(window, "status", "Retained search removed.")
+    _observe(window, "text", "No searches kept for this goal yet.")
+    window.assert_absent(Target("button", _SHELF_OPEN_NAME))
+
+
+def _acknowledge(window: Window, saved: str, source: str) -> None:
+    # Checking the other row retires the first action offer. Check this exact
+    # saved match again to obtain an acknowledgement bound to current status.
+    _check_destination(window, saved, saved=True)
+    owner = (_CHECK_PANEL, _reference_row(saved))
+    window.activate(_button("Remove check reference", *owner))
+    _observe(window, "text", "Remove this check reference? You will lose this way to check the choice.", *owner)
+    window.activate(_button("Confirm removal of check reference", *owner))
+    _observe(window, "status", "Check reference removed.")
+    window.assert_absent(Target("text", f"Reference {saved}", (_CHECK_PANEL,)))
+    _check_destination(window, source, saved=False)
+
+
+def _operations(phase: Phase, origin: Origin, previous: PreviousCut | None) -> tuple[str, str] | None:
+    prior = _PRIOR_PHASE[phase]
+    if prior is None:
+        if previous is not None:
+            raise JourneyFailure("cut")
+        return None
+    if previous is None or previous.phase != prior or previous.origin != origin:
+        raise JourneyFailure("cut")
+    saved, source = previous.saved_operation, previous.source_operation
+    if phase == "kept":
+        if saved is not None or source is not None:
+            raise JourneyFailure("cut")
+        return None
+    if not isinstance(saved, str) or not isinstance(source, str) or saved == source:
+        raise JourneyFailure("cut")
+    if not re.fullmatch(_UUID, saved) or not re.fullmatch(_UUID, source):
+        raise JourneyFailure("cut")
+    return saved, source
+
+
+def run_visit(window: Window, phase: Phase, origin: Origin, previous: PreviousCut | None = None) -> None:
+    """Prove one cold visit. The caller owns launch, process and storage evidence."""
+    if phase not in _PRIOR_PHASE or origin not in ("opportunities", "agent"):
+        raise JourneyFailure("phase")
+    try:
+        operations = _operations(phase, origin, previous)
+        _observe(window, "heading", "Today")
+        if phase == "preview":
+            _create_goal(window, "Other workshop")
+            _observe(window, "heading", "Today")
+            _create_goal(window, _AIM)
+            _observe(window, "heading", "Today")
+
+        if phase in ("preview", "kept"):
+            _open_original(window, origin)
+            _review(window, origin, internship=phase == "kept")
+            if phase == "preview":
+                window.activate(_button("Edit search"))
+                _observe(window, "heading", "Find Swiss vacancies")
+                window.assert_absent(_button("Search with Panta"))
+            else:
+                _keep(window)
+            return
+
+        if operations is None:
+            raise JourneyFailure("cut")
+        saved, source = operations
+        _open_original(window, "agent" if origin == "opportunities" else "opportunities")
+        window.activate(_button("Retained Panta searches"))
+        _observe(window, "heading", "Retained Panta searches")
+        if phase == "acknowledged":
+            window.observe(Target("text", _SHELF_EMPTY))
+            window.assert_absent(Target("button", _SHELF_OPEN_NAME))
+        _open_checks(window)
+        _check_destination(window, saved, saved=True)
+        _check_destination(window, source, saved=False)
+        if phase == "forgotten":
+            _forget(window)
+        else:
+            _acknowledge(window, saved, source)
+    except JourneyFailure:
+        raise
+    except Exception:
+        raise JourneyFailure("driver") from None

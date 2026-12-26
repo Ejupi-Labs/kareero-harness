@@ -1,0 +1,427 @@
+"""Own the installed Linux X11 window and read its native accessibility tree."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import wraps
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+from time import monotonic, sleep
+
+from journey_protocol import JourneyFailure
+from keyboard_window import AccessibleRow
+
+
+_REASONS = frozenset({
+    "image", "process", "window", "foreground", "geometry", "native",
+    "input", "retirement", "command",
+})
+_TITLE = "Kareero"
+_CLIENT_SIZE = (960, 700)
+_DISPLAY_SIZE = (1280, 900)
+_KEYS = frozenset({"Tab", "Return", "space", "ctrl+a"})
+_STATES = (
+    "VISIBLE", "SHOWING", "FOCUSED", "ENABLED", "SENSITIVE", "EDITABLE", "CHECKED",
+    "ACTIVE", "EXPANDED", "EXPANDABLE", "COLLAPSED", "DEFUNCT",
+)
+_TEXT_ROLES = {
+    "heading", "paragraph", "static", "label", "text", "entry", "section",
+    "status bar", "description term", "description value", "term", "definition",
+}
+
+
+class WindowFailure(JourneyFailure):
+    def __init__(self, reason: str):
+        self.reason = reason if reason in _REASONS else "window"
+        RuntimeError.__init__(self, self.reason)
+
+
+def _closed(reason):
+    def decorate(function):
+        @wraps(function)
+        def guarded(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except WindowFailure:
+                raise
+            except Exception:
+                raise WindowFailure(reason) from None
+        return guarded
+    return decorate
+
+
+def _require(condition, reason):
+    if not condition:
+        raise WindowFailure(reason)
+
+
+@_closed("command")
+def _command(*arguments: str) -> bytes:
+    result = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=4, check=False)
+    _require(result.returncode == 0 and len(result.stdout) <= 65536, "command")
+    return result.stdout
+
+
+def _wait(read, seconds: float, reason: str):
+    deadline = monotonic() + seconds
+    while True:
+        value = read()
+        if value is not None and value is not False:
+            return value
+        _require(monotonic() < deadline, reason)
+        sleep(0.06)
+
+
+@_closed("window")
+def _owned_xid(raw: bytes, pid: int, *, allow_missing: bool = False) -> int | None:
+    lines = raw.decode("utf-8").splitlines()
+    _require(len(lines) <= 120, "window")
+    candidates = []
+    identifiers = set()
+    for line in lines:
+        fields = line.split(None, 4)
+        _require(len(fields) >= 4 and len(line) <= 1024, "window")
+        xid, workspace, owner, _ = fields[:4]
+        name = fields[4] if len(fields) == 5 else ""
+        _require(re.fullmatch(r"0x[0-9a-fA-F]{1,8}", xid) and re.fullmatch(r"-?\d{1,6}", workspace)
+                 and re.fullmatch(r"\d{1,10}", owner), "window")
+        native_id = int(xid, 16)
+        _require(native_id > 0 and native_id not in identifiers, "window")
+        identifiers.add(native_id)
+        if int(owner) == pid or name == _TITLE:
+            _require(int(owner) == pid and name == _TITLE, "window")
+            candidates.append(native_id)
+    _require(len(candidates) <= 1 and (candidates or allow_missing), "window")
+    return candidates[0] if candidates else None
+
+
+@_closed("geometry")
+def _client_box(raw: bytes) -> tuple[int, int, int, int]:
+    text = raw.decode("utf-8")
+    fields = ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height")
+    values = []
+    for field in fields:
+        found = re.findall(rf"(?m)^[ \t]*{field}:[ \t]*(-?\d{{1,5}})[ \t]*$", text)
+        _require(len(found) == 1, "geometry")
+        values.append(int(found[0]))
+    _require(len(re.findall(r"(?m)^[ \t]*Map State:[ \t]*IsViewable[ \t]*$", text)) == 1, "geometry")
+    x, y, width, height = values
+    _require(0 <= x and 0 <= y and width > 0 and height > 0
+             and x + width <= _DISPLAY_SIZE[0] and y + height <= _DISPLAY_SIZE[1], "geometry")
+    return x, y, width, height
+
+
+@dataclass(frozen=True)
+class _ClientProcess:
+    parent: int
+    group: int
+    session: int
+    start: int
+    uid: int
+    inode: int
+
+
+def _process_stamp(pid: int) -> _ClientProcess:
+    proc = Path("/proc") / str(pid)
+    meta = proc.stat()
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    if fields[0] in ("Z", "X"):
+        raise ProcessLookupError
+    return _ClientProcess(parent=int(fields[1]), group=int(fields[2]), session=int(fields[3]),
+                          start=int(fields[19]), uid=meta.st_uid, inode=meta.st_ino)
+
+
+@_closed("image")
+def _installed_image(image: Path, binary_sha256: str) -> tuple[Path, tuple[int, int]]:
+    _require(re.fullmatch(r"[a-f0-9]{64}", binary_sha256), "image")
+    resolved = image.resolve(strict=True)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW
+    with os.fdopen(os.open(resolved, flags), "rb") as stream:
+        original = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(original.st_mode) and original.st_mode & stat.S_IXUSR
+                 and not original.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                 and 0 < original.st_size <= 1024**3, "image")
+        _require(hashlib.file_digest(stream, "sha256").hexdigest() == binary_sha256, "image")
+        current = resolved.stat()
+        _require((current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                 == (original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns, original.st_ctime_ns), "image")
+        return resolved, (original.st_dev, original.st_ino)
+
+
+def _current_image(pid: int) -> tuple[Path, tuple[int, int]]:
+    link = Path("/proc") / str(pid) / "exe"
+    meta = link.stat()
+    return link.resolve(strict=True), (meta.st_dev, meta.st_ino)
+
+
+def _children(pid: int) -> tuple[int, ...]:
+    tasks = Path("/proc") / str(pid) / "task"
+    found = set()
+    for index, task in enumerate(tasks.iterdir()):
+        _require(index < 512, "process")
+        try:
+            raw = (task / "children").read_text()
+        except FileNotFoundError:
+            continue
+        _require(len(raw) <= 4096, "process")
+        found.update(map(int, raw.split()))
+        _require(len(found) <= 127 and all(child > 0 for child in found), "process")
+    return tuple(sorted(found))
+
+
+def _bounded_text(value, *, editable: bool = False) -> str:
+    _require(isinstance(value, str) and len(value) <= 8192 and "\x00" not in value, "native")
+    return value if editable else " ".join(value.split())
+
+
+def _node_text(node, role: str, interfaces, states) -> str:
+    if "Text" not in interfaces or role not in _TEXT_ROLES:
+        return ""
+    content = node.queryText()
+    length = content.characterCount
+    _require(type(length) is int and 0 <= length <= 8192, "native")
+    text = content.getText(0, length) if length else ""
+    _require(isinstance(text, str) and len(text) == length and content.characterCount == length, "native")
+    return _bounded_text(text, editable="EDITABLE" in states)
+
+
+def _xml_roles(node) -> str:
+    attributes = node.getAttributes()
+    _require(len(attributes) <= 128, "native")
+    if isinstance(attributes, dict):
+        roles = attributes.get("xml-roles", "")
+    else:
+        matches = [item.split(":", 1)[1] for item in attributes if item.startswith("xml-roles:")]
+        _require(len(matches) <= 1, "native")
+        roles = matches[0] if matches else ""
+    _require(isinstance(roles, str) and re.fullmatch(r"[A-Za-z0-9_\- ]{0,256}", roles), "native")
+    return roles
+
+
+@_closed("native")
+def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[AccessibleRow]:
+    rows: list[AccessibleRow] = []
+    deadline = monotonic() + 6
+
+    def owned(node):
+        _require(node is not None and belongs(node.get_process_id()), "native")
+
+    def labels(node) -> str | None:
+        matches = []
+        relations = node.getRelationSet()
+        _require(len(relations) <= 32, "native")
+        for relation in relations:
+            if relation.getRelationType() != library.RELATION_LABELLED_BY:
+                continue
+            count = relation.getNTargets()
+            _require(type(count) is int and count == 1 and not matches, "native")
+            related = relation.getTarget(0)
+            owned(related)
+            label = _bounded_text(related.name or "")
+            if not label:
+                label = _node_text(related, related.getRoleName().lower(), related.get_interfaces(), ())
+            _require(label, "native")
+            matches.append(label)
+        return matches[0] if matches else None
+
+    def scan(node, path, ancestors):
+        _require(len(path) <= 30 and len(rows) < 2400 and monotonic() <= deadline, "native")
+        owned(node)
+        _require(all(node != ancestor for ancestor in ancestors), "native")
+        role = node.getRoleName().lower()
+        _require(re.fullmatch(r"[a-z0-9 -]{1,64}", role), "native")
+        state = node.getState()
+        states = {flag for flag in _STATES if hasattr(library, f"STATE_{flag}")
+                  and state.contains(getattr(library, f"STATE_{flag}"))}
+        _require("DEFUNCT" not in states, "native")
+        name = _bounded_text(node.name or "")
+        interfaces = node.get_interfaces()
+        _require(len(interfaces) <= 32, "native")
+        rect = None
+        if "SHOWING" in states and "Component" in interfaces:
+            extents = node.queryComponent().getExtents(library.DESKTOP_COORDS)
+            rect = (extents.x, extents.y, extents.width, extents.height)
+            _require(all(type(value) is int and abs(value) <= 2**31 for value in rect), "native")
+        rows.append(dict(path=path, role=role, name=name, text=_node_text(node, role, interfaces, states),
+                         states=states, identity=node, rect=rect, labelled_by=labels(node), xml_roles=_xml_roles(node)))
+        count = node.childCount
+        _require(type(count) is int and 0 <= count <= 480, "native")
+        for index in range(count):
+            scan(node[index], path + (index,), (*ancestors, node))
+        _require(node.childCount == count, "native")
+
+    scan(frame, (), ())
+    return rows
+
+
+@_closed("native")
+def _installed_tree(pid: int, belongs: Callable[[int], bool]) -> list[AccessibleRow] | None:
+    import pyatspi
+    from gi.repository import Atspi
+
+    # Limit a single blocking bus call as well as the frame walk, while the
+    # isolated session supervisor retains its independent visit deadline.
+    Atspi.set_timeout(1500, 1500)
+    desktop = pyatspi.Registry.getDesktop(0)
+    _require(type(desktop.childCount) is int and 0 <= desktop.childCount <= 48, "native")
+    apps = [node for node in desktop if node is not None and node.get_process_id() == pid]
+    _require(len(apps) <= 1, "native")
+    if not apps:
+        return None
+    app, = apps
+    _require(0 <= app.childCount <= 16, "native")
+    frames = []
+    for node in app:
+        _require(node is not None and belongs(node.get_process_id()), "native")
+        if node.getRoleName().lower() in ("frame", "window"):
+            frames.append(node)
+    if not frames:
+        return None
+    _require(len(frames) == 1 and frames[0].name == _TITLE, "native")
+    return _native_rows(frames[0], pyatspi, belongs)
+
+
+class InstalledWindow:
+    @_closed("process")
+    def __init__(self, process, image: Path, binary_sha256: str):
+        self._process = process
+        self._pid = process.pid
+        self._uid = os.getuid()
+        _require(self._uid == os.geteuid() and self._uid != 0 and type(self._pid) is int and self._pid > 1, "process")
+        self._image = _installed_image(image, binary_sha256)
+        self._stamp = _process_stamp(self._pid)
+        _require(self._stamp.parent == os.getpid() and self._stamp.uid == self._uid
+                 and self._stamp.group == self._stamp.session == self._pid, "process")
+        self._xid: int | None = None
+        self._descendants: dict[int, _ClientProcess] = {}
+        self._guard_process()
+
+    def _guard_process(self):
+        _require(self._process.poll() is None and _process_stamp(self._pid) == self._stamp, "process")
+        _require(_current_image(self._pid) == self._image, "image")
+
+    def _belongs(self, pid: int) -> bool:
+        seen = set()
+        while pid > 1 and len(seen) < 64 and pid not in seen:
+            seen.add(pid)
+            try:
+                stamp = _process_stamp(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+            if stamp.uid != self._uid:
+                return False
+            if pid == self._pid:
+                return stamp == self._stamp
+            pid = stamp.parent
+        return False
+
+    def _record_descendants(self):
+        pending = [self._pid]
+        seen = set()
+        while pending:
+            pid = pending.pop()
+            _require(pid not in seen and len(seen) < 128, "process")
+            seen.add(pid)
+            try:
+                stamp = _process_stamp(pid)
+                if pid != self._pid:
+                    _require(stamp.uid == self._uid, "process")
+                    _require(pid in self._descendants or len(self._descendants) < 127, "process")
+                    _require(self._descendants.get(pid, stamp) == stamp, "process")
+                    self._descendants[pid] = stamp
+                pending.extend(_children(pid))
+            except (FileNotFoundError, ProcessLookupError):
+                _require(pid != self._pid, "process")
+
+    def _foreground(self) -> int:
+        raw = _command("xdotool", "getactivewindow").strip()
+        _require(re.fullmatch(rb"[0-9]{1,10}", raw), "foreground")
+        return int(raw)
+
+    def _guard(self):
+        self._guard_process()
+        _require(self._xid is not None and _owned_xid(_command("wmctrl", "-lp"), self._pid) == self._xid, "window")
+        _require(self._foreground() == self._xid, "foreground")
+        self._record_descendants()
+
+    def _geometry(self) -> tuple[int, int, int, int]:
+        _require(self._xid is not None, "geometry")
+        return _client_box(_command("xwininfo", "-id", hex(self._xid)))
+
+    @_closed("window")
+    def ready(self):
+        _require(self._xid is None, "window")
+
+        def obtain_window():
+            self._guard_process()
+            return _owned_xid(_command("wmctrl", "-lp"), self._pid, allow_missing=True)
+
+        self._xid = _wait(obtain_window, 25, "window")
+        _command("wmctrl", "-ia", hex(self._xid))
+        _wait(lambda: self._foreground() == self._xid, 4, "foreground")
+        self._guard()
+        if self._geometry()[2:] != _CLIENT_SIZE:
+            _command("wmctrl", "-ir", hex(self._xid), "-e", "0,30,30,960,700")
+            _wait(lambda: self._geometry()[2:] == _CLIENT_SIZE, 4, "geometry")
+        _wait(lambda: _installed_tree(self._pid, self._belongs) is not None, 12, "native")
+        self._guard()
+
+    @_closed("geometry")
+    def client(self) -> tuple[int, int, int, int]:
+        self._guard()
+        box = self._geometry()
+        _require(box[2:] == _CLIENT_SIZE, "geometry")
+        self._guard()
+        return box
+
+    @_closed("native")
+    def snapshot(self) -> list[AccessibleRow]:
+        self._guard()
+        rows = _installed_tree(self._pid, self._belongs)
+        self._guard()
+        _require(rows, "native")
+        return rows
+
+    @_closed("input")
+    def key(self, key: str) -> None:
+        _require(key in _KEYS, "input")
+        self._guard()
+        _command("xdotool", "key", "--clearmodifiers", key)
+        self._guard()
+
+    @_closed("input")
+    def type_text(self, value: str) -> None:
+        _require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ]{0,199}", value), "input")
+        self._guard()
+        _command("xdotool", "type", "--clearmodifiers", "--delay", "8", "--", value)
+        self._guard()
+
+    @_closed("retirement")
+    def close(self) -> None:
+        self._guard()
+        _command("wmctrl", "-ic", hex(self._xid))
+        _require(self._process.wait(timeout=12) == 0, "retirement")
+
+        def retired():
+            if _owned_xid(_command("wmctrl", "-lp"), self._pid, allow_missing=True) is not None:
+                return False
+            try:
+                os.killpg(self._pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                return False
+            for pid, original in self._descendants.items():
+                try:
+                    current = _process_stamp(pid)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if current.start == original.start and current.uid == original.uid:
+                    return False
+            return True
+
+        _wait(retired, 8, "retirement")

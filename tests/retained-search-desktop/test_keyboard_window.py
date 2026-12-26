@@ -1,0 +1,174 @@
+import re
+import unittest
+
+from journey_protocol import JourneyFailure, Target
+from keyboard_window import KeyboardWindow
+
+
+def row(path, role, name="", *, text="", identity=None, focused=False, showing=True,
+        rect=(10, 10, 40, 20), enabled=True, visible=True, **extra):
+    states = {"VISIBLE"} if visible else set()
+    if showing:
+        states.add("SHOWING")
+    if focused:
+        states.add("FOCUSED")
+    if enabled:
+        states.update(("ENABLED", "SENSITIVE"))
+    return dict(path=path, role=role, name=name, text=text, states=states,
+                identity=identity if identity is not None else path, rect=rect,
+                labelled_by=None, xml_roles="") | extra
+
+
+class Driver:
+    def __init__(self, *rows):
+        self.rows = list(rows)
+        self.keys = []
+        self.after_tab = None
+        self.after_space = None
+        self.after_text = None
+        self.typed = []
+
+    def snapshot(self):
+        return [r | {"states": set(r["states"])} for r in self.rows]
+
+    def client(self):
+        return (0, 0, 100, 100)
+
+    def key(self, key):
+        self.keys.append(key)
+        if key == "Tab" and self.after_tab:
+            self.after_tab()
+        if key == "space" and self.after_space:
+            self.after_space()
+
+    def type_text(self, value):
+        self.typed.append(value)
+        if self.after_text:
+            self.after_text(value)
+
+
+class NativeKeyboardTests(unittest.TestCase):
+    def window(self, driver, boundary=lambda: None):
+        return KeyboardWindow(driver, boundary, observation_timeout=0, tab_limit=4)
+
+    def test_exact_owner_matches_only_ordered_real_ancestry(self):
+        driver = Driver(
+            row((0,), "section", labelled_by="Checked items", xml_roles="region"),
+            row((0, 1), "list item"),
+            row((0, 1, 0), "paragraph", text="Reference One"),
+            row((0, 1, 1), "push button", "Check", focused=True),
+            row((0, 2), "list item"),
+            row((0, 2, 0), "paragraph", text="Reference Two"),
+            row((0, 2, 1), "push button", "Check"),
+        )
+        panel = Target("region", "Checked items")
+        owner = Target("listitem", "", anchor=Target("text", "Reference One"))
+        window = self.window(driver)
+        with self.assertRaises(JourneyFailure):
+            window.activate(Target("button", "Check", (owner, panel)))
+        window.activate(Target("button", "Check", (panel, owner)))
+        self.assertEqual(driver.keys.count("Return"), 1)
+
+    def test_duplicate_controls_refuse_before_return_even_with_one_focused(self):
+        driver = Driver(row((0,), "push button", "Continue", focused=True),
+                        row((1,), "push button", "Continue", showing=False))
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).activate(Target("button", "Continue"))
+        self.assertNotIn("Return", driver.keys)
+
+    def test_semantic_observation_can_be_offscreen_but_control_must_be_inside_client(self):
+        driver = Driver(row((0,), "paragraph", text="Original aim", showing=False, rect=None),
+                        row((1,), "push button", "Continue", focused=True, rect=(90, 90, 20, 20)))
+        window = self.window(driver)
+        self.assertEqual(window.observe(Target("text", "Original aim")), "Original aim")
+        with self.assertRaises(JourneyFailure):
+            window.activate(Target("button", "Continue"))
+        self.assertNotIn("Return", driver.keys)
+
+    def test_reaches_by_tab_and_calls_boundary_once_before_return(self):
+        driver = Driver(row((0,), "push button", "Other", focused=True),
+                        row((1,), "push button", "Confirm"))
+        def focus():
+            driver.rows[0]["states"].discard("FOCUSED")
+            driver.rows[1]["states"].add("FOCUSED")
+        driver.after_tab = focus
+        window = self.window(driver, lambda: driver.keys.append("boundary"))
+        window.activate(Target("button", "Confirm"), before_return=window.before_confirm)
+        self.assertEqual(driver.keys, ["Tab", "boundary", "Return"])
+
+    def test_stale_focus_or_replaced_control_refuses_after_guard_callback(self):
+        for changed in ("identity", "focus"):
+            with self.subTest(changed=changed):
+                driver = Driver(row((0,), "push button", "Confirm", focused=True))
+                def replace():
+                    if changed == "identity":
+                        driver.rows[0]["identity"] = "replacement"
+                    else:
+                        driver.rows[0]["states"].discard("FOCUSED")
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).activate(Target("button", "Confirm"), before_return=replace)
+                self.assertNotIn("Return", driver.keys)
+
+    def test_duplicate_or_crossed_description_values_refuse(self):
+        target = Target("definition", "5", anchor=Target("term", "Results per page"))
+        for children in (
+            (row((0, 0), "description term", "Results per page"), row((0, 1), "description value", "5"),
+             row((0, 2), "description value", "9")),
+            (row((0, 0), "description term", "Results per page"), row((1, 0), "description value", "5")),
+        ):
+            with self.subTest(children=children):
+                driver = Driver(row((0,), "description list"), row((1,), "description list"), *children)
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).observe(target)
+
+        driver = Driver(row((0,), "description list"), row((0, 0), "description term", "Results per page"),
+                        row((0, 1), "description value", "5"), row((0, 2), "description term", "Engagement"),
+                        row((0, 3), "description value", "internship"))
+        self.assertEqual(self.window(driver).observe(target), "5")
+
+    def test_visible_static_reference_pairs_allow_only_the_complete_own_paragraph(self):
+        expected = "Saved. Local reference abc"
+        driver = Driver(row((0,), "paragraph", text="Saved. \ufffc"),
+                        row((0, 0), "static", "Local reference abc"),
+                        row((1,), "paragraph", text="Other. Local reference xyz"))
+        self.assertEqual(self.window(driver).observe(Target("text", re.compile(re.escape(expected)))), expected)
+        driver.rows.append(row((0, 1), "static", "Local reference other"))
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).observe(Target("text", expected))
+
+    def test_absence_requires_the_original_owner_and_refuses_visible_or_ambiguous_evidence(self):
+        panel = Target("region", "Saved checks")
+        target = Target("button", "Old reference", (panel,))
+        driver = Driver(row((0,), "section", labelled_by="Saved checks", xml_roles="region"),
+                        row((1,), "push button", "Old reference"))
+        self.window(driver).assert_absent(target)
+        driver.rows.append(row((0, 0), "push button", "Old reference", showing=False))
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).assert_absent(target)
+        driver.rows.clear()
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).assert_absent(target)
+
+    def test_text_and_checkbox_state_require_exact_current_control(self):
+        driver = Driver(row((0,), "entry", "Role terms", text="old", focused=True, enabled=False))
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).enter(Target("entry", "Role terms"), "new")
+        self.assertEqual(driver.typed, [])
+        driver.rows[0]["states"].update(("ENABLED", "SENSITIVE", "EDITABLE"))
+        driver.after_text = lambda value: driver.rows[0].update(text=value)
+        self.window(driver).enter(Target("entry", "Role terms"), "new")
+        self.assertEqual(driver.typed, ["new"])
+
+        driver = Driver(row((0,), "check box", "Keep", focused=True))
+        driver.after_space = lambda: driver.rows[0]["states"].add("CHECKED")
+        window = self.window(driver)
+        window.toggle(Target("checkbox", "Keep"), True)
+        window.toggle(Target("checkbox", "Keep"), True)
+        self.assertEqual(driver.keys, ["space"])
+        with self.assertRaises(JourneyFailure):
+            window.toggle(Target("checkbox", "Keep"), False)
+        self.assertEqual(driver.keys, ["space", "space"])
+
+
+if __name__ == "__main__":
+    unittest.main()

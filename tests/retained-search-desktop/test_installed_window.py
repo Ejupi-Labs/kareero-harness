@@ -1,0 +1,200 @@
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from installed_window import InstalledWindow, WindowFailure, _ClientProcess, _native_rows, _owned_xid
+
+_TITLE = "Kareero"
+_PID = 340
+_XID = 0x480
+_BOX = b"""xwininfo: Window id: 0x480 "Kareero"
+  Absolute upper-left X:  30
+  Absolute upper-left Y:  40
+  Width: 960
+  Height: 700
+  Map State: IsViewable
+"""
+
+
+class NativeNode:
+    def __init__(self, role, name="", *, pid=_PID, text=None, children=(), states=(), labels=(), xml=""):
+        self.role, self.name, self.pid, self.text = role, name, pid, text
+        self.children, self.states, self.labels, self.xml = children, states, labels, xml
+
+    def get_process_id(self):
+        return self.pid
+
+    def getRoleName(self):
+        return self.role
+
+    def getState(self):
+        return SimpleNamespace(contains=self.states.__contains__)
+
+    def get_interfaces(self):
+        return ["Text", "Component"] if self.text is not None else ["Component"]
+
+    @property
+    def characterCount(self):
+        return len(self.text)
+
+    def queryText(self):
+        return self
+
+    def getText(self, start, end):
+        return self.text[start:end]
+
+    def getRelationSet(self):
+        if not self.labels:
+            return []
+        return [SimpleNamespace(getRelationType=lambda: "labelled by",
+                                getNTargets=lambda: len(self.labels),
+                                getTarget=lambda i: self.labels[i])]
+
+    def queryComponent(self):
+        return self
+
+    def getExtents(self, coordinates):
+        return SimpleNamespace(x=35, y=50, width=100, height=20)
+
+    def getAttributes(self):
+        return [f"xml-roles:{self.xml}"] if self.xml else []
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def __getitem__(self, index):
+        return self.children[index]
+
+
+def native_library():
+    return SimpleNamespace(DESKTOP_COORDS=0, RELATION_LABELLED_BY="labelled by",
+                           **{f"STATE_{flag}": flag for flag in (
+                               "ACTIVE", "VISIBLE", "SHOWING", "FOCUSED", "EDITABLE", "ENABLED", "SENSITIVE",
+                           )})
+
+
+class InstalledIdentityTests(unittest.TestCase):
+    def test_requires_exact_owned_window_and_refuses_a_competing_same_title(self):
+        original = b"0x00000480  0 340 host Kareero\n"
+        self.assertEqual(_owned_xid(original, _PID), _XID)
+        for ambiguous in (original + b"0x00000481  0 341 host Kareero\n",
+                          original + b"0x00000481  0 340 host Other\n",
+                          b"0x00000480  0 341 host Kareero\n",
+                          b"0x00000480  0 340 host Replacement\n"):
+            with self.subTest(ambiguous=ambiguous), self.assertRaises(WindowFailure):
+                _owned_xid(ambiguous, _PID, allow_missing=True)
+
+    def test_native_rows_use_original_paths_labels_and_own_text(self):
+        label = NativeNode("label", text="Goal title", states=("VISIBLE",))
+        field = NativeNode("entry", text="Synthetic goal", labels=(label,),
+                           states=("VISIBLE", "SHOWING", "FOCUSED", "EDITABLE"))
+        page = NativeNode("section", children=(label, field), xml="region", states=("VISIBLE",))
+        frame = NativeNode("frame", _TITLE, children=(page,), states=("VISIBLE", "SHOWING"))
+        rows = _native_rows(frame, native_library(), lambda pid: pid == _PID)
+        self.assertEqual([row["path"] for row in rows], [(), (0,), (0, 0), (0, 1)])
+        self.assertEqual(rows[1]["xml_roles"], "region")
+        self.assertEqual(rows[2]["text"], "Goal title")
+        self.assertIsNone(rows[2]["rect"])
+        self.assertEqual(rows[3]["labelled_by"], "Goal title")
+        self.assertEqual(rows[3]["text"], "Synthetic goal")
+        self.assertIs(rows[3]["identity"], field)
+        self.assertEqual(rows[3]["rect"], (35, 50, 100, 20))
+
+    def test_native_scan_refuses_foreign_nodes_and_ambiguous_label_relations(self):
+        label = NativeNode("label", text="Aim", states=("VISIBLE",))
+        foreign = NativeNode("label", "Foreign", pid=712)
+        for children in ((foreign,), (NativeNode("entry", text="", labels=(foreign,)),),
+                         (NativeNode("entry", text="", labels=(label, label)),)):
+            with self.subTest(children=children), self.assertRaises(WindowFailure):
+                _native_rows(NativeNode("frame", children=children), native_library(), lambda pid: pid == _PID)
+
+
+class InstalledWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.binary = Path("/fixture/kareero")
+        self.digest = "a" * 64
+        self.process = Mock(pid=_PID)
+        self.process.poll.return_value = None
+        self.process.wait.return_value = 0
+        self.stamp = _ClientProcess(parent=60, group=_PID, session=_PID, start=72, uid=1000, inode=77)
+        self.current = self.stamp
+        self.foreground = _XID
+        self.inventory = b"0x00000480  0 340 host Kareero\n"
+        self.command = Mock(side_effect=self.run_command)
+        self.guard_calls = []
+        self.native = Mock(return_value=[{"test": "window owns the tree"}])
+        mocks = {
+            "_installed_image": lambda image, digest: (self.binary, (4, 5)),
+            "_process_stamp": lambda pid: self.current,
+            "_current_image": lambda pid: (self.binary, (4, 5)),
+            "_children": lambda pid: self.guard_calls.append(pid) or (),
+            "_command": self.command,
+            "_installed_tree": self.native,
+        }
+        for name, binding in mocks.items():
+            active = patch(f"installed_window.{name}", binding)
+            active.start()
+            self.addCleanup(active.stop)
+        for name, value in (("getuid", 1000), ("geteuid", 1000), ("getpid", 60)):
+            active = patch(f"installed_window.os.{name}", return_value=value)
+            active.start()
+            self.addCleanup(active.stop)
+
+    def run_command(self, *args):
+        method = args[:2]
+        if method == ("wmctrl", "-lp"):
+            return self.inventory
+        if method == ("xdotool", "getactivewindow"):
+            return str(self.foreground).encode()
+        if method == ("xwininfo", "-id"):
+            return _BOX
+        if method == ("wmctrl", "-ic"):
+            self.inventory = b""
+        return b""
+
+    def test_checks_foreground_after_native_read_and_before_any_keyboard_input(self):
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        window.key("Tab")
+        self.assertIn(("xdotool", "key", "--clearmodifiers", "Tab"), [call.args for call in self.command.call_args_list])
+        self.native.side_effect = lambda *args: setattr(self, "foreground", _XID + 1) or []
+        with self.assertRaisesRegex(WindowFailure, "^foreground$"):
+            window.snapshot()
+        with self.assertRaisesRegex(WindowFailure, "^foreground$"):
+            window.key("Return")
+        with self.assertRaisesRegex(WindowFailure, "^foreground$"):
+            window.client()
+        self.assertNotIn(("xdotool", "key", "--clearmodifiers", "Return"), [call.args for call in self.command.call_args_list])
+
+    def test_disputes_replaced_generation_and_refuses_unapproved_keyboard_input(self):
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        for value in ("bad\nkeyboard", "--option", "x" * 201):
+            with self.assertRaisesRegex(WindowFailure, "^input$"):
+                window.type_text(value)
+        with self.assertRaisesRegex(WindowFailure, "^input$"):
+            window.key("Alt+F4")
+        self.current = _ClientProcess(**(vars(self.stamp) | {"start": self.stamp.start + 1}))
+        with self.assertRaisesRegex(WindowFailure, "^process$"):
+            window.key("Tab")
+
+    def test_normal_wm_close_requires_zero_and_confirmed_group_retirement(self):
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        with patch("installed_window.os.killpg", side_effect=ProcessLookupError) as group:
+            window.close()
+        self.assertIn(("wmctrl", "-ic", hex(_XID)), [call.args for call in self.command.call_args_list])
+        group.assert_called_once_with(_PID, 0)
+
+        self.inventory = b"0x00000480  0 340 host Kareero\n"
+        self.process.wait.return_value = 1
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        with self.assertRaisesRegex(WindowFailure, "^retirement$"):
+            window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,332 @@
+"""Resolve installed controls by visible accessible ownership, then use keys."""
+
+from collections.abc import Callable
+from time import monotonic, sleep
+from typing import Protocol, TypedDict
+
+from journey_protocol import JourneyFailure, Target
+
+
+class AccessibleRow(TypedDict):
+    path: tuple[int, ...]
+    role: str
+    name: str
+    text: str
+    states: set[str]
+    identity: object
+    rect: tuple[int, int, int, int] | None
+    labelled_by: str | None
+    xml_roles: str
+
+
+class Driver(Protocol):
+    def snapshot(self) -> list[AccessibleRow]: ...
+    def client(self) -> tuple[int, int, int, int]: ...
+    def key(self, key: str) -> None: ...
+    def type_text(self, value: str) -> None: ...
+
+
+_ROLES = {
+    "heading": {"heading"},
+    "button": {"push button"},
+    "entry": {"entry", "text"},
+    "checkbox": {"check box"},
+    "text": {"paragraph", "static", "label", "text"},
+    "article": {"article"},
+    "listitem": {"list item"},
+    "list": {"list", "description list"},
+    "region": {"landmark", "section", "panel"},
+    "status": {"status bar", "section", "paragraph"},
+    "term": {"description term", "term"},
+    "definition": {"description value", "definition"},
+}
+_SEMANTIC_ROLES = {"article", "listitem", "list", "term", "definition", "region", "status"}
+_OBJECT = "\ufffc"
+_POLL_INTERVAL = 0.025
+
+
+def _matches(model: Target, name: str) -> bool:
+    if isinstance(model.name, str):
+        return name == model.name
+    return model.name.fullmatch(name) is not None
+
+
+def _descends(path: tuple[int, ...], parent: tuple[int, ...]) -> bool:
+    return len(path) > len(parent) and path[:len(parent)] == parent
+
+
+def _role(row: AccessibleRow, expected: str) -> bool:
+    native = row["role"]
+    xml_roles = row["xml_roles"].split()
+    if expected == "entry":
+        return native in _ROLES[expected] and "EDITABLE" in row["states"]
+    if expected == "text":
+        return native in _ROLES[expected] and "EDITABLE" not in row["states"]
+    if expected in ("region", "status"):
+        dedicated = "landmark" if expected == "region" else "status bar"
+        return native == dedicated or (native in _ROLES[expected] and expected in xml_roles)
+    return native in _ROLES.get(expected, ()) or (
+        expected in _SEMANTIC_ROLES and expected in xml_roles
+    )
+
+
+class _OwnerUnavailable(JourneyFailure):
+    def __init__(self):
+        super().__init__("scope")
+
+
+class _Frame:
+    def __init__(self, rows: list[AccessibleRow]):
+        self.rows = {row["path"]: row for row in rows}
+        if len(self.rows) != len(rows):
+            raise JourneyFailure("observation")
+        self.children: dict[tuple[int, ...], list[AccessibleRow]] = {}
+        for path, row in self.rows.items():
+            self.children.setdefault(path[:-1], []).append(row)
+        for group in self.children.values():
+            group.sort(key=lambda row: row["path"])
+
+    def visible(self, row: AccessibleRow) -> bool:
+        if "VISIBLE" not in row["states"]:
+            return False
+        path = row["path"]
+        return not any(
+            "COLLAPSED" in ancestor["states"]
+            for depth in range(len(path))
+            if (ancestor := self.rows.get(path[:depth])) is not None
+        )
+
+    def _carrier(self, row: AccessibleRow) -> str | None:
+        text, name = row["text"], row["name"]
+        if text and name and name != text and _OBJECT not in text:
+            return None
+        content = text or name
+        children = [
+            child for child in self.children.get(row["path"], ())
+            if self.visible(child)
+        ]
+        if not children:
+            return None if _OBJECT in content else content
+        if any(not _role(child, "text") for child in children):
+            return None
+        fragments = []
+        for child in children:
+            if self.children.get(child["path"]):
+                return None
+            value = child["text"] or child["name"]
+            if not value or _OBJECT in value or (child["text"] and child["name"] and child["text"] != child["name"]):
+                return None
+            fragments.append(value)
+        if _OBJECT in content:
+            if content.count(_OBJECT) != len(fragments):
+                return None
+            segments = content.split(_OBJECT)
+            text = "".join(left + value for left, value in zip(segments, fragments)) + segments[-1]
+            return text if not name or name in (content, text) else None
+        if not content:
+            # One leaf can carry a native paragraph or description node.
+            return fragments[0] if len(fragments) == 1 else None
+        remainder = content
+        for fragment in fragments:
+            _, found, remainder = remainder.partition(fragment)
+            if not found:
+                return None
+        return content
+
+    def _value(self, row: AccessibleRow, target: Target) -> str | None:
+        if target.role in ("text", "term", "definition", "status", "heading"):
+            return self._carrier(row)
+        name, label = row["name"], row["labelled_by"]
+        if label and name and label != name:
+            return None
+        return label or name
+
+    def _definition(self, row: AccessibleRow, target: Target) -> bool:
+        if target.anchor is None:
+            return False
+        parent_path = row["path"][:-1]
+        parent = self.rows.get(parent_path)
+        if parent is None or not _role(parent, "list") or not self.visible(parent):
+            return False
+        group = self.children[parent_path]
+        index = group.index(row)
+        if index == 0:
+            return False
+        term = group[index - 1]
+        if not self._match(term, target.anchor):
+            return False
+        if index + 1 < len(group) and not _role(group[index + 1], "term"):
+            return False
+        return sum(self._match(node, target.anchor) for node in group) == 1
+
+    def _match(self, row: AccessibleRow, target: Target) -> bool:
+        if not _role(row, target.role) or not self.visible(row):
+            return False
+        name = self._value(row, target)
+        if name is None or not _matches(target, name):
+            return False
+        if target.role == "definition":
+            return self._definition(row, target)
+        if target.anchor is not None:
+            return len(self.find(target.anchor, row["path"])) == 1
+        return True
+
+    def find(self, target: Target, scope: tuple[int, ...] | None = None) -> list[AccessibleRow]:
+        for owner in target.within:
+            owners = self.find(owner, scope)
+            if not owners:
+                raise _OwnerUnavailable()
+            if len(owners) != 1:
+                raise JourneyFailure("scope")
+            scope = owners[0]["path"]
+        candidates = [
+            row for path, row in self.rows.items()
+            if (scope is None or _descends(path, scope)) and self._match(row, target)
+        ]
+        if target.role == "text":
+            # A native paragraph and its single immediate leaf can echo one
+            # text carrier. Peers and multiple distinct leaves stay ambiguous.
+            paths = {row["path"] for row in candidates}
+            candidates = [
+                row for row in candidates if not (
+                    row["path"][:-1] in paths and len(self.children[row["path"][:-1]]) == 1
+                )
+            ]
+        return candidates
+
+    def value(self, row: AccessibleRow, target: Target) -> str:
+        value = self._value(row, target)
+        if value is None:
+            raise JourneyFailure("observation")
+        return value
+
+
+class KeyboardWindow:
+    def __init__(
+        self, driver: Driver, before_confirm: Callable[[], None], *,
+        observation_timeout: float = 6, tab_limit: int = 90,
+    ):
+        self._driver = driver
+        self._start_confirmation = before_confirm
+        self._observation_timeout = observation_timeout
+        self._tab_limit = tab_limit
+        self._confirmation_started = False
+
+    def _frame(self) -> _Frame:
+        return _Frame(self._driver.snapshot())
+
+    def _observed(self, target: Target) -> tuple[_Frame, AccessibleRow]:
+        deadline = monotonic() + self._observation_timeout
+        while True:
+            frame = self._frame()
+            try:
+                matches = frame.find(target)
+            except _OwnerUnavailable:
+                matches = []
+            if len(matches) == 1:
+                return frame, matches[0]
+            if len(matches) > 1 or monotonic() >= deadline:
+                raise JourneyFailure("observation")
+            sleep(_POLL_INTERVAL)
+
+    def _inside(self, row: AccessibleRow) -> bool:
+        if row["rect"] is None:
+            return False
+        left, top, width, height = row["rect"]
+        x, y, window_width, window_height = self._driver.client()
+        return (
+            width > 0 and height > 0 and x <= left and y <= top
+            and left + width <= x + window_width and top + height <= y + window_height
+        )
+
+    def _ready(self, frame: _Frame, row: AccessibleRow) -> bool:
+        focused = [node for node in frame.rows.values() if "FOCUSED" in node["states"]]
+        return (
+            len(focused) == 1 and focused[0]["path"] == row["path"]
+            and row["identity"] is not None
+            and {"VISIBLE", "SHOWING", "FOCUSED", "ENABLED", "SENSITIVE"} <= row["states"]
+            and self._inside(row)
+        )
+
+    def observe(self, target: Target, *, require_focus: bool = False) -> str:
+        frame, row = self._observed(target)
+        if require_focus and not self._ready(frame, row):
+            raise JourneyFailure("control")
+        return frame.value(row, target)
+
+    def assert_absent(self, target: Target) -> None:
+        if self._frame().find(target):
+            raise JourneyFailure("observation")
+
+    def _reach(self, target: Target) -> AccessibleRow:
+        frame, row = self._observed(target)
+        seen = []
+        for step in range(self._tab_limit + 1):
+            if self._ready(frame, row):
+                return row
+            focused = [node for node in frame.rows.values() if "FOCUSED" in node["states"]]
+            if len(focused) > 1 or step == self._tab_limit:
+                break
+            if focused:
+                identity = focused[0]["identity"]
+                if identity in seen:
+                    break
+                seen.append(identity)
+            self._driver.key("Tab")
+            sleep(_POLL_INTERVAL)
+            frame = self._frame()
+            matches = frame.find(target)
+            if len(matches) != 1 or matches[0]["identity"] != row["identity"]:
+                break
+            row = matches[0]
+        raise JourneyFailure("control")
+
+    def _recheck(self, target: Target, original: AccessibleRow) -> AccessibleRow:
+        frame = self._frame()
+        matches = frame.find(target)
+        if len(matches) != 1:
+            raise JourneyFailure("control")
+        row = matches[0]
+        if row["path"] != original["path"] or row["identity"] != original["identity"] or not self._ready(frame, row):
+            raise JourneyFailure("control")
+        return row
+
+    def activate(self, target: Target, *, before_return: Callable[[], None] | None = None) -> None:
+        if target.role != "button":
+            raise JourneyFailure("control")
+        row = self._reach(target)
+        if before_return is not None:
+            before_return()
+        self._recheck(target, row)
+        self._driver.key("Return")
+
+    def enter(self, target: Target, value: str) -> None:
+        if target.role != "entry" or any(ord(char) < 32 for char in value):
+            raise JourneyFailure("control")
+        row = self._reach(target)
+        self._driver.key("ctrl+a")
+        self._recheck(target, row)
+        self._driver.type_text(value)
+        if self._recheck(target, row)["text"] != value:
+            raise JourneyFailure("control")
+
+    def toggle(self, target: Target, checked: bool) -> None:
+        if target.role != "checkbox":
+            raise JourneyFailure("control")
+        row = self._reach(target)
+        if ("CHECKED" in row["states"]) == checked:
+            return
+        self._driver.key("space")
+        if ("CHECKED" in self._recheck(target, row)["states"]) != checked:
+            raise JourneyFailure("control")
+
+    def select(self, target: Target, label: str) -> None:
+        # The installed journey keeps the native default selects. Review checks
+        # their actual values without emitting keyboard input to a popup.
+        raise JourneyFailure("control")
+
+    def before_confirm(self) -> None:
+        if self._confirmation_started:
+            raise JourneyFailure("phase")
+        self._confirmation_started = True
+        self._start_confirmation()
