@@ -54,6 +54,27 @@ describe('saved item checks', () => {
     mounted.dispose();
   });
 
+  it('clears loading on immediate collapse and rejects the old list after reopening', async () => {
+    const { api, status, area, mounted } = fixture();
+    let finish!: (records: typeof row[]) => void;
+    api.list.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([]);
+    const expand = button('Check saved items');
+    expand.click();
+    expect(status.textContent).toBe('Checking saved item references…');
+    expand.click();
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(status.textContent).toBe('');
+    expand.click();
+    await tick();
+    expect(status.textContent).toBe('No saved item check references for this goal.');
+    finish([row]);
+    await tick();
+    expect(area.textContent).not.toContain(operation);
+    expect(status.textContent).toBe('No saved item check references for this goal.');
+    expect(api.list).toHaveBeenCalledTimes(2);
+    mounted.dispose();
+  });
+
   it('shows a delayed result beside its own reference and disables competitors without stealing focus', async () => {
     const { api, status, area, mounted } = fixture();
     const other = '10000000-0000-4000-8000-000000000005';

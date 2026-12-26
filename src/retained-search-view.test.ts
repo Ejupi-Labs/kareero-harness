@@ -516,7 +516,7 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(v.buttons('Check removal')).toHaveLength(0);
   });
 
-  it.each(['removal', 'saved item', 'acknowledgement'] as const)(
+  it.each(['removal', 'saved item', 'acknowledgement', 'review'] as const)(
     'keeps the newer %s announcement and both results visible', async latest => {
       const match = id(86);
       const consent = id(87);
@@ -527,9 +527,10 @@ describe.each(areas)('Keep this search in %s', area => {
       let finishAck!: () => void;
       const ack = new Promise<void>(resolve => { finishAck = resolve; });
       const checks: RetainedDestinationChecks = {
-        list: vi.fn(async () => [{ operation: match, kind: 'saveMatch' }]),
-        check: vi.fn(() => latest === 'acknowledgement' ? Promise.resolve('saved') : saved),
-        review: vi.fn(async () => ({ operation: match, consent, status: 'saved' })),
+        list: vi.fn<RetainedDestinationChecks['list']>().mockResolvedValue([{ operation: match, kind: 'saveMatch' }]),
+        check: vi.fn<RetainedDestinationChecks['check']>(() =>
+          latest === 'acknowledgement' || latest === 'review' ? Promise.resolve('saved') : saved),
+        review: vi.fn<RetainedDestinationChecks['review']>().mockResolvedValue({ operation: match, consent, status: 'saved' }),
         ack: vi.fn(() => ack), cancel: vi.fn(async () => {}),
       };
       const { v, rowActions, operation, openOriginal } = withActions({
@@ -543,25 +544,28 @@ describe.each(areas)('Keep this search in %s', area => {
       v.press('Back to retained searches');
       v.press('Check saved items');
       await flush();
-      if (latest === 'acknowledgement') {
+      if (latest === 'acknowledgement' || latest === 'review') {
         v.press('Check');
         await flush();
-        v.press('Remove check reference');
-        await flush();
+        if (latest === 'acknowledgement') {
+          v.press('Remove check reference');
+          await flush();
+        }
       } else if (latest === 'removal') v.press('Check');
 
       v.press('Check removal');
+      if (latest === 'review') v.press('Remove check reference');
       if (latest === 'saved item') v.press('Check');
       if (latest === 'acknowledgement') v.press('Confirm removal of check reference');
       if (latest === 'removal') finishRemoval('confirmed');
       else if (latest === 'saved item') finishMatch('saved');
-      else finishAck();
+      else if (latest === 'acknowledgement') finishAck();
       await flush();
       const notice = v.host.querySelector('.vacancy-notice[role=status]')!;
       const announcement = notice.textContent;
       const focus = document.activeElement;
       expect(announcement).toContain(latest === 'removal' ? 'Retained search removed.' :
-        latest === 'saved item' ? 'currently saved' : 'Check reference removed.');
+        latest === 'saved item' ? 'currently saved' : latest === 'review' ? 'Review the check reference' : 'Check reference removed.');
       if (latest === 'removal') finishMatch('saved');
       else finishRemoval('confirmed');
       await flush();
@@ -570,10 +574,16 @@ describe.each(areas)('Keep this search in %s', area => {
       expect(v.host.querySelector('.retained-receipts')?.textContent).toContain(operation);
       expect(v.host.querySelector('.retained-receipts')?.textContent).toContain('Retained search removed.');
       const itemStatus = v.host.querySelector('.retained-destinations')?.textContent;
-      expect(itemStatus).toContain(match);
+      if (latest === 'acknowledgement') expect(itemStatus).not.toContain(match);
+      else expect(itemStatus).toContain(match);
       expect(itemStatus).toContain(latest === 'acknowledgement' ? 'Check reference removed.' : 'currently saved');
       expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
       expect(checks.check).toHaveBeenCalledExactlyOnceWith(match);
+      if (latest === 'review') {
+        v.press('Check saved items');
+        await flush();
+        expect(notice.textContent).toBe('');
+      }
     },
   );
 
