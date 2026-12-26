@@ -1376,7 +1376,6 @@ export function mountApplicationPacket(
     folderText.rows = 2;
     folderText.readOnly = true;
     folderText.spellcheck = false;
-    folderText.setAttribute('aria-labelledby', folderLabel.id);
     folderText.setAttribute('aria-describedby', instructions.id);
     const copyOutcome = el('p');
     copyOutcome.setAttribute('role', 'status');

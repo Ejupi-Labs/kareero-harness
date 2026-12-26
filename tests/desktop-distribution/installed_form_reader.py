@@ -1289,12 +1289,51 @@ def serve_reviewed_folder(pid, generation, client):
     references = LiveReferences()
     identities = {}
 
-    def live_node(row):
-        matches = [node for node, owner, token in references.objects
+    def live_node(row, reason="reader-identity"):
+        matches = [(node, owner) for node, owner, token in references.objects
                    if token == row["native"][2] and owner[2] == row["native"][1]]
-        if len(matches) != 1 or matches[0].get_process_id() != row["native"][0]:
-            raise ValueError("reader-identity")
+        if len(matches) != 1 or matches[0][0].get_process_id() != row["native"][0]:
+            raise ValueError(reason)
         return matches[0]
+
+    def current_owner(node, row, owner):
+        process = node.get_process_id()
+        return process == row["native"][0] and proc_identity(process) == owner
+
+    def check_caption_child(child, heading, field, heading_row, children):
+        if len(children) != 1:
+            raise ValueError("reviewed-word-folder-field")
+        row, = children
+        if (row["native"][:2] != heading_row["native"][:2]
+                or row["native"][3] != heading_row["native"][3]
+                or row["depth"] != heading_row["depth"] + 1
+                or row["role"] != "label" or row["text"] != REVIEWED_FOLDER
+                or row["name"] not in ("", REVIEWED_FOLDER)
+                or not {"VISIBLE", "SHOWING"} <= row["states"]
+                or KEYBOARD_STATES & row["states"]):
+            raise ValueError("reviewed-word-folder-field")
+        held, owner = live_node(row, "reviewed-word-folder-field")
+        if child != held or not current_owner(held, row, owner):
+            raise ValueError("reviewed-word-folder-field")
+        held.clear_cache()
+        state = held.getState()
+        if (held.getRoleName() != "label" or held.get_parent() != heading
+                or heading.childCount != 1 or held.get_index_in_parent() != 0
+                or heading.getChildAtIndex(0) != held
+                or not all(state.contains(flag) for flag in (at.STATE_VISIBLE, at.STATE_SHOWING))
+                or state.contains(at.STATE_DEFUNCT)
+                or any(state.contains(getattr(at, "STATE_" + flag)) for flag in KEYBOARD_STATES)
+                or held.name not in (None, "", REVIEWED_FOLDER)):
+            raise ValueError("reviewed-word-folder-field")
+        reverse = [item for item in held.getRelationSet() if item.getRelationType() == at.RELATION_LABEL_FOR]
+        if len(reverse) > 1 or reverse and (reverse[0].getNTargets() != 1 or reverse[0].getTarget(0) != field):
+            raise ValueError("reviewed-word-folder-field")
+        caption = held.queryText()
+        count = caption.characterCount
+        if (type(count) is not int or count != len(REVIEWED_FOLDER)
+                or caption.getText(0, count) != REVIEWED_FOLDER or caption.characterCount != count
+                or not current_owner(held, row, owner)):
+            raise ValueError("reviewed-word-folder-field")
 
     while time.monotonic() < deadline:
         rows = read_form(pid, generation, reviewed_client=client, references=references,
@@ -1307,8 +1346,11 @@ def serve_reviewed_folder(pid, generation, client):
             continue
         label, = (row for row in rows if row["role"] == "heading"
                   and REVIEWED_FOLDER in text_values(row) and "VISIBLE" in row["states"])
-        node, target = live_node(field), live_node(label)
+        node, node_owner = live_node(field)
+        target, target_owner = live_node(label)
+        children = [row for row in rows if row["parent"] == label["id"]]
         parent = node.get_parent()
+        bound_label = None
         for _ in range(2):
             node.clear_cache()
             target.clear_cache()
@@ -1322,13 +1364,21 @@ def serve_reviewed_folder(pid, generation, client):
                     or parent.getChildAtIndex(label_index) != target or parent.getChildAtIndex(field_index) != node
                     or node.getRoleName() != field["role"] or target.getRoleName() != "heading"
                     or len(relations) != 1 or relations[0].getNTargets() != 1
-                    or relations[0].getTarget(0) != target or field_state.contains(at.STATE_EDITABLE)
+                    or field_state.contains(at.STATE_EDITABLE)
                     or not all(field_state.contains(flag) for flag in
                                (at.STATE_VISIBLE, at.STATE_SHOWING, at.STATE_FOCUSABLE,
                                 at.STATE_ENABLED, at.STATE_SENSITIVE))
                     or not all(label_state.contains(flag) for flag in (at.STATE_VISIBLE, at.STATE_SHOWING))
-                    or proc_identity(node.get_process_id())[2] != field["native"][1]
-                    or proc_identity(target.get_process_id())[2] != label["native"][1]):
+                    or not current_owner(node, field, node_owner)
+                    or not current_owner(target, label, target_owner)):
+                raise ValueError("reviewed-word-folder-field")
+            live_label = relations[0].getTarget(0)
+            if live_label is None or bound_label is not None and live_label != bound_label:
+                raise ValueError("reviewed-word-folder-field")
+            if live_label != target:
+                check_caption_child(live_label, target, node, label, children)
+            bound_label = live_label
+            if time.monotonic() >= deadline:
                 raise ValueError("reviewed-word-folder-field")
             interface = node.queryText()
             count = interface.characterCount
