@@ -218,6 +218,19 @@ def paragraph_groups(tree, owner, expected):
                 require(value in ({f'{position}.'}, {str(position)}) and row['parent'] == item['id']
                         and rows.index(row) < rows.index(word) and not children(tree, row), reason)
                 markers.append(row)
+            elif row['role'] == 'text' and row['text'] == f'{position}. ':
+                pid = item.get('pid')
+                require(rows == [row, word, attribution] and row['name'] == ''
+                        and item['native_role'] == 'list item' and item['actual_parent'] == item['parent']
+                        and item.get('child_count') == 3 and pid is not None
+                        and all(leaf['role'] == leaf['native_role'] == role
+                                and leaf['parent'] == leaf['actual_parent'] == item['id']
+                                and leaf['position'] == offset and leaf.get('child_count') == 0
+                                and leaf.get('pid') == pid and visible_readonly(leaf)
+                                and not leaf['states'] & {'FOCUSABLE', 'FOCUSED'}
+                                for offset, (leaf, role) in enumerate(zip(rows, ('text', 'paragraph', 'paragraph')))),
+                        reason)
+                markers.append(row)
             elif row['role'] in VALUES and value:
                 require(value in ({words}, {caption}), reason)
             elif value and not children(tree, row):
