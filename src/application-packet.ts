@@ -74,6 +74,7 @@ export function mountApplicationPacket(
   let tab: KeyboardEvent | undefined;
   if (localListing) {
     let heldActivation: string | undefined;
+    let manualDeparturePress: { key: string; code: string; control: HTMLButtonElement } | undefined;
     let movement = 0;
     const { signal } = activationLifetime;
     const win = doc.defaultView!;
@@ -85,7 +86,12 @@ export function mountApplicationPacket(
       tab = captured && inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
         ? event : undefined;
       if ((!inPacket && !onOuterBack) || (event.key !== 'Enter' && event.key !== ' ')) return;
-      if (heldActivation === event.key && event.repeat) {
+      if (manual && !event.repeat && event.target instanceof HTMLButtonElement &&
+          event.target.matches('[data-packet-back], [data-packet-decision]') && visibleManualPacket(event.target))
+        manualDeparturePress = { key: event.key, code: event.code, control: event.target };
+      const repeatsDeparture = !!manualDeparturePress && manualDeparturePress.key === event.key &&
+        manualDeparturePress.code === event.code;
+      if ((heldActivation === event.key || repeatsDeparture) && event.repeat) {
         event.preventDefault();
         event.stopImmediatePropagation();
       } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement &&
@@ -97,8 +103,23 @@ export function mountApplicationPacket(
     doc.addEventListener('keyup', event => {
       if (heldActivation === event.key) heldActivation = undefined;
       if (event.key === 'Tab') tab = undefined;
+      const press = manualDeparturePress;
+      if (!press || press.key !== event.key || press.code !== event.code) return;
+      manualDeparturePress = undefined;
+      if (event.target instanceof HTMLButtonElement && event.target !== press.control &&
+          event.target.matches('[data-packet-back], [data-packet-decision]') && visibleManualPacket(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
     }, { capture: true, signal });
-    win.addEventListener('blur', () => { heldActivation = undefined; interrupt(); }, { signal });
+    win.addEventListener('blur', () => {
+      heldActivation = undefined;
+      manualDeparturePress = undefined;
+      interrupt();
+    }, { signal });
+    if (manual) doc.addEventListener('visibilitychange', () => {
+      if (doc.hidden) manualDeparturePress = undefined;
+    }, { signal });
     if (captured) for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
       doc.addEventListener(event, interrupt, { capture: true, passive: true, signal });
     if (captured) doc.addEventListener('selectionchange', () => {
@@ -937,7 +958,8 @@ export function mountApplicationPacket(
   }
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
-    if (!captured || pending || !changed) {
+    if (manual && !visibleManualPacket(from)) return;
+    if (!localListing || pending || !changed) {
       back();
       return;
     }
@@ -954,24 +976,36 @@ export function mountApplicationPacket(
     }
     const group = el('div');
     group.className = 'packet-confirm';
-    const current = () => confirmation === group && host.contains(group) && from.isConnected;
-    const close = () => {
-      if (!current()) return false;
+    const manualDeparture = manual && departure;
+    const current = () => confirmation === group && host.contains(group) && from.isConnected &&
+      (!manualDeparture || (visibleManualPacket(from) && visibleManualPacket(group)));
+    const close = (restoreFocus = true) => {
+      const allowed = current();
+      if (!allowed && (!manualDeparture || confirmation !== group)) return false;
       group.remove();
       confirmation = null;
       departureFrom = null;
-      from.focus(departure ? { preventScroll: true } : undefined);
-      return true;
+      if (allowed && restoreFocus) {
+        if (manualDeparture) focusWithoutMovingReadingPosition(from);
+        else from.focus(departure ? { preventScroll: true } : undefined);
+      }
+      return allowed;
     };
     const keep = button('Keep editing', () => {
       if (close() && departure && doc.activeElement === from && doc.getSelection()?.isCollapsed !== false)
         revealWorkspaceControl(from);
     }, false, departure);
-    const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
+    const discard = button('Discard edits and ' + choice, () => { if (close(!manualDeparture)) run(); }, false, departure);
     const warning = departure
       ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
       : 'Your edits have not been saved. Changing versions will discard them.';
-    group.append(el('p', warning), keep, discard);
+    const explanation = el('p', warning);
+    if (manualDeparture) {
+      explanation.id = 'manual-packet-back-warning-' + ++nextPacketLabel;
+      keep.setAttribute('aria-describedby', explanation.id);
+      discard.setAttribute('aria-describedby', explanation.id);
+    }
+    group.append(explanation, keep, discard);
     if (departure) {
       departureFrom = from;
       keep.setAttribute('data-packet-decision', '');
@@ -984,8 +1018,9 @@ export function mountApplicationPacket(
     else host.querySelector('.packet-editor')?.append(group);
     confirmation = group;
     if (departure) {
-      keep.focus({ preventScroll: true });
-      if (doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
+      if (manualDeparture) focusWithoutMovingReadingPosition(keep);
+      else keep.focus({ preventScroll: true });
+      if ((!manualDeparture || current()) && doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
         revealWorkspaceControl(keep, group);
     } else keep.focus();
   }
