@@ -1,5 +1,5 @@
 use super::*;
-use panta_source::{RetainedDispatchStatus, RetainedForgetStatus, ReviewedBrief};
+use panta_source::{RetainedDispatchStatus, RetainedForgetStatus};
 
 fn display(entries: &Entries, caller: &Caller, handle: Uuid, selection: (Uuid, Uuid)) -> Uuid {
     let computed = entries
@@ -43,10 +43,7 @@ async fn forget_uses_only_the_current_display_and_reopens_a_content_free_receipt
         let files = original_files(&history);
         let dismissed = owner.review_retained_forget(caller, entry, first).unwrap();
         assert_eq!(dismissed.goal_title, "Research");
-        assert_eq!(
-            dismissed.brief,
-            ReviewedBrief::new("research", None, None, false).unwrap()
-        );
+        assert_eq!(dismissed.brief, start.brief);
         assert_eq!(dismissed.reference.goal, f.first);
         assert_eq!(dismissed.reference.collection, start.collection);
         assert_eq!(dismissed.reference.consent, start.consent);
