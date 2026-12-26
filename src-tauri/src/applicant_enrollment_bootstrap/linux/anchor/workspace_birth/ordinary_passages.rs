@@ -489,11 +489,19 @@ pub(crate) fn qualify_bound_publication(
 pub(crate) fn qualify_recorded_reservation(
     root: &Path,
     lookup: &Lookup,
-) -> Result<AdmissionReservation, Failure> {
+) -> Result<SettledInspection, Failure> {
     super::super::require_disposable_publication_account().map_err(|_| Failure::Workspace)?;
     let record = check(root, lookup, &|| true)?;
     if record.state != Status::Recorded || !record.seal.current() {
         return Err(Failure::Inspection);
     }
-    record.recorded_reservation().ok_or(Failure::Inspection)
+    let released = record
+        .seal
+        .released
+        .lock()
+        .map_err(|_| Failure::Inspection)?;
+    match &released.evidence {
+        CheckEvidence::Settled(proof @ SettledInspection::Recorded(_)) => Ok(proof.clone()),
+        _ => Err(Failure::Inspection),
+    }
 }

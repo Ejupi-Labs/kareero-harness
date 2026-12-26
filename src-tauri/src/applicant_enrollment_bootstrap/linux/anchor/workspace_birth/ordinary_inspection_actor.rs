@@ -394,7 +394,7 @@ fn exercise_bound_publication(
     mode: &str,
     goal: &str,
     receipt: &Value,
-) {
+) -> Option<crate::saved_cv_inspection::native_custody::SettledInspection> {
     use super::{
         Unconfirmed,
         ordinary::inspection::{
@@ -402,6 +402,7 @@ fn exercise_bound_publication(
             passages::{qualify_bound_publication, qualify_recorded_reservation},
         },
     };
+    use crate::saved_cv_inspection::native_custody::SettledInspection;
 
     struct LiveConsent;
     impl Consent for LiveConsent {
@@ -435,15 +436,19 @@ fn exercise_bound_publication(
         };
     if mode == "bound-cold-recorded" {
         let public = bound_ordinary_check(root, goal, receipt, "recorded");
-        let reservation = qualify_recorded_reservation(root, original).ok().unwrap();
-        verify_claim(&reservation);
+        let recorded = qualify_recorded_reservation(root, original).ok().unwrap();
+        let SettledInspection::Recorded(proof) = &recorded else {
+            panic!("the original has no recorded proof");
+        };
+        let reservation = proof.reservation();
+        verify_claim(reservation);
         assert!(
             public == json!({"state": "recorded", "binding": &reservation.request.binding}),
             "ordinary recorded answer must expose only the original saved binding"
         );
         assert!(qualify_recorded_reservation(root, peer).is_err());
-        trace_bound_reservation("cold-recorded", &reservation);
-        return;
+        trace_bound_reservation("cold-recorded", reservation);
+        return Some(recorded);
     }
 
     let pending = check(root, original, &|| true).ok().unwrap();
@@ -461,7 +466,7 @@ fn exercise_bound_publication(
             });
         assert_eq!(refused, ReservationResult::Refused);
         pause("publication-refused", None);
-        return;
+        return None;
     }
 
     assert_eq!(mode, "bound-publication");
@@ -497,8 +502,11 @@ fn exercise_bound_publication(
     );
     assert_eq!(next.get(), stages.len());
     assert_eq!(result, ReservationResult::Confirmed);
-    assert!(qualify_recorded_reservation(root, original).ok().as_ref() == Some(&reservation));
+    let recorded = qualify_recorded_reservation(root, original).ok().unwrap();
+    assert!(matches!(&recorded, SettledInspection::Recorded(proof)
+        if proof.reservation() == &reservation));
     trace_bound_reservation("publication-answered", &reservation);
+    Some(recorded)
 }
 
 fn exercise_bound_reservation(
@@ -1117,12 +1125,20 @@ impl FirstReservationCompletion {
 
 fn verify_reservation_completion(
     child: &Path,
-    _mode: FirstReservationCompletion,
-    _verify_recorded: impl FnOnce() -> bool,
+    mode: FirstReservationCompletion,
+    verify_recorded: impl FnOnce() -> bool,
 ) -> bool {
-    ["saved-cv-inspection.json", "saved-cv-inspection-admission"]
-        .iter()
-        .all(|leaf| !child.join(leaf).exists())
+    match mode {
+        FirstReservationCompletion::Recorded => verify_recorded(),
+        FirstReservationCompletion::Unpublished => {
+            ["saved-cv-inspection.json", "saved-cv-inspection-admission"]
+                .iter()
+                .all(|leaf| {
+                    std::fs::symlink_metadata(child.join(leaf))
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                })
+        }
+    }
 }
 
 // Independently selected after the existing actor has settled ordinary setup.
@@ -1184,11 +1200,12 @@ fn first_reservation_actor() {
         println!("RESERVATION PAYLOAD {point} {digest}");
         std::io::stdout().flush().unwrap();
     };
+    let mut recorded = None;
     if matches!(
         mode.as_str(),
         "bound-publication" | "bound-publication-contender" | "bound-cold-recorded"
     ) {
-        exercise_bound_publication(&root, &selected, &peer, &mode, goal, &receipts[0]);
+        recorded = exercise_bound_publication(&root, &selected, &peer, &mode, goal, &receipts[0]);
     } else if matches!(
         mode.as_str(),
         "bound-writer-first"
@@ -1467,7 +1484,15 @@ fn first_reservation_actor() {
     assert!(verify_reservation_completion(
         &child,
         FirstReservationCompletion::for_mode(&mode),
-        || false,
+        || {
+            use super::ordinary::inspection::passages::qualify_recorded_reservation;
+            // Keep the original value across the pause, without retaining its
+            // descriptors. Reopen through the ordinary owner and compare the
+            // whole provision, reservation and both completed file witnesses.
+            recorded.as_ref().is_some_and(|expected| {
+                qualify_recorded_reservation(&root, &selected).ok().as_ref() == Some(expected)
+            })
+        },
     ));
     println!("FIRST RESERVATION COMPLETE");
 }
