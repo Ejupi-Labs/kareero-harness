@@ -1421,6 +1421,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return !!goalDeparture && (target.hasAttribute('data-packet-departure') ||
       cvWordingDeparture?.ownsChoice(target, goalDeparture.lifetime.signal) === true);
   }
+  function canStartGoalDeparture() {
+    return route.kind === 'agent' || (route.kind === 'detail' && route.state === 'ready');
+  }
   function trackGoalDepartureKey(event: KeyboardEvent, target: EventTarget | null) {
     if ((event.key !== 'Enter' && event.key !== ' ') ||
       !(target instanceof HTMLButtonElement) || target !== doc.activeElement) return;
@@ -1434,7 +1437,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (choice || opener) event.preventDefault();
       return;
     }
-    if ((route.kind === 'agent' || (route.kind === 'detail' && route.state === 'ready')) &&
+    if (canStartGoalDeparture() &&
       !event.repeat && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled'))
       goalDepartureKeys.set(key, { start: event, departure: choice });
   }
@@ -1444,8 +1447,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (event.defaultPrevented || event.isComposing) return;
     if (pendingOpeningPress && isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
     const target = event.target;
-    if (event.repeat && (event.key === 'Enter' || event.key === ' ') && target instanceof HTMLButtonElement &&
-        target.matches(goalDepartureControls)) {
+    if (canStartGoalDeparture() && event.repeat && (event.key === 'Enter' || event.key === ' ') &&
+        target instanceof HTMLButtonElement && target.matches(goalDepartureControls)) {
       event.preventDefault();
       return;
     }
