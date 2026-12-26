@@ -524,6 +524,26 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 self.assertIsNone(self.refused(self.driver([early] * 23 + [final])))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-employer")
 
+    def test_interactive_child_cannot_supply_a_displayed_value(self):
+        for role, state in (("text", "EDITABLE"), ("label", "FOCUSABLE")):
+            with self.subTest(role=role, state=state):
+                rows = self.article()
+                value = next(row for row in rows if row["name"] == window.EXCERPT)
+                value.update(name="", rect=None)
+                rows.append(dict(record(window.EXCERPT, role, states=ENABLED | {state}),
+                                 id=23, parent=value["id"], depth=7))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-excerpt")
+
+    def test_collapsed_ownership_paths_cannot_supply_visible_descendant_evidence(self):
+        for node in (2, 3, 4, 6, 21):
+            with self.subTest(node=node):
+                rows = self.article()
+                ancestor = next(row for row in rows if row["id"] == node)
+                ancestor["states"].add("COLLAPSED")
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+
     def test_absent_article_never_supplies_evidence(self):
         rows = [dict(record(window.EXCERPT), id=0, parent=None, depth=0)]
         self.assertIsNone(self.refused(self.driver([rows] * 24)))
