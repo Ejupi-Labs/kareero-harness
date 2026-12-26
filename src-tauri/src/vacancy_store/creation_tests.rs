@@ -76,7 +76,7 @@ fn assert_reservation(fd: RawFd, expected: (u64, u64)) {
 
 fn first_creation_preserves_reservation(
     leaf: &'static str,
-    create: impl FnOnce(&Path) + Send,
+    create: impl FnOnce(&Path) -> Result<(), VacancyError> + Send,
     check_cold: impl FnOnce(&Path),
 ) {
     let temp = tempfile::tempdir().unwrap();
@@ -94,7 +94,7 @@ fn first_creation_preserves_reservation(
                 seen.send(()).unwrap();
                 finish.recv_timeout(Duration::from_secs(5)).unwrap();
             })));
-            create(dir);
+            create(dir)
         });
 
         published.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -115,9 +115,19 @@ fn first_creation_preserves_reservation(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         assert_reservation(fd, identity);
+        let journal = dir.join(format!("{leaf}-journal"));
+        let peer_journal = fs::symlink_metadata(&journal).unwrap();
         resume.send(()).unwrap();
-        creator.join().unwrap();
+        assert_eq!(
+            creator.join().unwrap().unwrap_err().code,
+            "store_unavailable"
+        );
         assert_reservation(fd, identity);
+        let still_held = fs::symlink_metadata(&journal).unwrap();
+        assert_eq!(
+            (still_held.dev(), still_held.ino(), still_held.len()),
+            (peer_journal.dev(), peer_journal.ino(), peer_journal.len()),
+        );
         reservation.rollback().unwrap();
     });
 
@@ -143,14 +153,14 @@ fn original_and_retained_first_creators_preserve_the_kernel_reservation() {
             move |dir| {
                 let store = VacancyStore::new(dir);
                 if retained {
-                    let _ = store.save_retained_match(
+                    store.save_retained_match(
                         fixture_profile(dir).original,
                         GOAL,
                         &lead("Original"),
                         at,
-                    );
+                    )
                 } else {
-                    let _ = store.observe(GOAL, &lead("Original"), at, true);
+                    store.observe(GOAL, &lead("Original"), at, true).map(|_| ())
                 }
             },
             |dir| {
@@ -169,9 +179,9 @@ fn original_and_retained_first_creators_preserve_the_kernel_reservation() {
             SOURCES,
             move |dir| {
                 if retained {
-                    let _ = keep(dir, FIRST);
+                    keep(dir, FIRST)
                 } else {
-                    let _ = pending_source_store::connection(dir, true);
+                    pending_source_store::connection(dir, true).map(|_| ())
                 }
             },
             |dir| {
