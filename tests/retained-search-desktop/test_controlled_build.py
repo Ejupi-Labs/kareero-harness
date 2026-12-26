@@ -61,6 +61,54 @@ class ScopeTests(unittest.TestCase):
                 trial.read_result(raw, "agent", 0)
             self.assertNotIn("private", str(error.exception))
 
+    def test_account_exit_rejects_all_unconfirmed_results_and_reports_only_closed_reasons(self):
+        raw = json.dumps(self.success).encode("ascii")
+        for code, phase, reason in (
+            (61, "desktop-start", "supervisor-unavailable"),
+            (62, "desktop-start", "session-unavailable"),
+            (63, "reader-result", "missing-report"),
+            (64, "reader-result", "unverified-report"),
+            (65, "desktop-start", "session-timeout"),
+            (66, "retirement", "report-cleanup-unconfirmed"),
+            (70, "retirement", "account-cleanup-unconfirmed"),
+            (71, "preparation", "account-guard"),
+            (72, "preparation", "account-creation"),
+            (73, "preparation", "session-staging"),
+            (74, "desktop-start", "service-unavailable"),
+            (124, "retirement", "account-cleanup-unconfirmed"),
+            (-9, "retirement", "account-cleanup-unconfirmed"),
+        ):
+            for payload in (b"", b"private", raw):
+                with self.subTest(code=code), self.assertRaises(trial.TrialFailure) as error:
+                    trial.account_result(payload, "agent", code)
+                self.assertEqual(error.exception.args, (phase, reason))
+
+    def test_desktop_output_cannot_be_a_receipt_or_repair_a_wrong_exit(self):
+        success = json.dumps(self.success).encode("ascii") + b"\n"
+        failure = json.dumps(dict(origin="agent", outcome="INCOMPLETE", phase="account",
+                                  reason="account-unavailable")).encode("ascii") + b"\n"
+        for raw, status in ((success, 1), (failure, 0), (success + success, 0),
+                            (success.replace(b'"agent"', b'"opportunities"'), 0),
+                            (b"desktop\n" + success, 0), (b"not an object", 1), (b"", 0)):
+            with self.assertRaises(trial.TrialFailure) as error:
+                trial.account_result(raw, "agent", status)
+            self.assertEqual(error.exception.args, ("reader-result", "invalid-receipt"))
+        self.assertEqual(trial.account_result(success, "agent", 0), self.counts)
+        with self.assertRaises(trial.TrialFailure) as error:
+            trial.account_result(failure, "agent", 1)
+        self.assertEqual(error.exception.args, ("account", "account-unavailable"))
+
+    def test_account_timeout_leaves_time_for_retirement_and_never_credits_a_reply(self):
+        import subprocess
+        from unittest.mock import patch
+        with patch.object(trial.subprocess, "run", side_effect=subprocess.TimeoutExpired("private", 800)) as run:
+            with self.assertRaises(trial.TrialFailure) as error:
+                trial.launch_account(["agent", "archive", "revision", "tree", "package", "image"])
+        self.assertEqual(error.exception.args, ("retirement", "account-cleanup-unconfirmed"))
+        command = run.call_args.args[0]
+        self.assertEqual(command[:5], ["timeout", "--signal=TERM", "--kill-after=45s", "720s", "bash"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 800)
+
     def test_private_network_also_isolates_filesystem_services_before_launch(self):
         from unittest.mock import patch
         import installed_trial
