@@ -223,8 +223,8 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
     root.querySelector<HTMLButtonElement>('[data-action="open-earlier-goal"]')!.click();
     await settle();
     expect(root.querySelector('h1')?.textContent).toBe(earlier.title);
-    const shelf = root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
-    shelf.open = true;
+    const shelf = root.querySelector<HTMLElement>('.browser-shelf .saved-group')!;
+    shelf.querySelector<HTMLButtonElement>(':scope > button')!.click();
     await settle();
     const linked = shelf.querySelector<HTMLElement>('article.browser-observation')!;
     expect(linked.querySelector('h3')?.textContent).toBe(observation.title);
@@ -235,7 +235,7 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
     const oldShelf = document.body.appendChild(document.createElement('div'));
     cleanup.push(mountGoalBrowserListings(oldShelf, today.id, createBrowserInbox(native), vi.fn()).dispose);
     await settle();
-    oldShelf.querySelector('details')!.open = true;
+    oldShelf.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
     expect(oldShelf.textContent).toContain(odoo.payload.title);
     expect(oldShelf.textContent).toContain(odoo.payload.source.originalUrl);
     expect(oldShelf.textContent).toContain('Odoo recruitment');
@@ -246,7 +246,7 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
     const native = vi.fn(async () => [lever, sibling]);
     cleanup.push(mountGoalBrowserListings(root, earlier.id, createBrowserInbox(native), vi.fn()).dispose);
     await settle();
-    root.querySelector('details')!.open = true;
+    root.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
     const rows = [...root.querySelectorAll<HTMLElement>('article.browser-observation')];
     expect(rows).toHaveLength(2);
     for (const [index, item] of [lever, sibling].entries()) {
@@ -345,7 +345,8 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
     const shelfAction = (item: BrowserListing) => [...root.querySelectorAll<HTMLButtonElement>('.browser-shelf button')]
       .find(control => control.textContent === 'Assess for this goal' && control.getAttribute('aria-label')?.includes(item.payload.source.listingId))!;
     const openDirect = async (item: BrowserListing) => {
-      root.querySelector<HTMLDetailsElement>('.browser-shelf details')!.open = true;
+      const toggle = root.querySelector<HTMLButtonElement>('.browser-shelf .saved-group > button')!;
+      if (toggle.getAttribute('aria-expanded') === 'false') toggle.click();
       const control = shelfAction(item);
       control.focus(); control.click(); await settle();
       const assessment = root.querySelector('.vacancy-assessment')!;

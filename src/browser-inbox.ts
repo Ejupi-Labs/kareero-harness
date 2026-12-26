@@ -1,4 +1,4 @@
-import { mountApplicationPacket, type ApplicationProfile } from './application-packet';
+import { mountApplicationPacket, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
 import { followPacketVisit } from './application-packet-visit';
 import type { CapturedAttachments } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
@@ -285,12 +285,13 @@ export function mountBrowserInbox(
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
   goalTitle?: string,
-  continueToMail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  continueToMail?: (review: CapturedAttachments, stillHere: () => boolean, opener: HTMLButtonElement) => void,
   profile?: ApplicationProfile,
+  registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'From your browser');
-  summary.dataset.focus = 'browser-documents';
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'From your browser');
+  toggle.dataset.focus = 'browser-documents';
   const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
@@ -299,11 +300,12 @@ export function mountGoalBrowserListings(
 
   let live = true;
   let busy = false;
-  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let assessment: { dispose(): void; interruptGoalDeparture?(): void } | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
   let resuming: {
     item: BrowserListing; review?: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
   } | undefined;
+  toggle.addEventListener('click', () => { if (body.hidden) assessment?.interruptGoalDeparture?.(); });
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
@@ -313,7 +315,7 @@ export function mountGoalBrowserListings(
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
     const open = (kind: 'assessment' | 'packet', returnReview?: CapturedAttachments) => {
-      if (!live || busy || assessment || !group.open || !body.contains(article)) return;
+      if (!live || busy || assessment || !group.isConnected || body.hidden || !body.contains(article)) return;
       const retainedItem = structuredClone(item);
       returnTo = { item: retainedItem, kind };
       const review = doc.createElement('section');
@@ -325,14 +327,15 @@ export function mountGoalBrowserListings(
         const owner = doc.activeElement;
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       };
-      const mail = continueToMail && ((files: CapturedAttachments, current?: () => boolean) => {
+      const mail = continueToMail && ((files: CapturedAttachments, current: () => boolean, opener: HTMLButtonElement) => {
         const stillHere = () => live && body.contains(review) && (!current || current());
         const capture = files.packet.reviewed.source.browserObservation;
         if (stillHere() && files.packet.operation.goalId === goalId && files.packet.operation.vacancyId === scope.vacancyId
-            && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
+            && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere, opener);
       });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, returnReview, profile)
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle },
+          mail, returnReview, profile, undefined, registerPacket && { register: registerPacket, reveal: () => setExpanded(true) })
         : mountVacancyAssessment(review, scope, back);
     };
     if (resuming && exactCapture(resuming.item, item)) {
@@ -368,7 +371,7 @@ export function mountGoalBrowserListings(
       }
       report('Checking linked listings…', 'checking');
     });
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const items = await api.forGoal(goalId);
       if (!live) return;
@@ -384,7 +387,7 @@ export function mountGoalBrowserListings(
             : labels[i];
           target = renderRow(item, label) ?? target;
         }
-        const missing = (returnTo && target === summary) || (resuming && !resuming.open);
+        const missing = (returnTo && target === toggle) || (resuming && !resuming.open);
         returnTo = null;
         const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';
         report(missing ? 'The previously opened Browser listing could not be matched. ' + count : count);
@@ -395,7 +398,7 @@ export function mountGoalBrowserListings(
       read.update(() => {
         report('Linked listings unavailable', 'failed');
         const retry = control(doc, 'Check again', () => {
-          if (!live || busy || !body.contains(retry)) return;
+          if (!live || busy || !group.isConnected || body.hidden || !body.contains(retry)) return;
           retry.setAttribute('aria-disabled', 'true');
           void refresh(retry);
         });
@@ -405,25 +408,26 @@ export function mountGoalBrowserListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
       const requested = resuming;
       resuming = undefined;
       if (requested) {
         const current = requested.visit.current();
         requested.visit.stop();
-        if (current && live && group.open) requested.open?.();
+        if (current && live && group.isConnected && !body.hidden) requested.open?.();
       }
     }
   }
 
   void refresh();
   function ownArrival(item: BrowserListing, review?: CapturedAttachments) {
-    if (!live || !busy || resuming || assessment || !group.open || doc.activeElement !== summary) return;
+    if (!live || !busy || resuming || assessment || !group.isConnected || body.hidden || doc.activeElement !== toggle) return;
     const visit = review ? followPacketVisit(group) : followLinkedPreparation(group);
     resuming = { item: structuredClone(item), review, visit };
   }
 
   return {
+    setExpanded,
     prepareLinked(item: BrowserListing) { ownArrival(item); },
     resume(review: CapturedAttachments) {
       const saved = review.packet;
