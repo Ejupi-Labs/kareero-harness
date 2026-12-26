@@ -175,6 +175,32 @@ class PublicationReceiptTests(unittest.TestCase):
                 self.assertEqual((result, record["refusal"], record["cleanup"]),
                                  (1, "RESERVATION_SEQUENCE", cleanup))
 
+    def test_choice_deadline_detail_requires_current_guard_first_prefix_and_cleanup(self):
+        generic = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
+        for ordinal in (2, 4):
+            stop = STEPS.index(("first-reservation", ordinal)) + 1
+            exact = wire(STEPS[:stop])
+            for point in ("FIRST_PROOF", "CORRECTION", "CORRECTED"):
+                label = f"{generic}_{point}"
+                failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label)
+                with self.subTest(ordinal=ordinal, point=point):
+                    result, record = self.publish_supervised(failure, exact, status=1)
+                    self.assertEqual((result, record["refusal"], record["cleanup"]), (1, label, "confirmed"))
+                    self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+                    for invalid, status, expected in (
+                        (wire(STEPS[:stop - 1]), 1, generic),
+                        (wire(STEPS[:stop], EARLIER), 1, "REPORT"),
+                        (exact, 0, "REPORT"),
+                    ):
+                        _, record = self.publish_supervised(failure, invalid, status=status)
+                        self.assertEqual(record["refusal"], expected)
+                    _, record = self.publish_supervised(failure, exact, status=1, cleanup="unconfirmed")
+                    self.assertEqual(record["refusal"], generic)
+                    _, record = self.publish_supervised(failure, exact, phase="LIMIT", status=124)
+                    self.assertEqual(record["refusal"], "LIMIT")
+                    _, record = self.publish_supervised(dict(failure, refusal=label + "_extra"), exact, status=1)
+                    self.assertEqual(record["refusal"], "REPORT")
+
     def test_reservation_process_refusals_require_current_matching_supervised_progress(self):
         prefix = wire(STEPS[:TRANSITION])
         refusal = "RESERVATION_PROCESS_WINNER_CHECKPOINT_EOF"
