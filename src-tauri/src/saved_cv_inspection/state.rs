@@ -2916,6 +2916,61 @@ mod tests {
         assert_withdrawn_reservation_cannot_publish(true);
     }
 
+    #[test]
+    fn a_legacy_reservation_cannot_continue_with_claimed_passage_authority() {
+        let (profile, saved, execution, request, _) = interrupted_reservation(false);
+        let cold = profile.store();
+        let original = cold
+            .custody(saved.binding(), Some(&request.operation_id))
+            .unwrap()
+            .operation
+            .unwrap();
+        let proof = original.reservation.continuation().unwrap();
+        let mut claimed = serde_json::to_value(original.reservation).unwrap();
+        assert_eq!(claimed.as_object().unwrap().len(), 6);
+        claimed["passage_commitment"] = serde_json::json!({
+            "operation": Uuid::new_v4(),
+            "revision": 1,
+            "evidence_digest": "a".repeat(64),
+        });
+        let claimed: AdmissionReservation = serde_json::from_value(claimed).unwrap();
+        let claimed_proof = claimed.continuation().unwrap();
+        assert_ne!(proof, claimed_proof);
+        let files = snapshot(profile.path());
+        let effects = counts(&cold, saved.binding(), &execution);
+        let reservations = profile.reservation_counts();
+
+        assert_eq!(
+            cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: claimed_proof.clone(),
+                },
+                &ARTIFACTS,
+            ),
+            AdmissionReadback::Unconfirmed {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            cold.continue_admission(&saved, &claimed_proof, &ARTIFACTS),
+            AdmissionResult::Refused {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            *checked_continuation(cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation { reservation: proof.clone() },
+                &ARTIFACTS,
+            )),
+            proof
+        );
+        assert_eq!(snapshot(profile.path()), files);
+        assert_eq!(counts(&cold, saved.binding(), &execution), effects);
+        assert_eq!(profile.reservation_counts(), reservations);
+    }
+
     fn assert_check_retains_original_after_replacement(retrying: bool) {
         let (profile, saved, execution, request, _) = interrupted_reservation(retrying);
         let cold = profile.store();

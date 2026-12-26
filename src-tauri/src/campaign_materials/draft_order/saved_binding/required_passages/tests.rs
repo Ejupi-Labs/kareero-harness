@@ -299,3 +299,89 @@ fn inspection_roles_are_passive_current_evidence_only() {
             .is_none()
     );
 }
+
+#[test]
+fn first_reservation_commits_to_the_current_confirmation_of_the_exact_saved_file() {
+    use crate::{
+        fault_controls::{CONFIGURATION, start},
+        saved_cv_inspection::contract::{AdmissionLockWitness, AdmissionReservation, SavedBinding},
+    };
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let original_file = dir.path().join("original.docx");
+    std::fs::write(&original_file, original_bytes()).unwrap();
+    let original_binding = binding();
+    let generation = Uuid::new_v4();
+    let first = confirmation(choices());
+    let latest = PassageConfirmation {
+        operation: Uuid::new_v4(),
+        predecessor: Some(first.operation),
+        revision: first.revision + 1,
+        ..first.clone()
+    };
+    let reopen = |binding: &SavedBinding, confirmation: &PassageConfirmation| {
+        let bytes = std::fs::read(&original_file).unwrap();
+        let retained = review();
+        let saved = VerifiedSavedVersion::from_custody(binding.clone(), &bytes, &bytes).unwrap();
+        MatchedPassages::compare(&saved, &bytes, &retained, "1".repeat(64))
+            .unwrap()
+            .current_inspection_evidence(generation, None, Some(confirmation))
+            .unwrap()
+            .unwrap()
+    };
+    let evidence = reopen(&original_binding, &latest);
+    assert_eq!(evidence.claim.file_version_id, original_binding.file_version_id);
+    assert_eq!(evidence.operation, latest.operation);
+    let sealed = evidence.commitment().unwrap();
+    assert_eq!(sealed, reopen(&original_binding, &latest).commitment().unwrap());
+    assert_ne!(sealed, reopen(&original_binding, &first).commitment().unwrap());
+
+    let mut sibling = original_binding.clone();
+    sibling.file_version_id = "same-word-bytes-other-version".into();
+    let sibling_evidence = reopen(&sibling, &latest);
+    assert_ne!(evidence.claim, sibling_evidence.claim);
+    assert_ne!(sealed, sibling_evidence.commitment().unwrap());
+
+    let member = serde_json::to_value(sealed).unwrap();
+    assert_eq!(
+        member,
+        json!({
+            "operation": latest.operation,
+            "revision": latest.revision,
+            "evidence_digest": digest(&("inspection-passage-commitment-v1", &evidence)).unwrap(),
+        })
+    );
+
+    let mut legacy_json = json!({
+        "request": start(&original_binding, "original-inspection"),
+        "attempt_id": "first-attempt",
+        "requested_configuration": CONFIGURATION,
+        "store_witness": Uuid::new_v4(),
+        "first_snapshot": true,
+        "lock": AdmissionLockWitness { file: ((1, 2), (1, 3)), nonce: Uuid::new_v4() },
+    });
+    let legacy: AdmissionReservation = serde_json::from_value(legacy_json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_json);
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    let legacy_proof = legacy.continuation().unwrap();
+    assert_eq!(legacy_proof.reservation_digest, sha256(&legacy_bytes));
+
+    legacy_json["passage_commitment"] = member;
+    let bound: AdmissionReservation = serde_json::from_value(legacy_json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&bound).unwrap(), legacy_json);
+    assert_eq!(bound.request, legacy.request);
+    assert_eq!(bound.attempt_id, legacy.attempt_id);
+    assert_ne!(bound.continuation().unwrap(), legacy_proof);
+
+    for invalid in [
+        serde_json::Value::Null,
+        json!({"operation": Uuid::nil(), "revision": latest.revision, "evidence_digest": "a".repeat(64)}),
+        json!({"operation": latest.operation, "revision": 0, "evidence_digest": "a".repeat(64)}),
+        json!({"operation": latest.operation, "revision": latest.revision, "evidence_digest": "invalid"}),
+        json!({"operation": latest.operation, "revision": latest.revision, "evidence_digest": "a".repeat(64), "extra": true}),
+    ] {
+        legacy_json["passage_commitment"] = invalid;
+        assert!(serde_json::from_value::<AdmissionReservation>(legacy_json.clone()).is_err());
+    }
+}
