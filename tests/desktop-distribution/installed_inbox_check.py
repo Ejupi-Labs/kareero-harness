@@ -396,7 +396,9 @@ FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
     "firefox-close-before-tab-row",
     *(f"firefox-close-after-tab-{detail}" for detail in
-      ("set", "row", "visibility", "reduced-question", "second-inventory", "retirement-timeout")),
+      ("set", "row", "visibility", "reduced-question", "reduced-unselected", "reduced-changed",
+       "reduced-selected", "reduced-visible-showing", "reduced-visible", "reduced-showing",
+       "second-inventory", "retirement-timeout")),
     "firefox-close-before-reactivation",
     *(f"firefox-close-before-panel-{detail}" for detail in
       ("permission", "identity", "surface", "fixture", "receipt", "dismissal", "reappearance")),

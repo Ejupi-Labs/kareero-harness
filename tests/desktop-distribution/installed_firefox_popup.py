@@ -2292,6 +2292,31 @@ def native_tab_inventory(tree):
     return frozenset(identity for _, identity, _ in tree.nodes if identity[2] == "page tab")
 
 
+def reduced_quit_refusal(original, selected, omitted, retained):
+    """Classify the first reduced warning from its held tab evidence only."""
+    prefix = "firefox-close-after-tab-reduced-"
+    if selected is None:
+        return prefix + "unselected"
+    if selected != original:
+        return prefix + "changed"
+    combined = set()
+    allowed = VISIBLE | {"SELECTED"}
+    for identity in omitted:
+        flags = retained.get(identity)
+        if not isinstance(flags, frozenset) or not flags <= allowed:
+            return prefix + "question"
+        combined.update(flags)
+    if "SELECTED" in combined:
+        return prefix + "selected"
+    if combined == VISIBLE:
+        return prefix + "visible-showing"
+    if "VISIBLE" in combined:
+        return prefix + "visible"
+    if "SHOWING" in combined:
+        return prefix + "showing"
+    return None
+
+
 def topology_without(tree, branches):
     paths = {path: identity for path, identity, _ in tree.nodes}
     omitted = [path for path, identity, _ in tree.nodes if identity in branches]
@@ -5257,9 +5282,10 @@ class FirefoxSession:
                 return
             if prompt is not None:
                 if missing_tabs:
-                    require(tree.selected == self.preopen_tree.selected and tree.selected is not None
-                            and all(self.quit_tab_states.get(identity) == frozenset() for identity in missing_tabs),
-                            "firefox-close-after-tab-reduced-question")
+                    reason = reduced_quit_refusal(
+                        self.preopen_tree.selected, tree.selected, missing_tabs, self.quit_tab_states)
+                    if reason is not None:
+                        raise CheckFailure(reason)
                 else:
                     require(tree.selected is not None, CLOSE_SELECTION_LOST)
                 tab_proof = self.quit_warning_tabs(rows, tree, "firefox-close-after-tab-visibility")
