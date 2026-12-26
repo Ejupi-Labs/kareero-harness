@@ -1010,6 +1010,7 @@ pub(crate) fn publish_bound_first_child(
     proof: &FirstReservationProof,
     reservation: &AdmissionReservation,
     current: &dyn Fn() -> bool,
+    #[cfg(test)] observe: &dyn Fn(&str, &AdmissionReservation),
 ) -> ReservationResult {
     use ReservationResult::*;
     if !matched.binds_saved(saved)
@@ -1061,6 +1062,11 @@ pub(crate) fn publish_bound_first_child(
                         let (count, rows) = passage_state(tx, child, Some(lock), false)?;
                         require(count == 1)?;
                         held_commitment(&rows)?;
+                        #[cfg(test)]
+                        {
+                            observe("publication-held", reservation);
+                            require(reserved())?;
+                        }
                         bound_publication::advance(
                             tx,
                             generation,
@@ -1073,6 +1079,8 @@ pub(crate) fn publish_bound_first_child(
                         Ok(rows) => rows,
                         Err(outcome) => return outcome,
                     };
+                    #[cfg(test)]
+                    observe("publication-fenced", reservation);
                     let retained_current = |tx: &Transaction<'_>| {
                         let rows = passages::read_ledger(tx, generation)?;
                         require(rows == retained)?;
@@ -1089,6 +1097,8 @@ pub(crate) fn publish_bound_first_child(
                             child.publication_events.get() == publication::Events::WitnessReady
                                 && intact(),
                         )?;
+                        #[cfg(test)]
+                        observe("publication-witnessed", reservation);
                         write_passage_ledger(child, intact, |tx, reserved| {
                             require(reserved())?;
                             retained_current(tx)?;
@@ -1101,6 +1111,8 @@ pub(crate) fn publish_bound_first_child(
                             require(reserved())
                         })
                         .map_err(|_| CustodyUnavailable)?;
+                        #[cfg(test)]
+                        observe("publication-claimed", reservation);
                         let digest = sha256(&serde_json::to_vec(reservation).checked()?);
                         let completion = publication::publish_first_snapshot(
                             child.directory,
@@ -1140,6 +1152,8 @@ pub(crate) fn publish_bound_first_child(
                                 if record.reservation == *reservation
                                     && record.completion == completion =>
                             {
+                                #[cfg(test)]
+                                observe("publication-completed", reservation);
                                 Ok(())
                             }
                             _ => Err(CustodyUnavailable),

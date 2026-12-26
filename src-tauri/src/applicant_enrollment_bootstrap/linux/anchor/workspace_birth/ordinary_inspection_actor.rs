@@ -387,6 +387,103 @@ fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str
     result
 }
 
+fn exercise_bound_publication(
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+    goal: &str,
+    receipt: &Value,
+) {
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent, check, check_bound_reservation,
+            passages::{qualify_bound_publication, qualify_recorded_reservation},
+        },
+    };
+
+    struct LiveConsent;
+    impl Consent for LiveConsent {
+        fn current(&self) -> bool {
+            true
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let journey = std::env::var("KAREERO_BOUND_JOURNEY").unwrap();
+    let (operation, attempt) = match journey.as_str() {
+        "campaign" => ("campaign-confirmed-first", "campaign-confirmed-attempt"),
+        "panta" => ("panta-confirmed-first", "panta-confirmed-attempt"),
+        _ => panic!("unsupported bound publication journey"),
+    };
+    let verify_claim = |reservation: &crate::saved_cv_inspection::contract::AdmissionReservation| {
+        assert_eq!(reservation.request.operation_id, operation);
+        assert_eq!(reservation.attempt_id, attempt);
+        assert_eq!(reservation.requested_configuration, sha256(b"confirmed passages reservation configuration"));
+        assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
+    };
+    if mode == "bound-cold-recorded" {
+        let public = bound_ordinary_check(root, goal, receipt, "recorded");
+        let reservation = qualify_recorded_reservation(root, original).ok().unwrap();
+        verify_claim(&reservation);
+        assert!(
+            public == json!({"state": "recorded", "binding": &reservation.request.binding}),
+            "ordinary recorded answer must expose only the original saved binding"
+        );
+        assert!(qualify_recorded_reservation(root, peer).is_err());
+        trace_bound_reservation("cold-recorded", &reservation);
+        return;
+    }
+
+    let pending = check(root, original, &|| true).ok().unwrap();
+    let reservation = pending.unpublished_reservation().unwrap();
+    verify_claim(&reservation);
+    assert_eq!(pending.binding, reservation.request.binding);
+    let continuation = reservation.continuation().unwrap();
+    assert!(check_bound_reservation(root, peer, &continuation, &|| true).is_err());
+    trace_bound_reservation("publication-current", &reservation);
+
+    if mode == "bound-publication-contender" {
+        let refused = qualify_bound_publication(root, original, &continuation, &LiveConsent, &|_, _| {
+            panic!("competing claimant reached the publication boundary")
+        });
+        assert_eq!(refused, ReservationResult::Refused);
+        pause("publication-refused", None);
+        return;
+    }
+
+    assert_eq!(mode, "bound-publication");
+    let stages = [
+        "publication-held",
+        "publication-fenced",
+        "publication-witnessed",
+        "publication-claimed",
+        "publication-completed",
+        "publication-before-reply",
+    ];
+    let next = std::cell::Cell::new(0);
+    let result = qualify_bound_publication(root, original, &continuation, &LiveConsent, &|point, held| {
+        assert_eq!(stages.get(next.get()), Some(&point));
+        assert!(held == &reservation, "publication changed the independently recovered claim");
+        next.set(next.get() + 1);
+        trace_bound_reservation(point, held);
+        if point == "publication-before-reply" {
+            assert_eq!(journey, "campaign", "Panta producer must be interrupted before reply");
+        }
+    });
+    assert_eq!(next.get(), stages.len());
+    assert_eq!(result, ReservationResult::Confirmed);
+    assert!(qualify_recorded_reservation(root, original).ok().as_ref() == Some(&reservation));
+    trace_bound_reservation("publication-answered", &reservation);
+}
+
 fn exercise_bound_reservation(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
@@ -926,6 +1023,11 @@ fn first_reservation_actor() {
         std::io::stdout().flush().unwrap();
     };
     if matches!(
+        mode.as_str(),
+        "bound-publication" | "bound-publication-contender" | "bound-cold-recorded"
+    ) {
+        exercise_bound_publication(&root, &selected, &peer, &mode, goal, &receipts[0]);
+    } else if matches!(
         mode.as_str(),
         "bound-writer-first"
             | "bound-inspection-first"
