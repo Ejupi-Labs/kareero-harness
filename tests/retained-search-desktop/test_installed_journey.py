@@ -3,6 +3,7 @@ import unittest
 from uuid import UUID
 
 from installed_journey import JourneyFailure, run_visit
+import journey_protocol
 
 SAVED = "01234567-89ab-4cde-8fed-012345678901"
 SOURCE = "01234567-89ab-4cde-8fed-012345678902"
@@ -39,6 +40,9 @@ class KeyboardWindow:
     def observe(self, target, *, require_focus=False):
         self.events.append(("read", target, require_focus))
         if self.reject and self.reject(target, require_focus):
+            detail = getattr(self, "fault_detail", None)
+            if detail is not None:
+                raise journey_protocol.KeyboardFailure("observation", detail)
             raise JourneyFailure("observation")
         if isinstance(target.name, str):
             return target.name
@@ -84,6 +88,32 @@ class KeyboardWindow:
 
 
 class InstalledJourneyTests(unittest.TestCase):
+    def test_initial_goals_and_nested_review_report_only_the_stopped_check(self):
+        for origin in ("agent", "opportunities"):
+            for phase, label, focus, reason in (
+                ("preview", "Other workshop", False, "goal-old-aim-unavailable"),
+                ("preview", "Search workshop", False, "goal-new-aim-unavailable"),
+                ("preview", "synthetic engineer", False, "review-terms-unavailable"),
+                ("kept", "synthetic engineer", False, "review-terms-unavailable"),
+                ("kept", "Search with Panta", True, "confirm-focus-unavailable"),
+            ):
+                with self.subTest(origin=origin, phase=phase, reason=reason):
+                    window = KeyboardWindow()
+                    def reject(target, focused):
+                        if (target.name, focused) != (label, focus):
+                            return False
+                        if focus:
+                            return window.events[-1][0] == "read"
+                        return True
+                    window.reject = reject
+                    window.fault_detail = "unavailable"
+                    previous = cut("preview", origin) if phase == "kept" else None
+                    with self.assertRaises(JourneyFailure) as failure:
+                        run_visit(window, phase, origin, previous)
+                    self.assertEqual(failure.exception.reason, reason)
+                    self.assertNotIn(("start-confirmation",), window.events)
+                    self.assertNotIn("Search with Panta", window.returns())
+
     def test_preview_has_one_review_dismissal_and_distinct_goal_aims(self):
         for origin in ("agent", "opportunities"):
             with self.subTest(origin=origin):

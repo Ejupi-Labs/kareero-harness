@@ -51,6 +51,47 @@ class NativeKeyboardTests(unittest.TestCase):
     def window(self, driver, boundary=lambda: None):
         return KeyboardWindow(driver, boundary, observation_timeout=0, tab_limit=4)
 
+    def test_observation_failures_classify_the_same_acquired_frame(self):
+        target = Target("heading", "expected")
+        match = row((0,), "heading", "expected")
+        for rows, absence, detail in (
+            ([match, match], False, "inventory"),
+            ([row((0,), "heading", "expected", text="disputed")], False, "unavailable"),
+            ([row((0,), "heading", "other")], False, "no-match"),
+            ([match, row((1,), "heading", "expected")], False, "ambiguous"),
+            ([match], True, "present"),
+        ):
+            with self.subTest(detail=detail):
+                driver = Driver(*rows)
+                window = self.window(driver)
+                with self.assertRaises(JourneyFailure) as failure:
+                    (window.assert_absent if absence else window.observe)(target)
+                self.assertEqual(failure.exception.detail, detail)
+                self.assertEqual(driver.keys, [])
+
+    def test_keyboard_failure_distinguishes_reach_recheck_and_changed_value(self):
+        field = Target("entry", "label")
+        initial = row((0,), "entry", "label", focused=True)
+        initial["states"].add("EDITABLE")
+        refused = initial | {"states": initial["states"] - {"FOCUSED"}}
+        reaching = Driver(refused)
+        with self.assertRaises(JourneyFailure) as failure:
+            self.window(reaching).enter(field, "new")
+        self.assertEqual(failure.exception.detail, "reach")
+        self.assertEqual(reaching.typed, [])
+        changed = Driver(initial)
+        with self.assertRaises(JourneyFailure) as failure:
+            self.window(changed).enter(field, "new")
+        self.assertEqual(failure.exception.detail, "changed")
+        self.assertEqual(changed.keys, ["ctrl+a"])
+        control = Target("button", "send")
+        driver = Driver(row((0,), "push button", "send", focused=True))
+        with self.assertRaises(JourneyFailure) as failure:
+            self.window(driver).activate(control, confirm=True,
+                scope_guard=lambda: driver.rows.clear())
+        self.assertEqual(failure.exception.detail, "recheck")
+        self.assertEqual(driver.keys, [])
+
     def test_exact_owner_matches_only_ordered_real_ancestry(self):
         driver = Driver(
             row((0,), "section", labelled_by="Checked items", xml_roles="region"),

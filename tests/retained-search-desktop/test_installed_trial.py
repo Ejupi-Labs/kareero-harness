@@ -44,6 +44,31 @@ class TrialControls(unittest.TestCase):
             })
             self.assertEqual(len(output.getvalue().splitlines()), 1)
 
+    def test_closed_diagnostic_survives_the_installed_failure_receipt_only_in_phase(self):
+        from installed_session import _step
+        from journey_protocol import JourneyFailure
+
+        for origin in ("opportunities", "agent"):
+            for phase, reason, accepted in (
+                ("preview", "goal-old-aim-no-match", True),
+                ("kept", "goal-old-aim-no-match", False),
+                ("kept", "confirm-focus-recheck", True),
+                ("preview", "confirm-focus-recheck", False),
+                ("preview", "goal-old-aim-changed", False),
+                ("preview", "goal-old-aim-" + "private string", False),
+            ):
+                with self.subTest(origin=origin, phase=phase, reason=reason):
+                    self.assertEqual(trial.accepts_failure(phase, reason), accepted)
+                    def fail(*_):
+                        with _step(phase, "driver"):
+                            raise JourneyFailure(reason)
+                    output = io.StringIO()
+                    self.assertEqual(trial.main([origin, *PIN_ARGS[1:]], trial=fail, output=output), 1)
+                    self.assertEqual(json.loads(output.getvalue()), {
+                        "origin": origin, "outcome": "INCOMPLETE", "phase": phase,
+                        "reason": reason if accepted else "driver",
+                    })
+
     def test_preserves_only_closed_session_failure_reasons(self):
         class SessionFailure(Exception):
             def __init__(self, phase, reason):
