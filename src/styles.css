@@ -202,7 +202,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .saved-cv-text li + li { margin-block-start: .9rem; }
 [data-saved-cv-paragraph] { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
 [data-saved-cv-paragraph="title"] { font-weight: 600; }
-.saved-cv-text small { color: var(--muted); }
+.saved-cv-text .saved-cv-attribution { margin: .2rem 0 0; color: var(--muted); font-size: .925rem; overflow-wrap: anywhere; }
 .saved-cv-text > .button { margin-block-end: 1rem; }
 .saved-cv-text > .button[hidden] { display: none; }
 [data-saved-cv-passage-review] {
