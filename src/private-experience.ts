@@ -234,6 +234,7 @@ export function mountPrivateExperience(options: {
         content.append(latest);
       }
       const form = document.createElement('form');
+      if (ordinary) form.setAttribute('aria-labelledby', employerLabel.id + ' ' + privacy.id);
       const label = document.createElement('label');
       label.textContent = 'Your private note';
       const input = document.createElement('textarea');
