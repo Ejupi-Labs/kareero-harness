@@ -21,6 +21,10 @@ fn pause(point: &str, binding: Option<&Value>) {
             sha256(&serde_json::to_vec(&binding).unwrap())
         })
         .unwrap_or_else(|| "-".to_owned());
+    pause_digest(point, &digest);
+}
+
+fn pause_digest(point: &str, digest: &str) {
     let mut output = io::stdout().lock();
     writeln!(output, "INSPECTION {point} {digest}").unwrap();
     output.flush().unwrap();
@@ -437,6 +441,17 @@ fn exercise_bound_reservation(
         _ => unreachable!("unsupported bound reservation actor"),
     };
     let configuration = sha256(b"confirmed passages reservation configuration");
+    let pause_current = |intent: &passages::FirstPassageReservation| {
+        assert!(matches!(&intent.request.intent, AdmissionIntent::Start {}));
+        let payload = (
+            "bound-current-request-v1",
+            &intent.request.operation_id,
+            &intent.attempt_id,
+            &intent.requested_configuration,
+            &intent.request.binding,
+        );
+        pause_digest("current", &sha256(&serde_json::to_vec(&payload).unwrap()));
+    };
     let inspect = |lookup| check(root, lookup, &|| true);
     let read = |lookup| passages::read(root, lookup, None, &|| true).ok().unwrap();
     let ledger = root.join("saved-cv-inspection/saved-cv-inspection-custody.sqlite3");
@@ -517,7 +532,6 @@ fn exercise_bound_reservation(
     if other {
         let current = read(original);
         assert!(current.inspection.is_some());
-        pause("current", Some(&serde_json::to_value(&current.record.binding).unwrap()));
         let intent = passages::FirstPassageReservation {
             request: AdmissionRequest {
                 operation_id: operation.into(),
@@ -527,6 +541,7 @@ fn exercise_bound_reservation(
             attempt_id: attempt.into(),
             requested_configuration: configuration.clone(),
         };
+        pause_current(&intent);
         assert_eq!(
             observing(|point, reservation| {
                 assert!(matches!(point, "BEGIN" | "HELD" | "REFUSED") && reservation.is_none());
@@ -633,8 +648,9 @@ fn exercise_bound_reservation(
     assert_eq!(before, bytes());
     if let Some(journey) = journey.as_deref() {
         pause("sibling-refused", None);
-        pause("current", Some(&serde_json::to_value(&current.record.binding).unwrap()));
-        let reserve = || passages::reserve_confirmed(root, original, &current, intent(), &live);
+        let intent = intent();
+        pause_current(&intent);
+        let reserve = || passages::reserve_confirmed(root, original, &current, intent, &live);
         if mode == "bound-writer-first" {
             let result = observing(
                 |point, reservation| watch_materials(point, "materials-begin", reservation),
