@@ -6,7 +6,7 @@ import { packetAdapter, type PacketDraft } from './local-packets';
 import type { Fact } from './local-profile-facts';
 import { mountGoalManualListings } from './manual-listings';
 import * as applicationPacket from './application-packet';
-import { createManualListings } from './local-manual-listings';
+import { createManualListings, isManualListing } from './local-manual-listings';
 import { createGoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
@@ -362,8 +362,9 @@ it('opens an assessment only on explicit shelf action and returns to the same co
 });
 it('identifies same-title saved listings before long excerpts and returns from each editor to its own action', async () => {
   const host = root();
-  const original = { ...listing, employer: 'Water Research', excerpt: 'A complete observation.\n'.repeat(150) };
+  const original = { ...listing, employer: 'Water Research', excerpt: Array(150).fill('A complete observation.').join('\n') };
   const sibling = { ...original, listingId: '123e4567-e89b-42d3-a456-426614174003' };
+  expect([sibling, original].every(isManualListing)).toBe(true);
   const api = createManualListings(async () => ({ listings: [sibling, original], nextAfterListingId: null }));
   const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
   const pairs = (evidence: HTMLElement) => {
