@@ -1003,21 +1003,27 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 app.key.assert_called_once_with("Return")
                 self.assertFalse(app._word_draft_exact_inventory)
 
+        def company_caption():
+            return dict(row((0, 1), "paragraph", text=driver.identity_label(driver.ORIGINAL)),
+                        identity="company-caption")
+
         def pane(state, projection):
             tree = inventory(state)
             heading = tree[1]
-            heading.update(path=(0, 0, 0), identity="company-title")
+            heading["identity"] = "company-title"
             if projection == "split":
                 heading["text"] = driver.COMPANY
-            elif projection == "combined":
+            elif projection.startswith("combined"):
                 heading["text"] = company
-            if projection == "split":
-                caption = row((0, 0, 1), "paragraph", text=driver.identity_label(driver.ORIGINAL))
-                caption["identity"] = "company-caption"
-                tree.append(caption)
-            wrapper = row((0, 0), "section")
-            wrapper["identity"] = "company-header"
-            tree.append(wrapper)
+            for node in tree:
+                if node["path"][:2] == (0, 1):
+                    node["path"] = node["identity"] = (0, 2, *node["path"][2:])
+                if "note_description_targets" in node:
+                    node["note_description_targets"] = ((0, 2, 1), (0, 2, 2))
+            if projection == "split" or projection.endswith("caption"):
+                tree.append(company_caption())
+            else:
+                tree.append(dict(row((0, 1), "status", text="Original source confirmed."), identity="company-status"))
             return sorted(tree, key=lambda node: node["path"])
 
         cases = (
@@ -1041,16 +1047,38 @@ class CompanyDraftWindowTests(unittest.TestCase):
             ("editing", "wrong description text", "description"),
             ("final", "replaced caption", "company-caption"),
         )
-        for stage, fault, code in (*cases, (None, "split", None), (None, "combined", None), (None, "name only", None)):
-            with self.subTest(stage=stage, fault=fault):
+        combined_cases = tuple(
+            (stage, fault, code, projection)
+            for projection in ("combined caption", "name only caption")
+            for stage, fault, code in (
+                (None, "exact caption", None),
+                ("add", "wrong qualifier", "company-caption"),
+                ("add", "namesake caption", "company-caption"),
+                ("add", "nested caption", "company-caption"),
+                ("add", "nested heading", "company-heading"),
+                ("add", "wrong employer", "employer"),
+                ("editing", "namesake caption", "company-caption"),
+                ("editing", "missing caption", "company-caption"),
+                ("editing", "replaced caption", "company-caption"),
+                ("final", "replaced caption", "company-caption"),
+            )
+        )
+        projections = (
+            *(case + ("split",) for case in cases),
+            *((None, "exact heading", None, value) for value in ("split", "combined", "name only")),
+            *combined_cases,
+            ("editing", "appearing caption", "company-caption", "combined"),
+            ("final", "appearing caption", "company-caption", "name only"),
+        )
+        for stage, fault, code, projection in projections:
+            with self.subTest(stage=stage, fault=fault, projection=projection):
                 app = Mock()
                 app._word_draft_exact_inventory = False
-                projection = "split" if stage else fault
                 before, ready, final = (pane(state, projection) for state in ("reading", "editing", "editing"))
                 damaged = {"add": before, "editing": ready, "final": final}.get(stage)
                 if damaged is not None:
                     heading = next(node for node in damaged if node["identity"] == "company-title")
-                    caption = next(node for node in damaged if node["identity"] == "company-caption")
+                    caption = next((node for node in damaged if node["identity"] == "company-caption"), None)
                     if fault == "wrong accessible name":
                         heading["name"] = driver.company_heading(driver.PEER)
                     elif fault == "wrong name and qualifier":
@@ -1067,19 +1095,28 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     elif fault == "missing caption":
                         damaged.remove(caption)
                     elif fault == "duplicate caption":
-                        damaged.append(dict(caption, path=(0, 0, 2), identity="second caption"))
+                        damaged.append(dict(caption, path=(0, 3), identity="second caption"))
                     elif fault == "moved caption":
-                        caption["path"] = (0, 0, 2)
+                        caption["path"] = (0, 3)
+                    elif fault == "nested caption":
+                        caption["path"] = (0, 1, 0)
+                        damaged.append(dict(row((0, 1), "section"), identity="caption-wrapper"))
+                    elif fault == "nested heading":
+                        heading["path"] = (0, 0, 0)
+                        damaged.append(dict(row((0, 0), "section"), identity="heading-wrapper"))
+                    elif fault == "appearing caption":
+                        damaged.remove(next(node for node in damaged if node["identity"] == "company-status"))
+                        damaged.append(company_caption())
                     elif fault == "replaced caption":
                         caption["identity"] = "same-text caption replacement"
                     elif fault == "wrong note heading":
-                        next(node for node in damaged if node["path"] == (0, 1, 0))["name"] = "Other note"
+                        next(node for node in damaged if node["path"] == (0, 2, 0))["name"] = "Other note"
                     elif fault == "wrong employer":
-                        next(node for node in damaged if node["path"] == (0, 1, 1))["name"] = driver.company_heading(driver.PEER)
+                        next(node for node in damaged if node["path"] == (0, 2, 1))["name"] = driver.company_heading(driver.PEER)
                     elif fault == "wrong privacy":
-                        next(node for node in damaged if node["path"] == (0, 1, 2))["name"] = "Other privacy"
+                        next(node for node in damaged if node["path"] == (0, 2, 2))["name"] = "Other privacy"
                     elif fault == "changed note owner":
-                        next(node for node in damaged if node["path"] == (0, 1))["identity"] = "replacement note region"
+                        next(node for node in damaged if node["path"] == (0, 2))["identity"] = "replacement note region"
                     else:
                         field = next(node for node in damaged if node["name"] == "Your private note")
                         if fault == "crossed descriptions":
