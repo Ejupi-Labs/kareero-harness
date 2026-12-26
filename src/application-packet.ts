@@ -1,3 +1,5 @@
+import { enteredPacketRecovery } from './entered-packet-recovery';
+import { manualPreparationEvidence } from './manual-preparation-evidence';
 import { mountApplicationSend } from './application-send';
 import {
   packetAdapter,
@@ -5,24 +7,41 @@ import {
   type PacketApi,
   type PacketContext,
   type PacketDraft,
+  type FactWording,
+  type HistoryItem,
   type Operation,
   type Preview,
   type Saved,
   type Reviewed,
 } from './local-packets';
-import type { AssessmentScope, EvidenceSource } from './local-assessments';
+import {
+  exactEvidence,
+  matchesManualEvidence,
+  validEvidenceSource,
+  type AssessmentScope,
+  type EvidenceSource,
+} from './local-assessments';
 import {
   currentCapturedVersion,
   selectedPacketVersion,
   validateCapturedContext,
   validateCapturedPreview,
   validateCapturedVersion,
+  validateRecoveredCapture,
   type CapturedPacketEntry,
 } from './captured-packet';
-import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
-import { revealWorkspaceControl } from './workspace-focus';
+import { followPacketVisit, updatePacketStatus, updateUnselectedPacketText } from './application-packet-visit';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
+const hiddenPacketAncestor = '[hidden], [inert], [aria-hidden="true"], details:not([open])';
+const matchesSavedRow = (value: Saved, row: HistoryItem) =>
+  value.operation.operationId === row.operationId && value.version === row.version && value.savedAt === row.savedAt;
+
+export function preventRepeatedPacketOpen(event: KeyboardEvent) {
+  // Discard can restore Prepare before the Return that activated it is released.
+  if (event.key === 'Enter' && event.repeat && !event.isComposing) event.preventDefault();
+}
 
 export function mountApplicationPacket(
   host: HTMLElement,
@@ -35,23 +54,32 @@ export function mountApplicationPacket(
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
+  const manual = scope.vacancyId.startsWith('manual:');
+  const localListing = captured || manual;
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeApplication: (() => void) | null = null;
-  let visit: ReturnType<typeof followPacketVisit> | undefined;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
+  let verifiedManualHistory: PacketContext['history'] | undefined;
+  let manualSavedHeading: HTMLHeadingElement | undefined;
+  let cancelManualSavedHeading: (() => void) | undefined;
+  // An operation already read in this visit must always return the same frozen copy.
+  const observedManualVersions = new Map<string, Saved>();
   let preview: Preview | null = null, saved: Saved | null = null;
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let enteredTitleHeading: HTMLHeadingElement | undefined;
+  let manualHistoryBusyPanel: HTMLElement | undefined;
   let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
   const activationLifetime = new AbortController();
-  if (captured) {
+  let tab: KeyboardEvent | undefined;
+  if (localListing) {
     let heldActivation: string | undefined;
-    let tab: KeyboardEvent | undefined;
+    let manualDeparturePress: { key: string; code: string; control: HTMLButtonElement } | undefined;
     let movement = 0;
     const { signal } = activationLifetime;
     const win = doc.defaultView!;
@@ -60,28 +88,49 @@ export function mountApplicationPacket(
       interrupt();
       const inPacket = event.target instanceof Node && host.contains(event.target);
       const onOuterBack = !!outerBack?.isConnected && event.target === outerBack;
-      tab = inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+      tab = captured && inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
         ? event : undefined;
       if ((!inPacket && !onOuterBack) || (event.key !== 'Enter' && event.key !== ' ')) return;
-      if (heldActivation === event.key && event.repeat) {
+      if (manual && !event.repeat && event.target instanceof HTMLButtonElement &&
+          event.target.matches('[data-packet-back], [data-packet-decision]') && visibleManualPacket(event.target))
+        manualDeparturePress = { key: event.key, code: event.code, control: event.target };
+      const repeatsDeparture = !!manualDeparturePress && manualDeparturePress.key === event.key &&
+        manualDeparturePress.code === event.code;
+      if ((heldActivation === event.key || repeatsDeparture) && event.repeat) {
         event.preventDefault();
         event.stopImmediatePropagation();
-      } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement && event.target.matches(
-        '[data-packet-review-save], [data-packet-back], [data-packet-decision], [data-packet-read-document]'))) {
+      } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement &&
+          (event.target.matches('[data-packet-review-save], [data-packet-read-document], [data-packet-open-version]') ||
+            (captured && event.target.matches('[data-packet-back], [data-packet-decision]'))))) {
         heldActivation = event.key;
       }
     }, { capture: true, signal });
     doc.addEventListener('keyup', event => {
       if (heldActivation === event.key) heldActivation = undefined;
       if (event.key === 'Tab') tab = undefined;
+      const press = manualDeparturePress;
+      if (!press || press.key !== event.key || press.code !== event.code) return;
+      manualDeparturePress = undefined;
+      if (event.target instanceof HTMLButtonElement && event.target !== press.control &&
+          event.target.matches('[data-packet-back], [data-packet-decision]') && visibleManualPacket(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
     }, { capture: true, signal });
-    win.addEventListener('blur', () => { heldActivation = undefined; interrupt(); }, { signal });
-    for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
+    win.addEventListener('blur', () => {
+      heldActivation = undefined;
+      manualDeparturePress = undefined;
+      interrupt();
+    }, { signal });
+    if (manual) doc.addEventListener('visibilitychange', () => {
+      if (doc.hidden) manualDeparturePress = undefined;
+    }, { signal });
+    if (captured) for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
       doc.addEventListener(event, interrupt, { capture: true, passive: true, signal });
-    doc.addEventListener('selectionchange', () => {
+    if (captured) doc.addEventListener('selectionchange', () => {
       if (doc.getSelection()?.isCollapsed === false) interrupt();
     }, { signal });
-    doc.addEventListener('focusin', event => {
+    if (captured) doc.addEventListener('focusin', event => {
       const key = tab;
       interrupt();
       const control = event.target;
@@ -118,16 +167,96 @@ export function mountApplicationPacket(
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
   }
-  try {
-    marker = doc.defaultView?.localStorage.getItem(key) ?? null;
-    const prior: unknown = JSON.parse(marker ?? 'null');
-    if (isPacketOperation(prior, scope)) pending = prior;
-    else if (marker) warnPersistence();
-  } catch {
-    warnPersistence();
+  const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
+  let unreadable = false;
+  let freshReviewReason: string | null = null;
+  let preserveFocus = false;
+  const closedNotice = 'Unfinished save closed. No new version was saved.';
+  const refusedNotice = 'The reviewed version can no longer be saved.';
+
+  function here() {
+    return alive && (!manual || host.isConnected);
   }
+
+  function visibleManualPacket(node: Element | null) {
+    return !!node?.isConnected && node.closest('.packet-editor') === host.firstElementChild &&
+      !doc.hidden && !node.closest(hiddenPacketAncestor);
+  }
+
+  function focusOutsidePacket() {
+    const active = doc.activeElement;
+    return !!active && active !== doc.body && active !== doc.documentElement && !host.contains(active);
+  }
+
+  function readingPacket() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let index = 0; index < selection.rangeCount; index++)
+      if (selection.getRangeAt(index).intersectsNode(host)) return true;
+    return false;
+  }
+  let visit: ReturnType<typeof followPacketVisit> | undefined;
+  function open() {
+    if (recovery) {
+      const current = recovery.read();
+      checkedAbsent = false;
+      if (current === 'unreadable' || (current === null && pending)) {
+        unreadable = true;
+        notice = 'Kareero could not read the previous save for this listing. Try again before preparing a new version.';
+        draw(true);
+        return;
+      }
+      unreadable = false;
+      if (current && ((pending && !recovery.matches(pending)) ||
+          (preview?.operation && (current.operationId !== preview.operation.operationId ||
+            current.digest !== preview.operation.digest)))) {
+        preview = null;
+        conflict = null;
+      }
+      pending = current;
+      if (!current && preview) {
+        notice = 'No previous save is waiting. Your review is still here.';
+        draw(true);
+        return;
+      }
+      if (pending) {
+        notice = 'Check the previous save to find out whether your documents were saved.';
+        draw(true);
+        return;
+      }
+    } else {
+      try {
+        marker = doc.defaultView?.localStorage.getItem(key) ?? null;
+        const prior: unknown = JSON.parse(marker ?? 'null');
+        if (isPacketOperation(prior, scope)) pending = prior;
+        else if (marker) warnPersistence();
+      } catch {
+        warnPersistence();
+      }
+    }
+    draw(manual);
+    if (manual && freshReviewReason) void reloadManualReview();
+    else load();
+  }
+
+  function stillCurrent(op: Operation) {
+    if (!alive) return false;
+    if (!recovery || recovery.matches(op)) return true;
+    unreadable = true;
+    checkedAbsent = false;
+    notice = 'The saved request has changed or cannot be read. Read the save status again for this listing.';
+    return false;
+  }
+
   function remember(op: Operation | null) {
     // A previous visit must never erase the marker of another pending save.
+    if (recovery) {
+      if (op || !pending || !recovery.clear(pending)) return false;
+      pending = null;
+      checkedAbsent = false;
+      conflict = null;
+      return true;
+    }
     try {
       const storage = doc.defaultView?.localStorage;
       if (storage && storage.getItem(key) !== marker) return false;
@@ -174,7 +303,7 @@ export function mountApplicationPacket(
   });
   function question(text: string, input: HTMLInputElement | HTMLTextAreaElement, checkbox = false) {
     const caption = el('label', text);
-    if (!captured) {
+    if (!localListing) {
       if (checkbox) {
         caption.className = 'vacancy-check';
         caption.prepend(input);
@@ -189,7 +318,9 @@ export function mountApplicationPacket(
     if (checkbox) row.append(input, caption);
     else row.append(caption, input);
     input.addEventListener('focus', () => {
-      if (alive && host.contains(row) && input.matches(':focus-visible')) revealWorkspaceControl(input, row);
+      // focus precedes focusin, which consumes this Tab before the next destination.
+      if (captured && alive && host.contains(row) && ((tab && !tab.defaultPrevented) || input.matches(':focus-visible')))
+        revealWorkspaceControl(input, row);
     });
     return row;
   }
@@ -207,7 +338,8 @@ export function mountApplicationPacket(
     input.onchange = () => { edited(); set(input.checked); };
     return { l: question(label, input, true), input };
   }
-  function source(s: EvidenceSource) {
+  function source(s: EvidenceSource, headingText?: string) {
+    if (s.manualObservation) return manualPreparationEvidence(doc, s, headingText);
     const part = el('section');
     part.append(
       el('h3', s.listingTitle),
@@ -222,7 +354,7 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed, canRead = captured) {
+  function exact(review: Reviewed, canRead = localListing) {
     const part = el('section');
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
@@ -248,9 +380,11 @@ export function mountApplicationPacket(
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
         const read = button(label, () => {
-          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
+          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
+            && (!manual || visibleManualPacket(heading));
           if (!canJump()) return;
-          heading.focus({ preventScroll: true });
+          if (manual) focusWithoutMovingReadingPosition(heading);
+          else heading.focus({ preventScroll: true });
           if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
         });
         read.setAttribute('data-packet-read-document', '');
@@ -281,7 +415,7 @@ export function mountApplicationPacket(
     saved = null;
     preview = null;
   }
-  function editor(panel: HTMLElement) {
+  function editor(panel: HTMLElement, target: HTMLElement | DocumentFragment = panel) {
     if (context.postings.length > 1) {
       const label = el('label', 'Original posting');
       const choices = el('select');
@@ -295,18 +429,26 @@ export function mountApplicationPacket(
         choices.append(opt);
       }
       choices.onchange = () => {
+        edited();
         draft.selection = context.postings[Number(choices.value)].selection;
         draw();
       };
       label.append(choices);
-      panel.append(label);
+      target.append(label);
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
-    if (selected && !captured) panel.append(source(selected.source));
+    if (selected && !captured) {
+      const evidence = selected.source;
+      const hasOriginalTitle = manual && enteredTitleHeading && enteredTitleHeading.parentElement === panel &&
+        !enteredTitleHeading.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        enteredTitleHeading.textContent === evidence.listingTitle && api.enteredJob &&
+        validEvidenceSource(evidence, scope) && matchesManualEvidence(evidence, api.enteredJob);
+      target.append(source(evidence, hasOriginalTitle ? 'Listing details' : undefined));
+    }
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
       draft.narrativeApproved = v;
     });
-    panel.append(
+    target.append(
       field(
         'Name (optional)',
         draft.name,
@@ -338,7 +480,7 @@ export function mountApplicationPacket(
       el('h3', 'Confirmed career facts'),
     );
     if (!context.facts.length)
-      panel.append(
+      target.append(
         el(
           'p',
           'Which project or job supports this application? Add and confirm it in Career profile, then return to this listing.',
@@ -347,7 +489,12 @@ export function mountApplicationPacket(
     for (const f of context.facts) {
       const pick = draft.facts.find((p) => p.id === f.id);
       const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
-        if (on && !pick)
+        // A live checkbox has already changed before its change event.
+        // Keep the draft in sync. The active read observes this edit too.
+        if (localListing && (!alive || !host.contains(panel))) return;
+        const current = localListing ? draft.facts.find((p) => p.id === f.id) : pick;
+        if (localListing && on === !!current) return;
+        if (on && !current)
           draft.facts.push({
             id: f.id,
             revision: f.revision,
@@ -356,17 +503,22 @@ export function mountApplicationPacket(
             wordingApproved: false,
           });
         else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
-        draw();
-        panelFocus('fact-' + f.id);
+        if (localListing) syncWordings();
+        else {
+          draw();
+          panelFocus('fact-' + f.id);
+        }
       });
       chooser.input.dataset.packetFocus = 'fact-' + f.id;
-      panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
+      target.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
     }
-    draft.facts.forEach((p, index) => {
+    function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
-      if (!f) return;
+      if (!f) return null;
+      const { contribution } = f;
       const group = el('fieldset');
-      group.append(el('legend', String(index + 1) + '. ' + f.contribution));
+      const legend = el('legend');
+      group.append(legend);
       const approve = tick('I confirm my revised wording matches this fact', p.wordingApproved, (v) => {
         p.wordingApproved = v;
       });
@@ -388,17 +540,28 @@ export function mountApplicationPacket(
         );
       }
       group.append(el('p', 'Leave either field empty to omit this fact from that document.'), approve.l);
-      if (index > 0)
-        group.append(
-          button('Move fact earlier', () => {
-            edited();
-            [draft.facts[index - 1], draft.facts[index]] = [p, draft.facts[index - 1]];
-            draw();
-          }),
-        );
-      panel.append(group);
-    });
-    const reviewControl = button('Review CV and cover letter', () => {
+      const move = button('Move fact earlier', () => {
+        if (localListing && (!alive || busy || !host.contains(panel))) return;
+        const from = localListing ? draft.facts.indexOf(p) : index;
+        if (from < 1) return;
+        edited();
+        [draft.facts[from - 1], draft.facts[from]] = [p, draft.facts[from - 1]];
+        if (localListing) {
+          const focused = doc.activeElement === move;
+          syncWordings();
+          if (focused) (move.isConnected ? move : group.querySelector('textarea'))?.focus();
+        } else draw();
+      });
+      function setPosition(position: number) {
+        const text = String(position + 1) + '. ' + contribution;
+        if (legend.textContent !== text) legend.textContent = text;
+        if (position === 0) move.remove();
+        else if (move.parentNode !== group) group.append(move);
+      }
+      setPosition(index);
+      return { group, setPosition };
+    }
+    const review = button('Review CV and cover letter', () => {
       const input = structuredClone(draft);
       void action('review', () => api.preview(input), result => {
         if (captured) validateCapturedPreview(context, result);
@@ -411,8 +574,40 @@ export function mountApplicationPacket(
         draw(true);
       });
     }, true);
-    if (captured) reviewControl.setAttribute('data-packet-review-control', '');
-    panel.append(reviewControl);
+    if (captured) review.setAttribute('data-packet-review-control', '');
+    const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
+    function syncWordings(container: HTMLElement | DocumentFragment = panel) {
+      for (const [fact, item] of wordingGroups) {
+        if (draft.facts.includes(fact)) continue;
+        item.group.remove();
+        wordingGroups.delete(fact);
+      }
+      // Only remove, insert or move wording groups. The checkbox undergoing
+      // native activation and the rest of the editor keep their DOM identity.
+      let next: HTMLElement = review;
+      for (let index = draft.facts.length - 1; index >= 0; index--) {
+        const fact = draft.facts[index];
+        let item = wordingGroups.get(fact);
+        if (!item) {
+          const created = wordingGroup(fact, index);
+          if (!created) continue;
+          item = created;
+          wordingGroups.set(fact, item);
+        } else item.setPosition(index);
+        if (item.group.nextSibling !== next) container.insertBefore(item.group, next);
+        next = item.group;
+      }
+    }
+    if (localListing) {
+      target.append(review);
+      syncWordings(target);
+    } else {
+      draft.facts.forEach((p, index) => {
+        const item = wordingGroup(p, index);
+        if (item) target.append(item.group);
+      });
+      target.append(review);
+    }
   }
   function edited() {
     changed = true;
@@ -427,48 +622,95 @@ export function mountApplicationPacket(
     review: 'Preparing both documents for review…',
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
+    close: 'Closing the unfinished save…',
+    reload: 'Loading the current listing and saved versions…',
     export: 'Exporting the Word documents…',
   };
   async function action<T>(
     kind: keyof typeof progress,
     read: () => Promise<T>,
     finish: (value: T) => void,
+    retry = false,
     settleInPlace?: () => void,
   ) {
-    if (busy || !alive) return;
+    if (busy || !here()) return;
+    const manualResult = manual && (kind === 'open' || kind === 'save');
+    const resultOwner = manualResult ? host.firstElementChild : null;
+    const ownsResult = () => !manualResult || visibleManualPacket(resultOwner);
+    if (!ownsResult()) return;
     busy = true;
     // In-place Save protects the commands individually. Its status must
     // remain live outside any aria-busy subtree.
     if (!settleInPlace) host.setAttribute('aria-busy', 'true');
-    announce(progress[kind]);
+    const reloadReason = kind === 'reload' ? freshReviewReason : null;
+    announce(reloadReason ? reloadReason + ' ' + progress.reload : progress[kind]);
     visit = followPacketVisit(host);
+    let reloadManualDraft = false;
+    const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
+    function mayFinish() {
+      if (manualResult && readingPacket()) return false;
+      if (manualRead && focusOutsidePacket()) {
+        if (readingPacket()) return false;
+        preserveFocus = true;
+        return true;
+      }
+      return visit!.current();
+    }
     try {
       const result = await read();
-      if (!alive) return;
-      if (!visit.current() && kind !== 'export') {
-        announce(pending ? 'Check this save to confirm the result.' : 'Your place was kept. Choose the action again to continue.');
+      if (!here() || !ownsResult()) return;
+      if (kind !== 'export' && !mayFinish()) {
+        announce(pending ? 'Check this save to confirm the result.' : reloadReason
+          ? reloadReason + ' Your place was kept. Load the packet again to continue.'
+          : 'Your place was kept. Choose the action again to continue.');
         return;
       }
       finish(result);
     } catch (error) {
-      if (!alive) return;
+      if (!here() || !ownsResult()) return;
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
       const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
+      if (pending && recovery && (kind === 'save' || kind === 'check' || kind === 'close') && !stillCurrent(pending)) {
+        if (mayFinish()) draw(true);
+        else announce(notice);
+        return;
+      }
       if (kind === 'save' && code === 'packet_conflict' && pending && captured) conflict = pending.operationId;
-      if (kind === 'save' && (refused || (!captured && code === 'packet_conflict')) && visit.current() && remember(null)) {
+      if (kind === 'save' && !retry && (refused || (!recovery && !captured && code === 'packet_conflict')) &&
+          visit.current() && remember(null)) {
         const retained = preview?.reviewed.draft;
         preview = null;
-        choosing = !retained && !!context.history.length;
-        notice = 'The reviewed version can no longer be saved. Check the current listing and facts, then review again.';
-        if (retained) correct(retained);
-        draw(true);
-        if (retained) offerRefresh();
+        if (manual) {
+          if (retained) draft = structuredClone(retained);
+          freshReviewReason = refusedNotice;
+          notice = freshReviewReason;
+          reloadManualDraft = true;
+          draw(true);
+        } else {
+          choosing = !retained && !!context?.history.length;
+          notice = refusedNotice + ' Check the current listing and facts, then review again.';
+          if (retained) correct(retained);
+          draw(true);
+          if (retained) offerRefresh();
+        }
+      } else if (kind === 'save' && retry && code === 'packet_review_expired') {
+        announce('The review expired. The earlier save may still finish. Check it again before making another version.');
+      } else if (reloadReason) {
+        if (recovery?.read() !== null) unreadable = true;
+        const feedback = reloadReason + (unreadable
+          ? ' Read the current save status before continuing.'
+          : ' The listing and facts could not be loaded. Load the packet again or go back.');
+        if (unreadable && mayFinish()) {
+          notice = feedback;
+          draw(true);
+        } else announce(feedback);
       } else if (pending && kind !== 'load') {
         announce('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
+        if (manual && kind === 'open') offerManualHistoryLoad();
       } else if (kind === 'review' && refused && visit.current()) {
         announce('The listing or a fact changed. Refresh the evidence and check your wording before reviewing again.');
         offerRefresh();
@@ -478,14 +720,16 @@ export function mountApplicationPacket(
           : 'Kareero could not complete this action. You can try again.');
       }
     } finally {
+      preserveFocus = false;
+      visit?.stop();
+      visit = undefined;
       if (alive) {
-        visit?.stop();
-        visit = undefined;
         busy = false;
         host.removeAttribute('aria-busy');
         settleInPlace?.();
       }
     }
+    if (reloadManualDraft && here()) await reloadManualReview();
   }
   function offerRefresh() {
     const panel = host.querySelector<HTMLElement>('.packet-editor');
@@ -495,65 +739,126 @@ export function mountApplicationPacket(
     panel.querySelector('[role=status]')?.after(refresh);
   }
   function loadContext() {
+    if (manual) {
+      verifiedManualHistory = undefined;
+      updateManualSavedHeading();
+    }
     return api.context(scope).then(current => {
       if (captured) validateCapturedContext(scope, current, entry, context);
       return current;
     });
   }
   function revise(words: PacketDraft) {
+    const original = captured ? saved : null;
     void action('revise', loadContext, current => {
+      if (original) {
+        const row = current.history.find(item => item.operationId === original.operation.operationId);
+        if (!row) {
+          announce('This saved version is missing from the latest history. You can still export the recovered copy.');
+          return;
+        }
+        validateCapturedVersion(current, original, { row });
+      }
       context = current;
+      if (manual) verifiedManualHistory = current.history;
       notice = '';
       correct(words);
       draw(true);
     });
   }
-  function showVersion(value: Saved, focusReceipt = false) {
+  function showVersion(value: Saved, message = '', focusReceipt = false) {
+    if (manual && !observedManualVersions.has(value.operation.operationId))
+      observedManualVersions.set(value.operation.operationId, structuredClone(value));
+    freshReviewReason = null;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
     choosing = changed = false;
     preview = null;
-    notice = '';
+    notice = message;
     draw(focusReceipt ? 'saved receipt' : true);
   }
   function accept(value: Saved, operation: Operation, focusReceipt = false) {
-    if (captured) validateCapturedVersion(context, value, { operation, preview });
+    if (!stillCurrent(operation)) {
+      draw(true);
+      return;
+    }
+    if (captured) {
+      if (context) validateCapturedVersion(context, value, { operation, preview });
+      else validateRecoveredCapture(scope, entry, operation, value);
+    }
+    if (manual) {
+      const exactReview = !preview?.operation || (exactEvidence(preview.operation, operation) &&
+        exactEvidence(value.reviewed, preview.reviewed) && value.version === preview.reviewed.draft.baseVersion + 1);
+      if (!exactEvidence(value.operation, operation) || !exactReview || contradictsKnownManualVersion(value))
+        throw new Error('packet_response_unavailable');
+    }
     if (!remember(null)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
-    const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
-      .sort((a, b) => b.version - a.version);
-    context = { ...context, history };
-    showVersion(value, focusReceipt);
+    if (context) {
+      const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
+      const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
+        .sort((a, b) => b.version - a.version);
+      context = { ...context, history };
+    }
+    showVersion(value, focusReceipt ? '' : 'Version ' + value.version + ' saved on this device.', focusReceipt);
   }
-  function save(op: Operation, reviewButton?: HTMLButtonElement) {
-    if (!remember(op)) {
+  function save(op: Operation, retry = false, reviewButton?: HTMLButtonElement) {
+    if (manual && !visibleManualPacket(host.firstElementChild)) return;
+    if (recovery) {
+      if (retry) {
+        if (!checkedAbsent || !stillCurrent(op)) {
+          draw(true);
+          return;
+        }
+      } else {
+        const reservation = recovery.reserve(op);
+        if (reservation === 'unavailable') {
+          const message = 'Kareero could not store the recovery details. Your documents were not saved. Your review is still here.';
+          if (captured) {
+            unreadable = true;
+            notice = message;
+            draw(true);
+          } else announce(message);
+          return;
+        }
+        if (reservation !== 'ready') {
+          if (captured) unreadable = true;
+          else {
+            pending = reservation;
+            preview = null;
+          }
+          checkedAbsent = false;
+          notice = 'Another save for this listing needs a check first. No new save was started.';
+          draw(true);
+          return;
+        }
+      }
+      pending = op;
+      checkedAbsent = false;
+    } else if (!remember(op)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
     if (!reviewButton) {
       draw(true);
-      void action('save', () => api.save(op), value => accept(value, op));
+      void action('save', () => api.save(op), value => accept(value, op, manual && !retry), retry);
       return;
     }
-    // Keep the approved review and focus in place until the receipt can be
-    // judged. The same controls stay retired if the outcome needs checking.
+    // Preserve the approved documents and the occupied Save control during
+    // recording. A pending result requires a different deliberate action.
     for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button')) {
-      if (control.hasAttribute('data-packet-back')) continue;
-      control.setAttribute('aria-disabled', 'true');
+      if (!control.hasAttribute('data-packet-back')) control.setAttribute('aria-disabled', 'true');
     }
-    void action('save', () => api.save(op), value => accept(value, op, captured), () => {
+    void action('save', () => api.save(op), value => accept(value, op, captured), retry, () => {
       if (pending !== op || !host.contains(reviewButton)) return;
       reviewButton.removeAttribute('data-packet-review-save');
-      // A release can still click the original disabled target after the
-      // response. Keep it in place and give Check its own physical control.
-      const checkButton = button('Check this save', () => {
-        if (pending === op) check(op);
-      }, true);
-      reviewButton.after(checkButton);
+      const next = unreadable
+        ? button('Read save status again', open, true)
+        : button('Check this save', () => { if (pending === op) check(op); }, true);
+      reviewButton.after(next);
       for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button[aria-disabled=true]'))
         control.tabIndex = -1;
     });
@@ -561,9 +866,17 @@ export function mountApplicationPacket(
   function check(op: Operation) {
     checkedAbsent = false;
     host.querySelector('.retry-packet')?.remove();
+    if (!stillCurrent(op)) {
+      draw(true);
+      return;
+    }
     void action('check', () => api.check(op), value => {
+      if (!stillCurrent(op)) {
+        draw(true);
+        return;
+      }
       if (value) accept(value, op);
-      else if (captured && context.history.some(row => row.operationId === op.operationId)) {
+      else if (captured && context?.history.some(row => row.operationId === op.operationId)) {
         announce('Saved history and the receipt disagree. Check this save again before continuing.');
       } else {
         checkedAbsent = true;
@@ -587,13 +900,71 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
+  async function reloadManualReview() {
+    const reason = freshReviewReason;
+    if (!manual || !recovery || !here() || !reason || pending) return;
+    function slotAvailable() {
+      if (recovery?.read() === null) return true;
+      unreadable = true;
+      notice = reason + ' Read the current save status before continuing.';
+      return false;
+    }
+    if (!slotAvailable()) {
+      draw(!focusOutsidePacket());
+      return;
+    }
+    await action('reload', loadContext, current => {
+      if (!slotAvailable()) {
+        draw(true);
+        return;
+      }
+      context = current;
+      freshReviewReason = null;
+      verifiedManualHistory = current.history;
+      notice = reason + ' Review the documents again before saving.';
+      if (draft) correct(draft);
+      else draft = blank(current);
+      draw(true);
+    });
+  }
+  async function closeUnfinished(op: Operation) {
+    if (!manual || !recovery || !checkedAbsent || pending !== op) return;
+    checkedAbsent = false;
+    if (!stillCurrent(op)) {
+      draw(true);
+      return;
+    }
+    draw(true);
+    let closed = false;
+    await action('close', () => api.closeUnfinished(op), winner => {
+      if (!stillCurrent(op)) {
+        draw(true);
+        return;
+      }
+      if (winner) {
+        accept(winner, op);
+        return;
+      }
+      if (!remember(null)) {
+        announce('The unfinished save was closed. Check again to clear its recovery details.');
+        return;
+      }
+      preview = saved = null;
+      freshReviewReason = closedNotice;
+      notice = closedNotice;
+      closed = true;
+      draw(true);
+    });
+    if (closed && here()) await reloadManualReview();
+  }
   function panelFocus(key: string) {
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find(el => el.dataset.packetFocus === key)?.focus();
   }
   function requestBack(from: HTMLButtonElement) {
     if (!alive || !host.isConnected || !from.isConnected) return;
-    if (!captured || pending || !changed) {
+    if (manual && !visibleManualPacket(from)) return;
+    if (!localListing || pending || !changed) {
       back();
       return;
     }
@@ -610,24 +981,36 @@ export function mountApplicationPacket(
     }
     const group = el('div');
     group.className = 'packet-confirm';
-    const current = () => confirmation === group && host.contains(group) && from.isConnected;
-    const close = () => {
-      if (!current()) return false;
+    const manualDeparture = manual && departure;
+    const current = () => confirmation === group && host.contains(group) && from.isConnected &&
+      (!manualDeparture || (visibleManualPacket(from) && visibleManualPacket(group)));
+    const close = (restoreFocus = true) => {
+      const allowed = current();
+      if (!allowed && (!manualDeparture || confirmation !== group)) return false;
       group.remove();
       confirmation = null;
       departureFrom = null;
-      from.focus(departure ? { preventScroll: true } : undefined);
-      return true;
+      if (allowed && restoreFocus) {
+        if (manualDeparture) focusWithoutMovingReadingPosition(from);
+        else from.focus(departure ? { preventScroll: true } : undefined);
+      }
+      return allowed;
     };
     const keep = button('Keep editing', () => {
       if (close() && departure && doc.activeElement === from && doc.getSelection()?.isCollapsed !== false)
         revealWorkspaceControl(from);
     }, false, departure);
-    const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
+    const discard = button('Discard edits and ' + choice, () => { if (close(!manualDeparture)) run(); }, false, departure);
     const warning = departure
       ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
       : 'Your edits have not been saved. Changing versions will discard them.';
-    group.append(el('p', warning), keep, discard);
+    const explanation = el('p', warning);
+    if (manualDeparture) {
+      explanation.id = 'manual-packet-back-warning-' + ++nextPacketLabel;
+      keep.setAttribute('aria-describedby', explanation.id);
+      discard.setAttribute('aria-describedby', explanation.id);
+    }
+    group.append(explanation, keep, discard);
     if (departure) {
       departureFrom = from;
       keep.setAttribute('data-packet-decision', '');
@@ -640,35 +1023,59 @@ export function mountApplicationPacket(
     else host.querySelector('.packet-editor')?.append(group);
     confirmation = group;
     if (departure) {
-      keep.focus({ preventScroll: true });
-      if (doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
+      if (manualDeparture) focusWithoutMovingReadingPosition(keep);
+      else keep.focus({ preventScroll: true });
+      if ((!manualDeparture || current()) && doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
         revealWorkspaceControl(keep, group);
     } else keep.focus();
   }
   function historyPanel() {
     const history = el('section');
     history.className = 'packet-history';
-    history.append(el('h3', 'Saved versions'));
+    const heading = el('h3', 'Saved versions');
+    if (manual) {
+      heading.id = 'application-packet-history-heading-' + ++nextPacketLabel;
+      history.setAttribute('aria-labelledby', heading.id);
+    }
+    history.append(heading);
     const selected = captured ? selectedPacketVersion(context, entry, originalSelection) : null;
     if (entry?.origin === 'agent' && entry.packet && selected === null)
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
+    // Keep list semantics in WebKit when the packet stylesheet suppresses markers.
+    if (manual) versions.setAttribute('role', 'list');
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
+      if (manual) row.setAttribute('role', 'listitem');
+      function readVersion() {
+        if (manual && (!visibleManualPacket(open) || !manualHistoryCanOpen())) return;
+        void action('open', () => api.get(scope, item.operationId), value => {
+          if (manual && !manualHistoryCanOpen()) return;
+          if (!value) {
+            announce(manual
+              ? 'This version could not be found. Load the packet again or go back to the listing.'
+              : 'This version could not be found. Try again or choose another saved version.');
+            if (manual) offerManualHistoryLoad();
+            return;
+          }
+          if (captured) validateCapturedVersion(context, value, { row: item });
+          if (manual && (!matchesSavedRow(value, item) || contradictsKnownManualVersion(value))) {
+            announce('Kareero could not verify this version. Your work is still here. Load the packet again or go back.');
+            offerManualHistoryLoad();
+            return;
+          }
+          showVersion(value, '', manual);
+        });
+      }
       const open = button(
         captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
-        () => protectDraft(open, 'open version ' + item.version, () => {
-          void action('open', () => api.get(scope, item.operationId), value => {
-            if (!value) {
-              announce('This version could not be found. Try again or choose another saved version.');
-              return;
-            }
-            if (captured) validateCapturedVersion(context, value, { row: item });
-            showVersion(value);
-          });
-        }),
+        () => {
+          if (manual && !visibleManualPacket(open)) return;
+          protectDraft(open, 'open version ' + item.version, readVersion);
+        },
         choosing && index === 0,
       );
+      if (manual) open.setAttribute('data-packet-open-version', '');
       row.append(open);
       if (captured) {
         const date = el('time', item.savedAt);
@@ -696,8 +1103,25 @@ export function mountApplicationPacket(
     }
     return history;
   }
-  function listing() {
-    const { source: evidence } = context.postings[0];
+  function pendingCapture() {
+    const part = el('header');
+    part.className = 'packet-listing';
+    const original = entry?.origin === 'goal' ? entry.listing.payload : undefined;
+    const vacancy = entry?.origin === 'agent' ? entry.vacancy : undefined;
+    const title = original?.title ?? vacancy?.title;
+    const observed = original?.observedAt ?? vacancy?.observedAt;
+    part.append(el('p', (entry?.goalTitle ?? scope.goalId) + ' · Browser'));
+    if (title) part.append(el('h3', title));
+    if (observed) part.append(el('p', 'Captured ' + observed));
+    part.append(el('p', 'Receipt ' + scope.vacancyId.split(':')[1]));
+    if (original) {
+      const details = el('details');
+      details.append(el('summary', 'Original listing'), el('p', original.source.originalUrl));
+      part.append(details);
+    }
+    return part;
+  }
+  function listing(evidence: EvidenceSource) {
     const capture = evidence.browserObservation!;
     const part = el('header');
     part.className = 'packet-listing';
@@ -715,13 +1139,17 @@ export function mountApplicationPacket(
     return part;
   }
   function savedView(panel: HTMLElement, value: Saved) {
-    const current = !captured || currentCapturedVersion(context, value);
+    const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
-    const label = value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
-    const heading = el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version);
+    const label = !context ? 'Recovered copy' : value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
+    const heading = el('h3', manual ? manualSavedPrefix(value) + manualSavedLabel(value)
+      : captured ? 'CV and letter · ' + version + ' · ' + label : version);
+    if (manual) manualSavedHeading = heading;
     const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
     panel.append(heading, time);
-    if (!current) {
+    if (captured && !context) {
+      panel.append(el('p', 'This is the copy you saved. Check the latest listing and career facts before revising it.'));
+    } else if (captured && !current) {
       const old = value.reviewed.source.goalTitle;
       if (old !== context.postings[0].source.goalTitle)
         panel.append(el('p', 'Previous goal title · ' + old));
@@ -751,23 +1179,84 @@ export function mountApplicationPacket(
     if (!captured) panel.append(reviseButton);
     return { heading, time };
   }
+  function manualSavedPrefix(value: Saved) {
+    return 'CV and letter · Version ' + value.version + ' · ';
+  }
+  function manualSavedLabel(value: Saved) {
+    const history = verifiedManualHistory;
+    if (!history?.length || new Set(history.map(row => row.operationId)).size !== history.length ||
+        history.some((row, i) => i > 0 && history[i - 1].version <= row.version) ||
+        !history.some(row => matchesSavedRow(value, row))) return 'Saved copy';
+    if (history[0].version > value.version) return 'Earlier copy';
+    // A row inserted from a Save or Check receipt is not a current history read.
+    return history === context?.history ? 'Latest saved' : 'Saved copy';
+  }
+  function contradictsKnownManualVersion(value: Saved) {
+    const observed = observedManualVersions.get(value.operation.operationId);
+    if (observed && !exactEvidence(observed, value)) return true;
+    return context?.history.some(row => (row.version === value.version || row.operationId === value.operation.operationId) &&
+      !matchesSavedRow(value, row)) ?? false;
+  }
+  function updateManualSavedHeading() {
+    cancelManualSavedHeading?.();
+    cancelManualSavedHeading = undefined;
+    const value = saved, heading = manualSavedHeading;
+    if (!value || !heading || !visibleManualPacket(heading)) return;
+    const text = heading.firstChild;
+    const prefix = manualSavedPrefix(value);
+    if (!(text instanceof Text) || !text.data.startsWith(prefix) || text.data === prefix + manualSavedLabel(value)) return;
+    cancelManualSavedHeading = updateUnselectedPacketText(heading, () => {
+      if (!alive || saved !== value || manualSavedHeading !== heading ||
+          heading.firstChild !== text || !visibleManualPacket(heading)) return;
+      const label = manualSavedLabel(value);
+      if (text.data !== prefix + label) text.replaceData(prefix.length, text.length - prefix.length, label);
+    });
+  }
   function draw(focus: boolean | 'saved receipt' = false) {
     if (!alive) return;
     cancelFeedback?.();
     confirmation = null;
     departureFrom = null;
+    enteredTitleHeading = undefined;
+    cancelManualSavedHeading?.();
+    cancelManualSavedHeading = undefined;
+    manualSavedHeading = undefined;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
     heading.tabIndex = -1;
+    if (manual) {
+      heading.id = 'application-packet-heading-' + ++nextPacketLabel;
+      panel.setAttribute('aria-labelledby', heading.id);
+    }
     panel.append(heading);
-    if (captured && context) panel.append(listing());
+    if (captured) {
+      const evidence = context?.postings[0]?.source ?? saved?.reviewed.source;
+      if (evidence) panel.append(listing(evidence));
+      else if (unreadable || pending) panel.append(pendingCapture());
+    }
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
     let receipt: ReturnType<typeof savedView> | undefined;
-    if (!context) {
-      panel.append(button('Load packet', load));
+    if (manual && (unreadable || pending || freshReviewReason || (!context && !saved))) {
+      const entry = api.enteredJob;
+      if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
+        enteredTitleHeading = el('h3', entry.listing.title);
+        panel.append(enteredTitleHeading);
+        if (entry.goalTitle) panel.append(el('p', entry.goalTitle));
+        panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
+      }
+    }
+    if (freshReviewReason && !pending && !unreadable) {
+      panel.append(button('Load packet', () => void reloadManualReview()));
+    } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
+      const loadButton = button('Load packet', load);
+      if (manual) loadButton.classList.add('manual-history-load');
+      panel.append(loadButton);
+    } else if (unreadable) {
+      panel.append(button('Read save status again', open, true));
+      if (preview) panel.append(exact(preview.reviewed, captured));
     } else if (pending) {
       const op = pending;
       panel.append(
@@ -777,7 +1266,14 @@ export function mountApplicationPacket(
       if (checkedAbsent) {
         const actions = el('div');
         actions.className = 'retry-packet';
-        actions.append(button('Retry the same save', () => save(op)));
+        actions.append(button('Retry the same save', () => save(op, true)));
+        if (manual) {
+          const explanation = el('p', 'If this version was already saved, Kareero will open it. Otherwise, closing stops this save and you’ll need to review the documents again. Earlier versions are kept.');
+          explanation.id = 'unfinished-save-' + ++nextPacketLabel;
+          const close = button('Close unfinished save', () => void closeUnfinished(op));
+          close.setAttribute('aria-describedby', explanation.id);
+          actions.append(explanation, close);
+        }
         const retained = preview;
         if (conflict === op.operationId && retained?.operation?.operationId === conflict) {
           actions.append(
@@ -796,10 +1292,10 @@ export function mountApplicationPacket(
       }
     } else if (preview?.operation) {
       const op = preview.operation;
-      const saveButton = button('Save reviewed version', () => save(op, captured ? saveButton : undefined), true);
+      const saveButton = button('Save reviewed version', () => save(op, false, captured ? saveButton : undefined), true);
       panel.append(el('h3', 'Review both documents'), exact(preview.reviewed));
+      if (localListing) saveButton.setAttribute('data-packet-review-save', '');
       if (captured) {
-        saveButton.setAttribute('data-packet-review-save', '');
         const feedback = el('div');
         feedback.className = 'packet-review-feedback';
         const space = el('span', [progress.save, storageWarning].filter(Boolean).join(' '));
@@ -813,20 +1309,171 @@ export function mountApplicationPacket(
         draw(true);
       }));
     } else if (!choosing) editor(panel);
-    if (context && !pending && context.history.length) panel.append(historyPanel());
+    if (context && !pending && !unreadable && !freshReviewReason && context.history.length) panel.append(historyPanel());
     const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
     host.replaceChildren(panel);
     if (focus === 'saved receipt' && receipt) {
       const { heading: resultHeading, time } = receipt;
-      const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading);
+      const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading) &&
+        (!manual || (visibleManualPacket(resultHeading) && !readingPacket()));
       if (!isCurrent()) return;
-      resultHeading.focus({ preventScroll: true });
+      if (manual) focusWithoutMovingReadingPosition(resultHeading);
+      else resultHeading.focus({ preventScroll: true });
       if (isCurrent() && doc.activeElement === resultHeading) revealWorkspaceControl(resultHeading, time);
-    } else if (focus === true) heading.focus();
+    } else if (focus === true && !preserveFocus) {
+      // Saving replaces the review at its bottom with the pending heading.
+      // Settle our own reveal before the visit starts tracking later scrolling.
+      if (pending) focusWorkspaceControl(heading);
+      else heading.focus();
+    }
   }
+  function manualHistoryCanOpen() {
+    if (recovery?.read() === null) return true;
+    announce('Check the save status for this listing. Load the packet again to continue.');
+    offerManualHistoryLoad();
+    return false;
+  }
+  function offerManualHistoryLoad() {
+    verifiedManualHistory = undefined;
+    updateManualSavedHeading();
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector('[data-packet-back]');
+    if (!back || panel?.querySelector('.manual-history-load')) return;
+    const retry = button('Load packet', load);
+    retry.classList.add('manual-history-load');
+    back.before(retry);
+  }
+
+  async function loadManualHistory() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector<HTMLElement>('[data-packet-back]');
+    if (!panel || !back || !recovery || busy) return;
+    const currentPanel = panel;
+    let departed = false;
+    const clearBusy = () => {
+      currentPanel.removeAttribute('aria-busy');
+      if (manualHistoryBusyPanel === currentPanel) manualHistoryBusyPanel = undefined;
+    };
+    function inspect(records: MutationRecord[]) {
+      for (const record of records) {
+        if (record.type === 'attributes' && (record.target as Element).contains(currentPanel) &&
+            (record.attributeName !== 'aria-hidden' || record.oldValue === 'true' ||
+             (record.target as Element).getAttribute('aria-hidden') === 'true') ||
+            [...record.removedNodes].some(node => node.contains(currentPanel))) departed = true;
+      }
+      if (departed) clearBusy();
+    }
+    const owner = new MutationObserver(inspect);
+    const visibility = () => {
+      if (!doc.hidden) return;
+      departed = true;
+      clearBusy();
+    };
+    const owns = () => {
+      inspect(owner.takeRecords());
+      return !departed && here() && !doc.hidden && host.firstElementChild === currentPanel
+        && !currentPanel.closest('[hidden], [inert], [aria-hidden="true"]');
+    };
+    const retireLoad = () => {
+      const control = currentPanel.querySelector<HTMLButtonElement>('.manual-history-load');
+      if (!control) return;
+      if (doc.activeElement === control) {
+        control.setAttribute('aria-disabled', 'true');
+        control.addEventListener('blur', () => control.remove(), { once: true });
+      } else control.remove();
+    };
+    const admit = () => {
+      if (!owns()) return false;
+      const slot = recovery.read();
+      if (slot === null) return true;
+      pending = slot === 'unreadable' ? null : slot;
+      unreadable = slot === 'unreadable';
+      for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
+        control.setAttribute('aria-disabled', 'true');
+      retireLoad();
+      announce(unreadable
+        ? 'Another save needs checking. Read the save status again for this listing.'
+        : 'Check the previous save to find out whether your documents were saved.');
+      back.before(slot === 'unreadable'
+        ? button('Read save status again', open, true, true)
+        : button('Check this save', () => check(slot), true, true));
+      return false;
+    };
+    if (!admit()) return;
+    owner.observe(doc.documentElement, {
+      subtree: true, childList: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ['hidden', 'inert', 'aria-hidden'],
+    });
+    doc.addEventListener('visibilitychange', visibility);
+    busy = true;
+    manualHistoryBusyPanel = currentPanel;
+    currentPanel.setAttribute('aria-busy', 'true');
+    announce(progress.load);
+    try {
+      const current = await loadContext();
+      if (!admit()) return;
+      const history = currentPanel.querySelector<HTMLElement>('.packet-history');
+      const byVersion = new Map(current.history.map(row => [row.version, row]));
+      const known = context?.history ?? [];
+      if (byVersion.size !== current.history.length ||
+          new Set(current.history.map(row => row.operationId)).size !== current.history.length ||
+          known.some(row => {
+            const next = byVersion.get(row.version);
+            return !next || next.operationId !== row.operationId || next.savedAt !== row.savedAt;
+          })) {
+        announce('The saved versions could not be verified. Load the packet again or go back.');
+        return;
+      }
+      const changedHistory = known.length !== current.history.length ||
+        known.some((row, index) => row.version !== current.history[index].version);
+      if (history && changedHistory && (history.contains(doc.activeElement) ||
+          Array.from({ length: doc.getSelection()?.rangeCount ?? 0 }, (_, i) =>
+            doc.getSelection()!.getRangeAt(i)).some(range => !range.collapsed && range.intersectsNode(history)))) {
+        announce('Saved versions changed while you were reading. Load the packet again when you are ready.');
+        return;
+      }
+
+      const initial = !context;
+      // The form's displayed evidence and callbacks belong to its original
+      // context. A passive history refresh only advances the version catalogue.
+      context = initial ? current : { ...context, history: current.history };
+      verifiedManualHistory = current.history;
+      updateManualSavedHeading();
+      if (initial) {
+        draft = blank(current);
+        const content = doc.createDocumentFragment();
+        if (current.history.length) content.append(historyPanel());
+        editor(currentPanel, content);
+        if (doc.activeElement === back || readingPacket()) currentPanel.append(content);
+        else back.before(content);
+      } else if (changedHistory) {
+        const next = current.history.length ? historyPanel() : null;
+        if (history && next) history.replaceWith(next);
+        else if (history) history.remove();
+        else if (next) {
+          if (doc.activeElement === back || readingPacket()) currentPanel.append(next);
+          else back.before(next);
+        }
+      }
+      retireLoad();
+      announce('');
+    } catch {
+      if (admit()) announce('The listing or saved versions could not be verified. Load the packet again or go back.');
+    } finally {
+      owner.disconnect();
+      doc.removeEventListener('visibilitychange', visibility);
+      busy = false;
+      clearBusy();
+    }
+  }
+
   function load() {
+    if (manual) {
+      void loadManualHistory();
+      return;
+    }
     void action('load', loadContext, current => {
       context = current;
       draft = blank(current);
@@ -835,17 +1482,21 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  draw();
-  load();
+  open();
   return {
     requestBack,
     dispose() {
       alive = false;
+      observedManualVersions.clear();
+      cancelManualSavedHeading?.();
+      cancelManualSavedHeading = undefined;
       confirmation?.remove();
       confirmation = departureFrom = null;
       activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();
+      manualHistoryBusyPanel?.removeAttribute('aria-busy');
+      manualHistoryBusyPanel = undefined;
       host.removeAttribute('aria-busy');
       closeApplication?.();
     },

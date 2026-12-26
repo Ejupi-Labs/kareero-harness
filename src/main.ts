@@ -573,8 +573,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           },
         });
       const entry = place('.listing-entry');
-      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
-      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
+      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry, searchGoal.title);
+      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry, searchGoal.title);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
@@ -863,7 +863,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
         back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
       }
-    }, tool.captured, backControl);
+    }, tool.captured && { ...tool.captured, goalTitle: from.goal.title }, backControl);
     returnFromTool = () => packet.requestBack(backControl);
     return packet;
   }
@@ -1250,7 +1250,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
-        '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
+        '.saved-pagination, .manual-shelf .vacancy-search, .captured-packet, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
@@ -1260,6 +1260,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
     if (!tracked) return;
+    // The captured editor reveals these with their labels and cancels late Tab movement on user input.
+    if (target.closest('.captured-packet') && target.matches(
+      '.packet-question > input, .packet-question > textarea, [data-packet-review-control], ' +
+      '[data-packet-review-save], [data-packet-decision], .packet-document-heading')) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));

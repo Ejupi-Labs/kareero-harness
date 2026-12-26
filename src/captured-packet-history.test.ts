@@ -102,11 +102,10 @@ function fixture() {
   const back = vi.fn();
   let visit: ReturnType<typeof mountApplicationPacket>;
   const mount = (origin?: 'direct' | 'agent') => {
-    const entry = origin === 'direct' ? { origin: 'goal' as const, listing: capture }
-      : origin === 'agent' ? { origin: 'agent' as const, vacancy: {
-        id: scope.vacancyId, provider: 'Browser' as const, title: capture.payload.title,
-        employer: capture.payload.employer, observedAt: capturedAt,
-      }, packet: null } : undefined;
+    const entry = origin === 'agent' ? { origin: 'agent' as const, vacancy: {
+      id: scope.vacancyId, provider: 'Browser' as const, title: capture.payload.title,
+      employer: capture.payload.employer, observedAt: capturedAt,
+    }, packet: null } : { origin: 'goal' as const, listing: capture };
     visit = mountApplicationPacket(host, scope, () => { back(); visit.dispose(); },
       packetAdapter(calls), origin === 'direct' ? undefined : used, entry);
     return visit;
@@ -293,42 +292,94 @@ describe('Reopening the captured application', () => {
 });
 
 describe('The remembered packet save', () => {
-  it('keeps the original marker through a failed context read and only checks after a deliberate retry', async () => {
+  it('keeps the remembered operation and checks it directly before an unavailable current context', async () => {
     localStorage.setItem(marker, JSON.stringify(next.operation));
     const f = fixture();
     f.context(() => { throw new Error('context unavailable'); });
-    const first = f.mount(); await wait();
+    f.mount(); await wait();
     expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
     expect(f.host.querySelector('[role=status]')?.textContent?.trim()).toBeTruthy();
+    expect(f.inputs('get_packet_context')).toEqual([]);
     expect(f.inputs('check_application_packet_save')).toEqual([]);
     expect(f.inputs('save_application_packet')).toEqual([]);
-    first.dispose();
-    f.context(() => structuredClone(history));
-    f.mount(); await wait();
     expect(f.button('Check this save')).toBeDefined();
     expect(f.button('Retry the same save')).toBeUndefined();
     expect(f.fields('Why are you applying?')).toHaveLength(0);
-    expect(f.inputs('check_application_packet_save')).toEqual([]);
     f.check(() => structuredClone(next));
     await f.click('Check this save');
     expect(f.inputs('check_application_packet_save')).toEqual([next.operation]);
     expect(localStorage.getItem(marker)).toBeNull();
     expect(document.activeElement?.textContent).toBe('Application packet');
     expect(f.host.textContent).toContain(next.reviewed.documents.cv[0].text);
+    expect(f.inputs('get_packet_context')).toEqual([]);
+    await f.click('Revise this version');
+    expect(f.inputs('get_packet_context')).toEqual([scope]);
+    expect(f.host.textContent).toContain(next.reviewed.documents.cv[0].text);
     expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
+  it.each<[string, (value: PacketContext) => void]>([
+    ['missing the recovered row', value => { value.history.shift(); }],
+    ['changing its saved time', value => { value.history[0].savedAt = latest.savedAt; }],
+    ['changing its operation', value => { value.history[0].operationId = uuid(99); }],
+    ['changing its version', value => { value.history[0].version = 4; }],
+    ['changing a fact under the same confirmed revision', value => { value.facts[0].contribution = 'Substituted confirmed wording.'; }],
+  ])('keeps the cold recovered copy when a deliberate revision reads history %s', async (_label, damage) => {
+    localStorage.setItem(marker, JSON.stringify(next.operation));
+    const f = fixture(); f.check(() => structuredClone(next));
+    f.mount(); await wait(); await f.click('Check this save');
+    expect(localStorage.getItem(marker)).toBeNull();
+    expect(f.inputs('get_packet_context')).toEqual([]);
+    const returned = structuredClone({ ...history, history: [row(next), ...history.history] });
+    damage(returned);
+    f.context(() => returned);
+    await f.click('Revise this version');
+    expect(f.inputs('get_packet_context')).toEqual([scope]);
+    expect(f.host.textContent).toContain(next.reviewed.documents.cv[0].text);
+    expect(f.host.textContent).toContain(next.reviewed.documents.letter[0].text);
+    expect(f.host.textContent).not.toContain('Substituted confirmed wording.');
+    expect(f.fields('Why are you applying?')).toHaveLength(0);
+    expect(f.button('Export Word documents')).toBeDefined();
+    expect(f.used).not.toHaveBeenCalled();
+    expect(f.inputs('preview_application_packet')).toEqual([]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
+  it('revises the cold recovered historical version against a consistent newer history without inheriting the newer wording', async () => {
+    const subsequent = version(4);
+    localStorage.setItem(marker, JSON.stringify(next.operation));
+    const f = fixture(); f.check(() => structuredClone(next));
+    f.mount(); await wait(); await f.click('Check this save');
+    f.context(() => structuredClone({ ...history, history: [row(subsequent), row(next), ...history.history] }));
+    await f.click('Revise this version');
+    expect(f.inputs('get_packet_context')).toEqual([scope]);
+    expect(f.fields('Why are you applying?')[0].value).toBe(next.reviewed.draft.narrative);
+    expect(f.fields('I approve this motivation for the letter')[0]).toHaveProperty('checked', true);
+    for (const [index, pick] of next.reviewed.draft.facts.entries()) {
+      expect(f.fields('CV wording')[index].value).toBe(pick.cv);
+      expect(f.fields('Cover letter wording')[index].value).toBe(pick.letter);
+      expect(f.fields('I confirm my revised wording matches this fact')[index]).toHaveProperty('checked', true);
+    }
+    expect(f.inputs('preview_application_packet')).toEqual([]);
+    expect(f.inputs('get_application_packet')).toEqual([]);
+    await f.click('Review CV and cover letter');
+    expect(f.inputs('preview_application_packet')).toEqual([{ ...next.reviewed.draft, baseVersion: subsequent.version }]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+    expect(f.used).not.toHaveBeenCalled();
   });
 
   it.each<[string, () => unknown]>([
     ['an unavailable Check', () => { throw new Error('unavailable'); }],
     ['an unresolved packet conflict', () => { throw { code: 'packet_conflict' }; }],
     ['the wrong review digest', () => ({ ...next, operation: { ...next.operation, digest: 'c'.repeat(64) } })],
-    ['a conflicting saved row', () => ({ ...latest, operation: next.operation })],
+    ['a version inconsistent with its reviewed base', () => ({ ...next, version: 2 })],
     ['a different capture under the right operation', () => {
       const wrong = structuredClone(next); wrong.reviewed.source.browserObservation!.payload.excerpt = 'Changed observation.'; return wrong;
     }],
   ])('holds the exact original marker after %s', async (_label, answer) => {
     localStorage.setItem(marker, JSON.stringify(next.operation));
     const f = fixture(); f.check(answer); f.mount(); await wait();
+    expect(f.inputs('get_packet_context')).toEqual([]);
     expect(f.inputs('check_application_packet_save')).toEqual([]);
     await f.click('Check this save');
     expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
@@ -344,11 +395,12 @@ describe('The remembered packet save', () => {
     expect(f.host.textContent).toContain(next.reviewed.documents.letter[0].text);
   });
 
-  it('offers Retry only after an exact absent Check, preserving the operation and accepting a receipt newer than the context', async () => {
+  it('offers Retry only after an exact absent Check and keeps the original operation without a current context', async () => {
     localStorage.setItem(marker, JSON.stringify(next.operation));
-    const f = fixture(); f.mount(); await wait();
+    const f = fixture(); const originalVisit = f.mount(); await wait();
     expect(f.button('Check this save')).toBeDefined();
     expect(f.button('Retry the same save')).toBeUndefined();
+    expect(f.inputs('get_packet_context')).toEqual([]);
     expect(f.inputs('save_application_packet')).toEqual([]);
     await f.click('Check this save');
     expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
@@ -360,9 +412,69 @@ describe('The remembered packet save', () => {
     expect(localStorage.getItem(marker)).toBeNull();
     expect(f.used).not.toHaveBeenCalled();
     expect(f.inputs('export_application_packet')).toEqual([]);
+    expect(f.inputs('get_packet_context')).toEqual([]);
+    // The recovered copy deliberately has no history until a new explicit visit.
+    originalVisit.dispose();
+    f.context(() => structuredClone({ ...history, history: [row(next), ...history.history] }));
+    f.mount(); await wait();
     await f.openVersion(2);
     expect(document.activeElement?.textContent).toBe('Application packet');
     expect(f.host.textContent).toContain(latest.reviewed.documents.letter[0].text);
+  });
+
+  it('cannot reconstruct a receipt from an unrequested history row when the exact Check reports absence', async () => {
+    localStorage.setItem(marker, JSON.stringify(next.operation));
+    const f = fixture();
+    f.context(() => structuredClone({ ...history, history: [row(next), ...history.history] }));
+    f.mount(); await wait(); await f.click('Check this save');
+    expect(f.inputs('get_packet_context')).toEqual([]);
+    expect(f.inputs('get_application_packet')).toEqual([]);
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
+    expect(f.host.textContent).not.toContain(next.reviewed.documents.letter[0].text);
+    expect(f.button('Export Word documents')).toBeUndefined();
+    expect(f.button('Retry the same save')).toBeDefined();
+    f.check(() => { throw new Error('receipt unavailable'); });
+    await f.click('Check this save');
+    expect(f.button('Retry the same save')).toBeUndefined();
+    expect(f.button('Check this save')).toBeDefined();
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
+    expect(f.inputs('check_application_packet_save')).toEqual([next.operation, next.operation]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
+  it('refuses a history or preview contradiction when Check can compare the mounted review and its known rows', async () => {
+    const f = fixture();
+    let reviewed!: Reviewed;
+    f.preview(draft => {
+      reviewed = review(draft, current, history.facts);
+      return { reviewed, operation: next.operation, questions: [] };
+    });
+    f.mount(); await wait(); await f.openVersion(2); await f.click('Revise this version');
+    await f.click('Review CV and cover letter');
+    f.save(() => { throw new Error('Acknowledgement unavailable'); });
+    await f.click('Save reviewed version');
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
+    const exact = { ...next, reviewed };
+    const changed = structuredClone(exact);
+    changed.reviewed.source.browserObservation!.payload.excerpt = 'Changed observation.';
+    const changedWords = structuredClone(exact);
+    changedWords.reviewed.documents.cv[0].text = 'Unreviewed words.';
+    for (const bad of [{ ...latest, operation: next.operation }, changed, changedWords]) {
+      f.check(() => structuredClone(bad));
+      await f.click('Check this save');
+      expect(localStorage.getItem(marker)).toBe(JSON.stringify(next.operation));
+      expect(f.button('Check this save')).toBeDefined();
+      expect(f.button('Retry the same save')).toBeUndefined();
+      expect(f.button('Export Word documents')).toBeUndefined();
+      expect(f.host.textContent).not.toContain('Unreviewed words.');
+      expect(f.used).not.toHaveBeenCalled();
+    }
+    f.check(() => structuredClone(exact));
+    await f.click('Check this save');
+    expect(localStorage.getItem(marker)).toBeNull();
+    expect(f.host.textContent).toContain(reviewed.documents.letter[0].text);
+    expect(f.inputs('save_application_packet')).toEqual([next.operation]);
+    expect(f.inputs('check_application_packet_save')).toEqual(Array.from({ length: 4 }, () => next.operation));
   });
 
   it('holds a receipt whose reviewed words differ from the accepted preview', async () => {
@@ -393,6 +505,38 @@ describe('The remembered packet save', () => {
 });
 
 describe('Visit ownership while a captured packet is loading', () => {
+  it('retains the active Include toggle and other authored wording when an earlier Preview finishes', async () => {
+    const f = fixture(); f.mount(); await wait(); await f.openVersion(2); await f.click('Revise this version');
+    const delayed = deferred(); f.preview(() => delayed.promise);
+    const retainedCv = f.fields('CV wording')[0];
+    retainedCv.value = 'My retained wording for the stream network.';
+    retainedCv.dispatchEvent(new Event('input', { bubbles: true }));
+    f.fields('I confirm my revised wording matches this fact')[0].click();
+    await f.click('Review CV and cover letter');
+    const sent = f.inputs('preview_application_packet')[0] as PacketDraft;
+    expect(sent.facts).toHaveLength(2);
+    const includeLabel = 'Include ' + indexed.contribution;
+    const include = f.fields(includeLabel)[0] as HTMLInputElement;
+    expect(include.disabled).toBe(false);
+    expect(include.checked).toBe(true);
+    include.focus(); include.click();
+    expect(f.fields(includeLabel)[0]).toHaveProperty('checked', false);
+    expect(document.activeElement).toBe(f.fields(includeLabel)[0]);
+    delayed.resolve({ reviewed: review(sent, current, history.facts), operation: next.operation, questions: [] });
+    await wait();
+    expect(f.fields(includeLabel)[0]).toHaveProperty('checked', false);
+    expect(document.activeElement).toBe(f.fields(includeLabel)[0]);
+    expect(f.fields('CV wording')).toHaveLength(1);
+    expect(f.fields('CV wording')[0].value).toBe(retainedCv.value);
+    expect(f.fields('Cover letter wording')[0].value).toBe(sent.facts[0].letter);
+    expect(f.fields('Why are you applying?')[0].value).toBe(sent.narrative);
+    expect(f.button('Save reviewed version')).toBeUndefined();
+    f.preview(draft => ({ reviewed: review(draft, current, history.facts), operation: next.operation, questions: [] }));
+    await f.click('Review CV and cover letter');
+    expect(f.inputs('preview_application_packet')).toEqual([sent, { ...sent, facts: [sent.facts[0]] }]);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+
   it('keeps the selected words and earlier view when a delayed history lookup settles during reading', async () => {
     const f = fixture(); f.mount(); await wait(); await f.openVersion(1);
     const delayed = deferred(); f.read(() => delayed.promise);
@@ -561,7 +705,15 @@ describe('Saving an approved Browser review in place', () => {
       if (outcome === 'newer marker') localStorage.setItem(marker, JSON.stringify(later));
       reply.resolve(outcome === 'wrong receipt' ? { ...receipt, operation: later } : receipt);
       await wait();
-      expect(f.button('Check this save')).toBeDefined();
+      if (outcome === 'newer marker') {
+        expect(f.button('Check this save')).toBeUndefined();
+        expect(f.button('Read save status again')).toBeDefined();
+        expect(f.host.textContent).toContain(receipt.reviewed.draft.narrative);
+        expect(f.host.textContent).toContain('The saved request has changed');
+      } else {
+        expect(f.button('Check this save')).toBeDefined();
+        expect(f.button('Read save status again')).toBeUndefined();
+      }
       expect(f.button('Retry the same save')).toBeUndefined();
       expect(f.button('Export Word documents')).toBeUndefined();
       expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
@@ -576,7 +728,25 @@ describe('Saving an approved Browser review in place', () => {
       f.button('Return to editing')?.click();
       expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
       expect(f.fields('Why are you applying?')).toHaveLength(0);
-      if (outcome !== 'newer marker') {
+      if (outcome === 'newer marker') {
+        await f.click('Read save status again');
+        expect(f.host.textContent).not.toContain(receipt.reviewed.draft.narrative);
+        expect(f.button('Retry the same save')).toBeUndefined();
+        expect(f.button('Export Word documents')).toBeUndefined();
+        expect(f.inputs('check_application_packet_save')).toEqual([]);
+        expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+        expect(localStorage.getItem(marker)).toBe(JSON.stringify(later));
+        // A crossed reply to the replacement cannot confirm or clear either operation.
+        f.check(() => receipt);
+        await f.click('Check this save');
+        expect(f.inputs('check_application_packet_save')).toEqual([later]);
+        expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+        expect(f.button('Check this save')).toBeDefined();
+        expect(f.button('Retry the same save')).toBeUndefined();
+        expect(f.button('Export Word documents')).toBeUndefined();
+        expect(f.host.textContent).not.toContain(receipt.reviewed.draft.narrative);
+        expect(localStorage.getItem(marker)).toBe(JSON.stringify(later));
+      } else {
         f.check(() => receipt);
         await f.click('Check this save');
         expect(f.inputs('check_application_packet_save')).toEqual([receipt.operation]);

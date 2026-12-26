@@ -1,3 +1,8 @@
+import { createAssessmentAdapter } from './local-assessments';
+import { packetAdapter } from './local-packets';
+import { mountVacancyAssessment } from './vacancy-assessment';
+import { mountApplicationPacket, preventRepeatedPacketOpen } from './application-packet';
+import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
 import { listingDecision, listingGoalChoice, type ListingFocus, type ManualResult } from './listing-decision';
@@ -524,7 +529,7 @@ export function mountManualListings(
 }
 
 export function mountGoalManualListings(
-  host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host,
+  host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host, goalTitle?: string,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
@@ -540,6 +545,50 @@ export function mountGoalManualListings(
   const seen = new Set<string>();
   let live = true;
   let busy = false;
+  let preparation: { dispose(): void } | null = null;
+
+  function prepare(item: ManualListing, action: HTMLButtonElement, kind: 'assessment' | 'packet') {
+    if (!live || busy || preparation || !group.open || !list.contains(action) ||
+      item.goalId !== goalId || !seen.has(item.listingId)) return;
+    const editor = node(doc, kind === 'packet' ? 'div' : 'section');
+    editor.className = 'vacancy-search';
+    list.hidden = controls.hidden = true;
+    body.append(editor);
+    const scope = { goalId, vacancyId: 'manual:' + item.listingId };
+    const expected = { listing: item, goalTitle };
+    const back = () => {
+      if (!live || !preparation || !body.contains(editor)) return;
+      preparation.dispose();
+      preparation = null;
+      editor.remove();
+      list.hidden = controls.hidden = false;
+      if (group.open) focusWorkspaceControl(action);
+      else focusWorkspaceControl(summary);
+    };
+    preparation = kind === 'assessment'
+      ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
+      : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+  }
+
+  function record(item: ManualListing) {
+    const row = node(doc, 'div');
+    const article = evidence(doc, item, item.enteredAt);
+    const details = article.querySelector('dl')!;
+    details.append(node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'),
+      node(doc, 'dt', 'Listing ID'), node(doc, 'dd', item.listingId));
+    const actions = node(doc, 'div');
+    actions.className = 'actions saved-actions';
+    for (const [label, kind] of [
+      ['Assess for this goal', 'assessment'], ['Prepare application packet', 'packet'],
+    ] as const) {
+      const action = button(doc, label, () => prepare(item, action, kind));
+      if (kind === 'packet') action.addEventListener('keydown', preventRepeatedPacketOpen);
+      action.setAttribute('aria-label', label + ' for ' + item.title + ', entered manually, listing ' + item.listingId);
+      actions.append(action);
+    }
+    row.append(article, actions);
+    return row;
+  }
 
   function pageAction(label: string, after: string | null) {
     const action = button(doc, label, () => {
@@ -563,7 +612,7 @@ export function mountGoalManualListings(
       if (!listings.every(item => isManualListing(item) && item.goalId === goalId && !seen.has(item.listingId))
           || new Set(listings.map(item => item.listingId)).size !== listings.length
           || (next !== null && next !== listings.at(-1)?.listingId)) throw new Error('Inconsistent manual listing page');
-      const records = listings.map(item => evidence(doc, item, item.enteredAt));
+      const records = listings.map(record);
       for (const item of listings) seen.add(item.listingId);
       read.update(() => {
         list.append(...records);
@@ -587,5 +636,5 @@ export function mountGoalManualListings(
   }
 
   void load(null);
-  return { dispose() { live = false; reads.dispose(); } };
+  return { dispose() { live = false; preparation?.dispose(); reads.dispose(); } };
 }

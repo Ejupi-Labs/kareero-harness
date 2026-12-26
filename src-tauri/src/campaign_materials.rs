@@ -1186,6 +1186,7 @@ mod tests {
                 advertised_type: None,
                 browser_observation: None,
                 official_source: None,
+                manual_observation: None,
             },
             facts: vec![],
             paragraphs: vec![
