@@ -65,6 +65,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   let generation = 0;
   let attention = 0;
   let busy = false;
+  let panelPublish: Publish | undefined;
   let disposed = false;
   let offered: HTMLElement | undefined;
   let acknowledgement: RetainedDestinationAcknowledgement | undefined;
@@ -106,7 +107,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     void api.cancel(proposal.operation, proposal.consent).catch(() => {});
   }
 
-  async function work<T>(trigger: HTMLButtonElement, run: () => Promise<T>,
+  async function work<T>(trigger: HTMLButtonElement, run: (publish: Publish) => Promise<T>,
     update: (result: T, attentionAtStart: number, publish: Publish) => void,
     failed: (attentionAtStart: number, publish: Publish) => void,
     stale?: (result: T) => void) {
@@ -116,9 +117,11 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     const focus = attention;
     busy = true;
     const publish = claimStatus?.() ?? localPublish;
+    panelPublish = publish;
+    publish('');
     updateAvailability();
     try {
-      const result = await run();
+      const result = await run(publish);
       if (current(started)) update(result, focus, publish);
       else stale?.(result);
     } catch {
@@ -166,7 +169,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
             item.remove();
             return (next && checkButtons.get(next as HTMLElement)) || (prior && checkButtons.get(prior as HTMLElement)) || expanded;
           }, previousFocus);
-          reportPanel('Check reference removed.', publish, proposal.operation);
+          reportPanel('Check reference removed.', publish);
         }, (previousFocus, publish) => {
           withFocus(confirm, () => { clearOffer(); return check; }, previousFocus);
           reportPanel('Removal is unconfirmed. Reopen saved item checks to see the current references.', publish, proposal.operation);
@@ -203,8 +206,13 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
         offered = review;
         item.append(review);
         review.addEventListener('click', () => {
-          void work(review, () => api.review(reference.operation),
-            (proposal, focus) => showConfirmation(item, check, review, proposal, focus), (focus, publish) => {
+          void work(review, publish => {
+            publish('Preparing the check reference review…');
+            return api.review(reference.operation);
+          }, (proposal, focus, publish) => {
+            showConfirmation(item, check, review, proposal, focus);
+            publish('Review the check reference before removing it.');
+          }, (focus, publish) => {
               withFocus(review, () => { clearOffer(); return check; }, focus);
               reportPanel('Removal review is unavailable. Check the item again.', publish, reference.operation);
             }, retire);
@@ -221,6 +229,8 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
       const retiring = !busy ? acknowledgement : undefined;
       ++generation;
       busy = false;
+      panelPublish?.('');
+      panelPublish = undefined;
       panel.hidden = true;
       expanded.setAttribute('aria-expanded', 'false');
       clearOffer();
@@ -232,7 +242,10 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     panel.hidden = false;
     expanded.setAttribute('aria-expanded', 'true');
     panelResult.hidden = true;
-    void work(expanded, () => api.list(), (records, _, publish) => {
+    void work(expanded, publish => {
+      publish('Checking saved item references…');
+      return api.list();
+    }, (records, _, publish) => {
       for (const record of records) rows.append(row(record));
       reportPanel(records.length ? 'Choose a reference to check.' : 'No saved item check references for this goal.', publish);
     }, (_, publish) => reportPanel('Saved item check references are unavailable.', publish));
