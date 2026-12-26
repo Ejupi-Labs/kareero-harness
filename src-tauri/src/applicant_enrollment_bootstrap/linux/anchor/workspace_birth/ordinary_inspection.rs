@@ -5,7 +5,7 @@ pub(crate) mod passages;
 use super::*;
 use crate::campaign_materials::draft_order::saved_binding::{Lookup, OriginalObservation};
 use crate::saved_cv_inspection::{
-    contract::{AdmissionReservation, SavedBinding, sha256},
+    contract::{AdmissionContinuation, AdmissionReservation, SavedBinding, sha256},
     native_custody::{
         ChildWitnesses, SettledInspection, create_reserved_child, read_settled_child,
     },
@@ -792,6 +792,25 @@ pub(crate) fn check(
     let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);
+    }
+    Ok(record)
+}
+
+/// Rejoin an exact passive claim with its original unpublished reservation.
+pub(crate) fn check_bound_reservation(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &AdmissionContinuation,
+    live: &dyn Fn() -> bool,
+) -> Result<Record, Failure> {
+    let record = check(root, lookup, live)?;
+    let reservation = record.unpublished_reservation().ok_or(Failure::Inspection)?;
+    if reservation.passage_commitment.is_none()
+        || reservation.continuation().map_err(|_| Failure::Inspection)? != *expected
+        || !record.seal.current()
+        || !live()
+    {
+        return Err(Failure::Inspection);
     }
     Ok(record)
 }

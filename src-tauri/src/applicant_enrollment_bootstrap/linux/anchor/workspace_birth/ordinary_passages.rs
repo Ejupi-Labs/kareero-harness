@@ -339,14 +339,11 @@ pub(crate) fn reserve_confirmed(
     if outcome != Confirmed {
         return outcome;
     }
-    match check(root, lookup, &|| consent.current()) {
-        Ok(record)
-            if record.unpublished_reservation() == proposal
-                && record.seal.identity == *original
-                && consent.current() =>
-        {
-            Confirmed
-        }
+    let Some(proof) = proposal.and_then(|reservation| reservation.continuation().ok()) else {
+        return Uncertain;
+    };
+    match check_bound_reservation(root, lookup, &proof, &|| consent.current()) {
+        Ok(record) if record.seal.identity == *original => Confirmed,
         _ => Uncertain,
     }
 }

@@ -323,7 +323,7 @@ fn exercise_bound_reservation(
 ) {
     use super::{
         Unconfirmed,
-        ordinary::inspection::{Consent, check, passages},
+        ordinary::inspection::{Consent, check, check_bound_reservation, passages},
     };
     use crate::saved_cv_inspection::{
         contract::{AdmissionIntent, AdmissionRequest},
@@ -391,6 +391,15 @@ fn exercise_bound_reservation(
             Some(retained.clone())
         );
         assert!(inspect(peer).is_err());
+        let exact = retained.continuation().unwrap();
+        assert!(check_bound_reservation(root, original, &exact, &|| true).is_ok());
+        assert!(check_bound_reservation(root, peer, &exact, &|| true).is_err());
+        let mut crossed = exact.clone();
+        crossed.requested_configuration = sha256(b"another configuration");
+        assert!(check_bound_reservation(root, original, &crossed, &|| true).is_err());
+        crossed = exact;
+        crossed.request.operation_id = "another-operation".into();
+        assert!(check_bound_reservation(root, original, &crossed, &|| true).is_err());
         assert_eq!(before, bytes());
         retained
     };
