@@ -840,6 +840,24 @@ for (const failed of [false, true]) {
 
 describe.each(surface)('passive saved history from %s', entry => {
   const historyLabel = 'Open version 1 · ' + savedAt;
+  const newerSavedAt = '2026-12-01T10:27:00.000Z';
+  const newerHistoryLabel = 'Open version 2 · ' + newerSavedAt;
+
+  function expectHistoryList(panel: HTMLElement, labels: string[]) {
+    const history = panel.querySelector<HTMLElement>(':scope > .packet-history')!;
+    expect(history).not.toBeNull();
+    expect([...history.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['Saved versions']);
+    const list = history.querySelector(':scope > ol');
+    expect(list?.getAttribute('role')).toBe('list');
+    const rows = [...list!.children];
+    expect(rows).toHaveLength(labels.length);
+    for (const [ordinal, row] of rows.entries()) {
+      expect(row.tagName).toBe('LI');
+      expect(row.getAttribute('role')).toBe('listitem');
+      expect([...row.children]).toEqual([button(history, labels[ordinal])]);
+    }
+    return history;
+  }
 
   async function saveBeforeReopening() {
     const f = fixture(Promise.resolve());
@@ -875,6 +893,7 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(document.activeElement).toBe(panel.firstElementChild);
     expect(calls('get_application_packet')).toHaveLength(0);
     expect(calls('save_application_packet')).toHaveLength(1);
+    expectHistoryList(panel, [historyLabel]);
     await activate(version);
     expect(calls('get_application_packet')).toEqual([['get_application_packet', {
       input: { ...scopeFor(original), operationId: operation.operationId },
@@ -885,6 +904,13 @@ describe.each(surface)('passive saved history from %s', entry => {
 
   it.each(['layout scroll', 'deliberate reading', 'selected heading'] as const)('shows the exact saved version after %s with no jump', async movement => {
     const f = await saveBeforeReopening();
+    f.replaceContext({
+      facts: [fact],
+      history: [
+        { version: 2, savedAt: newerSavedAt, operationId: id(96) },
+        { version: 1, savedAt, operationId: operation.operationId },
+      ],
+    });
     const settle = f.delayContext();
     const view = f.mount();
     await enter(view, entry, original);
@@ -911,7 +937,7 @@ describe.each(surface)('passive saved history from %s', entry => {
       }
       settle();
       await flush();
-      const history = button(panel, historyLabel).closest('.packet-history')!;
+      const history = expectHistoryList(panel, [newerHistoryLabel, historyLabel]);
       const question = input(panel, 'Why are you applying?');
       const published = [...panel.children].filter(node => !before.has(node));
       const evidence = panel.querySelector(':scope > .manual-listing-evidence');
@@ -944,6 +970,14 @@ describe.each(surface)('passive saved history from %s', entry => {
       expect(calls('save_application_packet')).toHaveLength(1);
       expect(calls('check_application_packet_save')).toHaveLength(0);
       expect(calls('export_application_packet')).toHaveLength(0);
+      selection.removeAllRanges();
+      await activate(button(history, historyLabel));
+      expect(calls('get_application_packet')).toEqual([['get_application_packet', {
+        input: { ...scopeFor(original), operationId: operation.operationId },
+      }]]);
+      expect(packet(view).textContent).toContain(cvText);
+      expect(packet(view).textContent).toContain(letterText);
+      expect(calls('save_application_packet')).toHaveLength(1);
     } finally {
       observer.disconnect();
       selection.removeAllRanges();

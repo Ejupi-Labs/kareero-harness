@@ -17,7 +17,7 @@ import sys
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
-from installed_form_reader import FIRST_FACT_READER_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES, HISTORY_FAULTS
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -80,7 +80,9 @@ FAILURES = {
     "packet-export-cv", "packet-export-letter",
 }
 COLD_HISTORY_READER_FAILURES = frozenset(
-    "reopen-packet-history-reader-" + stage for stage in ("discovery", "movement", "final")
+    f"reopen-packet-history-reader-{stage}{suffix}"
+    for stage in ("discovery", "movement", "final")
+    for suffix in ("", *("-" + fault for fault in HISTORY_FAULTS))
 )
 FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"} | COLD_HISTORY_READER_FAILURES)
 FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)

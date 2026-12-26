@@ -104,7 +104,7 @@ def read_cached_fields(*fields, include_targets=True):
     return read_cached_roots(root)
 
 
-def read_cached_roots(*roots):
+def read_cached_roots(*roots, read=reader.read_form, args=(42, 'generation'), options=None):
     desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index], clear_cache=lambda: None)
     for root in roots:
         root.parent = desktop
@@ -115,8 +115,8 @@ def read_cached_roots(*roots):
             patch.object(reader, 'original_process') as original, \
             patch.object(reader, 'owned', return_value=True), \
             patch.object(reader, 'proc_identity', return_value=(1000, 1, 'generation')):
-        result = reader.read_form(42, 'generation')
-        original.assert_has_calls([call(42, 'generation'), call(42, 'generation')])
+        result = read(*args, **(options or {}))
+        original.assert_has_calls([call(*args[:2]), call(*args[:2])])
     return reader.decode_rows(json.dumps(result).encode())
 
 
@@ -582,7 +582,7 @@ class FormReaderTests(unittest.TestCase):
                 index = len(calls)
                 if index:
                     self.assertTrue(calls[-1].poll.called)
-                self.assertEqual(args[3:], ["123", "42"])
+                self.assertEqual(args[3:], ["123", "42", "--first-fact-reader"])
                 item = sequence[index]
                 child = Mock(pid=456 + index)
                 calls.append(child)
@@ -626,6 +626,119 @@ class FormReaderTests(unittest.TestCase):
                 self.assertEqual(window._form_diagnostic, 'first-fact-return-answers-reader')
         self.assertFalse(window._form_observation)
         self.assertIsNone(getattr(window, '_form_diagnostic', None))
+
+    def test_history_child_diagnoses_only_the_first_failed_held_operation(self):
+        from io import BytesIO
+        from unittest.mock import PropertyMock
+
+        for fault in ("final-parent", "final-child-count", "final-reciprocal", "forward-parent-opportunities"):
+            for scoped in (False, True):
+                with self.subTest(fault=fault, scoped=scoped):
+                    class Leaf(CachedNode):
+                        pass
+
+                    leaf = Leaf("paragraph", name="private native name")
+                    cue = CachedNode("heading", name="Opportunities", states={"VISIBLE"})
+                    root = CachedNode("application", children=(cue, leaf))
+                    original_parent = leaf.parent
+                    parent = Mock(side_effect=[None] if fault.startswith("forward") else
+                                  [original_parent, None if fault == "final-parent" else original_parent])
+                    leaf.get_parent = parent
+                    original_child = root.getChildAtIndex
+
+                    def child(index):
+                        if fault == "final-reciprocal" and index == 1 and len(root.getChildAtIndex.mock_calls) == 4:
+                            return cue
+                        return original_child(index)
+
+                    root.getChildAtIndex = Mock(side_effect=child)
+                    counts = [0, AssertionError("count read after refused parent")] if fault == "final-parent" else (
+                        [0, 1] if fault == "final-child-count" else [0, 0])
+                    output = BytesIO()
+                    with (patch.object(Leaf, "childCount", new_callable=PropertyMock, side_effect=counts) as count,
+                          patch.object(reader.sys, "argv",
+                                       ["reader", "42", "42", *(["--manual-history"] if scoped else [])]),
+                          patch.object(reader.sys, "stdout", SimpleNamespace(buffer=output)),
+                          patch.object(reader.resource, "setrlimit")):
+                        with patch.object(reader, "read_form",
+                                          side_effect=lambda *args, **options: read_cached_roots(root, args=args, options=options)):
+                            self.assertEqual(reader.main(), 1)
+                    self.assertEqual(output.getvalue(), b"reader-fault:" + fault.encode() if scoped else b"")
+                    self.assertEqual(count.call_count, 0 if fault.startswith("forward") else 1 if fault == "final-parent" else 2)
+
+    def test_history_parent_requires_matching_status_output_scope_and_retirement(self):
+        exact = b"reader-fault:final-child-count"
+        diagnostic = "packet-form-reader-final-child-count"
+        generic = "packet-form-reader-unavailable"
+        for scoped, status, payload, retired, loses_window, reason in (
+            (True, 1, exact, True, False, diagnostic),
+            (True, 1, b"reader-fault:forward-parent-packet", True, False, "packet-form-reader-forward-parent-packet"),
+            (True, 1, exact + b"\n", True, False, generic),
+            (True, 1, exact + b" " * reader.MAX_REPLY, True, False, generic),
+            (True, 1, b"reader-fault:arbitrary-private-name", True, False, generic),
+            (True, 2, exact, True, False, generic),
+            (True, 0, exact, True, False, generic),
+            (True, 0, b"{", True, False, "packet-form-reader-decode"),
+            (False, 1, exact, True, False, generic),
+            (True, 1, exact, False, False, "packet-form-reader-retirement"),
+            (True, 1, exact, False, True, "window-identity"),
+            (True, None, exact, True, False, "packet-form-reader-timeout"),
+        ):
+            with self.subTest(scoped=scoped, status=status, reason=reason):
+                window = Mock()
+                window.process.pid, window.generation = 123, "42"
+                window._form_diagnostic = "manual-history" if scoped else None
+                if loses_window:
+                    window.active.side_effect = [None, ValueError("window-identity")]
+                child = Mock(pid=456)
+                if status is None:
+                    child.wait.side_effect = subprocess.TimeoutExpired("private", 8)
+                else:
+                    child.wait.return_value = status
+
+                def start(argv, **kwargs):
+                    self.assertEqual(argv[-3:] if scoped else argv[-2:],
+                                     ["123", "42", "--manual-history"] if scoped else ["123", "42"])
+                    kwargs["stdout"].write(payload)
+                    return child
+
+                with (patch.object(reader.subprocess, "Popen", side_effect=start) as spawn,
+                      patch.object(reader, "retire", return_value=retired) as retire,
+                      self.assertRaisesRegex(ValueError, "^" + reason + "$")):
+                    reader.fresh_snapshot(window, require, "packet-form-reader")
+                spawn.assert_called_once()
+                child.wait.assert_called_once_with(timeout=8)
+                retire.assert_called_once_with(child)
+                self.assertEqual(window.active.call_count, 2)
+
+    def test_history_zero_status_still_requires_a_complete_original_row_reply(self):
+        window = Mock()
+        window.process.pid, window.generation = 123, "42"
+        window._form_diagnostic = "manual-history"
+        child = Mock(pid=456)
+        child.wait.return_value = 0
+
+        def start(argv, **kwargs):
+            self.assertEqual(argv[-3:], ["123", "42", "--manual-history"])
+            kwargs["stdout"].write(json.dumps([choice(states=["VISIBLE"])]).encode())
+            return child
+
+        with (patch.object(reader.subprocess, "Popen", side_effect=start) as spawn,
+              patch.object(reader, "retire", return_value=True) as retire):
+            self.assertEqual(len(reader.fresh_snapshot(window, require, "packet-form-reader")), 1)
+        spawn.assert_called_once()
+        retire.assert_called_once_with(child)
+        self.assertEqual(window.active.call_count, 2)
+
+    def test_history_transport_failure_is_closed_without_retry(self):
+        window = Mock()
+        window.process.pid, window.generation = 123, "42"
+        window._form_diagnostic = "manual-history"
+        with (patch.object(reader.subprocess, "Popen", side_effect=OSError("private path")) as spawn,
+              self.assertRaisesRegex(ValueError, "^packet-form-reader-transport$")):
+            reader.fresh_snapshot(window, require, "packet-form-reader")
+        spawn.assert_called_once()
+        self.assertEqual(window.active.call_count, 2)
 
     def test_exact_choice_with_missing_state_wins_over_a_different_focused_checkbox(self):
         window = Mock()

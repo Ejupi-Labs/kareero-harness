@@ -1268,8 +1268,11 @@ export function mountApplicationPacket(
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
     if (!context.history.length) history.append(el('p', 'No saved versions were found for this listing.'));
+    // Keep list semantics in WebKit when the packet stylesheet suppresses markers.
+    if (manual) versions.setAttribute('role', 'list');
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
+      if (manual) row.setAttribute('role', 'listitem');
       const open = button(
         captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
         () => protectDraft(open, 'open version ' + item.version, () => {
