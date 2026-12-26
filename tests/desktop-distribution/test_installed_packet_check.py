@@ -98,6 +98,103 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                 retired = check.checked_result({**valid, 'reason': 'packet-form-reader-retirement'}, self.pins, 0, first_fact=True)
                 self.assertEqual(check.summary_exit(retired), 1)
 
+    def test_both_manual_routes_require_the_closed_store_timestamp_before_reopening(self):
+        from contextlib import contextmanager, nullcontext
+        import os
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        stamp = "2026-01-02T03:04:05.123Z"
+        for first_fact in (False, True):
+            for crossed in (False, True):
+                with self.subTest(first_fact=first_fact, crossed=crossed):
+                    options = {"first_fact": True} if first_fact else {}
+                    steps = check.FIRST_FACT_PREPARE if first_fact else check.PREPARE
+                    saved = SimpleNamespace(listing_id="same-original-listing", assessment_time="original assessment",
+                                            packet_time=stamp, digest="b" * 64)
+                    first, second = Mock(), Mock()
+                    first.prepare.return_value = steps
+                    second.reopen_and_export.return_value = check.REOPEN
+                    first.observations, second.observations = list(steps), list(check.REOPEN)
+                    for window in (first, second):
+                        window.viewport = {"width": 960, "height": 700}
+                        window.listing_ref = saved.listing_id
+                        window.saved_assessment_time = saved.assessment_time
+                        window.saved_packet_time = saved.packet_time
+                    if crossed:
+                        first.saved_packet_time = "2026-01-02T03:04:06.123Z"
+                    order = []
+
+                    @contextmanager
+                    def launched(window, label):
+                        order.append(label)
+                        try:
+                            yield window
+                        finally:
+                            order.append(label + "-retired")
+
+                    def read_closed_store(*args, **kwargs):
+                        self.assertEqual(order, ["first", "first-retired"])
+                        first.close.assert_called_once_with()
+                        order.append("closed-record")
+                        return saved
+
+                    desktop = Mock(past_processes=[first, second])
+                    desktop.launch.side_effect = [launched(first, "first"), launched(second, "second")]
+                    snapshot = Mock(side_effect=read_closed_store)
+                    exports = Mock()
+                    modules = {
+                        "installed_packet_records": SimpleNamespace(snapshot=snapshot, confirm_export=exports),
+                        "installed_packet_window": SimpleNamespace(Desktop=Mock(return_value=nullcontext(desktop))),
+                    }
+                    receipt = check.new_receipt(self.pins, first_fact=first_fact)
+                    with (patch.dict(sys.modules, modules),
+                          patch.dict(os.environ, {"XDG_DATA_HOME": "/synthetic/data", "XDG_CONFIG_HOME": "/synthetic/config"}),
+                          patch.object(check.os.path, "lexists", return_value=False),
+                          patch.object(check, "account_preflight", return_value=Path("/synthetic")),
+                          patch.object(check, "install_package", return_value=Path("/synthetic/kareero"))):
+                        if crossed:
+                            with self.assertRaisesRegex(check.CheckFailure, "^native-state$"):
+                                check.prove_route(SimpleNamespace(first_fact=first_fact), self.pins, receipt)
+                        else:
+                            check.prove_route(SimpleNamespace(first_fact=first_fact), self.pins, receipt)
+                    workspace = Path("/synthetic/data") / check.APPLICATION
+                    first.prepare.assert_called_once_with(**options)
+                    snapshot.assert_called_once_with(workspace, **options)
+                    if crossed:
+                        self.assertEqual(order, ["first", "first-retired", "closed-record"])
+                        second.reopen_and_export.assert_not_called()
+                        exports.assert_not_called()
+                    else:
+                        self.assertEqual(order, ["first", "first-retired", "closed-record", "second", "second-retired"])
+                        second.reopen_and_export.assert_called_once_with(stamp, **options)
+                        exports.assert_called_once_with(workspace, saved, **options)
+                        self.assertEqual(check.checked_result(receipt, self.pins, 0, first_fact=first_fact), receipt)
+
+    def test_first_fact_cold_history_refusals_do_not_qualify_for_the_empty_profile_boundary(self):
+        steps = check.FIRST_FACT_STEPS
+        cold = steps.index("original-packet-reopened")
+        empty_profile = steps.index("fact-draft-entered") + 1
+        for stage in ("discovery", "movement", "final"):
+            reason = "reopen-packet-history-reader-" + stage
+            failed = check.new_receipt(self.pins, first_fact=True) | {
+                "reason": reason, "observations": list(steps[:cold]), "viewports": self.passed["viewports"],
+                "recordsSha256": self.passed["recordsSha256"],
+            }
+            with self.subTest(stage=stage):
+                verified = check.checked_result(failed, self.pins, 0, first_fact=True)
+                self.assertEqual(verified, failed)
+                self.assertEqual(check.summary_exit(verified), 1)
+                self.assertIsNone(check.checked_result(failed, self.pins, 0))
+                for wrong in (cold - 1, cold + 1):
+                    self.assertIsNone(check.checked_result(
+                        failed | {"observations": list(steps[:wrong])}, self.pins, 0, first_fact=True))
+                self.assertIsNone(check.checked_result(failed | {
+                    "observations": list(steps[:empty_profile]), "viewports": self.passed["viewports"][:1],
+                    "recordsSha256": None,
+                }, self.pins, 0, first_fact=True))
+
     def test_require_the_installed_release_and_both_complete_visits(self):
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
         for key in self.pins:

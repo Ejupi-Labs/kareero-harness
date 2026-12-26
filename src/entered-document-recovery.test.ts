@@ -320,6 +320,8 @@ it.each(surface)('confirms the first career fact in an entered application via %
   const back = await enter(first, entry, original);
   const editor = packet(first);
   const add = button(editor, 'Add a career fact');
+  expect([...editor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
+  expect(editor.querySelector('h2')!.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(add.compareDocumentPosition(input(editor, 'Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(editor.textContent).toContain('Both documents need a confirmed project or job');
   expect(f.confirmedFact).toBeNull();
@@ -357,6 +359,7 @@ it.each(surface)('confirms the first career fact in an entered application via %
   const include = input(packet(first), 'Include ' + fact.contribution) as HTMLInputElement;
   expect(document.activeElement).toBe(include);
   expect(include.checked).toBe(false);
+  expect([...packet(first).querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
   expect(packet(first).textContent).not.toContain('CV wording');
   expect(calls('preview_application_packet')).toHaveLength(0);
   expect(calls('get_packet_context')).toEqual(Array(3).fill(['get_packet_context', { input: scopeFor(original) }]));
@@ -385,7 +388,14 @@ it.each(surface)('confirms the first career fact in an entered application via %
 
   const reopened = f.mount();
   const returnToListing = await enter(reopened, otherEntry, original);
-  await activate(button(packet(reopened), 'Open version 1 · ' + savedAt));
+  const reopenedEditor = packet(reopened);
+  const history = [...reopenedEditor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions');
+  expect(history).toHaveLength(1);
+  const openVersion = button(reopenedEditor, 'Open version 1 · ' + saved.savedAt);
+  expect(history[0].parentElement?.contains(openVersion)).toBe(true);
+  expect(history[0].compareDocumentPosition(input(reopenedEditor, 'Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls('get_application_packet')).toEqual([]);
+  await activate(openVersion);
   assertEnteredDocuments(reopened, saved.reviewed);
   expect(f.saved).toEqual(saved);
   expect(calls('get_application_packet')).toEqual([['get_application_packet', { input: {

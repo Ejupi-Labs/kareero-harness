@@ -348,6 +348,10 @@ describe('continuing from a saved Browser application to the ordinary email form
     const reviewAgain = button(view.panel(), 'Review Word attachments');
     expect(view.panel().textContent).toContain('Returned to saved Version 2.');
     expect(document.activeElement).toBe(reviewAgain);
+    const savedReceipt = [...view.panel().querySelectorAll('h3')]
+      .find(heading => heading.textContent === 'CV and letter · Version 2 · Latest saved');
+    expect(savedReceipt).toBeDefined();
+    expect(savedReceipt!.compareDocumentPosition(reviewAgain) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const returnedCV = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
     expect(reviewAgain.compareDocumentPosition(returnedCV) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(reviewAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true }))).toBe(false);
@@ -1500,6 +1504,12 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.saved()).toEqual([]);
     await press(button(direct.panel(), save));
     assertSaved(direct, version1);
+    const receipt = [...direct.panel().querySelectorAll('h3')]
+      .find(heading => heading.textContent === 'CV and letter · Version 1 · Latest saved');
+    expect(receipt).toBeDefined();
+    expect(document.activeElement).toBe(receipt);
+    expect(direct.panel().textContent).not.toContain('Returned to saved Version 1.');
+    expect(button(direct.panel(), 'Review Word attachments')).not.toBe(document.activeElement);
     expect(peer.saved()).toEqual([version1]);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1)]);
     expect(peer.session()).toEqual(originalSession);
