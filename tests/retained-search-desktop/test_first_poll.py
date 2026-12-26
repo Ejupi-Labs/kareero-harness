@@ -1,6 +1,7 @@
 """Offline-only controls for the authenticated bundled-process counter."""
 
 import os
+import select
 import subprocess
 import sys
 import unittest
@@ -82,6 +83,8 @@ class FirstPollTests(unittest.TestCase):
         counter, child = self.launch("early")
         counter.attach(child)
         self.send(child)
+        ready, _, _ = select.select([child.stdout], [], [], 3)
+        self.assertEqual(ready, [child.stdout])
         self.assertEqual(child.stdout.read(1), b"!")
         with self.assertRaises(FirstPollFailure):
             counter.before_confirm()
@@ -116,6 +119,19 @@ class FirstPollTests(unittest.TestCase):
         self.send(child)
         self.assertEqual(child.wait(timeout=3), 0)
         with self.assertRaises(FirstPollFailure):
+            counter.finish()
+
+    def test_force_exit_after_marker_never_returns_a_positive_count(self):
+        counter, child = self.launch("early")
+        counter.attach(child)
+        counter.before_confirm()
+        self.send(child)
+        ready, _, _ = select.select([child.stdout], [], [], 3)
+        self.assertEqual(ready, [child.stdout])
+        self.assertEqual(child.stdout.read(1), b"!")
+        child.kill()
+        self.assertLess(child.wait(timeout=3), 0)
+        with self.assertRaisesRegex(FirstPollFailure, "^first-poll owner not retired$"):
             counter.finish()
 
     def test_attachment_requires_the_direct_session_and_abort_closes_failed_launch(self):
