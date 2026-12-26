@@ -32,20 +32,20 @@ _REASONS = frozenset({
 
 
 class SessionFailure(JourneyFailure):
-    def __init__(self, phase: str, reason: str):
+    def __init__(self, phase: str, reason: str, *, origin: str | None = None):
         self.phase = phase if phase in _PHASE_TAGS else "setup"
-        self.reason = reason if reason in _REASONS or accepts_diagnostic(self.phase, reason) else "driver"
+        self.reason = reason if reason in _REASONS or accepts_diagnostic(self.phase, reason, origin) else "driver"
         RuntimeError.__init__(self, self.phase, self.reason)
 
 
 @contextmanager
-def _step(phase, reason):
+def _step(phase, reason, *, origin=None):
     try:
         yield
     except SessionFailure:
         raise
     except (WindowFailure, JourneyFailure) as error:
-        raise SessionFailure(phase, error.reason) from None
+        raise SessionFailure(phase, error.reason, origin=origin) from None
     except Exception:
         raise SessionFailure(phase, reason) from None
 
@@ -240,7 +240,7 @@ def _visit(launcher, image, digest, phase, origin, previous, receiver):
                 receiver.begin(1)
             armed = True
 
-        with _step(phase, "driver"):
+        with _step(phase, "driver", origin=origin):
             visible_references = run_visit(KeyboardWindow(desktop, before_confirm), phase, origin, previous)
         _need(armed == (phase == "kept"), phase, "confirmation")
         with _step(phase, "retirement"):

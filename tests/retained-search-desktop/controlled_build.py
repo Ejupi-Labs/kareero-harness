@@ -62,7 +62,7 @@ def read_result(raw, origin, status):
         need(set(row) == {"origin", "outcome", "phase", "reason"} and row["outcome"] == "INCOMPLETE")
         need(all(type(row[name]) is str for name in ("phase", "reason")))
         from installed_trial import accepts_failure
-        need(accepts_failure(row["phase"], row["reason"]))
+        need(accepts_failure(row["phase"], row["reason"], origin=origin))
         raise TrialFailure(row["phase"], row["reason"])
     need(row == {"origin": origin, "outcome": "PASS", "counts": COUNTS})
     need(all(type(n) is int for n in row["counts"].values()))

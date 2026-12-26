@@ -13,7 +13,7 @@ _FAILURES = frozenset({
 
 # Fixed task names describe the script, never a native accessible name or value.
 _READ = frozenset(("inventory", "unavailable", "no-match", "ambiguous"))
-_ABSENCE = frozenset(("inventory", "no-match", "ambiguous", "present"))
+_ABSENCE = frozenset(("inventory", "present"))
 _ACTION = _READ | {"reach", "recheck"}
 _VALUE = _ACTION | {"changed"}
 _PREVIEW = frozenset(("preview",))
@@ -42,13 +42,23 @@ _TASKS = (
     (_KEPT, _ACTION, ("confirm-send",)),
     (_KEPT, _READ | {"recheck"}, ("confirm-focus",)),
 )
-_DIAGNOSTICS = {f"{task}-{detail}": phases for phases, details, tasks in _TASKS
-                for task in tasks for detail in details}
+# Later visits approach the saved goal from the opposite person entry.
+_ORIGINS = ("opportunities", "agent")
+_ALL_CUTS = frozenset((origin, phase) for origin in _ORIGINS for phase in _VISIT)
+_AGENT_CUTS = frozenset((("agent", "preview"), ("agent", "kept"),
+                         ("opportunities", "forgotten"), ("opportunities", "acknowledged")))
+_ENTRY_CUTS = dict.fromkeys(("agent-open", "agent-heading", "agent-source", "agent-panta"), _AGENT_CUTS)
+_ENTRY_CUTS["direct-panta"] = frozenset((("opportunities", "preview"), ("opportunities", "kept")))
+_DIAGNOSTICS = {
+    f"{task}-{detail}": _ENTRY_CUTS.get(task, _ALL_CUTS)
+    & frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
+    for phases, details, tasks in _TASKS for task in tasks for detail in details
+}
 _DETAILS = _VALUE | _ABSENCE
 
 
-def accepts_diagnostic(phase: str, reason: str) -> bool:
-    return phase in _DIAGNOSTICS.get(reason, ())
+def accepts_diagnostic(phase: str, reason: str, origin: str | None) -> bool:
+    return (origin, phase) in _DIAGNOSTICS.get(reason, ())
 
 
 def checked_task(task, check, *args, **kwargs):

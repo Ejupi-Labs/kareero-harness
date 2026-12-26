@@ -226,6 +226,8 @@ class KeyboardWindow:
         deadline = monotonic() + self._observation_timeout
         value_unavailable = False
 
+        # A visible candidate of the requested role can have an unusable
+        # value. It cannot establish the expected identity.
         def mark_unavailable():
             nonlocal value_unavailable
             value_unavailable = True

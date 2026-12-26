@@ -55,7 +55,7 @@ class TrialFailure(RuntimeError):
         super().__init__(self.phase, self.reason)
 
 
-def accepts_failure(phase, reason):
+def accepts_failure(phase, reason, *, origin=None):
     """Pure check of the inner and installed-session closed failure vocabulary."""
     if type(phase) is not str or type(reason) is not str:
         return False
@@ -66,7 +66,7 @@ def accepts_failure(phase, reason):
         from journey_protocol import accepts_diagnostic
     except Exception:
         return False
-    return phase in _PHASE_TAGS and (reason in _REASONS or accepts_diagnostic(phase, reason))
+    return phase in _PHASE_TAGS and (reason in _REASONS or accepts_diagnostic(phase, reason, origin))
 
 
 def _need(condition, phase):
@@ -416,12 +416,12 @@ def run_trial(pins, stage):
         return run_session(launcher, image, pins.binary_sha256, root, pins.origin)
 
 
-def _session_failure(error):
+def _session_failure(error, origin):
     try:
         from installed_session import SessionFailure
     except Exception:
         return "journey", PHASE_REASONS["journey"]
-    if isinstance(error, SessionFailure) and accepts_failure(error.phase, error.reason):
+    if isinstance(error, SessionFailure) and accepts_failure(error.phase, error.reason, origin=origin):
         return error.phase, error.reason
     return "journey", PHASE_REASONS["journey"]
 
@@ -440,10 +440,10 @@ def main(argv=None, *, trial=None, output=None):
         result = {"origin": origin, "outcome": "PASS", "counts": dict(COUNTS)}
         code = 0
     except Exception as error:
-        if isinstance(error, TrialFailure) and accepts_failure(error.phase, error.reason):
+        if isinstance(error, TrialFailure) and accepts_failure(error.phase, error.reason, origin=origin):
             phase, reason = error.phase, error.reason
         else:
-            phase, reason = _session_failure(error)
+            phase, reason = _session_failure(error, origin)
         result = {"origin": origin, "outcome": "INCOMPLETE", "phase": phase, "reason": reason}
         code = 1
     print(json.dumps(result, separators=(",", ":"), ensure_ascii=True), file=output)
