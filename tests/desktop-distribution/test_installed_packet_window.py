@@ -571,7 +571,7 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
             (4, {"role": "group"}, "article-alternate"),
             (5, {"role": "label"}, "heading-missing"),
             (6, {"role": "group"}, "description-alternate"),
-            (19, {"name": "Other term"}, "reference-term"),
+            (19, {"name": "Other term"}, "reference-term-caption-unobserved-with-value"),
             (20, {"role": "label"}, "reference-pair"),
             (20, {"name": ""}, "displayed-text"),
         ):
@@ -602,6 +602,67 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                     value["states"] = value["states"] - {"VISIBLE"}
                 self.refused(self.driver([rows] * 24))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_reference_refusal_locates_the_first_unobserved_part_without_a_new_read(self):
+        for fault, detail in (
+            ("list-empty", "list-empty"),
+            ("unknown", "caption-unobserved"),
+            ("term-empty", "caption-empty-with-value"),
+            ("term-blocked", "caption-state"),
+            ("ancestor-blocked", "caption-state"),
+            ("caption-fragments", "caption-fragments"),
+            ("value-missing", "value-unobserved"),
+            ("value-blocked", "value-state"),
+            ("value-other", "value-carrier"),
+            ("value-fragments", "value-fragments"),
+            ("button", "caption-unobserved-with-value"),
+            ("editable", "caption-unobserved-with-value"),
+            ("other-article", "caption-unobserved-with-value"),
+        ):
+            with self.subTest(fault=fault):
+                rows = self.reference_term_frame("wrapped" if fault == "ancestor-blocked" else "alternate")
+                term, value = (next(row for row in rows if row["id"] == key) for key in (19, 20))
+                if fault == "list-empty":
+                    rows = [row for row in rows if row["parent"] != 6]
+                elif fault == "unknown":
+                    term["name"] = value["name"] = ""
+                elif fault == "term-empty":
+                    term.update(name="", role="description term")
+                elif fault == "term-blocked":
+                    term["states"] = term["states"] - {"VISIBLE"}
+                elif fault == "ancestor-blocked":
+                    next(row for row in rows if row["id"] == 23)["states"].add("COLLAPSED")
+                elif fault == "caption-fragments":
+                    term["name"] = "Listing"
+                    rows.insert(rows.index(value), dict(term, id=23, name="ID"))
+                elif fault == "value-missing":
+                    value["name"] = ""
+                elif fault == "value-blocked":
+                    value["states"] = value["states"] - {"VISIBLE"}
+                elif fault == "value-other":
+                    value["role"] = "section"
+                elif fault == "value-fragments":
+                    value.update(role="static", name=LISTING[:18])
+                    rows.insert(rows.index(value) + 1, dict(value, id=23, name=LISTING[18:]))
+                elif fault == "button":
+                    term.update(role="push button")
+                elif fault == "editable":
+                    term["states"].add("EDITABLE")
+                elif fault == "other-article":
+                    term.update(parent=3, depth=4)
+                driver = self.driver([rows] * 24)
+                self.assertIsNone(self.refused(driver))
+                self.assertEqual(self.refusal.manual_listing_public_reason,
+                                 "listing-evidence-binding-reference-term-" + detail)
+
+    def test_a_missing_caption_cannot_borrow_a_value_from_another_frame(self):
+        first = self.reference_term_frame("alternate")
+        next(row for row in first if row["id"] == 19)["name"] = "Other label"
+        second = self.reference_term_frame("alternate")
+        next(row for row in second if row["id"] == 20)["name"] = ""
+        self.refused(self.driver([first, second] + [[]] * 22))
+        self.assertEqual(self.refusal.manual_listing_public_reason,
+                         "listing-evidence-binding-reference-term-conflict")
 
     def test_reference_term_carriers_explain_only_a_same_frame_refusal(self):
         for fault, detail in (
@@ -692,7 +753,8 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
             frame = self.reference_term_frame("alternate")
             next(row for row in frame if row["id"] == 5).update(heading)
             self.refused(self.driver([frame] * 24))
-            self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-reference-term")
+            self.assertEqual(self.refusal.manual_listing_public_reason,
+                             "listing-evidence-binding-reference-term-heading-unverified")
 
     def test_binding_keeps_first_conflict_after_a_later_healthy_sample(self):
         first = self.article(reference=CROSSED_LISTING)
