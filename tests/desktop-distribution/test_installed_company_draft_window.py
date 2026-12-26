@@ -1604,129 +1604,165 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 with self.assertRaises(CheckFailure):
                     driver.scoped_control(tree, scope, 'Save note')
 
-    def test_only_the_original_private_region_finishing_its_own_save_can_start_a_read(self):
-        for fault in ('prompt', 'delayed', 'other first', 'missing', 'busy only', 'coalesced', 'stale',
-                      'inner panel', 'reversed', 'repeated', 'extra after idle', 'busy before', 'busy after',
-                      'lost focus', 'wrong process', 'lost foreground', 'arm', 'disarm', 'callback', 'state',
-                      'pending flood', 'event flood', 'deadline', 'failed key', 'arm false',
-                      'disarm false', 'late arm', 'stale during drain'):
-            with self.subTest(fault=fault):
-                now, queue, sent = [100.0], [], []
-                app = Mock()
-                app.process.pid = 12
-                app.window = '0x29'
-                note, save, other = Mock(), Mock(), Mock()
-                note.get_process_id.return_value = 12
-                save.get_process_id.return_value = 13 if fault == 'wrong process' else 12
-                note.getState.return_value.contains.side_effect = lambda state: (
-                    state == 'visible' or state == 'busy' and (
-                        fault == 'busy before' or fault == 'busy after' and bool(sent)))
-                save.getState.return_value.contains.side_effect = lambda state: not (
-                    state == 'focused' and fault == 'lost focus')
-                if fault == 'state':
-                    note.getState.side_effect = RuntimeError('private failure')
-                button = dict(identity=save, path=(0, 1, 3, 1))
-                binding = SimpleNamespace(note=(note, (0, 1)))
-                listener, loop, native = Mock(), Mock(), Mock()
-                native.EventListener.new.return_value = listener
-                registry = Mock()
-                desktop = SimpleNamespace(
-                    pyatspi=SimpleNamespace(Registry=registry, STATE_BUSY='busy', STATE_FOCUSED='focused',
-                                            STATE_ENABLED='enabled', STATE_SENSITIVE='sensitive',
-                                            STATE_SHOWING='showing', STATE_VISIBLE='visible'),
-                    GLib=SimpleNamespace(MainContext=SimpleNamespace(default=lambda: loop)),
-                    belongs=lambda pid, root: pid == root,
-                    input_command=lambda *_args, **_kwargs: '42' if sent and fault == 'lost foreground' else '41')
-                event_type = 'object:state-changed:busy'
+    def test_save_waits_on_the_original_indexed_form_without_reading_the_old_object(self):
+        for route, wrapped in (('described', False), ('labelled', True), ('structural', True)):
+            for fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy', 'missing slot',
+                          'changed owner', 'hidden note', 'hidden owner', 'defunct replacement', 'foreign replacement',
+                          'lost foreground', 'lost focus', 'read error', 'stuck', 'changed before Return', 'rival form'):
+                with self.subTest(route=route, fault=fault):
+                    self.check_original_save_slot(route, wrapped, fault)
 
-                def event(value, source=note):
-                    return SimpleNamespace(type=event_type, source=source, detail1=value)
+    def check_original_save_slot(self, route, wrapped, fault):
+        app, desktop, display, _, _, node = self.native_tree()
+        app.window = '0x29'
+        keys, waits, after_save_slot_reads = [], [], []
+        now = [100]
+        desktop.input_command = lambda *_args, **_kwargs: '42' if keys and fault == 'lost foreground' else '41'
+        desktop.normalize = lambda value: ' '.join(value.split())
+        native_states = ('VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'BUSY', 'DEFUNCT', 'COLLAPSED')
+        for state in native_states:
+            setattr(desktop.pyatspi, f'STATE_{state}', state)
+        title = driver.company_heading(driver.ORIGINAL)
+        panel = (title, driver.NOTE_REGION)
+        note_path = (0, 0, 1)
+        slot_path = (*note_path, 3)
+        form_path = (*slot_path, 0) if wrapped else slot_path
+        rows = []
 
-                def receive(value):
-                    native.EventListener.new.call_args.args[0](value, None)
+        def native(path, role, name='', *, editable=False, owner=7):
+            item = node(owner=owner)
+            item.name = name
+            item.getRoleName.return_value = role
+            item.getState.return_value.contains.side_effect = lambda state: state in (
+                {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE'} | ({'FOCUSED'} if name == 'Save note' else set()))
+            record = dict(row(path, role, name), identity=item)
+            if name == 'Save note':
+                record['states'].add('FOCUSED')
+            if editable:
+                record['states'].add('EDITABLE')
+                record['raw_note'] = driver.NOTE
+            rows.append(record)
+            return item, record
 
-                def connect(kind):
-                    self.assertEqual(kind, event_type)
-                    if fault == 'arm':
-                        raise RuntimeError('private failure')
-                    if fault == 'stale':
-                        queue.extend([event(1), event(0)])
-                    return fault != 'arm false'
+        def children(parent, *items):
+            parent.childCount = len(items)
+            parent.getChildAtIndex.side_effect = items.__getitem__
+            for index, child in enumerate(items):
+                child.getParent.return_value = parent
+                child.getIndexInParent.return_value = index
 
-                def press(key):
-                    self.assertTrue(listener.register.called)
-                    self.assertFalse(listener.deregister.called)
-                    sent.append(key)
-                    if fault == 'failed key':
-                        raise RuntimeError('private failure')
-                    if fault == 'deadline':
-                        now[0] = 115
-                    if fault == 'callback':
-                        receive(SimpleNamespace(source=note, type=event_type))
-                    if fault == 'event flood':
-                        for _ in range(4097):
-                            receive(event(1, other))
-                    if fault in ('inner panel', 'other first'):
-                        receive(event(1, other))
-                        receive(event(0, other))
-                    if fault in ('missing', 'stale', 'inner panel'):
-                        return
-                    edges = {'busy only': [1], 'coalesced': [0], 'reversed': [0, 1],
-                             'repeated': [1, 1, 0], 'extra after idle': [1, 0, 1]}.get(fault, [1, 0])
-                    for edge in edges:
-                        if fault == 'delayed':
-                            queue.append(event(edge))
-                        else:
-                            receive(event(edge))
+        root, _ = native((0,), 'application')
+        company, _ = native((0, 0), 'landmark', driver.COMPANY_REGION)
+        heading, _ = native((0, 0, 0), 'heading', title)
+        note, _ = native(note_path, 'landmark', driver.NOTE_REGION)
+        note_heading, _ = native((*note_path, 0), 'heading', driver.NOTE_REGION)
+        employer, _ = native((*note_path, 1), 'paragraph', title)
+        privacy, _ = native((*note_path, 2), 'paragraph', driver.NOTE_PRIVACY)
+        holder = native(slot_path, 'panel')[0] if wrapped else note
+        form, _ = native(form_path, 'form', title + ' ' + driver.NOTE_PRIVACY)
+        label, _ = native((*form_path, 0), 'label', 'Your private note')
+        field, current = native((*form_path, 1), 'entry', 'Your private note', editable=True)
+        save, save_row = native((*form_path, 2), 'push button', 'Save note')
+        cancel, _ = native((*form_path, 3), 'push button', 'Cancel')
+        progress, _ = native((0, 0, 2), 'status')
+        targets = ((employer, (*note_path, 1)), (privacy, (*note_path, 2)))
+        if route == 'described':
+            current['note_description_targets'] = tuple(identity for identity, _ in targets)
+        else:
+            chain = ((holder, slot_path), (form, form_path)) if route == 'structural' else ()
+            current['note_form_proof'] = driver.NoteFormProof(route, (
+                (form, form_path), (label, (*form_path, 0)), (field, (*form_path, 1)),
+                (save, (*form_path, 2)), (cancel, (*form_path, 3)),
+            ), chain, targets if route == 'structural' else ())
+            if route == 'labelled':
+                current['note_form_targets'] = tuple(identity for identity, _ in targets)
 
-                def pending():
-                    if loop.pending.call_count == 2:
-                        if fault == 'late arm':
-                            now[0] = 115
-                        if fault == 'stale during drain':
-                            receive(event(1))
-                    return fault == 'pending flood' or bool(queue)
+        children(form, label, field, save, cancel)
+        children(note, note_heading, employer, privacy, holder if wrapped else form)
+        if wrapped:
+            children(holder, form)
+        children(company, heading, note, progress)
+        children(root, company)
+        children(display, root)
+        replacement = node(owner=8 if fault == 'foreign replacement' else 7)
+        replacement.name = ''
+        replacement.getRoleName.return_value = 'panel'
+        replacement.getState.return_value.contains.side_effect = lambda state: state in (
+            {'VISIBLE', 'SHOWING'} | ({'DEFUNCT'} if fault == 'defunct replacement' else set()))
+        replacement.getParent.return_value = holder
+        replacement.getIndexInParent.return_value = form_path[-1]
+        if fault == 'rival form':
+            rival, _ = native((*note_path, 4), 'form', 'Rival')
+            children(note, note_heading, employer, privacy, holder if wrapped else form, rival)
 
-                listener.register.side_effect = connect
-                listener.deregister.return_value = fault != 'disarm false'
-                if fault == 'disarm':
-                    listener.deregister.side_effect = RuntimeError('private failure')
+        def note_state(state):
+            visible = not (keys and (fault == 'hidden note' or fault == 'hidden owner' and not wrapped))
+            busy = bool(keys) and not waits and fault in ('busy delay', 'replacement while busy')
+            return state == 'BUSY' and busy or state in ('VISIBLE', 'SHOWING') and visible
 
-                # These wrappers intentionally omit the return value just as the real registry does.
-                def register(callback, kind):
-                    native.EventListener.new(lambda event, _: callback(event), None)
-                    listener.register(kind)
+        note.getState.return_value.contains.side_effect = note_state
+        if wrapped:
+            holder.getState.return_value.contains.side_effect = lambda state: (
+                state in ('VISIBLE', 'SHOWING') and not (keys and fault == 'hidden owner'))
+        save.getState.return_value.contains.side_effect = lambda state: (
+            state in ('VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE')
+            or state == 'FOCUSED' and fault != 'lost focus')
+        original_child = holder.getChildAtIndex.side_effect
+        if fault == 'changed owner':
+            ancestor, branch_index = (note, 3) if wrapped else (company, 1)
+            original_branch = ancestor.getChildAtIndex.side_effect
+            ancestor.getChildAtIndex.side_effect = lambda index: (
+                replacement if keys and index == branch_index else original_branch(index))
 
-                def deregister(_callback, kind):
-                    listener.deregister(kind)
+        def at_slot(index):
+            if index != form_path[-1]:
+                return original_child(index)
+            if not keys:
+                return replacement if fault == 'changed before Return' else form
+            after_save_slot_reads.append(index)
+            if fault == 'read error':
+                raise RuntimeError('private native access detail')
+            if fault == 'missing slot':
+                return None
+            if fault == 'stuck' or fault in ('idle delay', 'busy delay') and not waits:
+                return form
+            return replacement
 
-                registry.registerEventListener.side_effect = register
-                registry.deregisterEventListener.side_effect = deregister
-                loop.pending.side_effect = pending
-                loop.iteration.side_effect = lambda block: receive(queue.pop(0)) if queue else None
-                app.key.side_effect = press
+        holder.getChildAtIndex.side_effect = at_slot
 
-                def tick(seconds):
-                    now[0] += max(seconds, 1)
+        def press(key):
+            keys.append(key)
+            for accessor in (form.clear_cache, form.get_process_id, form.getRoleName,
+                             form.getState, form.getChildAtIndex):
+                accessor.side_effect = AssertionError('the displaced or still-held form must never be dereferenced')
 
-                with (patch.dict(sys.modules, {'installed_applicant_window': desktop,
-                                                'gi.repository': SimpleNamespace(Atspi=native)}),
-                      patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]),
-                      patch.object(driver.time, 'sleep', side_effect=tick)):
-                    action = lambda: driver.activate_note_save(app, binding, button, 115)
-                    if fault in ('prompt', 'delayed', 'other first'):
-                        driver.note_step('save', action)
-                    else:
-                        with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-save-activity-') as err:
-                            driver.note_step('save', action)
-                        self.assertIn(str(err.exception), driver.NOTE_REFUSALS)
-                native.EventListener.new.assert_called_once()
-                listener.register.assert_called_once_with(event_type)
-                listener.deregister.assert_called_once_with(event_type)
-                no_action = ('arm', 'stale', 'busy before', 'lost focus', 'wrong process', 'state', 'pending flood',
-                             'arm false', 'late arm', 'stale during drain')
-                self.assertEqual(sent, [] if fault in no_action else ['Return'])
-                self.assertLessEqual(loop.iteration.call_count, 4096)
+        def tick(seconds):
+            waits.append(seconds)
+            now[0] += 1
+
+        app.key.side_effect = press
+        positive = fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy')
+
+        def activate():
+            binding = driver.note_save_route(rows, panel, current, driver.NOTE)
+            return driver.activate_note_save(app, binding, save_row, 115)
+
+        with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+              patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]),
+              patch.object(driver.time, 'sleep', side_effect=tick)):
+            if positive:
+                self.assertEqual(driver.note_step('save', activate), (replacement, form_path))
+            else:
+                with self.assertRaisesRegex(CheckFailure, r'^company-draft-private-note-save-[a-z-]+$') as error:
+                    driver.note_step('save', activate)
+                self.assertIn(str(error.exception), driver.NOTE_REFUSALS)
+        self.assertEqual(keys, [] if fault in ('lost focus', 'changed before Return', 'rival form') else ['Return'])
+        if positive:
+            self.assertEqual(bool(waits), fault != 'prompt')
+        if fault == 'read error':
+            self.assertEqual(len(after_save_slot_reads), 1)
+        if fault == 'stuck':
+            self.assertEqual(now[0], 115)
 
     def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
         for fault in ('replaced', 'changed', 'whitespace', 'unreadable'):
@@ -1751,10 +1787,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         saved_text = 'Private note saved.'
         saving_text = 'Saving private note…'
-        for fault in ('immediate', 'delayed', 'changed editor', 'substituted editor', 'replacement company',
+        for fault in ('immediate', 'reverted editor', 'changed editor', 'substituted editor', 'replacement company',
                       'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
                       'unsettled', 'wrong passive text', 'missing passive Edit', 'disabled passive Edit',
-                      'passive inventory failure', 'full read failure', 'replaced final status',
+                      'changed passive slot', 'passive inventory failure', 'full read failure', 'replaced final slot',
+                      'replaced final status',
                       'replaced final text element', 'replaced final Edit', 'different final text', 'missing Edit'):
             with self.subTest(fault=fault):
                 app = Mock()
@@ -1776,22 +1813,22 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         field['states'].add('EDITABLE')
                         save = row((0, 1, 3, 1), 'push button', 'Save note')
                         save['states'].add('FOCUSED')
-                        records.extend((field, save))
+                        records.extend((row((0, 1, 3), 'form'), row((0, 1, 3, 2), 'push button', 'Cancel'), field, save))
                     elif state == 'busy':
                         records[2]['states'].add('BUSY')
                     elif state == 'confirmed':
                         saved_note = row((0, 1, 3, 0), 'paragraph', text=driver.NOTE)
                         saved_note['raw_note'] = driver.NOTE
-                        records.extend((saved_note, row((0, 1, 3, 1), 'push button', 'Edit note')))
+                        records.extend((row((0, 1, 3), 'panel'), saved_note, row((0, 1, 3, 1), 'push button', 'Edit note')))
                     status = row((0, 1, 4), 'status', text=saved_text if state == 'confirmed' else '')
                     records.append(status)
                     records.append(row((0, 2), 'status', text=saving_text if state == 'busy' else ''))
                     for item in records:
-                        item['identity'] = item['path']
+                        item['identity'] = item['path'] if item['path'] != (0, 1, 3) else (state, (0, 1, 3))
                     return records
 
-                before, pending, busy, settled, final = (tree(state) for state in
-                                                        ('editing', 'editing', 'busy', 'confirmed', 'confirmed'))
+                before, pending, settled, final = (tree(state) for state in ('editing', 'editing', 'confirmed', 'confirmed'))
+                saved_slot = (('confirmed', (0, 1, 3)), (0, 1, 3))
                 pending[-3]['states'].discard('FOCUSED')
                 if fault == 'changed editor':
                     pending[-4]['raw_note'] += ' changed'
@@ -1817,6 +1854,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     settled.pop(-3)
                 elif fault == 'disabled passive Edit':
                     settled[-3]['states'].discard('ENABLED')
+                elif fault == 'changed passive slot':
+                    settled[-5]['identity'] = 'substitute parent'
+                elif fault == 'replaced final slot':
+                    final[-5]['identity'] = 'substitute parent'
                 elif fault == 'replaced final text element':
                     final[-4]['identity'] = 'substitute'
                 elif fault == 'replaced final Edit':
@@ -1828,8 +1869,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 elif fault == 'missing Edit':
                     final.pop(-3)
 
-                probes = [pending, busy, settled] if fault == 'delayed' else (
-                    [pending] if fault in ('changed editor', 'substituted editor', 'unsettled') else [settled])
+                probes = [pending] if fault in ('reverted editor', 'changed editor', 'substituted editor', 'unsettled') else [settled]
                 inspected = iter(probes)
                 current_time = 100
 
@@ -1852,8 +1892,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         raise driver._UnscopedTreeFailure('read')
                     return final
 
+                def activate(window, *_):
+                    window.key('Return')
+                    return saved_slot
+
                 full_faults = {
                     'full read failure': 'tree-read',
+                    'replaced final slot': 'tree-inventory',
                     'replaced final status': 'tree-inventory',
                     'replaced final text element': 'tree-inventory',
                     'replaced final Edit': 'tree-inventory',
@@ -1864,13 +1909,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       patch.object(driver, 'open_empty_note_editor',
                                    return_value={**before[-4], 'raw_note': ''}) as open_editor,
                       patch.object(driver, 'focus', return_value=(before[-3], before)) as focus_save,
-                      patch.object(driver, 'activate_note_save', side_effect=lambda window, *_: window.key('Return')),
+                      patch.object(driver, 'activate_note_save', side_effect=activate),
                       patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
                       patch.object(driver, 'destination_tree', side_effect=passive) as observe,
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
                       patch.object(driver.time, 'monotonic', side_effect=lambda: current_time),
                       patch.object(driver.time, 'sleep')):
-                    if fault in ('immediate', 'delayed'):
+                    if fault == 'immediate':
                         driver.private_save(app, company)
                     else:
                         reason = ('passive-tree-inventory' if fault == 'passive inventory failure'
@@ -1883,7 +1928,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 open_editor.assert_called_once_with(app, panel)
                 focus_save.assert_called_once_with(app, panel, 'Save note')
                 self.assertEqual(observe.call_count, len(probes))
-                if fault in ('immediate', 'delayed') or fault in full_faults:
+                if fault == 'immediate' or fault in full_faults:
                     inventory.assert_called_once_with(app)
                 else:
                     inventory.assert_not_called()
