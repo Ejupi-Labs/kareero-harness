@@ -729,6 +729,167 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     return { readCv, readLetter, cv, letter };
   }
 
+  async function retainedCopy(source: 'fresh Save' | 'cold Check') {
+    let acknowledge!: () => void;
+    const fresh = source === 'fresh Save';
+    const f = fixture(fresh ? { acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) } : {});
+    const writer = f.mount();
+    await enter(writer, fresh ? entry : entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(writer);
+    const remove = interceptRecoveryRemoval(() => {});
+    const save = button(packet(writer), 'Save reviewed version');
+    const previewRead = button(packet(writer), 'Read CV');
+    const focuses: EventTarget[] = [];
+    await activate(save);
+    let view = writer;
+    if (!fresh) {
+      writer.retire();
+      f.retainNewerVersion();
+      view = f.mount();
+      await enter(view, entry, original);
+      expect(packet(view).textContent).not.toContain('Read CV');
+      expect(packet(view).textContent).not.toContain('Read cover letter');
+      button(packet(view), 'Check this save').focus();
+    } else {
+      // Waiting for the receipt does not admit a reading action from the old review.
+      const unresolved = packet(view);
+      expect(unresolved.textContent).not.toContain('Saved copy');
+      expect(unresolved.textContent).not.toContain('Read CV');
+      expect(unresolved.textContent).not.toContain('Read cover letter');
+      const pendingFocus = document.activeElement;
+      const pendingCalls = native.mock.calls.length;
+      previewRead.click();
+      expect(document.activeElement).toBe(pendingFocus);
+      expect(native.mock.calls.slice(pendingCalls)).toEqual([]);
+    }
+    view.host.addEventListener('focusin', event => { if (event.target) focuses.push(event.target); });
+    if (fresh) {
+      acknowledge();
+      await flush();
+    } else await activate(button(packet(view), 'Check this save'));
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    return { f, view, remove, focuses };
+  }
+
+  it.each(['fresh Save', 'cold Check'] as const)('reads both exact documents with recovery retained after %s', async origin => {
+    const { f, view, remove, focuses } = await retainedCopy(origin);
+    const panel = packet(view);
+    const heading = confirmedReceiptHeading(view, f.saved!);
+    const destination = origin === 'fresh Save' ? heading : panel.querySelector('h2');
+    expect(document.activeElement).toBe(destination);
+    expect(focuses).toEqual([destination]);
+    if (origin === 'fresh Save') expect(heading.tabIndex).toBe(-1);
+    expect(panel.textContent).not.toMatch(/Latest saved|Earlier copy/);
+    const { readCv, readLetter, cv, letter } = readingControls(panel, f.saved!.reviewed.documents);
+    const before = native.mock.calls.length;
+    const cleanupAttempts = remove.mock.calls.length;
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const boxes = [cv, cv.nextElementSibling!, letter, letter.nextElementSibling!].map((node, index) =>
+      vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight + 20 + 30 * (index % 2), 200, 30)));
+    const selection = document.getSelection()!;
+    try {
+      await activate(readCv);
+      expect(document.activeElement).toBe(cv);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      const text = cv.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(text, 0, text, 6);
+      readLetter.click();
+      expect(document.activeElement).toBe(cv);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe('Mapped');
+      expect(scroll).toHaveBeenCalledTimes(1);
+      selection.removeAllRanges();
+      await activate(readLetter);
+      expect(document.activeElement).toBe(letter);
+      expect(scroll).toHaveBeenCalledTimes(2);
+      expect(native.mock.calls.slice(before)).toEqual([]);
+      expect(writes).not.toHaveBeenCalled();
+      expect(remove.mock.calls).toHaveLength(cleanupAttempts);
+      expect(recoveryMarker()).toEqual(operation);
+      assertConfirmedCopy(view, f.saved!);
+    } finally {
+      selection.removeAllRanges();
+      scroll.mockRestore();
+      boxes.forEach(box => box.mockRestore());
+      writes.mockRestore();
+    }
+    remove.mockRestore();
+    await activate(button(packet(view), 'Check this save'));
+    expect(native.mock.calls.slice(before)).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(recoveryMarker()).toBeNull();
+    expect(packetStatus(view)).not.toMatch(/clear|clean|remov/i);
+    assertEnteredDocuments(view, f.saved!.reviewed);
+    assertSingleSave(f);
+  });
+
+  it.each([
+    ['before activation', 'changed'], ['before activation', 'missing'], ['before activation', 'malformed'],
+    ['before activation', 'unreadable'], ['before activation', 'hidden panel'], ['before activation', 'detached action'],
+    ['during focus', 'changed'], ['during focus', 'unreadable'], ['during focus', 'later focus'],
+  ] as const)('refuses to reveal a retained document for %s with %s ownership', async (cut, fault) => {
+    const { f, view, remove } = await retainedCopy('cold Check');
+    const { readLetter, letter } = readingControls(packet(view), f.saved!.reviewed.documents);
+    const key = storageKey(original);
+    const replacement = { ...operation, operationId: newerOperation.operationId };
+    const read = Storage.prototype.getItem;
+    const erase = Storage.prototype.removeItem;
+    let unreadable = false;
+    const storage = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name: string) {
+      if (unreadable && name === key) throw new DOMException('The local slot is temporarily unreadable', 'SecurityError');
+      return read.call(this, name);
+    });
+    const elsewhere = view.host.appendChild(document.createElement('button'));
+    function interruptRead() {
+      if (fault === 'changed') localStorage.setItem(key, JSON.stringify(replacement));
+      else if (fault === 'missing') {
+        remove.mockRestore();
+        erase.call(localStorage, key);
+      } else if (fault === 'malformed') localStorage.setItem(key, '{');
+      else if (fault === 'unreadable') unreadable = true;
+      else if (fault === 'hidden panel') packet(view).hidden = true;
+      else if (fault === 'detached action') readLetter.remove();
+      else elsewhere.focus();
+    }
+    const focus = letter.focus.bind(letter);
+    const receivingFocus = vi.spyOn(letter, 'focus').mockImplementation(options => {
+      focus(options);
+      if (cut === 'during focus') interruptRead();
+    });
+    const box = vi.spyOn(letter, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight + 20, 200, 30));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const nativeBefore = native.mock.calls.length;
+    const removalsBefore = remove.mock.calls.length;
+    try {
+      readLetter.focus();
+      if (cut === 'before activation') interruptRead();
+      const focusBeforeClick = document.activeElement;
+      const write = vi.spyOn(Storage.prototype, 'setItem');
+      try {
+        readLetter.click();
+        await flush();
+        expect(receivingFocus).toHaveBeenCalledTimes(cut === 'during focus' ? 1 : 0);
+        if (cut === 'before activation') expect(document.activeElement).toBe(focusBeforeClick);
+        if (fault === 'later focus') expect(document.activeElement).toBe(elsewhere);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(native.mock.calls.slice(nativeBefore)).toEqual([]);
+        expect(write.mock.calls).toEqual(cut === 'during focus' && fault === 'changed'
+          ? [[key, JSON.stringify(replacement)]] : []);
+        if (fault !== 'missing') expect(remove.mock.calls).toHaveLength(removalsBefore);
+        expect(read.call(localStorage, key)).toBe(fault === 'changed' ? JSON.stringify(replacement)
+          : fault === 'missing' ? null : fault === 'malformed' ? '{' : JSON.stringify(operation));
+      } finally {
+        write.mockRestore();
+      }
+    } finally {
+      scroll.mockRestore();
+      box.mockRestore();
+      receivingFocus.mockRestore();
+      storage.mockRestore();
+    }
+  });
+
   function enterKey(node: HTMLElement, type: 'keydown' | 'keyup', repeat = false) {
     return node.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
   }
@@ -1636,6 +1797,16 @@ function assertNoSaveDecisions(view: View) {
   assertLocalOnly(packet(view));
 }
 
+function confirmedReceiptHeading(view: View, saved: Saved) {
+  const headings = [...packet(view).querySelectorAll<HTMLHeadingElement>('h3')].filter(heading =>
+    heading.textContent === `CV and letter · Version ${saved.version} · Saved copy`);
+  expect(headings).toHaveLength(1);
+  const heading = headings[0];
+  expect(heading.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
+  expect(heading.nextElementSibling?.textContent).toBe(`Saved ${saved.savedAt} · evidence reviewed ${saved.reviewed.reviewedAt}`);
+  return heading;
+}
+
 function assertConfirmedCopy(view: View, saved: Saved) {
   expect(packet(view).textContent).toContain('Version 1');
   expect(packet(view).textContent).toContain(savedAt);
@@ -1656,7 +1827,7 @@ function assertSingleSave(f: ReturnType<typeof fixture>) {
 
 for (const entry of surface) {
   it.each(['no-op', 'throw'] as const)('shows the confirmed ' + entry + ' Save when recovery removal is a %s', async mode => {
-    const f = fixture(Promise.resolve());
+    const f = fixture({ acknowledgement: Promise.resolve() });
     const view = f.mount();
     const back = await enter(view, entry, original);
     await reviewEnteredPair(view);
@@ -1667,7 +1838,7 @@ for (const entry of surface) {
 
     expect(recoveryMarker()).toEqual(operation);
     assertConfirmedCopy(view, f.saved!);
-    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(document.activeElement).toBe(confirmedReceiptHeading(view, f.saved!));
     expect(calls('export_application_packet')).toHaveLength(0);
     expect(calls('check_application_packet_save')).toHaveLength(0);
     await activate(button(packet(view), 'Export Word documents'));
@@ -1746,7 +1917,7 @@ for (const entry of surface) {
 
   it('keeps the confirmed ' + entry + ' Close winner available when recovery removal fails', async () => {
     let commit!: () => void;
-    const f = fixture(undefined, undefined, new Promise<void>(resolve => { commit = resolve; }));
+    const f = fixture({ beforeCommit: new Promise<void>(resolve => { commit = resolve; }) });
     const first = f.mount();
     await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
     await reviewEnteredPair(first);
@@ -1869,7 +2040,7 @@ for (const entry of surface) {
   });
 
   it('refuses to export the confirmed ' + entry + ' copy after another operation takes its slot', async () => {
-    const f = fixture(Promise.resolve());
+    const f = fixture({ acknowledgement: Promise.resolve() });
     const view = f.mount();
     const back = await enter(view, entry, original);
     await reviewEnteredPair(view);
