@@ -33,6 +33,8 @@ def _schema(path, definitions, application, version):
 
 def _write(path, statement, params=()):
     with closing(sqlite3.connect(path)) as db:
+        if path.name == LEDGER:
+            db.execute("PRAGMA journal_mode=PERSIST")
         db.execute(statement, params)
         db.commit()
 
@@ -97,6 +99,7 @@ class Journey:
             b"Panta retained outcome v1", *h.binding_parts(), _clock(observed), b"\1\1", outcome,
         )
         with closing(sqlite3.connect(ledger_key)) as db:
+            db.execute("PRAGMA journal_mode=PERSIST")
             db.execute("INSERT INTO provider VALUES (1,0,?)", (observed,))
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,'finished',0,3)", (
                 str(consent), str(brief), h.operation, start,
@@ -157,6 +160,7 @@ class Journey:
             h.consent.bytes, b"\1", _clock(h.started), h.operation, h.origin, removal.bytes, b"\1",
         )
         with closing(sqlite3.connect(self.root / PROVIDER_DIR / LEDGER)) as db:
+            db.execute("PRAGMA journal_mode=PERSIST")
             db.execute("DELETE FROM retained_outcomes")
             db.execute("UPDATE retained_collections SET removed=1, header=?", (b"\0KRF\1" + removal.bytes + marker,))
             db.commit()
