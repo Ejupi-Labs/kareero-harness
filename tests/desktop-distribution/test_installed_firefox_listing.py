@@ -1,10 +1,13 @@
 """A deferred Firefox listing must be the one filed in the earlier goal."""
 
+from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
-from installed_firefox_listing import capture, observed_inbox
+from installed_firefox_listing import capture, cold_listing, observed_inbox
 from installed_inbox_receipts import VerificationError, canonical, sha
 
 
@@ -27,6 +30,21 @@ class OriginalListing(unittest.TestCase):
                         (origin, operation, sha(payload), exchange, self.receipt))
         self.db.execute('INSERT INTO listings VALUES(?,?,NULL)', (self.receipt, payload))
         self.db.execute("INSERT INTO exchanges VALUES(?,?,?,'SUBMIT')", (exchange, origin, operation))
+
+    def test_cold_firefox_refuses_even_an_empty_export_directory_or_dangling_link(self):
+        goals = [(self.goal, 'Earlier goal', None), (self.other, 'Later goal', None)]
+        with TemporaryDirectory() as temporary, patch('installed_firefox_listing.retained_goals', return_value=goals):
+            root = Path(temporary)
+            self.assertEqual(cold_listing(root), (goals, None))
+            location = root / 'application-exports'
+            location.mkdir(mode=0o700)
+            with self.assertRaisesRegex(VerificationError, '^firefox-side-effect$'):
+                cold_listing(root)
+            location.rmdir()
+            location.symlink_to(root / 'missing')
+            self.assertFalse(location.exists())
+            with self.assertRaisesRegex(VerificationError, '^firefox-side-effect$'):
+                cold_listing(root)
 
     def test_deferral_and_two_reopens_keep_one_canonical_capture(self):
         saved = observed_inbox(self.db, self.read_at, None)

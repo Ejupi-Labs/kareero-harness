@@ -21,6 +21,10 @@ class IntegratedVisitControls(unittest.TestCase):
     def setUp(self):
         self.pins = {name: 'a' * width for name, width in check.PIN_LENGTHS.items()}
         self.browser = expected_pins()
+        passive = check.contract(saved_search=True)[1]
+        measured = passive.index('saved-search-word-pair-matched') + 1
+        word = (*passive[:measured], 'reviewed-word-save-activated', 'reviewed-word-folder-confirmed',
+                *passive[measured:-1], 'reviewed-word-files-verified', 'scope-retired')
         self.routes = (
             ({}, [], check.STEPS, 2),
             ({'documents': True}, ['--documents'], check.DOCUMENT_STEPS, 2),
@@ -28,6 +32,7 @@ class IntegratedVisitControls(unittest.TestCase):
             ({'first_fact_attachments': True}, ['--first-fact-attachments'], check.FIRST_FACT_ATTACHMENT_STEPS, 3),
             ({'first_fact_attachment_handback': True}, ['--first-fact-attachment-handback'], check.FIRST_FACT_HANDBACK_STEPS, 3),
             ({'saved_search': True}, ['--saved-search'], check.contract(saved_search=True)[1], 4),
+            ({'saved_search_word_export': True}, ['--saved-search-word-export'], word, 4),
             ({'firefox_assets': self.browser}, ['--firefox-assets', json.dumps(self.browser)], check.FIREFOX_VISIT, 4),
         )
         self.arguments = ['installed_inbox_check.py', *[argument for name, pin in self.pins.items()
@@ -105,7 +110,8 @@ class IntegratedVisitControls(unittest.TestCase):
         for flags, run in (([], ['run', 'archive', 'package', '--firefox', '/verified/firefox']),
                            (self.routes[-1][1], ['run', 'archive', 'package']),
                            (['--documents'], ['run', 'archive', 'package', '--firefox', '/verified/firefox']),
-                           (['--saved-search'], ['run', 'archive', 'package', '--firefox', '/verified/firefox'])):
+                           (['--saved-search'], ['run', 'archive', 'package', '--firefox', '/verified/firefox']),
+                           (['--saved-search-word-export'], ['run', 'archive', 'package', '--firefox', '/verified/firefox'])):
             with patch.object(check, 'prove_route') as prove:
                 self.assertEqual(self.run_main(flags + run)[0], 2)
                 prove.assert_not_called()
@@ -120,10 +126,13 @@ class IntegratedVisitControls(unittest.TestCase):
         for args, result in (
                 ([], '480s 256'), (['documents'], '480s 256'), (['attachments'], '480s 256'),
                 (['first-fact-attachments'], '480s 256'), (['first-fact-attachment-handback'], '720s 256'),
-                (['saved-search'], '960s 256'), (['firefox', '/verified/output'], '480s 768'), (['firefox'], ''),
+                (['saved-search'], '960s 256'), (['saved-search-word-export'], '960s 256'), (['firefox', '/verified/output'], '480s 768'), (['firefox'], ''),
                 (['firefox', 'documents'], ''), (['documents', 'firefox'], ''),
                 (['firefox', '/verified/output', 'saved-search'], ''), (['saved-search', 'firefox', '/verified/output'], ''),
-                (['first-fact-attachment-handback', 'firefox'], ''), (['unknown'], '')):
+                (['first-fact-attachment-handback', 'firefox'], ''),
+                (['saved-search-word-export', 'firefox', '/verified/output'], ''),
+                (['firefox', '/verified/output', 'saved-search-word-export'], ''),
+                (['saved-search', 'saved-search-word-export'], ''), (['unknown'], '')):
             with self.subTest(args=args):
                 process = subprocess.run(['bash', '--noprofile', '--norc', '-c',
                     selection + 'echo "$visit_limit $task_limit"', 'visit', 'archive', 'package', 'revision', 'tree', *args],
@@ -151,6 +160,35 @@ class IntegratedVisitControls(unittest.TestCase):
         self.assertLess(standard.index('first-fact-attachment-handback'), standard.index('exit "$entered"', standard.index('first-fact-attachment-handback')))
         self.assertIn('fail-fast: false', workflow)
         self.assertIn('inputs.saved_search != true', workflow)
+
+    def test_word_and_firefox_have_disjoint_receipt_fields_and_failure_prefixes(self):
+        word_options, _, word_steps, count = self.routes[-2]
+        browser_options, _, browser_steps, browser_count = self.routes[-1]
+        word = self.receipt(word_options, word_steps, count)
+        firefox = self.receipt(browser_options, browser_steps, browser_count)
+        for field in ('browser', 'permissionReturn'):
+            self.assertIsNone(check.checked_result(dict(word, **{field: firefox[field]}), self.pins, 0,
+                                                   **word_options))
+        prefix = word_steps[:word_steps.index('saved-search-word-pair-matched') + 1]
+        failed = dict(word, outcome='FAIL', reason='reviewed-word-save-focus', observations=list(prefix))
+        self.assertEqual(check.checked_result(failed, self.pins, 0, **word_options), failed)
+        self.assertIsNone(check.checked_result(dict(failed, observations=list(prefix[:-1])),
+                                               self.pins, 0, **word_options))
+        self.assertIsNone(check.checked_result(dict(failed, reason='firefox-side-effect'),
+                                               self.pins, 0, **word_options))
+        self.assertIsNone(check.checked_result(dict(firefox, observations=[*browser_steps, 'reviewed-word-files-verified']),
+                                               self.pins, 0, **browser_options))
+
+    def test_word_opt_in_is_checked_before_launch_and_excludes_firefox(self):
+        workflow = (DRIVER.parents[1] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        matrix = next(line for line in workflow.splitlines() if 'fromJSON' in line and 'firefox' in line)
+        self.assertIn('inputs.saved_search != true', matrix)
+        self.assertIn('inputs.saved_search_word_export != true', matrix)
+        check_switches = ('if [ "$SAVED_SEARCH" = true ] && [ "$SAVED_SEARCH_WORD_EXPORT" = true ]; then')
+        self.assertLess(workflow.index(check_switches), workflow.index('run_installed_inbox.sh "$1"'))
+        firefox = workflow.split('elif [ "$INSTALLED_VISIT" = firefox ]', 1)[1]
+        self.assertIn('[ "$SAVED_SEARCH" != true ]', firefox)
+        self.assertIn('[ "$SAVED_SEARCH_WORD_EXPORT" != true ]', firefox)
 
     def test_firefox_workflow_passes_the_exact_reviewed_checkout_and_package_to_the_asset_verifier(self):
         workflow = (DRIVER.parents[1] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
