@@ -1,7 +1,13 @@
 //! Native request shapes for the retained search boundary.
+#![allow(dead_code, reason = "The retained commands are not registered for IPC")]
 use super::*;
+use crate::saved_goal_entries::RetainedReviewFields;
+use panta_source::{RetainedDispatchStatus, RetainedFirstWitness};
 use panta_source::{ReviewedBrief, SwissLocation};
 use serde::Deserialize;
+use serde::Deserializer;
+use serde_json::Value;
+use tauri::ipc::Response;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,7 +26,9 @@ struct ReviewRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BriefRequest {
     terms: String,
+    #[serde(deserialize_with = "present_nullable")]
     canton: Option<String>,
+    #[serde(deserialize_with = "present_nullable")]
     location: Option<SwissLocation>,
     internship_only: bool,
 }
@@ -56,17 +64,262 @@ struct ReviewReply {
 
 impl ReviewReply {
     fn new(collection: Uuid, consent: Uuid, brief: ReviewedBrief) -> Self {
+        let fields = brief
+            .first_page_url()
+            .query_pairs()
+            .map(|(name, value)| Field {
+                name: name.into_owned(),
+                value: value.into_owned(),
+            })
+            .collect();
         Self {
             collection,
             consent,
             brief,
-            fields: Vec::new(),
+            fields,
         }
     }
 }
 
 fn request_id(raw: &str) -> Result<Uuid, Unavailable> {
-    Uuid::parse_str(raw).map_err(|_| Unavailable)
+    let id = Uuid::parse_str(raw).map_err(|_| Unavailable)?;
+    if id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && id.to_string() == raw
+    {
+        Ok(id)
+    } else {
+        Err(Unavailable)
+    }
+}
+
+fn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ConfirmReply {
+    Settled,
+    Uncertain,
+}
+
+impl From<RetainedDispatchStatus> for ConfirmReply {
+    fn from(status: RetainedDispatchStatus) -> Self {
+        match status {
+            RetainedDispatchStatus::Settled => Self::Settled,
+            RetainedDispatchStatus::Uncertain => Self::Uncertain,
+        }
+    }
+}
+
+impl ReviewRequest {
+    fn review(self, entries: &Entries, caller: &Caller) -> Result<ReviewReply, Unavailable> {
+        let handle = request_id(&self.entry)?;
+        let brief = self.brief;
+        // Refuse malformed input before it can retire a separately reviewed choice.
+        ReviewedBrief::new(
+            &brief.terms,
+            brief.canton.as_deref(),
+            brief.location,
+            brief.internship_only,
+        )
+        .map_err(|_| Unavailable)?;
+        entries.review_retained_request(
+            caller,
+            handle,
+            RetainedReviewFields {
+                terms: &brief.terms,
+                canton: brief.canton.as_deref(),
+                location: brief.location,
+                internship_only: brief.internship_only,
+                retain: true,
+            },
+            |review| ReviewReply::new(review.collection, review.consent, review.brief),
+        )
+    }
+}
+
+impl ConsentRequest {
+    fn selection(&self) -> Result<(Uuid, Uuid), Unavailable> {
+        Ok((request_id(&self.entry)?, request_id(&self.consent)?))
+    }
+
+    fn dismiss(self, entries: &Entries, caller: &Caller) -> Result<(), Unavailable> {
+        let (handle, consent) = self.selection()?;
+        entries.dismiss_retained_first(caller, handle, consent)
+    }
+}
+
+struct PassiveOpen {
+    original: Entry,
+    handle: Uuid,
+    selection: (Uuid, Uuid),
+    origin: RetainedShelfOrigin,
+    witness: RetainedFirstWitness,
+    reply: Value,
+}
+
+impl OpenRequest {
+    fn compute(self, entries: &Entries, caller: &Caller) -> Result<PassiveOpen, Unavailable> {
+        let handle = request_id(&self.entry)?;
+        let selection = (
+            request_id(&self.collection)?,
+            request_id(&self.original_read)?,
+        );
+        if selection.0 == selection.1 {
+            return Err(Unavailable);
+        }
+        let original = entries.get(caller, handle)?;
+        let current = || entries.get(caller, handle).is_ok();
+        let (origin, witness, reply) = original.with_original_retained(current, |active| {
+            let origin = active.pin_shelf()?;
+            let (witness, reply) = active.with_original_first_selection(
+                &origin,
+                selection.0,
+                selection.1,
+                |header, result, witness| Ok((witness, first_result::project(header, result)?)),
+            )?;
+            active.verify_shelf_origin(&origin)?;
+            Ok((origin, witness, reply))
+        })?;
+        entries.get(caller, handle)?;
+        Ok(PassiveOpen {
+            original,
+            handle,
+            selection,
+            origin,
+            witness,
+            reply,
+        })
+    }
+}
+
+impl PassiveOpen {
+    fn release(self, entries: &Entries, caller: &Caller) -> Result<Response, Unavailable> {
+        if caller != &self.original.caller {
+            return Err(Unavailable);
+        }
+        entries.with_locked_entry(caller, self.handle, |entry| {
+            if !Arc::ptr_eq(&entry.goal, &self.original.goal) {
+                return Err(Unavailable);
+            }
+            entry.with_original_retained(
+                || true,
+                |active| {
+                    let reply = active.with_original_first_selection(
+                        &self.origin,
+                        self.selection.0,
+                        self.selection.1,
+                        |header, result, witness| {
+                            let reply = first_result::project(header, result)?;
+                            if witness != self.witness || reply != self.reply {
+                                return Err(AccessError::NoCurrentReview);
+                            }
+                            serde_json::to_string(&reply)
+                                .map(Response::new)
+                                .map_err(|_| AccessError::LocalStateUnavailable)
+                        },
+                    )?;
+                    active.verify_shelf_origin(&self.origin)?;
+                    Ok(reply)
+                },
+            )
+        })
+    }
+}
+
+fn release_confirmation(
+    entries: &Entries,
+    caller: &Caller,
+    original: &Entry,
+    handle: Uuid,
+    status: RetainedDispatchStatus,
+) -> Result<ConfirmReply, Unavailable> {
+    if caller != &original.caller {
+        return Err(Unavailable);
+    }
+    entries.with_locked_entry(caller, handle, |entry| {
+        if !Arc::ptr_eq(&entry.goal, &original.goal) {
+            return Err(Unavailable);
+        }
+        entry.with_original_retained(|| true, |_| Ok(status.into()))
+    })
+}
+
+#[tauri::command]
+async fn probe_retained_panta_history(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryRequest,
+) -> Result<RetainedEligibility, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let handle = request_id(&input.entry)?;
+    let worker_caller = caller.clone();
+    let entries = Arc::clone(&state);
+    let pending = tauri::async_runtime::spawn_blocking(move || {
+        entries.compute_retained_eligibility(&worker_caller, handle)
+    })
+    .await
+    .map_err(|_| Unavailable)??;
+    let returning = Caller::from_window(&window)?;
+    state.release_retained_eligibility(&returning, handle, pending)
+}
+
+#[tauri::command]
+fn review_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: ReviewRequest,
+) -> Result<ReviewReply, Unavailable> {
+    input.review(&state, &Caller::from_window(&window)?)
+}
+
+#[tauri::command]
+fn dismiss_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: ConsentRequest,
+) -> Result<(), Unavailable> {
+    input.dismiss(&state, &Caller::from_window(&window)?)
+}
+
+#[tauri::command]
+async fn confirm_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: ConsentRequest,
+) -> Result<ConfirmReply, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let (handle, consent) = input.selection()?;
+    let original = state.get(&caller, handle)?;
+    let wait = state.confirm_retained_first(&caller, handle, consent)?;
+    let status = wait.wait().await;
+    release_confirmation(
+        &state,
+        &Caller::from_window(&window)?,
+        &original,
+        handle,
+        status,
+    )
+}
+
+#[tauri::command]
+async fn open_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: OpenRequest,
+) -> Result<Response, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let entries = Arc::clone(&state);
+    let pending = tauri::async_runtime::spawn_blocking(move || input.compute(&entries, &caller))
+        .await
+        .map_err(|_| Unavailable)??;
+    pending.release(&state, &Caller::from_window(&window)?)
 }
 
 #[cfg(test)]

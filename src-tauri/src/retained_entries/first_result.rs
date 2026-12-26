@@ -184,7 +184,7 @@ fn transport_reason(reason: ReadFailure) -> &'static str {
     }
 }
 
-fn project(
+pub(super) fn project(
     header: RetainedSearchHeader,
     result: RetainedFirstResult,
 ) -> Result<Value, AccessError> {
