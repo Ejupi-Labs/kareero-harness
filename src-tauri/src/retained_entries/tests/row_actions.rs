@@ -1,6 +1,7 @@
 mod competing_removal;
 mod lost_reply;
 mod original_profile;
+mod recovery_final_decisions;
 mod recovery_process;
 
 use super::*;
@@ -763,7 +764,7 @@ async fn acknowledgement_rechecks_the_destination_and_retires_only_the_original_
                 .unwrap(),
             SourceKept
         );
-        let second_view = released(&owner, caller, entry, page.selection);
+        let second_view = released(owner, caller, entry, page.selection);
         let second = second_view.pending.operation;
         assert_eq!(
             owner
