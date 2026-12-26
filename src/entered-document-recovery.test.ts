@@ -340,6 +340,7 @@ it.each(surface)('confirms the first career fact in an entered application via %
   const first = f.mount();
   const back = await enter(first, entry, original);
   const editor = packet(first);
+  const opportunities = first.host.querySelector<HTMLElement>('.agent-saved');
   const add = button(editor, 'Add a career fact');
   expect([...editor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
   expect(editor.querySelector('h2')!.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -354,6 +355,11 @@ it.each(surface)('confirms the first career fact in an entered application via %
 
   await activate(add);
   const profileVisit = first.host.querySelector<HTMLElement>('.application-fact-visit')!;
+  if (entry === 'Agent') {
+    expect(opportunities?.hidden).toBe(true);
+    expect(editor.parentElement?.previousElementSibling).toBe(opportunities);
+    expect(editor.contains(profileVisit)).toBe(true);
+  }
   expect(profileVisit.textContent).toContain(earlier.title + ' · ' + title);
   expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
   expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
@@ -378,6 +384,10 @@ it.each(surface)('confirms the first career fact in an entered application via %
   await activate(button(first.host, 'Back to application'));
   assertFirstFactAnswers(first);
   const include = input(packet(first), 'Include ' + fact.contribution) as HTMLInputElement;
+  if (entry === 'Agent') {
+    expect(packet(first)).toBe(editor);
+    expect(opportunities?.hidden).toBe(true);
+  }
   expect(document.activeElement).toBe(include);
   expect(include.checked).toBe(false);
   expect([...packet(first).querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
