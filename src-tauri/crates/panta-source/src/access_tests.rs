@@ -171,6 +171,60 @@ async fn replacing_dismissing_and_dropping_an_ordinary_preview_leave_no_provider
     assert!(crate::budget_file::path(profile.path()).is_file());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_review_refuses_the_original_profile_under_a_recreated_parent() {
+    let fixture = tempdir().unwrap();
+    let parent = fixture.path().join("parent");
+    let retired = fixture.path().join("original-parent");
+    let profile = parent.join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    let access = PantaAccess::for_review(&profile).unwrap();
+    let original = crate::budget_file::profile_identity(&profile).unwrap();
+    let move_profile = || {
+        fs::rename(&parent, &retired).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::rename(retired.join("profile"), &profile).unwrap();
+        assert_eq!(
+            crate::budget_file::profile_identity(&profile).unwrap(),
+            original
+        );
+    };
+    let restore_profile = || {
+        fs::rename(&profile, retired.join("profile")).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        fs::rename(&retired, &parent).unwrap();
+        assert_no_provider_history(&profile);
+    };
+
+    let original_review = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    move_profile();
+    assert!(matches!(
+        access.review(&search("chemistry"), AttemptKind::Initial),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    restore_profile();
+    assert!(access.dismiss(original_review.consent_id).unwrap());
+
+    let exact = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    move_profile();
+    assert_eq!(
+        blocked(&access, exact.consent_id, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_no_provider_history(&profile);
+    restore_profile();
+    assert_eq!(
+        blocked(&access, exact.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_no_provider_history(&profile);
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn ordinary_preview_refuses_missing_partial_and_damaged_storage() {

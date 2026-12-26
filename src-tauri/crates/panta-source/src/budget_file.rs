@@ -336,3 +336,43 @@ pub(crate) fn binding(profile: &Path) -> Result<Option<[u8; 32]>, AccessError> {
             .into(),
     ))
 }
+
+#[cfg(all(test, windows))]
+mod windows_ordinary_tests {
+    use super::*;
+    use crate::budget::Budget;
+
+    #[test]
+    fn windows_operation_excludes_renames_until_its_ancestor_profile_and_history_guards_close() {
+        let fixture = tempfile::tempdir().unwrap();
+        let ancestor = fixture.path().join("ancestor");
+        let profile = ancestor.join("profile");
+        let provider = profile.join("swiss-listing-access");
+        fs::create_dir_all(&profile).unwrap();
+        drop(Budget::open(&profile).unwrap());
+        let witness = WindowsReviewRoot::pin(&profile).unwrap();
+        let operation = witness.guard(&profile).unwrap();
+        let history = operation.hold_history().unwrap();
+        let moved = |path: &Path| path.with_file_name("moved");
+        let original = binding(&profile).unwrap().unwrap();
+
+        for path in [&ancestor, &profile, &provider] {
+            let target = moved(path);
+            assert!(fs::rename(path, &target).is_err());
+            assert!(path.is_dir());
+            assert!(!target.exists());
+        }
+        assert_eq!(binding(&profile).unwrap(), Some(original));
+        drop(history);
+        drop(operation);
+
+        for path in [&provider, &profile, &ancestor] {
+            let target = moved(path);
+            fs::rename(path, &target).unwrap();
+            assert!(!path.exists());
+            fs::rename(target, path).unwrap();
+        }
+        assert_eq!(binding(&profile).unwrap(), Some(original));
+        assert!(witness.guard(&profile).is_ok());
+    }
+}
