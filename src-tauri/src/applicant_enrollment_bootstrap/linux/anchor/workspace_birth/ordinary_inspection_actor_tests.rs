@@ -149,7 +149,13 @@ fn recorded_completion_rechecks_the_exact_durable_pair_after_reply() {
 
     let leaves = ["saved-cv-inspection.json", "saved-cv-inspection-admission"];
     for mode in ["bound-publication", "bound-cold-recorded"] {
-        for change in [None, Some((0, false)), Some((1, false)), Some((0, true)), Some((1, true))] {
+        for change in [
+            None,
+            Some((0, false)),
+            Some((1, false)),
+            Some((0, true)),
+            Some((1, true)),
+        ] {
             let child = tempfile::tempdir().unwrap();
             let paths = leaves.map(|leaf| child.path().join(leaf));
             for (index, path) in paths.iter().enumerate() {
@@ -192,7 +198,11 @@ fn unpublished_completion_refuses_unexpected_durable_members_and_dangling_links(
     use std::{fs, os::unix::fs::symlink};
 
     let leaves = ["saved-cv-inspection.json", "saved-cv-inspection-admission"];
-    for mode in ["bound-publication-contender", "bound-inspection-first", "bound-cold-reserved"] {
+    for mode in [
+        "bound-publication-contender",
+        "bound-inspection-first",
+        "bound-cold-reserved",
+    ] {
         let child = tempfile::tempdir().unwrap();
         let verify = || {
             verify_reservation_completion(
