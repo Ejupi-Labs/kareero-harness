@@ -429,8 +429,9 @@ describe('manual application workspace from the saved Agent listing', () => {
     status: 'running', modelCalls: 1, toolCalls: 0, entries: [],
   };
 
-  function fixture() {
+  function fixture(initialFacts: Fact[] = []) {
     const host = root();
+    let currentFacts = initialFacts;
     let state: AgentSnapshot = {
       goalId, revision: 0, context: { note: '', selectedVacancyId: retained.id, selectedVacancy: retained },
       vacancies: [], assessment: null, packet: null, applications: [], turns: [], events: [],
@@ -466,8 +467,9 @@ describe('manual application workspace from the saved Agent listing', () => {
         expect(args?.input).toEqual(scope);
         const pending = packetRead;
         packetRead = undefined;
-        return pending ?? history;
+        return pending ?? { ...history, facts: currentFacts };
       }
+      if (command === 'list_profile_facts') return { facts: currentFacts };
       throw new Error('Unavailable on this device');
     });
     const mounted = mountApp(host, {
@@ -524,7 +526,8 @@ describe('manual application workspace from the saved Agent listing', () => {
       return { opportunities, terms, search, originalRow, otherRow, backToResults,
         prepare: button(opportunities, 'Prepare application packet'), row };
     }
-    return { host, agent, openListing, delayPacket, delaySession, dispose: mounted.dispose };
+    return { host, agent, openListing, delayPacket, delaySession,
+      setFacts(value: Fact[]) { currentFacts = value; }, dispose: mounted.dispose };
   }
 
   function write(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -699,6 +702,176 @@ describe('manual application workspace from the saved Agent listing', () => {
       } finally { view.dispose(); }
     },
   );
+
+  const referenceTitle = 'Unverified wording from a closed application';
+
+  function references(host: HTMLElement) {
+    return [...host.querySelectorAll<HTMLElement>('section[aria-labelledby], [role=region][aria-labelledby]')]
+      .filter(section => document.getElementById(section.getAttribute('aria-labelledby')!)?.textContent === referenceTitle);
+  }
+  function labelled<T extends HTMLInputElement | HTMLTextAreaElement>(host: HTMLElement, label: string) {
+    return [...host.querySelectorAll('label')].find(item => item.textContent?.trim() === label)!.control as T;
+  }
+  async function checkRows(view: ReturnType<typeof fixture>, changes: Partial<AgentSnapshot>) {
+    const complete = view.delaySession();
+    button(view.host, 'Check session').click();
+    complete(changes);
+    await settle();
+  }
+
+  it('keeps literal personal and excluded wording but never copies defaults or source evidence after retirement', async () => {
+    const authored: Fact = { id: '123e4567-e89b-42d3-a456-426614174074', revision: '123e4567-e89b-42d3-a456-426614174075',
+      kind: 'project', contribution: 'Default source contribution', source: 'Private source identifier', confirmedAt: enteredAt };
+    const included = { ...authored, id: '123e4567-e89b-42d3-a456-426614174076',
+      revision: '123e4567-e89b-42d3-a456-426614174077', contribution: 'Second untouched source contribution' };
+    const view = fixture([authored, included]);
+    const native = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === 'preview_application_packet') throw { code: 'stale_fact' };
+      return native(command, args);
+    });
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      const text = '<img src=x onerror=alert(1)> & my exact personal words';
+      write(labelled(packet, 'Name (optional)'), 'My entered name');
+      write(labelled(packet, 'Contact details (optional)'), 'My private contact');
+      write(answer(packet), text);
+      labelled(packet, 'Include ' + authored.contribution).click();
+      write(labelled(packet, 'CV wording'), 'My excluded CV wording');
+      labelled(packet, 'Include ' + included.contribution).click();
+      const lastFact = [...packet.querySelectorAll('fieldset')].find(item => item.textContent?.includes(included.contribution))!;
+      write(labelled(lastFact, 'Cover letter wording'), 'My included cover letter wording');
+      button(packet, 'Review CV and cover letter').click(); await settle();
+      view.setFacts([included]);
+      const refresh = button(packet, 'Refresh listing and facts');
+      refresh.focus(); refresh.click(); await settle();
+      const current = editor(view.host);
+      expect(current.textContent).toContain('My excluded CV wording');
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(current.isConnected).toBe(false);
+      expect(editor(view.host)).toBeNull();
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(listing.title);
+      for (const word of [text, 'My entered name', 'My private contact', 'My excluded CV wording', 'My included cover letter wording'])
+        expect(reference?.textContent).toContain(word);
+      for (const word of [authored.contribution, included.contribution, authored.source, authored.id, listing.url])
+        expect(reference?.textContent).not.toContain(word);
+      expect(reference.querySelector('img, a, textarea, input, [contenteditable=true]')).toBeNull();
+      expect(reference.textContent).not.toMatch(/Approve|Save reviewed version/);
+    } finally { view.dispose(); }
+  });
+
+  it('keeps both retired notes and vetoes a stale discard when the second authoring result is hidden', async () => {
+    const view = fixture();
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const first = editor(view.host);
+      write(answer(first), 'First independent personal wording.');
+      const filler = Array.from({ length: 20 }, (_, i) => ({ ...retained, id: 'retained-job-' + i }));
+      const beyondPage = [...filler, vacancy(listing), vacancy(namesake)];
+      await checkRows(view, { vacancies: beyondPage, context: { note: '', selectedVacancy: vacancy(listing),
+        selectedVacancyId: vacancy(listing).id } });
+      expect(editor(view.host)).toBe(first);
+      expect(opportunities.hidden).toBe(true);
+      expect(references(view.host)).toHaveLength(0);
+      await checkRows(view, { vacancies: [vacancy(namesake)], context: { note: '', selectedVacancy: retained,
+        selectedVacancyId: retained.id } });
+      expect(first.isConnected).toBe(false);
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      const second = editor(view.host);
+      expect(answer(second).value).toBe('');
+      write(answer(second), 'Second independent personal wording.');
+      view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!.click();
+      await settle();
+      const discard = [...view.host.querySelectorAll('button')].find(item => /^Discard/.test(item.textContent ?? ''))!;
+      expect(discard).toBeDefined();
+      await checkRows(view, { vacancies: beyondPage });
+      expect(second.isConnected).toBe(false);
+      discard.click(); await settle();
+      await checkRows(view, { vacancies: beyondPage });
+      const sections = references(view.host);
+      expect(sections).toHaveLength(2);
+      expect(sections[0].textContent).toContain('First independent personal wording.');
+      expect(sections[1].textContent).toContain('Second independent personal wording.');
+    } finally { view.dispose(); }
+  });
+
+  it('keeps the original pending claim and its personal words when the retired save finds no receipt', async () => {
+    const view = fixture();
+    const native = invoke.getMockImplementation()!;
+    const op = { ...scope, operationId: '123e4567-e89b-42d3-a456-426614174083', digest: 'c'.repeat(64) };
+    const key = 'application-packet-pending.' + goalId + '.' + scope.vacancyId;
+    let finish!: () => void;
+    const pending = new Promise<null>(resolve => { finish = () => resolve(null); });
+    invoke.mockImplementation(async (command, args) => {
+      if (command === 'preview_application_packet') return { operation: op, questions: [],
+        reviewed: { draft: args?.input, source, reviewedAt: enteredAt, facts: [],
+          documents: { cv: [], letter: [{ style: 'body', text: draft }] } } };
+      if (command === 'save_application_packet') return pending;
+      if (command === 'check_application_packet_save') {
+        expect(args).toEqual({ input: op });
+        return null;
+      }
+      return native(command, args);
+    });
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      write(answer(packet), draft);
+      labelled(packet, 'I approve this motivation for the letter').click();
+      button(packet, 'Review CV and cover letter').click(); await settle();
+      button(editor(view.host), 'Save reviewed version').click(); await settle();
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(editor(view.host)).toBeNull();
+      finish(); await settle();
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      button(editor(view.host), 'Check this save').click(); await settle();
+      expect(editor(view.host).textContent).toContain('No receipt was found');
+      expect(invoke.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+      expect(invoke.mock.calls.filter(([name]) => name === 'check_application_packet_save')).toHaveLength(1);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(op));
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(draft);
+      expect(reference?.textContent).not.toContain(op.operationId);
+    } finally { view.dispose(); }
+  });
+
+  it('keeps a linked Career draft with its original owner after retiring the manual editor', async () => {
+    const view = fixture();
+    try {
+      const { prepare, row, opportunities } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      write(answer(packet), draft);
+      button(packet, 'Add a career fact').click(); await settle();
+      const child = packet.querySelector<HTMLElement>('.application-fact-visit')!;
+      write(labelled(child, 'What did you do?'), 'My separate Career contribution.');
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(packet.isConnected).toBe(false);
+      expect(child.isConnected).toBe(false);
+      await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+      row(listing).click(); await settle();
+      button(opportunities, 'Prepare application packet').click(); await settle();
+      const fresh = editor(view.host);
+      expect(answer(fresh).value).toBe('');
+      button(fresh, 'Resume career fact').click(); await settle();
+      expect(labelled(fresh, 'What did you do?').value).toBe('My separate Career contribution.');
+      const [reference] = references(view.host);
+      expect(reference?.textContent).toContain(draft);
+      expect(reference?.textContent).not.toContain('My separate Career contribution.');
+      expect(invoke.mock.calls.some(([name]) => name === 'confirm_profile_fact')).toBe(false);
+    } finally { view.dispose(); }
+  });
 
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
