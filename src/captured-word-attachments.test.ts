@@ -624,6 +624,12 @@ describe('Save the two reviewed Word files locally', () => {
     expect([heading?.tagName, heading?.textContent]).toEqual(['H3', 'Folder path for this visit']);
     expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(heading);
     expect(document.getElementById(field.getAttribute('aria-labelledby')!)).toBe(heading);
+    const caption = heading.querySelector('label');
+    expect(caption?.textContent).toBe(heading.textContent);
+    expect(field.id).not.toBe('');
+    expect(caption?.htmlFor).toBe(field.id);
+    expect(caption?.control).toBe(field);
+    expect(Array.from(field.labels)).toEqual([caption]);
     expect(path).toBe(field);
     expect(document.getElementById(field.getAttribute('aria-describedby')!)).toBe(instructions);
     expect(instructions?.textContent).toBe(
@@ -640,6 +646,33 @@ describe('Save the two reviewed Word files locally', () => {
     expect(save.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(save);
     expect(f.inputs(exportCommand)).toHaveLength(1);
+  });
+
+  it('directs each visible caption to the selectable path of its own saved review', async () => {
+    const first = await opened();
+    const second = await opened();
+    const reviews = [first, second];
+    const fields: HTMLTextAreaElement[] = [];
+    const clicks = [vi.fn(), vi.fn()];
+    for (const [index, review] of reviews.entries()) {
+      review.exported(() => ({ ...request.input, attachments: valid.attachments, folder }));
+      await review.press(saveBoth);
+      const field = review.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea')!;
+      field.addEventListener('click', clicks[index]);
+      fields.push(field);
+    }
+    expect(fields[0]).not.toBe(fields[1]);
+    expect(fields[0].id).not.toBe(fields[1].id);
+    for (const [index, review] of reviews.entries()) {
+      const label = review.host.querySelector<HTMLLabelElement>('.packet-attachment-location label')!;
+      expect(label.control).toBe(fields[index]);
+      expect(document.getElementById(label.htmlFor)).toBe(fields[index]);
+      label.click();
+      expect(clicks[index]).toHaveBeenCalledOnce();
+      expect(fields[index].value).toBe(folder);
+      expect(review.inputs(exportCommand)).toHaveLength(1);
+    }
+    expect(clicks[0]).toHaveBeenCalledOnce();
   });
 
   it('keeps a later keyboard choice while the export finishes', async () => {
