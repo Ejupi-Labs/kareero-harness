@@ -140,5 +140,11 @@ class ScopeTests(unittest.TestCase):
         runner = (root / "tests/retained-search-desktop/run_account.sh").read_text()
         for guard in ("--uid=", "--gid=", "PrivateNetwork=yes", "PrivateTmp=yes", "ProtectHome=yes",
                       "KillMode=control-group", "NoNewPrivileges=yes", "ProtectSystem=strict", "MemoryMax=",
-                      "TasksMax=", "RuntimeMaxSec=", "env -i", "-nolisten tcp", "userdel"):
+                      "TasksMax=", "RuntimeMaxSec=660s", "env -i", "userdel", "isolated_report.py",
+                      "exec 3>&1 1>/dev/null", "head -c 1025 >&3", "trap cleanup EXIT"):
             self.assertIn(guard, runner)
+        self.assertNotIn("$stage/installed_trial.py", runner)
+        relay = (root / "tests/retained-search-desktop/isolated_report.py").read_text()
+        for guard in ("/usr/bin/xvfb-run", "-nolisten tcp", "/usr/bin/dbus-run-session", "isolated-bus",
+                      "stdout=subprocess.DEVNULL", "stderr=subprocess.DEVNULL"):
+            self.assertIn(guard, relay)

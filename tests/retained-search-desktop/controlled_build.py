@@ -69,6 +69,46 @@ def read_result(raw, origin, status):
     return dict(COUNTS)
 
 
+ACCOUNT_FAILURES = {
+    61: ("desktop-start", "supervisor-unavailable"),
+    62: ("desktop-start", "session-unavailable"),
+    63: ("reader-result", "missing-report"),
+    64: ("reader-result", "unverified-report"),
+    65: ("desktop-start", "session-timeout"),
+    66: ("retirement", "report-cleanup-unconfirmed"),
+    70: ("retirement", "account-cleanup-unconfirmed"),
+    71: ("preparation", "account-guard"),
+    72: ("preparation", "account-creation"),
+    73: ("preparation", "session-staging"),
+    74: ("desktop-start", "service-unavailable"),
+}
+
+
+def account_result(raw, origin, status):
+    if status not in (0, 1):
+        # A shell interrupted before its EXIT trap cannot certify cleanup.
+        raise TrialFailure(*ACCOUNT_FAILURES.get(status, ACCOUNT_FAILURES[70]))
+    try:
+        need(raw.endswith(b"\n") and raw.count(b"\n") == 1)
+        return read_result(raw, origin, status)
+    except TrialFailure as problem:
+        if len(problem.args) == 2:
+            raise
+        raise TrialFailure("reader-result", "invalid-receipt") from None
+
+
+def launch_account(arguments):
+    # The reader is bounded inside a 660-second service. Give the shell a
+    # further minute, then TERM the group and leave the EXIT trap time to run.
+    try:
+        process = subprocess.run(
+            ["timeout", "--signal=TERM", "--kill-after=45s", "720s", "bash", HERE / "run_account.sh", *arguments],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=800)
+    except (OSError, subprocess.TimeoutExpired):
+        raise TrialFailure(*ACCOUNT_FAILURES[70]) from None
+    return account_result(process.stdout, arguments[0], process.returncode)
+
+
 def observer_pin():
     files = [HERE / "run_account.sh", DESKTOP / "linux_installed.py", DESKTOP / "linux_package_smoke.py"]
     files.extend(path for path in HERE.glob("*.py") if not path.name.startswith("test_"))
@@ -152,10 +192,7 @@ def run(report):
         for origin in ORIGINS:
             report["stage"] = origin
             need(archive_digest(archive) == package and observer_pin() == pin)
-            process = subprocess.run(
-                ["bash", HERE / "run_account.sh", origin, archive, proof.revision, proof.tree, package, image],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=800)
-            report[origin] = read_result(process.stdout, origin, process.returncode)
+            report[origin] = launch_account([origin, archive, proof.revision, proof.tree, package, image])
         report["stage"] = "closure"
         need(archive_digest(archive) == package and observer_pin() == pin)
         verify_copy(PROJECT, derivative, revision, proof, built=True)
