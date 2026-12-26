@@ -123,9 +123,9 @@
 .agent-detail-actions .agent-detail-back { background: transparent; border-color: transparent; color: var(--action); }
 .agent-detail-actions .agent-detail-back:hover { background: var(--soft); }
 .agent-listing-detail .detail-body { margin-block: 1.1rem 0; }
-.agent-listing-detail :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
+:is(.agent-listing-detail, .agent-manual-packet) :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
 .agent-listing-detail .browser-observation > p { max-width: 70ch; margin-block: .75rem; }
-.agent-saved :is(h2, h3, button, input):focus-visible {
+:is(.agent-saved, .agent-manual-packet) :is(h2, h3, button, input):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
@@ -147,14 +147,14 @@
   .agent-search-response { margin-block-start: .95rem; }
   .agent-saved-results ol { padding-inline: 1rem; }
   .agent-vacancy { padding-block: 1rem; }
-  .agent-listing-detail .vacancy-facts {
+  :is(.agent-listing-detail, .agent-manual-packet) .vacancy-facts {
     grid-template-columns: minmax(0, 1fr);
     gap: .15rem;
   }
-  .agent-listing-detail dd { margin-block-end: .65rem; margin-inline-start: 0; }
+  :is(.agent-listing-detail, .agent-manual-packet) dd { margin-block-end: .65rem; margin-inline-start: 0; }
 }
 @media (forced-colors: active) {
-  .agent-saved :focus-visible { outline-color: Highlight; }
+  :is(.agent-saved, .agent-manual-packet) :focus-visible { outline-color: Highlight; }
   .agent-vacancy .button { color: ButtonText; }
 }
 

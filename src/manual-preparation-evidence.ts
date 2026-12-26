@@ -1,11 +1,15 @@
 import type { EvidenceSource } from './local-assessments';
 
-export function manualPreparationEvidence(doc: Document, source: EvidenceSource): HTMLElement {
+let nextEvidenceHeading = 0;
+
+export function manualPreparationEvidence(doc: Document, source: EvidenceSource, headingText?: string): HTMLElement {
   const item = source.manualObservation!;
   const section = doc.createElement('section');
   section.className = 'detail-body manual-listing-evidence';
   const heading = doc.createElement('h3');
-  heading.textContent = item.title;
+  heading.id = 'manual-preparation-evidence-heading-' + ++nextEvidenceHeading;
+  heading.textContent = headingText ?? item.title;
+  section.setAttribute('aria-labelledby', heading.id);
   const facts = doc.createElement('dl');
   facts.className = 'vacancy-facts';
   const pairs = [

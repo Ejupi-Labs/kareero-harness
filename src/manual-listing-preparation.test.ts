@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validEvidenceSource, createAssessmentAdapter } from './local-assessments';
+import { validEvidenceSource, createAssessmentAdapter, type Assessment } from './local-assessments';
+import { createAgentAdapter, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import { packetAdapter, type PacketDraft } from './local-packets';
 import type { Fact } from './local-profile-facts';
 import { mountGoalManualListings } from './manual-listings';
-import { mountApplicationPacket } from './application-packet';
+import * as applicationPacket from './application-packet';
 import { createManualListings } from './local-manual-listings';
 import { createGoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
+const { mountApplicationPacket, mountEnteredApplication } = applicationPacket;
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 const goalId = '123e4567-e89b-42d3-a456-426614174001';
@@ -354,6 +356,14 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(invoke.mock.calls).toContainEqual(['list_assessment_postings', {input: scope}]);
   expect(host.textContent).toContain(listing.url);
   expect(host.textContent).toContain('Source unverified');
+  const evidence = host.querySelector<HTMLElement>('.vacancy-assessment > section.manual-listing-evidence');
+  expect(evidence).not.toBeNull();
+  const heading = evidence!.querySelector(':scope > h3');
+  expect(heading?.textContent).toBe(listing.title);
+  expect(heading?.id).toBeTruthy();
+  expect(evidence!.getAttribute('aria-labelledby')).toBe(heading?.id);
+  expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading?.id)).toEqual([heading]);
+  expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(listing.excerpt);
   expect(host.querySelector('option[value=advertised]')).toBeNull();
   button(host, 'Back to vacancy').click();
   expect(document.activeElement).toBe(origin);
@@ -382,6 +392,358 @@ it('reopens a manual packet with local export and no delivery or Agent adoption 
   button(host, 'Export Word documents').click(); await settle();
   expect(native.mock.calls.some(c => c[0] === 'export_application_packet')).toBe(true);
   mounted.dispose();
+});
+
+describe('manual application workspace from the saved Agent listing', () => {
+  const goal = { id: goalId, title: source.goalTitle, aim: null, createdAt: '2026-12-01T10:20:30.000000Z' };
+  const namesake = { ...listing, listingId: '123e4567-e89b-42d3-a456-426614174020',
+    url: 'https://work.example/jobs/river-other', excerpt: 'A different job with the same title.' };
+  const vacancy = (item: typeof listing) => ({
+    id: 'manual:' + item.listingId, title: item.title, employer: item.employer, provider: 'Manual', observedAt: item.enteredAt,
+  });
+  const retained = { id: 'retained-job', title: 'Retained fieldwork job', employer: null, provider: 'Panta', observedAt: enteredAt };
+  const savedAt = '2026-12-01T10:30:00Z';
+  const operationId = '123e4567-e89b-42d3-a456-426614174021';
+  const assessment: Assessment = {
+    request: { operationId, interpretedAt: enteredAt,
+      draft: { selection, criteria: { placement: null, pay: null, office: { maximum: 3, evidence: null } } } },
+    preview: { source: choice.source, interpretedAt: enteredAt, findings: [{
+      criterion: 'Office days', expected: 'Up to three days', observed: null, origin: 'Entered manually',
+      quote: null, outcome: 'unknown', reason: 'Ask about the office schedule.', followUp: null,
+    }] },
+    savedAt,
+  };
+  const packetSavedAt = '2026-12-01T10:35:00Z';
+  const history = { postings: [choice], facts: [], history: [{
+    version: 1, savedAt: packetSavedAt, operationId: '123e4567-e89b-42d3-a456-426614174023',
+  }] };
+  const query = 'water engineer';
+  const draft = 'I would bring my river survey experience to this job.';
+  const running: AgentTurn = {
+    id: '123e4567-e89b-42d3-a456-426614174022', goalId, instruction: 'Review the saved goal',
+    modelId: 'synthetic-model', contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+    status: 'running', modelCalls: 1, toolCalls: 0, entries: [],
+  };
+
+  function fixture() {
+    const host = root();
+    let state: AgentSnapshot = {
+      goalId, revision: 0, context: { note: '', selectedVacancyId: retained.id, selectedVacancy: retained },
+      vacancies: [], assessment: null, packet: null, applications: [], turns: [], events: [],
+      plan: [{ id: 'search', label: 'Find opportunities', status: 'ready', detail: 'Find a saved job.' }],
+    };
+    let sessionRead: Promise<AgentSnapshot> | undefined;
+    let packetRead: Promise<typeof history> | undefined;
+    let nextRequest = 30;
+    const agent = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'get_goal_agent_session') {
+        const pending = sessionRead;
+        sessionRead = undefined;
+        return pending ?? state;
+      }
+      if (command === 'get_goal_manual_listing') {
+        return [listing, namesake].find(item => item.listingId === args?.listingId && item.goalId === args?.goalId);
+      }
+      if (command === 'update_goal_agent_session') {
+        state = { ...state, revision: state.revision + 1, vacancies: [vacancy(listing), vacancy(namesake)] };
+        return state;
+      }
+      if (command === 'control_goal_agent_turn') {
+        expect(args?.input).toMatchObject({ goalId, turnId: running.id, action: 'stop' });
+        state = { ...state, revision: state.revision + 1, turns: [{ ...running, status: 'stopped' }] };
+        return state;
+      }
+      throw new Error('Unexpected Agent command ' + command);
+    });
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'list_assessment_postings') return [choice];
+      if (command === 'list_vacancy_assessments') return [assessment];
+      if (command === 'get_packet_context') {
+        expect(args?.input).toEqual(scope);
+        const pending = packetRead;
+        packetRead = undefined;
+        return pending ?? history;
+      }
+      throw new Error('Unavailable on this device');
+    });
+    const mounted = mountApp(host, {
+      entrance: false, makeId: () => '123e4567-e89b-42d3-a456-4266141740' + nextRequest++,
+      adapter: createGoalAdapter(async command => command === 'get_today' ? { recentGoal: goal } : goal),
+      agentAdapter: createAgentAdapter(agent),
+      readAgentChoices: async () => ({ models: [], accounts: [] }),
+    });
+    function delaySession() {
+      let resolve!: (value: AgentSnapshot) => void;
+      sessionRead = new Promise(done => { resolve = done; });
+      return (changes: Partial<AgentSnapshot> = {}) => {
+        state = { ...state, revision: state.revision + 1, ...changes };
+        resolve(state);
+      };
+    }
+    function delayPacket() {
+      let resolve!: (value: typeof history) => void;
+      packetRead = new Promise(done => { resolve = done; });
+      return () => resolve(history);
+    }
+    async function openListing(entry: 'Agent' | 'direct saved search' = 'Agent') {
+      const action = (name: string) => host.querySelector<HTMLButtonElement>('[data-action="' + name + '"]')!;
+      await settle();
+      action('open-recent').click(); await settle();
+      action(entry === 'Agent' ? 'open-agent' : 'open-saved-search').click(); await settle();
+      const opportunities = host.querySelector<HTMLElement>('.agent-saved')!;
+      const terms = opportunities.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      if (entry === 'direct saved search') expect(document.activeElement).toBe(terms);
+      write(terms, query);
+      terms.setSelectionRange(1, 6, 'backward');
+      const search = button(opportunities, 'Search saved vacancies');
+      search.click(); await settle();
+      expect(agent.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toEqual([
+        ['update_goal_agent_session', { input: { goalId, requestId: expect.any(String), expectedRevision: 0,
+          action: { kind: 'search_saved_vacancies', terms: query } } }],
+      ]);
+      const row = (item: typeof listing) => opportunities.querySelector<HTMLButtonElement>(
+        '[data-agent-focus="saved-listing-manual:' + item.listingId + '"]',
+      )!;
+      const originalRow = row(listing);
+      const otherRow = row(namesake);
+      expect(originalRow.getAttribute('aria-label')).toContain(listing.listingId);
+      expect(otherRow.getAttribute('aria-label')).toContain(namesake.listingId);
+      originalRow.click(); await settle();
+      const backToResults = button(opportunities, 'Back to saved results');
+      const assess = button(opportunities, 'Assess for this goal');
+      assess.focus(); assess.click(); await settle();
+      expect(opportunities.hidden).toBe(false);
+      button(opportunities, 'Open assessment from ' + savedAt).click();
+      expect(opportunities.textContent).toContain('Ask about the office schedule.');
+      button(opportunities, 'Back to vacancy').click();
+      expect(document.activeElement).toBe(assess);
+      return { opportunities, terms, search, originalRow, otherRow, backToResults,
+        prepare: button(opportunities, 'Prepare application packet'), row };
+    }
+    return { host, agent, openListing, delayPacket, delaySession, dispose: mounted.dispose };
+  }
+
+  function write(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    field.focus();
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function editor(host: HTMLElement) {
+    return host.querySelector<HTMLElement>('section.packet-editor')!;
+  }
+  function answer(packet: HTMLElement) {
+    return [...packet.querySelectorAll('label')].find(label => label.textContent === 'Why are you applying?')!
+      .control as HTMLTextAreaElement;
+  }
+  function instruction(host: HTMLElement) {
+    return host.querySelector<HTMLTextAreaElement>('#agent-instruction')!;
+  }
+
+  it.each(['Agent', 'direct saved search'] as const)('opens one visible workspace from %s and restores the original listing', async entry => {
+    const view = fixture();
+    try {
+      const { opportunities, terms, prepare, originalRow, otherRow, backToResults } = await view.openListing(entry);
+      const complete = view.delayPacket();
+      const conversation = instruction(view.host).closest('section')!;
+      const arrival = vi.fn((event: FocusEvent) => {
+        const target = event.target as HTMLElement;
+        return target.closest('section.packet-editor')?.parentElement;
+      });
+      view.host.addEventListener('focusin', arrival);
+      prepare.click();
+
+      const packet = editor(view.host);
+      const workspace = packet.parentElement!;
+      expect(document.activeElement).toBe(packet.querySelector(':scope > h2'));
+      expect(arrival.mock.results.map(result => result.value)).toEqual([workspace]);
+      expect(workspace.matches('div:not([role], [aria-label], [aria-labelledby], [tabindex])')).toBe(true);
+      expect(workspace.previousElementSibling).toBe(opportunities);
+      expect(workspace.nextElementSibling).toBe(conversation);
+      expect(workspace.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+      expect(opportunities.hidden).toBe(true);
+      expect([terms, prepare, backToResults, originalRow, otherRow].every(control => opportunities.contains(control))).toBe(true);
+      expect(instruction(view.host).closest('[hidden], [inert]')).toBeNull();
+      expect(button(view.host, 'Back to goal').closest('[hidden], [inert]')).toBeNull();
+      const check = button(view.host, 'Check session');
+      expect(check.closest('[hidden], [inert]')).toBeNull();
+      expect(packet.textContent).toContain(listing.listingId);
+
+      const checked = view.delaySession();
+      check.click();
+      checked(); await settle();
+      expect(opportunities.hidden).toBe(true);
+      expect(editor(view.host)).toBe(packet);
+      expect(document.activeElement).toBe(packet.querySelector(':scope > h2'));
+
+      complete(); await settle();
+      expect(editor(view.host)).toBe(packet);
+      expect(packet.textContent).toContain('Open version 1 · ' + packetSavedAt);
+      expect(packet.textContent).not.toContain(namesake.listingId);
+      expect(arrival).toHaveBeenCalledTimes(1);
+
+      write(answer(packet), draft);
+      button(packet, 'Back to listing').click(); await settle();
+      expect(editor(view.host)).toBeNull();
+      expect(opportunities.hidden).toBe(false);
+      expect(document.activeElement).toBe(prepare);
+      backToResults.click();
+      expect(document.activeElement).toBe(originalRow);
+      expect(document.activeElement).not.toBe(otherRow);
+      expect([terms.value, terms.selectionStart, terms.selectionEnd, terms.selectionDirection]).toEqual([query, 1, 6, 'backward']);
+      expect(opportunities.querySelector('.agent-retained-vacancy')?.textContent).toContain(retained.title);
+      expect(view.agent.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+      expect(invoke.mock.calls.filter(([name]) => name === 'get_packet_context')).toEqual([
+        ['get_packet_context', { input: scope }],
+      ]);
+      expect(invoke.mock.calls.map(([name]) => name)).not.toContain('get_application_packet');
+      expect(invoke.mock.calls.map(([name]) => name)).not.toContain('save_application_packet');
+    } finally { view.dispose(); }
+  });
+
+  it.each(['Search button', 'Search Enter', 'Back to saved results', 'Plan jump'] as const)(
+    'refuses a parked %s while the original application has unsaved answers', async attempt => {
+      const view = fixture();
+      try {
+        const { terms, search, prepare, backToResults } = await view.openListing();
+        const plan = view.host.querySelector<HTMLAnchorElement>('[data-agent-focus="plan-search"]')!;
+        expect(plan.hash).toBe('#agent-opportunities');
+        prepare.click(); await settle();
+        const packet = editor(view.host);
+        const motivation = answer(packet);
+        write(motivation, draft);
+        motivation.setSelectionRange(3, 9, 'backward');
+        view.agent.mockClear();
+        const hash = window.location.hash;
+        switch (attempt) {
+          case 'Search button': search.click(); break;
+          case 'Search Enter': terms.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); break;
+          case 'Back to saved results': backToResults.click(); break;
+          case 'Plan jump': plan.click(); break;
+        }
+        await settle();
+        expect(editor(view.host)).toBe(packet);
+        expect(document.activeElement).toBe(motivation);
+        expect([motivation.value, motivation.selectionStart, motivation.selectionEnd, motivation.selectionDirection])
+          .toEqual([draft, 3, 9, 'backward']);
+        expect(view.agent).not.toHaveBeenCalled();
+        expect(window.location.hash).toBe(hash);
+      } finally { view.dispose(); }
+    },
+  );
+
+  it('keeps the delayed packet and later conversation focus through a session check and Stop', async () => {
+    const view = fixture();
+    try {
+      const { opportunities, prepare } = await view.openListing();
+      const complete = view.delayPacket();
+      prepare.click();
+      const packet = editor(view.host);
+      const check = button(view.host, 'Check session');
+      const checked = view.delaySession();
+      check.click();
+      instruction(view.host).focus();
+      checked({ turns: [running] });
+      await settle();
+      expect(document.activeElement).toBe(instruction(view.host));
+      expect(opportunities.hidden).toBe(true);
+      expect(editor(view.host)).toBe(packet);
+
+      complete(); await settle();
+      expect(document.activeElement).toBe(instruction(view.host));
+      expect(editor(view.host)).toBe(packet);
+      const motivation = answer(packet);
+      write(motivation, draft);
+      const stop = button(view.host, 'Stop turn');
+      expect(stop.closest('[hidden], [inert]')).toBeNull();
+      expect(stop.getAttribute('aria-disabled')).not.toBe('true');
+      stop.focus(); stop.click(); await settle();
+      expect(view.agent.mock.calls.filter(([name]) => name === 'control_goal_agent_turn')).toHaveLength(1);
+      expect(opportunities.hidden).toBe(true);
+      expect(editor(view.host)).toBe(packet);
+      expect(answer(packet)).toBe(motivation);
+      expect(motivation.value).toBe(draft);
+    } finally { view.dispose(); }
+  });
+
+  it.each(['packet answer', 'conversation'] as const)(
+    'retires the invalidated packet without moving focus from unrelated %s controls', async focus => {
+      const view = fixture();
+      try {
+        const { opportunities, prepare, otherRow } = await view.openListing();
+        prepare.click(); await settle();
+        const packet = editor(view.host);
+        const motivation = answer(packet);
+        write(motivation, draft);
+        const checked = view.delaySession();
+        button(view.host, 'Check session').click();
+        const prior = focus === 'conversation' ? instruction(view.host) : motivation;
+        prior.focus();
+        checked({ vacancies: [vacancy(namesake)] });
+        await settle();
+        expect(packet.isConnected).toBe(false);
+        expect(editor(view.host)).toBeNull();
+        expect(opportunities.hidden).toBe(false);
+        expect(otherRow.isConnected).toBe(true);
+        expect(document.activeElement).toBe(focus === 'conversation' ? prior : view.host.querySelector('#agent-saved-results'));
+        expect(document.activeElement).not.toBe(otherRow);
+        expect(view.agent.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+      } finally { view.dispose(); }
+    },
+  );
+
+  it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
+    const view = fixture();
+    const returns: Array<() => void> = [];
+    const mounting = vi.spyOn(applicationPacket, 'mountEnteredApplication').mockImplementation((...args) => {
+      returns.push(args[2]);
+      return mountEnteredApplication(...args);
+    });
+    try {
+      const { opportunities, prepare } = await view.openListing();
+      const complete = view.delayPacket();
+      prepare.click();
+      const older = editor(view.host);
+      expect(mounting).toHaveBeenNthCalledWith(1, older.parentElement, scope, expect.any(Function),
+        { listing, goalTitle: goal.title }, expect.objectContaining({
+          factVisitState: expect.any(Function), openFact: expect.any(Function),
+        }));
+      button(older, 'Back to listing').click();
+      expect(document.activeElement).toBe(prepare);
+      prepare.click(); await settle();
+      const newer = editor(view.host);
+      expect(newer).not.toBe(older);
+      expect(returns).toHaveLength(2);
+      const motivation = answer(newer);
+      write(motivation, draft);
+      returns[0]();
+      complete(); await settle();
+      expect(older.isConnected).toBe(false);
+      expect(editor(view.host)).toBe(newer);
+      expect(opportunities.hidden).toBe(true);
+      expect(document.activeElement).toBe(motivation);
+      expect(motivation.value).toBe(draft);
+      expect(invoke.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(2);
+    } finally { mounting.mockRestore(); view.dispose(); }
+  });
+
+  it('retires the parked search and delayed editor when the Agent session is disposed', async () => {
+    const view = fixture();
+    try {
+      const { opportunities, prepare } = await view.openListing();
+      const complete = view.delayPacket();
+      prepare.click();
+      const packet = editor(view.host);
+      button(view.host, 'Back to goal').click(); await settle();
+      expect(view.host.querySelector('h1')?.textContent).toBe(goal.title);
+      expect(packet.isConnected).toBe(false);
+      expect(opportunities.isConnected).toBe(false);
+      const focus = document.activeElement;
+      complete(); await settle();
+      expect(editor(view.host)).toBeNull();
+      expect(document.activeElement).toBe(focus);
+      expect(view.agent.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
+    } finally { view.dispose(); }
+  });
 });
 
 describe('entered packet save recovery', () => {
