@@ -10,8 +10,8 @@ use std::{
 
 type VisibilityCheck = Box<dyn FnOnce(&Path, &str)>;
 thread_local! {
-    static VISIBLE: RefCell<Option<VisibilityCheck>> = RefCell::new(None);
-    static BEFORE_PUBLISH: RefCell<Option<VisibilityCheck>> = RefCell::new(None);
+    static VISIBLE: RefCell<Option<VisibilityCheck>> = const { RefCell::new(None) };
+    static BEFORE_PUBLISH: RefCell<Option<VisibilityCheck>> = const { RefCell::new(None) };
 }
 
 pub(super) fn before_publish(root: &Path, leaf: &str) {
@@ -38,6 +38,10 @@ fn descriptors() -> BTreeSet<RawFd> {
         .collect()
 }
 
+#[allow(
+    clippy::useless_conversion,
+    reason = "Linux stat field widths vary by ABI"
+)]
 fn database_identity(fd: RawFd) -> Option<(u64, u64)> {
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // fstat does not open or close this descriptor.
@@ -193,7 +197,7 @@ fn competing_creator_keeps_the_winner_and_retires_only_its_own_stage() {
         .save_retained_match(GOAL, &lead("Contender"), at)
         .unwrap();
     assert!(
-        matches!(fs::read_dir(dir).unwrap().collect::<Result<Vec<_>, _>>().unwrap().as_slice(), [leaf] if leaf.file_name() == VACANCIES)
+        matches!(fs::read_dir(dir).unwrap().collect::<Result<Vec<_>, _>>().unwrap().as_slice(), [leaf] if leaf.file_name() == std::ffi::OsStr::new(VACANCIES))
     );
     let record = store
         .get(GOAL, &VacancyStore::id(GOAL, LISTING))

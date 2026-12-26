@@ -16,6 +16,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[cfg(all(test, target_os = "linux"))]
 mod creation_tests;
+#[cfg(target_os = "linux")]
+mod destination_creation;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
 #[cfg(target_os = "linux")]
@@ -106,16 +108,7 @@ pub(crate) fn open_private_database(
                     options.mode(0o600);
                 }
                 match options.open(path) {
-                    Ok(file) => {
-                        #[cfg(all(test, target_os = "linux"))]
-                        if let Some((root, leaf)) = path
-                            .parent()
-                            .zip(path.file_name().and_then(|name| name.to_str()))
-                        {
-                            creation_tests::visible(root, leaf);
-                        }
-                        drop(file);
-                    }
+                    Ok(file) => drop(file),
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
                     Err(_) => return Err(VacancyError::store()),
                 }
@@ -137,13 +130,48 @@ pub(crate) fn open_private_database(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    configure_private_database(&db)?;
+    Ok(Some(db))
+}
+
+fn configure_private_database(db: &Connection) -> Result<(), VacancyError> {
     db.busy_timeout(Duration::from_millis(500))?;
     let journal: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     if !journal.eq_ignore_ascii_case("delete") {
         return Err(VacancyError::store());
     }
     db.pragma_update(None, "synchronous", "EXTRA")?;
-    Ok(Some(db))
+    Ok(())
+}
+
+pub(crate) fn open_destination_database(
+    dir: &Path,
+    leaf: &str,
+    create: bool,
+) -> Result<Option<Connection>, VacancyError> {
+    let path = dir.join(leaf);
+    #[cfg(target_os = "linux")]
+    {
+        let existing = open_private_database(&path, false)?;
+        if existing.is_some() || !create {
+            return Ok(existing);
+        }
+        let binding = destination_creation::publish_empty(dir, leaf)?;
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        binding
+            .rollback_header(&db, true)
+            .map_err(|_| VacancyError::store())?;
+        retained_destination::original_handle(&db)?;
+        configure_private_database(&db)?;
+        binding.recheck().map_err(|_| VacancyError::store())?;
+        retained_destination::original_handle(&db)?;
+        Ok(Some(db))
+    }
+    #[cfg(not(target_os = "linux"))]
+    open_private_database(&path, create)
 }
 
 #[derive(Clone)]
@@ -157,8 +185,7 @@ impl VacancyStore {
         }
     }
     pub(crate) fn connection(&self, create: bool) -> Result<Option<Connection>, VacancyError> {
-        let path = self.dir.join(LEAF);
-        let Some(mut db) = open_private_database(&path, create)? else {
+        let Some(mut db) = open_destination_database(&self.dir, LEAF, create)? else {
             return Ok(None);
         };
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;

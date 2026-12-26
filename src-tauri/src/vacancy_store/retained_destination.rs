@@ -3,7 +3,7 @@ use crate::{
     career_document_db::{check_binding, check_read_snapshot, open_bound_initialized_read},
     store_file::StoreFile,
 };
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 
 fn directory_identity(root: &Path) -> Result<(u64, u64), VacancyError> {
     let meta = fs::symlink_metadata(root).map_err(|_| VacancyError::store())?;
@@ -49,7 +49,7 @@ fn bind_optional(root: &Path, leaf: &str) -> Result<Option<StoreFile>, VacancyEr
 }
 
 // The Unix SQLite VFS compares the open database inode with its current path.
-fn original_handle(db: &Connection) -> Result<(), VacancyError> {
+pub(super) fn original_handle(db: &Connection) -> Result<(), VacancyError> {
     let mut moved: std::ffi::c_int = -1;
     // The main file is owned by SQLite for this borrow. The control writes one int.
     let rc = unsafe {
@@ -104,32 +104,7 @@ pub(crate) fn write<T, U>(
     let profile = directory_identity(root)?;
     let binding = match bind_optional(root, leaf)? {
         Some(binding) => binding,
-        None => {
-            match OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(root.join(leaf))
-            {
-                Ok(file) => {
-                    #[cfg(test)]
-                    super::creation_tests::visible(root, leaf);
-                    let binding =
-                        StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
-                    if !binding
-                        .matches_handle(&file)
-                        .map_err(|_| VacancyError::store())?
-                    {
-                        return Err(VacancyError::store());
-                    }
-                    binding
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                    StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?
-                }
-                Err(_) => return Err(VacancyError::store()),
-            }
-        }
+        None => super::destination_creation::publish_empty(root, leaf)?,
     };
     if binding.witness().map_err(|_| VacancyError::store())?.0 != profile {
         return Err(VacancyError::store());

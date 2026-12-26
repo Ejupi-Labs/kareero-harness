@@ -1,7 +1,7 @@
 //! Explicitly retained Panta references and durable operation fences.
 use crate::{
     vacancies::{Lead, VacancyError},
-    vacancy_store::open_private_database,
+    vacancy_store::open_destination_database,
 };
 use rusqlite::{Connection, TransactionBehavior, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,7 @@ fn validate(
 }
 
 pub(crate) fn connection(dir: &Path, create: bool) -> Result<Option<Connection>, VacancyError> {
-    let Some(mut db) = open_private_database(&dir.join(LEAF), create)? else {
+    let Some(mut db) = open_destination_database(dir, LEAF, create)? else {
         return Ok(None);
     };
     let deadline = Instant::now() + Duration::from_millis(500);
