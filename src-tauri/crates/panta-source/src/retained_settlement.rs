@@ -223,7 +223,7 @@ fn read_link(
             ordinal: 1,
             format: 1,
         };
-        let outcome = decode(&binding, bytes, digest)?;
+        let outcome = decode(&binding, bytes, &digest)?;
         let (expected_state, deadline, provider_wide) = match &outcome {
             RetainedFirstOutcome::Failure { failure, .. } => match failure {
                 RetainedFirstFailure::Dispatched {
@@ -342,7 +342,7 @@ fn settled_outcome(
             )
         }
         FirstSettlement::Page { page, request_id } => {
-            let page = page.into_original_first(operation)?;
+            let page = Box::new(page.into_original_first(operation)?);
             return Ok((Outcome::Page { page, request_id }, Settlement::Finished));
         }
     };

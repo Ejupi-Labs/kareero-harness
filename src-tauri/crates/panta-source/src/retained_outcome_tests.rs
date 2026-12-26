@@ -42,7 +42,7 @@ fn page(
     jobs: Vec<Value>,
     echo: &str,
     next: Option<u16>,
-) -> crate::SearchPage {
+) -> Box<crate::SearchPage> {
     let body = serde_json::to_vec(&json!({
         "count": null, "page_count": jobs.len(), "limit": 5, "offset": 0,
         "has_more": next.is_some(), "next_offset": next, "snapshot_at": "2026-12-01T00:00:00Z",
@@ -56,6 +56,7 @@ fn page(
             received_at: OffsetDateTime::from_unix_timestamp(2).unwrap(),
             body: &body,
         })
+        .map(Box::new)
         .unwrap()
 }
 

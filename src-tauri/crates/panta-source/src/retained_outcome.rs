@@ -84,7 +84,7 @@ impl Binding<'_> {
 
 pub enum Outcome {
     Page {
-        page: SearchPage,
+        page: Box<SearchPage>,
         request_id: Option<String>,
     },
     Failure {
@@ -518,7 +518,7 @@ pub(super) fn decode(
             duplicates: metadata.duplicates,
         };
         Outcome::Page {
-            page,
+            page: Box::new(page),
             request_id: metadata.request_id,
         }
     } else {
