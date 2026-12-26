@@ -624,7 +624,7 @@ def original_process(pid, generation, *, reviewed=False):
             raise ValueError("reader-session")
 
 
-def verify_reviewed_document(rows, index, pid, client, *, live=False):
+def verify_reviewed_document(rows, index, pid, client, *, live=False, passive_save=None):
     def parent_ids(row):
         while row["parent"] is not None:
             row = index[row["parent"]]
@@ -688,8 +688,12 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
             or not {row["id"] for row in focused if row is not leaf} <= set(parent_ids(leaf))):
         raise ValueError("reader-state")
     if scrolled:
-        if not {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"} <= set(leaf["states"]):
-            raise ValueError("reader-state")
+        states = set(leaf["states"])
+        if not {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"} <= states:
+            if (not live or passive_save is None or {"ENABLED", "SENSITIVE", "EDITABLE"} & states
+                    or not {"VISIBLE", "SHOWING", "FOCUSED", "FOCUSABLE"} <= states):
+                raise ValueError("reader-state")
+            passive_save(leaf)
         if (not rectangle_contains(frame["rect"], client) or not rectangle_contains(document["rect"], client)
                 or document["rect"][1] >= y or not rectangle_contains(client, leaf["rect"])
                 or not rectangle_contains(document["rect"], leaf["rect"])):
@@ -732,8 +736,68 @@ def verify_live_embedding(rows, index, edge, owner):
     if any((row["native"][:2], row["native"][3]) != (pane[:2], pane[3]) for row in embedded):
         raise ValueError("reader-owner-crossing-binding")
 
+def verify_passive_receipt_save(rows, receipt, save, leaf):
+    from installed_capture_window import (REVIEWED_FOLDER, REVIEWED_RESULT, REVIEWED_SAVE, WORD_FILE_PENDING,
+                                          receipt_descendants, reviewed_folder_receipt_carrier)
+    from installed_inbox_check import CheckFailure
+
+    binding_fault = "reviewed-word-folder-binding"
+    status_fault = "reviewed-word-folder-status"
+    try:
+        if reviewed_folder_receipt_carrier(rows, binding_fault) is not receipt:
+            raise ValueError(binding_fault)
+    except CheckFailure as error:
+        raise ValueError(binding_fault) from error
+    if (save is not leaf or save["role"] not in ("button", "push button")
+            or save["parent"] != receipt["id"] or save["native"][:2] != receipt["native"][:2]):
+        raise ValueError(binding_fault)
+
+    owned = receipt_descendants(rows, receipt)
+    visible = [row for row in rows if "VISIBLE" in row["states"]]
+    result_messages = WORD_FILE_PENDING | {REVIEWED_RESULT}
+    status_roles = {"status", "status bar", "paragraph", "section-text", "text", "static", "section"}
+
+    def has_exact_value(row, expected):
+        values = {row["name"], row["text"]} - {""}
+        if values == {expected}:
+            return True
+        if row["text"] != "\ufffc" or row["name"] not in ("", expected):
+            return False
+        direct = [child for child in rows if child["parent"] == row["id"]]
+        return (len(direct) == 1 and direct[0]["role"] in {"paragraph", "text", "static", "section-text"}
+                and direct[0]["native"][:2] == row["native"][:2]
+                and "VISIBLE" in direct[0]["states"] and "EDITABLE" not in direct[0]["states"]
+                and {direct[0]["name"], direct[0]["text"]} - {""} == {expected}
+                and not any(child["parent"] == direct[0]["id"] for child in rows))
+
+    messages = [(row, message) for row in visible if row["role"] in status_roles
+                for message in result_messages if has_exact_value(row, message)]
+    roots = [(row, message) for row, message in messages
+             if not any(row in receipt_descendants(rows, ancestor)
+                        for ancestor, _ in messages if ancestor is not row)]
+    if (len(roots) != 1 or roots[0][0]["parent"] != receipt["id"]
+            or any(row not in owned or row["native"][:2] != receipt["native"][:2]
+                   or message != roots[0][1] for row, message in messages)
+            or any(value.startswith(("Kareero could not confirm the export.",
+                                      "The reviewed Word files changed", "The files may already exist."))
+                   for row in visible for value in (row["name"], row["text"]))
+            or any(row["role"] in status_roles and
+                   (({row["name"], row["text"]} & result_messages)
+                    or (row["parent"] == receipt["id"] and (row["name"] or row["text"])))
+                   and not any(candidate is row for candidate, _ in messages) for row in visible)):
+        raise ValueError(status_fault)
+    pending = roots[0][1] in WORD_FILE_PENDING
+    expected = REVIEWED_SAVE if pending else "Word files saved"
+    if (save["name"] != expected or not has_exact_value(save, expected)
+            or any(row is not save and row["role"] in ("button", "push button")
+                   and ({row["name"], row["text"]} & {REVIEWED_SAVE, "Word files saved"}) for row in visible)):
+        raise ValueError(binding_fault)
+    if pending and any({row["name"], row["text"]} & {REVIEWED_FOLDER, "Copy folder path"} for row in visible):
+        raise ValueError(status_fault)
+
+
 def read_form(pid, generation, *, reviewed_client=None, references=None, receipt_scope=None,
-              receipt_identity=None):
+              receipt_identity=None, receipt_save_path=None):
     import pyatspi as at
     from gi.repository import GLib
 
@@ -761,6 +825,12 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
     scoped_nodes = {}
     receipt_path, anchored = receipt_scope if receipt_scope is not None else ((), {})
     scope_prefixes = {path[:length] for path in anchored for length in range(1, len(path) + 1)}
+    if receipt_save_path is not None and (
+            not reviewed or references is None or receipt_identity is None or receipt_scope is None
+            or receipt_path not in anchored or receipt_save_path[:-1] != receipt_path
+            or receipt_save_path not in anchored or anchored[receipt_save_path][1] not in ("button", "push button")
+            or anchored[receipt_save_path][:1] != anchored[receipt_path][:1]):
+        raise ValueError("reviewed-word-folder-binding")
 
     def owner_error(detail):
         return ValueError("reader-owner-" + detail if references is not None else "reader-owner")
@@ -1070,6 +1140,11 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
                 raise ValueError("reader-tree-final")
             if parent is not None and reviewed_value(node.get_index_in_parent, "reverse-position") != position:
                 raise ValueError("reader-reverse-position")
+        if (receipt_save_path is not None and node == scoped_nodes[receipt_save_path]
+                and "FOCUSED" in current_states and not {"ENABLED", "SENSITIVE"} & set(current_states)
+                and any(relation.getRelationType() == at.RELATION_LABELLED_BY
+                        for relation in node.getRelationSet())):
+            raise ValueError("reviewed-word-folder-binding")
         if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
                     or text(node, required=complete_text(record["role"], current_states)) != record["text"]
@@ -1102,7 +1177,14 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         if references is None:
             verify_reviewed_document(records, index, pid, reviewed_client)
         else:
-            verify_reviewed_document(records, index, pid, reviewed_client, live=True)
+            def passive_save(leaf):
+                receipt_node = scoped_nodes[receipt_path]
+                save_node = scoped_nodes[receipt_save_path]
+                verify_passive_receipt_save(records, records[tree_nodes[receipt_node]],
+                                            records[tree_nodes[save_node]], leaf)
+
+            verify_reviewed_document(records, index, pid, reviewed_client, live=True,
+                                     passive_save=passive_save if receipt_save_path is not None else None)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise owner_error("final-generation")
@@ -1197,7 +1279,7 @@ def serve_reviewed_folder(pid, generation, client):
     from installed_desktop_window import text_values
 
     request = json.loads(sys.stdin.buffer.read(MAX_REPLY + 1))
-    receipt_path, anchored = request["plan"]
+    receipt_path, anchored, save_path = request["plan"]
     scope = (tuple(receipt_path), {
         tuple(path): (tuple(owner), role, name, text) for path, (owner, role, name, text) in anchored
     })
@@ -1216,7 +1298,7 @@ def serve_reviewed_folder(pid, generation, client):
 
     while time.monotonic() < deadline:
         rows = read_form(pid, generation, reviewed_client=client, references=references,
-                         receipt_scope=scope, receipt_identity=identities)
+                         receipt_scope=scope, receipt_identity=identities, receipt_save_path=tuple(save_path))
         rows = decode_rows(json.dumps(rows, ensure_ascii=False).encode(), live=True)
         field = reviewed_folder_receipt_projection(rows, client, other, original)
         if field is None:

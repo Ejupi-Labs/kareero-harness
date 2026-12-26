@@ -1050,7 +1050,8 @@ def folder_receipt_plan(rows, proof):
         require(len(digests) == 1, reason)
         selected.extend((headings[0], digests[0]))
     save = next((row for row in rows if row["native"] == proof[2][0]), None)
-    require(save is not None and save in receipt_descendants(rows, region), reason)
+    require(save is not None and save["parent"] == region["id"]
+            and save.get("actual_parent", save["parent"]) == region["id"], reason)
     expected = {}
     for row in [region, save, *selected]:
         pin_text = row in selected or row is region
@@ -1060,7 +1061,7 @@ def folder_receipt_plan(rows, proof):
                                 row["text"] if pin_text and row is not region else None))
             row = index[row["parent"]] if row["parent"] is not None else None
             pin_text = False
-    return paths[region["id"]], tuple(expected.items())
+    return paths[region["id"]], tuple(expected.items()), paths[save["id"]]
 
 
 def read_reviewed_folder(window, other, original, *, plan=None, subject=None, viewport=None):

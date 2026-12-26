@@ -508,7 +508,9 @@ class CapturedAttachmentControls(unittest.TestCase):
         operation = next(row for row in rows if row["name"].startswith("Saved operation"))
         summaries = [row for row in rows if row["name"] == "SHA-256"]
         proof = ((operation["native"],), tuple(row["native"] for row in summaries), (save["native"],), None)
-        _, anchors = capture.folder_receipt_plan(rows, proof)
+        receipt_path, anchors, save_path = capture.folder_receipt_plan(rows, proof)
+        self.assertEqual(save_path[:-1], receipt_path)
+        self.assertEqual(dict(anchors)[save_path], (save["native"][:2], "push button", None, None))
         leaves = [(role, name) for _, (_, role, name, _) in anchors]
         self.assertIn(("heading", "CV.docx"), leaves)
         self.assertIn(("heading", "Cover letter.docx"), leaves)
@@ -527,7 +529,8 @@ class CapturedAttachmentControls(unittest.TestCase):
 
     def test_reviewed_folder_landmark_is_the_unique_original_save_carrier_at_both_boundaries(self):
         before, carrier, _, proof = self.landmark_receipt_plan_fixture()
-        route, anchors = capture.folder_receipt_plan(before, proof)
+        route, anchors, save_path = capture.folder_receipt_plan(before, proof)
+        self.assertEqual(save_path[:-1], route)
         self.assertEqual(dict(anchors)[route],
                          (carrier["native"][:2], "landmark", "Word file save result", None))
         after, receipt, _, _, field = self.scoped_reviewed_folder_rows()
