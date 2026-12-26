@@ -505,7 +505,7 @@ async fn authorized_page_has_one_first_poll_and_one_arrival_across_concurrent_la
         })
     };
     let (a, b) = std::thread::scope(|scope| {
-        let competitor = scope.spawn(&launch);
+        let competitor = scope.spawn(launch);
         let other = launch();
         (competitor.join().unwrap(), other)
     });
