@@ -217,8 +217,13 @@ class FirefoxTransferTests(unittest.TestCase):
 
                 session.send_once.side_effect = send_once
                 session.dismiss_receipt.side_effect = dismiss_receipt
-                with (patch("installed_firefox_popup.FirefoxSession", return_value=session),
-                      patch("installed_inbox_window.create_goal"),
+                factory = Mock(return_value=session)
+                native_modules = {
+                    'installed_firefox_popup': SimpleNamespace(FirefoxSession=factory),
+                    'installed_inbox_window': SimpleNamespace(create_goal=Mock(), earlier_goal=Mock(),
+                                                              later_goal_empty=Mock()),
+                }
+                with (patch.dict(sys.modules, native_modules),
                       patch.object(visit, 'visit', side_effect=lambda *_: nullcontext(Mock())),
                       patch.object(visit, 'paired', return_value=nullcontext()),
                       patch.object(visit, 'fixture', return_value=nullcontext()),
@@ -232,6 +237,7 @@ class FirefoxTransferTests(unittest.TestCase):
                 self.assertEqual(timeline, ["send", "handoff"] + (["desktop", "inbox"] if outcome == "accepted" else []))
                 self.assertEqual(receipt['permissionReturn'], 'retained')
                 self.assertEqual(receipt['observations'].count('firefox-receipt-confirmed'), 1)
+                factory.assert_called_once_with(Path('/synthetic-firefox'), self.home / visit.XPI)
                 session.close.assert_not_called()
                 session.retire.assert_called_once()
 
