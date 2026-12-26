@@ -960,13 +960,15 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
   };
   const words = 'My newer draft for the entered stream survey.';
 
-  async function visit(origin: Entry, label: 'Cancel' | 'Return to saved documents', manualFacts: Fact[] = facts) {
+  async function visit(origin: Entry, label: 'Cancel' | 'Return to saved documents', manualFacts: Fact[] = facts, connected = false) {
     const peer = publicApplicationPeer(false, false, label === 'Cancel' && origin === 'Direct' ? 'other' : 'exact');
     const operation = { ...manualScope, operationId: fixtureId(882), digest: 'c'.repeat(64) };
     let receipt: Saved | undefined;
+    let committed: Saved | undefined;
     let complete!: (value: Saved) => void;
     const pending = new Promise<Saved>(done => { complete = done; });
     const manualSave = vi.fn(() => pending);
+    const manualCheck = vi.fn(() => structuredClone(committed ?? null));
     const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       const input = args?.input as AssessmentScope | undefined;
       if (command === 'get_goal_agent_session') {
@@ -984,6 +986,10 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
       if (input?.vacancyId === manualScope.vacancyId) {
         expect(input.goalId).toBe(goal.id);
         if (command === 'get_packet_context') return { postings: [posting], facts: manualFacts, history: [] };
+        if (command === 'check_application_packet_save') {
+          expect(input).toEqual(operation);
+          return manualCheck();
+        }
         if (command === 'save_application_packet') {
           expect(input).toEqual(operation);
           return manualSave();
@@ -1002,7 +1008,7 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
     });
     const access = { ...peer, native };
     const external = installPeer(access);
-    const view = mount(access);
+    const view = mount(access, connected);
     await openPublicApplication(view, origin);
     await press(historyRow(view.panel(), finishedOriginal));
     await press(button(view.panel(), 'Review Word attachments'));
@@ -1031,8 +1037,11 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
       expect(external.openedWindow).not.toHaveBeenCalled();
       expect(peer.session().applications).toEqual([]);
     }
-    return { view, peer, area, panel, opener, unchanged, noExternalAction, manualSave, key, operation,
-      finishSave: () => complete(structuredClone(receipt!)) };
+    return { view, peer, area, panel, opener, unchanged, noExternalAction, manualSave, manualCheck, key, operation,
+      finishSave: () => {
+        committed = structuredClone(receipt!);
+        complete(structuredClone(committed));
+      } };
   }
 
   it.each([
@@ -1079,6 +1088,47 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
     f.noExternalAction();
   });
 
+  it.each(['while choosing', 'while checking attachments'] as const)(
+    'requires a fresh departure after changing and clearing mail %s', async timing => {
+      const f = await visit('Direct', 'Return to saved documents', facts, true);
+      const label = 'Return to saved documents';
+      const originalReturn = button(f.area, label);
+      await press(originalReturn);
+      const originalDiscard = button(f.panel, 'Discard edits and continue');
+      let finishRead!: (value: unknown) => void;
+      const waiting = new Promise<unknown>(resolve => { finishRead = resolve; });
+      const read = vi.fn(() => waiting);
+      const exact = () => ({ packet: finishedOriginal, attachments: structuredClone(publicFiles) });
+      if (timing === 'while checking attachments') {
+        f.peer.attachmentsWith(read);
+        await press(originalDiscard);
+        expect(read).toHaveBeenCalledOnce();
+      }
+
+      setText(f.area, 'Subject', 'My unrelated unsent idea');
+      expect(buttons(f.area, label).every(control => control.getAttribute('aria-disabled') === 'true')).toBe(true);
+      setText(f.area, 'Subject', '');
+      expect(field(f.area, 'Subject').value).toBe('');
+      const freshReturn = button(f.area, label);
+      expect(freshReturn.getAttribute('aria-disabled')).not.toBe('true');
+      if (timing === 'while checking attachments') finishRead(exact());
+      else originalDiscard.click();
+      await settle();
+      f.unchanged();
+      expect(f.area.isConnected).toBe(true);
+      expect(f.manualSave).not.toHaveBeenCalled();
+
+      f.peer.attachmentsWith(exact);
+      await press(freshReturn);
+      const discard = button(f.panel, 'Discard edits and continue');
+      expect(discard).not.toBe(originalDiscard);
+      await press(discard);
+      expect(f.panel.isConnected).toBe(false);
+      expect(f.view.panel().textContent).toContain(publicOriginal.commitReceiptId);
+      f.noExternalAction();
+    },
+  );
+
   it('keeps the active Career child and returns to the manual application before departure', async () => {
     const f = await visit('Agent', 'Return to saved documents', []);
     await press(button(f.panel, 'Add a career fact'));
@@ -1122,6 +1172,12 @@ describe('protecting a manual packet on a nonlocal return from Browser attachmen
     expect(buttons(waiting, 'Discard edits and continue')).toHaveLength(0);
     f.finishSave();
     await settle();
+    // Focus moved to the attempted return. The late Save must not reclaim it.
+    expect(document.activeElement).toBe(f.opener);
+    expect(localStorage.getItem(f.key)).toBe(claim);
+    expect(f.manualCheck).not.toHaveBeenCalled();
+    await press(button(currentPanel(), 'Check this save'));
+    expect(f.manualCheck).toHaveBeenCalledOnce();
     expect(localStorage.getItem(f.key)).toBeNull();
     expect(currentPanel().textContent).toContain('Version 1');
     await press(f.opener);
