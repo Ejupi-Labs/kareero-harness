@@ -363,15 +363,17 @@ async fn read_response(
             ErrorDiagnostic::unavailable(ErrorBodyState::TooLarge)
         } else {
             let end = until.min(tokio::time::Instant::now() + ERROR_BODY_BUDGET);
-            match tokio::time::timeout_at(end, collect_error_body(&mut response)).await {
-                Ok(diagnostic) => diagnostic,
-                Err(_) => ErrorDiagnostic::unavailable(ErrorBodyState::TimedOut),
-            }
+            let body = collect_error_body(&mut response);
+            #[cfg(target_os = "linux")]
+            let diagnostic = if retained {
+                retained_send::retained_timeout(end, body).await.ok()
+            } else {
+                tokio::time::timeout_at(end, body).await.ok()
+            };
+            #[cfg(not(target_os = "linux"))]
+            let diagnostic = tokio::time::timeout_at(end, body).await.ok();
+            diagnostic.unwrap_or_else(|| ErrorDiagnostic::unavailable(ErrorBodyState::TimedOut))
         });
-    }
-    #[cfg(target_os = "linux")]
-    if retained {
-        retained_send::retained_timeout(until, std::future::ready(())).await?;
     }
     Ok(Reply {
         status,
@@ -443,6 +445,40 @@ mod tests {
             .await;
             assert!(matches!(result, Err(ReadFailure::Timeout)));
             assert_eq!(polls.get(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_cutoff_refuses_buffered_success_body_but_keeps_an_observed_hold() {
+        for (status, extra) in [
+            ("200 OK", "Content-Type: application/json"),
+            ("429 Too Many Requests", "Retry-After: 80"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let receiver = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{extra}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let response = send_request(&builder().build().unwrap(), url)
+                .await
+                .unwrap();
+            receiver.await.unwrap();
+            let result = read_response(response, tokio::time::Instant::now(), true).await;
+            if status == "200 OK" {
+                assert!(matches!(result, Err(ReadFailure::Timeout)));
+            } else {
+                assert_eq!(result.unwrap().retry_after.as_deref(), Some("80"));
+            }
         }
     }
 
