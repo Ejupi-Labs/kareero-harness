@@ -563,6 +563,14 @@ describe('Save the two reviewed Word files locally', () => {
     expect(review.querySelectorAll(receiptSelector)).toHaveLength(1);
     const status = receipt!.querySelector('[role=status]')!;
     expect(status).not.toBeNull();
+    const originalControls = () => {
+      expect(receipt!.firstElementChild).toBe(save);
+      expect(save.nextElementSibling).toBe(status);
+      expect(status.parentElement).toBe(receipt);
+      expect(status.getAttribute('aria-atomic')).toBe('true');
+    };
+    originalControls();
+    expect(receipt!.children).toHaveLength(2);
     expect(receipt!.querySelector('textarea')).toBeNull();
 
     let finish!: (value: unknown) => void;
@@ -570,6 +578,8 @@ describe('Save the two reviewed Word files locally', () => {
     await f.press(saveBoth);
     expect(review.querySelector(receiptSelector)).toBe(receipt);
     expect(receipt!.querySelector('[role=status]')).toBe(status);
+    originalControls();
+    expect(receipt!.children).toHaveLength(2);
     expect(status.textContent).toBe('Saving the two Word files on this device…');
     expect(receipt!.querySelector('textarea')).toBeNull();
 
@@ -584,7 +594,11 @@ describe('Save the two reviewed Word files locally', () => {
     expect(heading?.tagName).toBe('H3');
     expect(heading?.textContent).toBe('Folder path for this visit');
     expect(receipt!.contains(heading)).toBe(true);
-    expect(receipt!.contains(f.button(copyPath) ?? null)).toBe(true);
+    originalControls();
+    expect(receipt!.children).toHaveLength(4);
+    expect(status.nextElementSibling).toBe(f.button(copyPath));
+    expect(receipt!.lastElementChild).toBe(field.parentElement);
+    expect(heading?.nextElementSibling).toBe(field);
     expect(field.readOnly).toBe(true);
     expect(field.value).toBe(literal);
     expect(document.activeElement).toBe(save);
