@@ -265,6 +265,40 @@ class CompanyDraftWindowTests(unittest.TestCase):
         app._word_draft_company = None
         return app, desktop, display, root, leaf, node
 
+    def test_editable_note_text_has_one_authoritative_raw_read_per_inventory(self):
+        for role in ('text', 'paragraph'):
+            with self.subTest(role=role):
+                app, desktop, _, note, field, node = self.native_tree()
+                app._word_draft_note_result = None
+                desktop.pyatspi.STATE_BUSY = 88
+                desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                note.getState.return_value.contains.return_value = False
+                field.queryText.return_value.characterCount = len(driver.NOTE)
+                field.description = ''
+                relation = Mock()
+                relation.getRelationType.return_value = desktop.pyatspi.RELATION_DESCRIBED_BY
+                relation.getNTargets.return_value = 2
+                relation.getTarget.side_effect = (node(), node()).__getitem__
+                field.getRelationSet.return_value = [relation]
+                desktop.get_text = lambda *_a, **_kw: 'Context'
+                desktop._writing_value = Mock(side_effect=[None, driver.NOTE])
+
+                def describe(item, **_kwargs):
+                    if item is note:
+                        return row((), 'landmark', driver.NOTE_REGION)
+                    record = row((), role, 'Your private note', driver.NOTE)
+                    record['states'].update(('EDITABLE', 'FOCUSED'))
+                    return record
+
+                desktop.describe.side_effect = describe
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}), driver.exact_inventory(app)):
+                    tree = driver.snapshot(app)
+                actual = next(item for item in tree if item['identity'] is field)
+                self.assertIsNone(actual['raw_note'])
+                desktop._writing_value.assert_called_once_with(field)
+                field.getRelationSet.assert_called_once_with()
+                app.key.assert_not_called()
+
     def test_private_note_description_targets_are_not_children_of_the_editable_field(self):
         company = driver.company_heading(driver.ORIGINAL)
         for arrangement in ('leaf', 'one child', 'unrelated child', 'foreign target', 'inventory change'):
