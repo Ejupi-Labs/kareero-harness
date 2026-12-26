@@ -299,3 +299,6 @@ impl ReviewedBrief {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod overlap_tests;
