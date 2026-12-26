@@ -299,6 +299,8 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
     return { keepControl, discardControl };
   }
   function showLeave(intent: LeaveIntent) {
+    // A new local decision supersedes any approval waiting on search withdrawal.
+    if (!intent.signal) departureVersion++;
     const controls = intent.signal ? leaveControls(() => choice) : localLeaveControls;
     const choice: LeaveChoice = { ...intent, ...controls };
     leave = choice;
