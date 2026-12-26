@@ -136,17 +136,20 @@ fn content(
     )?)
 }
 
-fn opaque_attempts(rows: &PreparedRows<'_>) -> Result<String, PrivateStoreUnavailable> {
+fn opaque_attempts(rows: &PreparedRows<'_>) -> Result<Vec<String>, PrivateStoreUnavailable> {
     // The test compares untouched immutable accounting and link identities
     // without depending on the projection used by the mutation.
-    Ok(rows.query_row(
-        "SELECT group_concat(consent||':'||brief||':'||hex(operation)||':'||started
-            ||':'||collection||':'||ordinal||':'||hex(origin), ';') FROM
-         (SELECT a.*,l.collection,l.ordinal,l.origin FROM attempts a
-               JOIN collection_attempts l ON a.consent=l.consent ORDER BY l.ordinal)",
-        [],
-        |row| row.get(0),
-    )?)
+    (1..=4)
+        .map(|ordinal| {
+            Ok(rows.query_row(
+                "SELECT a.consent||':'||a.brief||':'||hex(a.operation)||':'||a.started
+            ||':'||l.collection||':'||l.ordinal||':'||hex(l.origin)
+         FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE l.ordinal=?1",
+                [ordinal],
+                |row| row.get(0),
+            )?)
+        })
+        .collect()
 }
 
 fn clock(rows: &PreparedRows<'_>) -> Result<(i64, i64, i64, i64), PrivateStoreUnavailable> {
@@ -367,5 +370,98 @@ fn removal_winning_first_only_settles_the_original_opaque_outstanding_attempt() 
     assert_eq!(
         read_followup_fixture(&store, content).unwrap(),
         (1, 4, 4, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a_racing_retry_invalidates_review_and_removed_original_has_only_accounting() {
+    let (store, first) = opened_first();
+    let mut marker = [41; 53];
+    marker[..5].copy_from_slice(b"\0KRF\x01");
+    let mut reviewed = PantaFollowupForget {
+        first,
+        header: b"review".to_vec(),
+        links: vec![PantaReviewedLink {
+            attempt: PantaLiveAttempt::First,
+            disposition: PantaReviewedDisposition::InFlight,
+        }],
+        marker,
+    };
+    assert_eq!(
+        settle(
+            &store,
+            &reviewed.first,
+            PantaLiveAttempt::First,
+            30,
+            first_retryable(31),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    reviewed.links[0].disposition = PantaReviewedDisposition::Retryable {
+        outcome: witness(30),
+        retry_at: 31,
+    };
+    let retry = attempt(2, reviewed.first.consent, 1, true, 31);
+    assert_eq!(
+        charge(&store, &reviewed.first, &retry, |_| Ok(())),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let before = main_bytes(&store);
+    assert_eq!(
+        forget(&store, reviewed.clone(), |_| panic!(
+            "new retry was missed by review"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), before);
+    reviewed.links.push(PantaReviewedLink {
+        attempt: PantaLiveAttempt::Followup(retry),
+        disposition: PantaReviewedDisposition::InFlight,
+    });
+    assert_eq!(
+        forget(&store, reviewed, |_| Ok(())),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        read_followup_fixture(&store, content).unwrap(),
+        (1, 2, 2, 0, 0, 0)
+    );
+
+    let (store, first) = opened_first();
+    let reviewed = PantaFollowupForget {
+        first: first.clone(),
+        header: b"review".to_vec(),
+        links: vec![PantaReviewedLink {
+            attempt: PantaLiveAttempt::First,
+            disposition: PantaReviewedDisposition::InFlight,
+        }],
+        marker,
+    };
+    assert_eq!(
+        forget(&store, reviewed, |_| Ok(())),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        late(
+            &store,
+            PantaLateSettlement {
+                first,
+                marker,
+                attempt: PantaLiveAttempt::First,
+                observed: 30,
+                accounting: first_retryable(42)
+            },
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        read_followup_fixture(&store, content).unwrap(),
+        (1, 1, 1, 0, 0, 0)
+    );
+    assert_eq!(
+        read_followup_fixture(&store, clock).unwrap(),
+        (30, 42, 0, 42)
     );
 }
