@@ -3,7 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
-import { revealWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
@@ -98,7 +98,7 @@ export function createCareerProfile(options: Options) {
   function renderFacts(focus?: string) {
     if (!applicantView()) render(focus);
   }
-  function render(focus?: string) {
+  function render(focus?: string, placeFocus?: (target: HTMLElement) => void) {
     if (!container || disposed) return;
     const el = container;
     const active = el.ownerDocument.activeElement as HTMLElement | null;
@@ -175,7 +175,7 @@ export function createCareerProfile(options: Options) {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-setup-heading"><h1 tabindex="-1" data-focus="applicant-setup-heading" id="applicant-setup-heading">Set up writing for this workspace</h1>${review}</section>`;
     } else if (view === 'editor' && draft) {
       const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
-      body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
+      body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution" data-focus-identity>What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
     } else if (view === 'review' && draft) {
       const checked = validateFact(draft.kind, draft.contribution, draft.source);
       if (!checked.ok) return;
@@ -191,16 +191,23 @@ export function createCareerProfile(options: Options) {
     const key = focus ?? oldFocus;
     if (key) {
       const target = Array.from(el.querySelectorAll<HTMLElement>('[data-focus]')).find(n => n.dataset.focus === key) ?? (focus ? el.querySelector<HTMLElement>('[data-focus="profile-heading"]') : null);
-      restoring = true; try { target?.focus(); } finally { restoring = false; }
+      restoring = true;
+      try {
+        if (target && placeFocus) placeFocus(target);
+        else target?.focus();
+      } finally { restoring = false; }
       if (!focus && selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && selection[0] !== null && selection[1] !== null) target.setSelectionRange(selection[0], selection[1]);
     }
   }
   function focusOwned(key: string | undefined, version: number) { return !!container && focusVersion === version && (container.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus === key; }
   async function loadList() {
-    const seq = ++listSeq; loading = true; unavailable = false; renderFacts();
+    const seq = ++listSeq; loading = true; unavailable = false;
+    if (view === 'list') render();
     let result: Awaited<ReturnType<ProfileAdapter['list']>>; try { result = await adapter.list(); } catch { result = { ok:false }; }
     if (disposed || seq !== listSeq) return;
-    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value; renderFacts();
+    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value;
+    // Keep an active editor mounted while the list settles.
+    if (view === 'list') render();
     if (!result.ok && container && view === 'list') announce((message ? message + ' ' : '') + 'Career profile could not be refreshed. Your saved work has not been changed.');
   }
   async function edit(id: string) {
@@ -642,7 +649,15 @@ export function createCareerProfile(options: Options) {
     if (action === 'check-applicant') { void settleApplicant('check'); return; }
     if (action==='back') { options.onBack(); return; }
     if (action==='retry-list') { void loadList(); return; }
-    if (action==='add' && !draft) { ++epoch; editLoading=false; draft={kind:'project',contribution:'',source:'',origin:'manual',factId:null,expectedRevision:null}; message=''; changeView('editor'); render('contribution'); return; }
+    if (action === 'add' && view === 'list' && !draft) {
+      ++epoch;
+      editLoading = false;
+      draft = { kind: 'project', contribution: '', source: '', origin: 'manual', factId: null, expectedRevision: null };
+      message = '';
+      changeView('editor');
+      render('contribution', target => focusWorkspaceControl(target, target.closest<HTMLElement>('.field')));
+      return;
+    }
     if (action.startsWith('edit:')) { void edit(action.slice(5)); return; }
     if (action==='resume' && draft) { changeView(attempt ? 'review' : 'editor'); render(attempt ? 'review-heading' : 'contribution'); return; }
     if (action==='back-list') { changeView('list'); ++epoch; editLoading=false; render('resume'); void loadList(); return; }

@@ -414,7 +414,7 @@ describe('linked manual listing pages', () => {
     expect(toggle.textContent).toMatch(/Entered manually.*1 loaded/);
     toggle.click();
     const original = group.querySelector('article')!;
-    const action = () => group.querySelector<HTMLButtonElement>('.saved-rows button')!;
+    const action = () => group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
     const expected = ['list_goal_manual_listings', { goalId: recent.id, afterListingId: first.listingId }];
     for (const failed of [
       { listings: [second, first], nextAfterListingId: null },
@@ -510,7 +510,7 @@ it.each(['selected', 'scrolled', 'focused'])('keeps the later %s position and a 
   const group = host.querySelector('.saved-group')!;
   const toggle = group.querySelector<HTMLButtonElement>(':scope > button')!;
   toggle.click();
-  const control = group.querySelector<HTMLButtonElement>('.saved-rows button')!;
+  const control = group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
   control.focus();
   control.click();
   if (movement === 'focused') toggle.focus();

@@ -540,6 +540,28 @@ fn valid_timestamp(s: &str) -> bool {
         && time::Time::from_hms_milli(hour as u8, minute as u8, second as u8, millis as u16).is_ok()
 }
 
+/// Check a confirmed value from either the active profile or a retained review.
+pub(crate) fn validate_stored_fact(fact: &ProfileFact) -> Result<(), ProfileError> {
+    validate_uuid(&fact.id, ProfileField::FactId).map_err(|_| unavailable())?;
+    validate_uuid(&fact.revision, ProfileField::ExpectedRevision).map_err(|_| unavailable())?;
+    let canonical = normalize(ConfirmationInput {
+        request_id: fact.revision.clone(),
+        fact_id: None,
+        expected_revision: None,
+        kind: fact.kind.clone(),
+        contribution: fact.contribution.clone(),
+        source: fact.source.clone(),
+    })
+    .map_err(|_| unavailable())?;
+    if canonical.contribution != fact.contribution
+        || canonical.source != fact.source
+        || !valid_timestamp(&fact.confirmed_at)
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 fn read_snapshot(db: &Connection) -> Result<Snapshot, ProfileError> {
     let mut snapshot = Snapshot::default();
     let mut stmt = db
@@ -559,23 +581,7 @@ fn read_snapshot(db: &Connection) -> Result<Snapshot, ProfileError> {
         .map_err(|_| unavailable())?;
     for row in rows {
         let fact = row.map_err(|_| unavailable())?;
-        validate_uuid(&fact.id, ProfileField::FactId).map_err(|_| unavailable())?;
-        validate_uuid(&fact.revision, ProfileField::ExpectedRevision).map_err(|_| unavailable())?;
-        let canonical = normalize(ConfirmationInput {
-            request_id: fact.revision.clone(),
-            fact_id: None,
-            expected_revision: None,
-            kind: fact.kind.clone(),
-            contribution: fact.contribution.clone(),
-            source: fact.source.clone(),
-        })
-        .map_err(|_| unavailable())?;
-        if canonical.contribution != fact.contribution
-            || canonical.source != fact.source
-            || !valid_timestamp(&fact.confirmed_at)
-        {
-            return Err(unavailable());
-        }
+        validate_stored_fact(&fact)?;
         if snapshot.facts.insert(fact.id.clone(), fact).is_some() {
             return Err(unavailable());
         }

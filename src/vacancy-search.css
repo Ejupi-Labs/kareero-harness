@@ -37,10 +37,10 @@
 .packet-editor legend { font-weight: 600; max-inline-size: 100%; }
 .packet-editor label { display: block; margin-block: .75rem; }
 .packet-editor label.vacancy-check { display: flex; }
-.captured-packet .packet-question { margin-block: .75rem; min-inline-size: 0; }
-.captured-packet .packet-question > label { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
-.captured-packet .packet-question.vacancy-check { display: flex; align-items: center; gap: .6rem; }
-.captured-packet .packet-question.vacancy-check > input { flex: none; }
+.packet-editor .packet-question { margin-block: .75rem; min-inline-size: 0; }
+.packet-editor .packet-question > label { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
+.packet-editor .packet-question.vacancy-check { display: flex; align-items: center; gap: .6rem; }
+.packet-editor .packet-question.vacancy-check > input { flex: none; }
 .packet-editor textarea, .packet-editor input:not([type=checkbox]) { box-sizing: border-box; display: block; inline-size: 100%; min-inline-size: 0; margin-top: .3rem; padding: .65rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--surface); color: var(--ink); font: inherit; }
 .packet-editor textarea { min-block-size: 4.25rem; resize: vertical; }
 .packet-editor .button { margin: .25rem .4rem .5rem 0; }
@@ -49,9 +49,8 @@
 .captured-packet { overflow-wrap: anywhere; }
 .packet-document-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
 .packet-editor .packet-document-actions > .button { margin: 0; max-inline-size: 100%; }
-.captured-packet .packet-document-heading { margin-block: .75rem .5rem; }
-.captured-packet .packet-saved-receipt-heading { margin-block: .75rem .5rem; }
-.captured-packet .packet-saved-receipt-heading + p { margin-block-start: 0; }
+.packet-editor :is(.packet-document-heading, .packet-saved-receipt-heading) { margin-block: .75rem .5rem; }
+.packet-editor .packet-saved-receipt-heading + p { margin-block-start: 0; }
 :is(.packet-document-heading, .packet-saved-receipt-heading):focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .captured-packet > [role=status],
 .packet-review-feedback { color: var(--ink); font-weight: 600; }

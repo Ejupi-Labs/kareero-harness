@@ -210,14 +210,16 @@ fn unobserved_status_cannot_certify_noncommit_and_an_expired_record_cannot_retry
             &id(),
         )
         .unwrap();
-    assert_eq!(
-        run(&inbox, &status(&first, DIGEST)).outcome,
-        Outcome::Unavailable
-    );
-    assert_eq!(
-        run(&inbox, &status(&second, DIGEST)).outcome,
-        Outcome::Unavailable
-    );
+    let linked = run(&inbox, &status(&first, DIGEST));
+    assert_eq!(linked.outcome, Outcome::RecordedForThisSend);
+    assert_eq!(linked.commit_receipt_id, saved.commit_receipt_id);
+    assert_eq!(linked.committed_exchange_id, saved.committed_exchange_id);
+    assert_eq!(linked.current_slot.unwrap().state, SlotState::Empty);
+    assert!(linked.retry_exchange_id.is_none());
+    let uncommitted = run(&inbox, &status(&second, DIGEST));
+    assert_eq!(uncommitted.outcome, Outcome::Unavailable);
+    assert!(uncommitted.commit_receipt_id.is_none());
+    assert!(uncommitted.retry_exchange_id.is_none());
 }
 #[test]
 fn retry_grant_fences_delayed_submits_rotates_and_cannot_cross_operation_or_origin() {

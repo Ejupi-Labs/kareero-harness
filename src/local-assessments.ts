@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isGoalId } from './local-goals';
+import { isManualListing, sameManualObservation, type ManualListing } from './local-manual-listings';
 import type { Posting } from './vacancy-reads';
 import { validBrowserListing, browserAssessmentId, type BrowserListing } from './browser-listings';
 
@@ -20,8 +22,19 @@ export interface EvidenceSource extends AssessmentScope {
   observedAt: string;
   lastCheckedAt: string | null;
   browserObservation?: BrowserListing;
+  manualObservation?: ManualListing;
   referenceState: string;
   advertisedType: string | null;
+}
+export interface ManualEvidenceExpectation {
+  listing: ManualListing;
+  goalTitle?: string;
+}
+export function matchesManualEvidence(source: EvidenceSource, expected?: ManualEvidenceExpectation): boolean {
+  if (!expected) return true;
+  return !!source.manualObservation && source.manualObservation.goalId === expected.listing.goalId &&
+    sameManualObservation(source.manualObservation, expected.listing) &&
+    (expected.goalTitle === undefined || source.goalTitle === expected.goalTitle);
 }
 export interface PostingChoice {
   selection: Selection;
@@ -93,12 +106,22 @@ function validSelection(v: unknown, scope: AssessmentScope): v is Selection {
   );
 }
 function source(v: unknown, scope: AssessmentScope): v is EvidenceSource {
+  if (!obj(v) || !scopeMatch(v, scope) || typeof v.goalTitle !== 'string' ||
+      typeof v.listingTitle !== 'string' || typeof v.listingId !== 'string') return false;
+  if (v.provider === 'Manual') {
+    const keys = ['goalId', 'vacancyId', 'goalTitle', 'listingTitle', 'listingId', 'provider',
+      'postingIndex', 'source', 'observedAt', 'lastCheckedAt', 'referenceState', 'advertisedType', 'manualObservation'];
+    return Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key)) &&
+      isGoalId(scope.goalId) && isManualListing(v.manualObservation) &&
+      v.manualObservation.goalId === scope.goalId &&
+      scope.vacancyId === 'manual:' + v.manualObservation.listingId &&
+      v.listingId === v.manualObservation.listingId && v.listingTitle === v.manualObservation.title &&
+      v.observedAt === v.manualObservation.enteredAt && v.goalTitle.trim().length > 0 &&
+      v.referenceState === 'entered' && v.source === null && v.postingIndex === null &&
+      v.lastCheckedAt === null && v.advertisedType === null;
+  }
+  if (scope.vacancyId.startsWith('manual:') || Object.hasOwn(v, 'manualObservation')) return false;
   return (
-    obj(v) &&
-    scopeMatch(v, scope) &&
-    typeof v.goalTitle === 'string' &&
-    typeof v.listingTitle === 'string' &&
-    typeof v.listingId === 'string' &&
     (v.provider === 'Panta'
       ? v.browserObservation === undefined && time(v.lastCheckedAt)
       : v.provider === 'Browser' &&
@@ -132,9 +155,9 @@ function source(v: unknown, scope: AssessmentScope): v is EvidenceSource {
   );
 }
 function validPreview(v: unknown, scope: AssessmentScope): v is Preview {
+  if (!obj(v) || !source(v.source, scope)) return false;
+  const manual = v.source.manualObservation;
   return (
-    obj(v) &&
-    source(v.source, scope) &&
     time(v.interpretedAt) &&
     Array.isArray(v.findings) &&
     v.findings.length >= 1 &&
@@ -144,7 +167,9 @@ function validPreview(v: unknown, scope: AssessmentScope): v is Preview {
         obj(f) &&
         ['criterion', 'expected', 'origin', 'reason'].every((k) => typeof f[k] === 'string') &&
         (f.outcome === 'match' || f.outcome === 'gap' || f.outcome === 'unknown') &&
-        [f.observed, f.quote, f.followUp].every(nullableText),
+        [f.observed, f.quote, f.followUp].every(nullableText) &&
+        (!manual || f.quote === null ||
+          (typeof f.quote === 'string' && f.quote.length > 0 && !!manual.excerpt?.includes(f.quote))),
     )
   );
 }
@@ -162,18 +187,18 @@ function result(v: unknown, scope: AssessmentScope): v is Assessment {
     time(v.savedAt)
   );
 }
-function exact(a: unknown, b: unknown): boolean {
+export function exactEvidence(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => exact(v, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => exactEvidence(v, b[i]));
   return (
     obj(a) &&
     obj(b) &&
     Object.keys(a).length === Object.keys(b).length &&
-    Object.keys(a).every((k) => Object.hasOwn(b, k) && exact(a[k], b[k]))
+    Object.keys(a).every((k) => Object.hasOwn(b, k) && exactEvidence(a[k], b[k]))
   );
 }
 export class AssessmentError extends Error {}
-export function createAssessmentAdapter(call: Call = invoke) {
+export function createAssessmentAdapter(call: Call = invoke, expected?: ManualEvidenceExpectation) {
   async function send(command: string, input: object) {
     try {
       return await call(command, { input });
@@ -182,7 +207,7 @@ export function createAssessmentAdapter(call: Call = invoke) {
     }
   }
   function verify(value: unknown, request: SaveAssessment) {
-    if (!result(value, request.draft.selection) || !exact(value.request, request))
+    if (!result(value, request.draft.selection) || !matchesManualEvidence(value.preview.source, expected) || !exactEvidence(value.request, request))
       throw new AssessmentError('unknown_response');
     return value;
   }
@@ -196,7 +221,7 @@ export function createAssessmentAdapter(call: Call = invoke) {
           (c) =>
             obj(c) &&
             validSelection(c.selection, scope) &&
-            source(c.source, scope) &&
+            source(c.source, scope) && matchesManualEvidence(c.source, expected) &&
             c.source.postingIndex === c.selection.postingIndex,
         )
       )
@@ -205,7 +230,7 @@ export function createAssessmentAdapter(call: Call = invoke) {
     },
     async preview(draft: AssessmentDraft, original: EvidenceSource): Promise<Preview> {
       const v = await send('preview_vacancy_assessment', draft);
-      if (!validPreview(v, draft.selection) || !exact(v.source, original))
+      if (!validPreview(v, draft.selection) || !matchesManualEvidence(v.source, expected) || !exactEvidence(v.source, original))
         throw new AssessmentError('stale_evidence');
       return v;
     },
@@ -218,7 +243,7 @@ export function createAssessmentAdapter(call: Call = invoke) {
     },
     async history(scope: AssessmentScope): Promise<Assessment[]> {
       const rows = await send('list_vacancy_assessments', scope);
-      if (!Array.isArray(rows) || !rows.every((row) => result(row, scope)))
+      if (!Array.isArray(rows) || !rows.every((row) => result(row, scope) && matchesManualEvidence(row.preview.source, expected)))
         throw new AssessmentError('invalid_response');
       return rows;
     },
