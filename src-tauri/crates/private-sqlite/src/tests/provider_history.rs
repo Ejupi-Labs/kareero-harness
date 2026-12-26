@@ -1150,7 +1150,9 @@ fn removed_first_charge_can_settle_only_via_its_dedicated_exact_binding() {
                     .is_err()
             );
             probed.set(true);
-            Ok(())
+            // Zero affected rows cannot establish the durable transition
+            // required for a committed candidate on this prepared pair.
+            Err::<(), _>(PrivateStoreUnavailable)
         },
     );
     assert!(
@@ -1159,7 +1161,7 @@ fn removed_first_charge_can_settle_only_via_its_dedicated_exact_binding() {
     );
     assert_eq!(main_bytes(&store), original_bytes);
     assert_eq!(removal_state(&store), original_state);
-    assert_eq!(ordinary_result, PreparedPairResult::CommittedCandidate(()));
+    assert_eq!(ordinary_result, PreparedPairResult::RolledBack);
     let payload = PantaRemovedSettlement {
         first,
         marker,
