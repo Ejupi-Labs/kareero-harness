@@ -66,7 +66,17 @@ impl OriginalObservation {
     }
 }
 
+const CLAIM_BINDING_DOMAIN: &str = "required-passages-binding-v1";
+
 impl MatchedPassages {
+    pub(crate) fn binds_saved(&self, saved: &VerifiedSavedVersion) -> bool {
+        let binding = saved.binding();
+        self.claim.file_version_id == binding.file_version_id
+            && digest(&(CLAIM_BINDING_DOMAIN, binding))
+                .is_ok_and(|value| value == self.claim.binding_digest)
+            && digest(binding).is_ok_and(|value| value == self.page_binding_digest)
+    }
+
     fn compare(
         saved: &VerifiedSavedVersion,
         bytes: &[u8],
@@ -105,7 +115,7 @@ impl MatchedPassages {
             .collect();
         let claim = PassageClaim {
             file_version_id: saved.binding().file_version_id.clone(),
-            binding_digest: digest(&("required-passages-binding-v1", saved.binding()))?,
+            binding_digest: digest(&(CLAIM_BINDING_DOMAIN, saved.binding()))?,
             comparison_digest: digest(&(
                 "required-passages-content-v1",
                 &review.key,

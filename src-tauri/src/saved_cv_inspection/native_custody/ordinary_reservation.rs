@@ -331,7 +331,9 @@ fn read_unpublished_ledger(
             .ok_or(CustodyUnavailable)?;
         require(entry.proof.is_none())?;
         if let Some(expected) = &entry.value.reservation.passage_commitment {
-            let matched = matched.ok_or(CustodyUnavailable)?;
+            let matched = matched
+                .filter(|matched| matched.binds_saved(saved))
+                .ok_or(CustodyUnavailable)?;
             require(current_commitment(matched, provision.generation, &passages)? == *expected)?;
         }
         let integrity: String = tx
@@ -795,6 +797,9 @@ pub(crate) fn reserve_bound_first_child(
     proposal: impl FnOnce(AdmissionLockWitness) -> AdmissionReservation,
 ) -> ReservationResult {
     use ReservationResult::*;
+    if !matched.binds_saved(saved) {
+        return Refused;
+    }
     let entered = Cell::new(false);
     let result = with_child(
         owner.directory(),
@@ -1019,7 +1024,7 @@ fn commit_passages(
     let result = match write_passage_ledger(child, intact, |tx, reserved| {
         require(reserved() && passage_state(tx, child, Some(lock), priming)?.0 == 0)?;
         let record = passages::append_record(tx, profile.generation, claim, request, lock)?;
-        let (attempts, rows) = passage_state(&tx, child, Some(lock), false)?;
+        let (attempts, rows) = passage_state(tx, child, Some(lock), false)?;
         require(
             attempts == 0
                 && passages::exact_record(&rows, claim, Some(operation))? == Some(&record)
