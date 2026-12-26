@@ -264,9 +264,27 @@ fn verify_ancestry(root: &ReviewRoot, profile: &Path) -> Result<(), AccessError>
     })
 }
 
+// The held identity uses O_PATH. Reusing its flags would leave the new
+// descriptor unable to enumerate entries. Start a fresh walk on the same inode.
+fn readable_directory(directory: &OwnedFd) -> Result<OwnedFd, AccessError> {
+    openat(
+        directory,
+        c".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| UNAVAILABLE)
+}
+
 fn exactly(dir: &OwnedFd, names: &[&CStr]) -> Result<(), AccessError> {
+    let readable = readable_directory(dir)?;
+    if original(dir, FileType::Directory)? != original(&readable, FileType::Directory)?
+        || mount(dir)? != mount(&readable)?
+    {
+        return Err(UNAVAILABLE);
+    }
     let mut matched = 0;
-    for entry in Dir::read_from(dir).map_err(|_| UNAVAILABLE)? {
+    for entry in Dir::new(readable).map_err(|_| UNAVAILABLE)? {
         let entry = entry.map_err(|_| UNAVAILABLE)?;
         if entry.file_name() == c"." || entry.file_name() == c".." {
             continue;
@@ -630,14 +648,7 @@ impl ProtectedHistory {
     }
 
     fn sync_directory(directory: &OwnedFd) -> Result<(), AccessError> {
-        let readable = openat(
-            directory,
-            c".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| UNAVAILABLE)?;
-        fsync(readable).map_err(|_| UNAVAILABLE)
+        fsync(readable_directory(directory)?).map_err(|_| UNAVAILABLE)
     }
 
     pub(crate) fn open(

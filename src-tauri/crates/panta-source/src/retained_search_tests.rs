@@ -1,6 +1,6 @@
 use super::*;
 use crate::{RetryDelay, budget::Settlement, budget_file};
-use rusqlite::OpenFlags;
+use rusqlite::{Connection, OpenFlags};
 use std::{
     fs,
     sync::{Arc, Barrier},

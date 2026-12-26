@@ -58,6 +58,29 @@ fn contains_only_pair(provider: &Path) {
 }
 
 #[test]
+fn original_directory_can_be_walked_from_the_start_on_every_identity_check() {
+    let dir = tempdir().unwrap();
+    let provider = dir.path().join(PROVIDER);
+    directory(&provider);
+    let held = open(&provider, PATH_FLAGS | OFlags::DIRECTORY, Mode::empty()).unwrap();
+    exactly(&held, &[]).unwrap();
+    private_file(&provider.join(MAIN_NAME), &[7; 100]);
+    private_file(&provider.join(JOURNAL_NAME), &[0; 28]);
+    for _ in 0..2 {
+        exactly(&held, &[MAIN, PERSIST]).unwrap();
+        assert_eq!(exactly(&held, &[]), Err(UNAVAILABLE));
+    }
+
+    // Reading must stay on the original even if the old pathname is reused.
+    let moved = dir.path().join("original");
+    fs::rename(&provider, &moved).unwrap();
+    directory(&provider);
+    exactly(&held, &[MAIN, PERSIST]).unwrap();
+    private_file(&moved.join("unexpected"), b"additional member");
+    assert_eq!(exactly(&held, &[MAIN, PERSIST]), Err(UNAVAILABLE));
+}
+
+#[test]
 fn layout_is_metadata_only_and_keeps_the_ordinary_auxiliary_rules() {
     let dir = tempdir().unwrap();
     let profile = dir.path();

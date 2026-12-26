@@ -43,8 +43,12 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$fixture_root"
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+          # The workspace excludes these two crates and their own tests.
+          export TMPDIR="$fixture_root"
+          cargo clippy --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib
+          cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
       - name: Check installed Linux browser registrations with the built receiver
         env:
