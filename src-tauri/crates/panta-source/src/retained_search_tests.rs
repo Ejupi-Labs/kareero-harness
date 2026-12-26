@@ -1466,3 +1466,91 @@ fn cloned_charge_has_only_one_durable_terminal_transition() {
         }
     ));
 }
+
+#[test]
+fn legacy_confirmation_cannot_charge_a_stamped_review() {
+    for protected in [false, true] {
+        let dir = tempdir().unwrap();
+        let selected = goal();
+        let mut searches = RetainedSearches::new(dir.path());
+        if protected {
+            let review = opt_in(&mut searches, selected, START);
+            let earlier = searches
+                .reserve_start(review.consent, START, |_| Ok(()))
+                .unwrap();
+            earlier
+                .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
+                .unwrap();
+        }
+        let stamp = RetainedEntryStamp::issue();
+        searches
+            .with_current_goal(
+                selected,
+                |_, _| Ok(()),
+                |current| {
+                    let review = current
+                        .review_start_for_entry(brief(), true, START + 1, &stamp)?
+                        .unwrap();
+                    let before = files(dir.path());
+                    assert!(matches!(
+                        current.reserve_start(goal(), START + 1),
+                        Err(AccessError::NoCurrentReview)
+                    ));
+                    assert_eq!(files(dir.path()), before);
+                    assert!(matches!(
+                        current.reserve_start(review.consent, START + 1),
+                        Err(AccessError::NoCurrentReview)
+                    ));
+                    assert_eq!(files(dir.path()), before);
+                    assert!(matches!(
+                        current.reserve_start_for_entry(review.consent, START + 1, &stamp),
+                        Err(AccessError::NoCurrentReview)
+                    ));
+                    assert_eq!(files(dir.path()), before);
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn stale_entry_consent_keeps_the_current_review_but_wrong_stamp_retires_its_own() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let stamp = RetainedEntryStamp::issue();
+    let wrong = RetainedEntryStamp::issue();
+    searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| {
+                let older = current
+                    .review_start_for_entry(brief(), true, START, &stamp)?
+                    .unwrap();
+                let latest = current
+                    .review_start_for_entry(brief(), true, START, &stamp)?
+                    .unwrap();
+                let before = files(dir.path());
+                assert!(matches!(
+                    current.reserve_start_for_entry(older.consent, START, &wrong),
+                    Err(AccessError::NoCurrentReview)
+                ));
+                assert_eq!(files(dir.path()), before);
+                assert!(current.dismiss(latest.consent));
+
+                let latest = current
+                    .review_start_for_entry(brief(), true, START, &stamp)?
+                    .unwrap();
+                assert!(matches!(
+                    current.reserve_start_for_entry(latest.consent, START, &wrong),
+                    Err(AccessError::NoCurrentReview)
+                ));
+                assert!(!current.dismiss(latest.consent));
+                assert_eq!(files(dir.path()), before);
+                Ok(())
+            },
+        )
+        .unwrap();
+}
