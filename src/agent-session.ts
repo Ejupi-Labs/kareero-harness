@@ -490,8 +490,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const work = el('div');
   panel.append(saved, conversation, work);
   host.replaceChildren(panel);
-  if (openSavedSearch) focusWorkspaceControl(terms, termsField);
-  else title.focus();
+  if (openSavedSearch) {
+    saved.hidden = false;
+    focusWorkspaceControl(terms, termsField);
+  } else title.focus();
 
   const searchKeys = new AbortController();
   const keyOptions = { capture: true, signal: searchKeys.signal };
