@@ -5,12 +5,13 @@
 )]
 use super::{
     Caller, Entries, Unavailable,
+    command_bridge::on_worker,
     requests::{Object, request_id},
 };
 use crate::saved_goal_entries::{RetainedRowKind, RetainedRowStatus};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{State, WebviewWindow};
+use tauri::{State, WebviewWindow, ipc::Request};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -58,14 +59,14 @@ enum Kind {
 }
 
 #[derive(Serialize)]
-struct Listed {
+pub(crate) struct Listed {
     operation: Uuid,
     kind: Kind,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Status {
+pub(crate) enum Status {
     Saved,
     SourceKept,
     SourceAlreadyKept,
@@ -91,7 +92,7 @@ impl TryFrom<RetainedRowStatus> for Status {
 }
 
 #[derive(Serialize)]
-struct Acknowledgement {
+pub(crate) struct Acknowledgement {
     operation: Uuid,
     consent: Uuid,
     status: Status,
@@ -105,94 +106,129 @@ fn recheck_caller(window: &WebviewWindow, caller: &Caller) -> Result<(), Unavail
 }
 
 #[tauri::command]
-fn list_retained_destination_checks(
+pub(crate) async fn list_retained_destination_checks(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Object<EntryInput>,
+    request: Request<'_>,
 ) -> Result<Vec<Listed>, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let handle = request_id(&input.0.entry)?;
-    let rows =
-        state.list_retained_recovery_with(&caller, handle, || recheck_caller(&window, &caller))?;
-    Ok(rows
-        .into_iter()
-        .map(|(operation, kind)| Listed {
-            operation,
-            kind: match kind {
-                RetainedRowKind::SaveMatch => Kind::SaveMatch,
-                RetainedRowKind::KeepSource => Kind::KeepSource,
-            },
-        })
-        .collect())
-}
-
-#[tauri::command]
-fn check_retained_destination(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<CheckInput>,
-) -> Result<Status, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let (handle, operation) = input.0.ids()?;
-    state
-        .check_retained_recovery_with(
-            &caller,
-            handle,
-            operation,
-            || recheck_caller(&window, &caller),
-            || (),
-        )?
-        .try_into()
-}
-
-#[tauri::command]
-fn review_retained_destination_ack(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<CheckInput>,
-) -> Result<Acknowledgement, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let (handle, operation) = input.0.ids()?;
-    let (consent, status) =
-        state.review_retained_recovery_ack_with(&caller, handle, operation, || {
-            recheck_caller(&window, &caller)
-        })?;
-    Ok(Acknowledgement {
-        operation,
-        consent,
-        status: status.try_into()?,
-    })
-}
-
-#[tauri::command]
-fn ack_retained_destination_check(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<AckInput>,
-) -> Result<(), Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let (handle, operation, consent) = input.0.ids()?;
-    state.ack_retained_recovery_with(
-        &caller,
-        handle,
-        operation,
-        consent,
-        || recheck_caller(&window, &caller),
-        || (),
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<EntryInput>| {
+            let handle = request_id(&input.entry)?;
+            let rows = entries
+                .list_retained_recovery_with(caller, handle, || recheck_caller(window, caller))?;
+            Ok(rows
+                .into_iter()
+                .map(|(operation, kind)| Listed {
+                    operation,
+                    kind: match kind {
+                        RetainedRowKind::SaveMatch => Kind::SaveMatch,
+                        RetainedRowKind::KeepSource => Kind::KeepSource,
+                    },
+                })
+                .collect())
+        },
     )
+    .await
 }
 
 #[tauri::command]
-fn cancel_retained_destination_ack(
+pub(crate) async fn check_retained_destination(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Object<AckInput>,
+    request: Request<'_>,
+) -> Result<Status, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<CheckInput>| {
+            let (handle, operation) = input.ids()?;
+            entries
+                .check_retained_recovery_with(
+                    caller,
+                    handle,
+                    operation,
+                    || recheck_caller(window, caller),
+                    || (),
+                )?
+                .try_into()
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn review_retained_destination_ack(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Acknowledgement, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<CheckInput>| {
+            let (handle, operation) = input.ids()?;
+            let (consent, status) =
+                entries.review_retained_recovery_ack_with(caller, handle, operation, || {
+                    recheck_caller(window, caller)
+                })?;
+            Ok(Acknowledgement {
+                operation,
+                consent,
+                status: status.try_into()?,
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn ack_retained_destination_check(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
 ) -> Result<(), Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let (handle, operation, consent) = input.0.ids()?;
-    state.cancel_retained_recovery_ack_with(&caller, handle, operation, consent, || {
-        recheck_caller(&window, &caller)
-    })
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<AckInput>| {
+            let (handle, operation, consent) = input.ids()?;
+            entries.ack_retained_recovery_with(
+                caller,
+                handle,
+                operation,
+                consent,
+                || recheck_caller(window, caller),
+                || (),
+            )
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_retained_destination_ack(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<AckInput>| {
+            let (handle, operation, consent) = input.ids()?;
+            entries.cancel_retained_recovery_ack_with(caller, handle, operation, consent, || {
+                recheck_caller(window, caller)
+            })
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

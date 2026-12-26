@@ -1,5 +1,6 @@
 //! Native request shapes for the retained search boundary.
 #![allow(dead_code, reason = "The retained commands are not registered for IPC")]
+use super::command_bridge::{input, on_worker};
 use super::*;
 use crate::saved_goal_entries::RetainedReviewFields;
 use panta_source::{RetainedDispatchStatus, RetainedFirstWitness};
@@ -10,7 +11,7 @@ use serde::{
     de::{DeserializeOwned, Error as _},
 };
 use serde_json::Value;
-use tauri::ipc::Response;
+use tauri::ipc::{Request, Response};
 
 pub(super) struct Object<T>(pub(super) T);
 
@@ -87,7 +88,7 @@ struct Field {
 }
 
 #[derive(Serialize)]
-struct ReviewReply {
+pub(crate) struct ReviewReply {
     collection: Uuid,
     consent: Uuid,
     brief: ReviewedBrief,
@@ -147,7 +148,7 @@ fn present_location<'de, D: Deserializer<'de>>(
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum ConfirmReply {
+pub(crate) enum ConfirmReply {
     Settled,
     Uncertain,
 }
@@ -310,77 +311,108 @@ fn release_confirmation(
 }
 
 #[tauri::command]
-async fn probe_retained_panta_history(
+pub(crate) async fn probe_retained_panta_history(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Object<EntryRequest>,
+    request: Request<'_>,
 ) -> Result<RetainedEligibility, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<EntryRequest>| {
+            let handle = request_id(&input.entry)?;
+            let pending = entries.compute_retained_eligibility(caller, handle)?;
+            entries.release_retained_eligibility(&Caller::from_window(window)?, handle, pending)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn review_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<ReviewReply, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<ReviewRequest>| {
+            input.review(entries, caller, || Caller::from_window(window))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn dismiss_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, _, Object(input): Object<ConsentRequest>| input.dismiss(entries, caller),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn confirm_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<ConfirmReply, Unavailable> {
+    let Object(input): Object<ConsentRequest> = input(request.body())?;
     let caller = Caller::from_window(&window)?;
-    let handle = request_id(&input.0.entry)?;
-    let worker_caller = caller.clone();
+    let (handle, consent) = input.selection()?;
+    let runtime = tokio::runtime::Handle::try_current().map_err(|_| Unavailable)?;
     let entries = Arc::clone(&state);
-    let pending = tauri::async_runtime::spawn_blocking(move || {
-        entries.compute_retained_eligibility(&worker_caller, handle)
+    let worker_caller = caller.clone();
+    let (original, wait) = tauri::async_runtime::spawn_blocking(move || {
+        let _entered = runtime.enter();
+        let original = entries.get(&worker_caller, handle)?;
+        let wait = entries.confirm_retained_first(&worker_caller, handle, consent)?;
+        Ok::<_, Unavailable>((original, wait))
     })
     .await
     .map_err(|_| Unavailable)??;
-    let returning = Caller::from_window(&window)?;
-    state.release_retained_eligibility(&returning, handle, pending)
-}
-
-#[tauri::command]
-fn review_retained_panta_first(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<ReviewRequest>,
-) -> Result<ReviewReply, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    input
-        .0
-        .review(&state, &caller, || Caller::from_window(&window))
-}
-
-#[tauri::command]
-fn dismiss_retained_panta_first(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<ConsentRequest>,
-) -> Result<(), Unavailable> {
-    input.0.dismiss(&state, &Caller::from_window(&window)?)
-}
-
-#[tauri::command]
-async fn confirm_retained_panta_first(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: Object<ConsentRequest>,
-) -> Result<ConfirmReply, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let (handle, consent) = input.0.selection()?;
-    let original = state.get(&caller, handle)?;
-    let wait = state.confirm_retained_first(&caller, handle, consent)?;
     let status = wait.wait().await;
-    release_confirmation(
-        &state,
-        &Caller::from_window(&window)?,
-        &original,
-        handle,
-        status,
-    )
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        release_confirmation(
+            &entries,
+            &Caller::from_window(&window)?,
+            &original,
+            handle,
+            status,
+        )
+    })
+    .await
+    .map_err(|_| Unavailable)?
 }
 
 #[tauri::command]
-async fn open_retained_panta_first(
+pub(crate) async fn open_retained_panta_first(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: Object<OpenRequest>,
+    request: Request<'_>,
 ) -> Result<Response, Unavailable> {
-    let caller = Caller::from_window(&window)?;
-    let entries = Arc::clone(&state);
-    let pending = tauri::async_runtime::spawn_blocking(move || input.0.compute(&entries, &caller))
-        .await
-        .map_err(|_| Unavailable)??;
-    pending.release(&state, &Caller::from_window(&window)?)
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, Object(input): Object<OpenRequest>| {
+            input
+                .compute(entries, caller)?
+                .release(entries, &Caller::from_window(window)?)
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -2,14 +2,14 @@
 #[cfg(target_os = "linux")]
 mod first_result;
 #[cfg(target_os = "linux")]
-mod recovery_requests;
+pub(crate) mod recovery_requests;
 #[cfg(target_os = "linux")]
-mod requests;
+pub(crate) mod requests;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod command_bridge;
 #[cfg(target_os = "linux")]
-mod display_requests;
+pub(crate) mod display_requests;
 
 use crate::saved_goal_entries::{
     Caller, Entries, Entry, EntryInput, Move, Route, Unavailable, handle, transition,

@@ -4,11 +4,13 @@
     reason = "The deliberate retained actions have no registered invocation"
 )]
 
-use super::{Caller, Entries, Unavailable};
+use super::{Caller, Entries, Unavailable, command_bridge::on_worker};
 use crate::saved_goal_entries::{RetainedRowKind, RetainedRowStatus};
 use panta_source::{AccessError, RetainedForgetStatus};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use tauri::{State, WebviewWindow, ipc::Request};
 use uuid::Uuid;
 
 // A derived struct also accepts a sequence. Only a named JSON map is a wire input.
@@ -272,4 +274,124 @@ fn removal_status(result: RetainedForgetStatus) -> &'static str {
         RetainedForgetStatus::Confirmed => "confirmed",
         RetainedForgetStatus::Uncertain => "uncertain",
     }
+}
+
+// Only the isolated qualification package may install these commands.
+#[tauri::command]
+pub(crate) async fn display_retained_panta_first(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Value, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: DisplayFirstInput| {
+            display_first(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn dismiss_retained_panta_display(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: DisplayInput| {
+            dismiss_display(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn keep_retained_panta_row(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<&'static str, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: RowInput| {
+            keep_row(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn review_retained_panta_forget(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<Value, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: DisplayInput| {
+            review_forget(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_retained_panta_forget(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: ForgetInput| {
+            cancel_forget(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn confirm_retained_panta_forget(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<&'static str, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: ForgetInput| {
+            confirm_forget(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn check_retained_panta_forget(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<&'static str, Unavailable> {
+    on_worker(
+        window,
+        state,
+        request,
+        |entries, caller, window, input: ForgetCheckInput| {
+            check_forget(entries, caller, || Caller::from_window(window), input)
+        },
+    )
+    .await
 }
