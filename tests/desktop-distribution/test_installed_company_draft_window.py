@@ -71,7 +71,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         def previous():
             controls = [part(i + 4, 'push button', label, label) for i, label in enumerate(labels)]
             controls[0]['states'].add('FOCUSED')
-            return [*stable(), part(3, 'paragraph', prior, 'prompt'), *controls]
+            return [*stable(), {**part(3, 'paragraph', prior, 'prompt'), 'raw_note': prior}, *controls]
 
         def editor():
             field = part(3, 'entry', 'Your private note', 'new')
@@ -139,7 +139,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
     def test_discard_preserves_the_saved_note_on_the_same_employer(self):
         for fault in ('none', 'other text', 'another employer', 'new privacy', 'ambiguous decision', 'missing body',
-                      'incomplete question', 'lost unsaved words', 'changed decision'):
+                      'incomplete question', 'lost unsaved words', 'changed decision', 'status question',
+                      'status note', 'changed whitespace', 'contradictory body', 'status child', 'absent raw'):
             with self.subTest(fault=fault):
                 self.exercise_discard(fault)
 
@@ -183,8 +184,19 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       item((*note, 2), 'paragraph', driver.NOTE_PRIVACY, 'privacy')]
             if step in (0, 9):
                 value = driver.UNSAVED if step == 9 and fault == 'other text' else driver.NOTE
-                if step != 9 or fault != 'missing body':
-                    result.append(item((*note, 3), 'paragraph', value, 'body'))
+                if step == 9 and fault in ('status note', 'status child'):
+                    result.append(item((*note, 3), 'status', driver.NOTE, 'message'))
+                    if fault == 'status child':
+                        result.append({**item((*note, 3, 0), 'text', driver.NOTE, 'child'), 'raw_note': driver.NOTE})
+                    else:
+                        result.append({**item((*note, 9), 'paragraph', driver.UNSAVED, 'other'), 'raw_note': driver.UNSAVED})
+                elif step != 9 or fault != 'missing body':
+                    body = item((*note, 3), 'paragraph', value, 'body')
+                    if step != 9 or fault != 'absent raw':
+                        body['raw_note'] = value.replace(' ', '\n', 1) if step == 9 and fault == 'changed whitespace' else value
+                    result.append(body)
+                    if step == 9 and fault == 'contradictory body':
+                        result.append({**item((*note, 9), 'paragraph', driver.UNSAVED, 'other'), 'raw_note': driver.UNSAVED})
                 if step == 9 and fault == 'another employer':
                     result[0]['identity'] = 'another'
                 if step == 9 and fault == 'new privacy':
@@ -192,7 +204,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 names = ('Edit note', 'Remove note', 'Close private note')
             elif step in (4, 7, 8):
                 if step != 8 or fault != 'incomplete question':
-                    result.append(item((*note, 3), 'paragraph', 'Discard your unsaved note changes?', 'prompt'))
+                    role = 'status' if step == 8 and fault == 'status question' else 'paragraph'
+                    result.append(item((*note, 3), role, 'Discard your unsaved note changes?', 'prompt'))
                 names = ('Keep editing', 'Discard changes')
                 if step == 8 and fault == 'ambiguous decision':
                     names += ('Leave without checking',)
@@ -221,12 +234,12 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     driver.discard_private_edit(app, company)
                 else:
                     stage = {'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
-                             'changed decision': 'discard', 'incomplete question': 'discard'}.get(fault, 'original')
+                             'changed decision': 'discard', 'incomplete question': 'discard', 'status question': 'discard'}.get(fault, 'original')
                     with self.assertRaisesRegex(CheckFailure, '^company-draft-private-edit-' + stage + '$'):
                         driver.discard_private_edit(app, company)
         self.assertTrue(written)
         length = {'lost unsaved words': 6, 'changed decision': 8, 'ambiguous decision': 8,
-                  'incomplete question': 8}.get(fault, len(actions))
+                  'incomplete question': 8, 'status question': 8}.get(fault, len(actions))
         self.assertEqual(keys, list(actions[:length]))
 
     def native_tree(self):
@@ -916,6 +929,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         edit = stage == "edit"
         add = native("push button", "Edit note" if edit else "Add note")
         empty = native("paragraph", driver.NOTE if edit else "No private note saved.")
+        if edit:
+            empty.queryText.return_value.characterCount = len(driver.NOTE)
         saved_actions = (native("push button", "Remove note"), native("push button", "Close private note")) if edit else ()
         children(root, title, note, *((sibling,) if unrelated_editor else ()))
         children(note, heading, employer, privacy, empty, add, *saved_actions)
