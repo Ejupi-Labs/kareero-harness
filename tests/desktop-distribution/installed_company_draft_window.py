@@ -44,8 +44,12 @@ NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
 NOTE_TREE_FAULTS = tuple(f'tree-{invariant}' for invariant in TREE_INVARIANTS)
 PASSIVE_NOTE_READ_PHASES = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
                             'local-status', 'local-note-body')
+RETAINED_READ_OPERATIONS = ('cache', 'owner', 'identity', 'role', 'state', 'name', 'heading-text', 'count', 'child')
+RETAINED_READ_FAMILIES = ('bridge', 'capability', 'local', 'other')
 PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot',
-                           *(f'read-{phase}' for phase in PASSIVE_NOTE_READ_PHASES))
+                           *(f'read-{phase}' for phase in PASSIVE_NOTE_READ_PHASES),
+                           *(f'read-retained-route-{operation}-{family}'
+                             for operation in RETAINED_READ_OPERATIONS for family in RETAINED_READ_FAMILIES))
 PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE_NOTE_INVARIANTS)
 NOTE_DESCRIPTION_READS = ('first', 'recheck')
 NOTE_DESCRIPTION_FAULTS = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
@@ -473,6 +477,25 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             raise CheckFailure(f'company-draft-tree-{visit}-{surface}-{invariant}')
         raise _UnscopedTreeFailure(invariant) from None
 
+    read_phase = 'desktop-root'
+
+    def retained_read(operation, read):
+        if not save_observation or read_phase != 'retained-route':
+            return read()
+        try:
+            return read()
+        except desktop.ACCESS_ERRORS as error:
+            bridge_error = getattr(getattr(desktop, 'GLib', None), 'Error', ())
+            if isinstance(error, bridge_error):
+                family = 'bridge'
+            elif isinstance(error, NotImplementedError):
+                family = 'capability'
+            elif isinstance(error, (RuntimeError, AttributeError, ValueError)):
+                family = 'local'
+            else:
+                family = 'other'
+            check_tree(False, f'read-retained-route-{operation}-{family}')
+
     app.active()
     need(app.client()[2:] == (960, 700), 'window')
     records = []
@@ -493,7 +516,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             check_tree(inventory(node, len(children)) == children, 'inventory')
 
     def required_child_count(node, remaining):
-        count = node.childCount
+        count = retained_read('count', lambda: node.childCount)
         check_tree(type(count) is int and count >= 0, 'child-count' if save_observation else 'inventory')
         check_tree(count < remaining, 'nodes')
         return count
@@ -546,8 +569,6 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 if label['role'] == 'label' and VISIBLE <= label['states'] and inside(label, form['path']):
                     label['note_label_text'] = desktop.get_text(label['identity'], writing=True)
 
-    read_phase = 'desktop-root'
-
     def walk(node, path, reading_region=False, in_note=False, *, busy_heading=False, status_content=False):
         nonlocal read_phase
         local_phase = 'retained-route'
@@ -566,34 +587,38 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if strict_inventory:
             check_tree(node not in visited, 'inventory')
             visited.add(node)
-        node.clear_cache()
-        check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+        retained_read('cache', lambda: node.clear_cache())
+        check_tree(retained_read('owner', lambda: desktop.belongs(node.get_process_id(), pid)), 'owner')
         if save_observation and path in note_route.pinned:
-            check_tree(node == note_route.pinned[path], 'pinned-object')
+            check_tree(retained_read('identity', lambda: node == note_route.pinned[path]), 'pinned-object')
         if not save_observation:
             count = required_child_count(node, remaining)
         if readiness:
             stage = 'unconfirmed' if save_observation else 'goal' if surface == 'goal-detail' else 'company'
             need(time.monotonic() < readiness_deadline, stage)
-            role = node.getRoleName()
+            role = retained_read('role', lambda: node.getRoleName())
             if save_observation and role in NOTE_STATUSES and (reading_region or path == note_route.progress):
                 local_phase = read_phase = 'local-status'
-            state = node.getState()
-            name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading') or reading_region else ''
+            state = retained_read('state', lambda: node.getState())
+            name = (retained_read('name', lambda: desktop.normalize(node.name or ''))
+                    if role in (*NAMED_REGIONS, 'heading') or reading_region else '')
             destination = role in NAMED_REGIONS and name in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
-            busy = destination and state.contains(desktop.pyatspi.STATE_BUSY)
+            busy = destination and retained_read('state', lambda: state.contains(desktop.pyatspi.STATE_BUSY))
             reading_region = (path == note_route.note[1] or reading_region) if save_observation else (
                 reading_region or destination and not busy)
-            text = desktop.get_text(node, writing=True) if role == 'heading' or (reading_region and role in TEXT_CUES) else ''
-            row = {
-                'role': role, 'name': name, 'text': text,
-                'states': {'VISIBLE'} if state.contains(desktop.pyatspi.STATE_VISIBLE) else set(),
-            }
+            text = ''
+            if role == 'heading':
+                text = retained_read('heading-text', lambda: desktop.get_text(node, writing=True))
+            elif reading_region and role in TEXT_CUES:
+                text = desktop.get_text(node, writing=True)
+            visible = retained_read('state', lambda: state.contains(desktop.pyatspi.STATE_VISIBLE))
+            row = {'role': role, 'name': name, 'text': text, 'states': {'VISIBLE'} if visible else set()}
             if busy:
                 row['states'].add('BUSY')
             if save_observation and role in BUTTONS:
                 row['states'].update(flag for flag in ('ENABLED', 'SENSITIVE')
-                                     if state.contains(getattr(desktop.pyatspi, 'STATE_' + flag)))
+                                     if retained_read('state', lambda: state.contains(
+                                         getattr(desktop.pyatspi, 'STATE_' + flag))))
         else:
             if in_note:
                 row = desktop.describe(node, strict=scoped_tree or save_inventory,
@@ -609,7 +634,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         elif not readiness and row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION:
             in_note = True
         if save_observation and in_note and role in ENTRIES and name == 'Your private note':
-            if state.contains(desktop.pyatspi.STATE_EDITABLE):
+            if retained_read('state', lambda: state.contains(desktop.pyatspi.STATE_EDITABLE)):
                 row['states'].add('EDITABLE')
                 row['raw_note'] = raw_note_value(desktop, node)
         expected_note = note_route.text if save_observation else saved_text
@@ -694,7 +719,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             status_parent = path in (note_route.company[1], note_route.progress[:-1])
             for index in range(count) if status_parent else sorted(positions):
                 read_phase = 'retained-route' if index in positions else 'adjacent-status'
-                child = node.getChildAtIndex(index)
+                child = retained_read('child', lambda: node.getChildAtIndex(index))
                 check_tree(child is not None, 'node')
                 if index in positions or child.getRoleName() in NOTE_STATUSES:
                     walk(child, (*path, index), index not in positions or (*path, index) == note_route.progress)
