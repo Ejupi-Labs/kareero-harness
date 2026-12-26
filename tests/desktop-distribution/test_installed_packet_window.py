@@ -407,6 +407,7 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
         add(19, 3, 4, "", "section", 370)
         label = f"Assess for this goal for {window.TITLE}, entered manually, listing {action_reference}"
         add(20, 19, 5, label, "push button", 805 if below else 370)
+        rows[-1].update(changes.get("assessment", {}))
         return rows
 
     def driver(self, rows):
@@ -435,13 +436,14 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
         return getattr(raised.exception, "manual_listing_diagnostic", None)
 
     def test_first_missing_field_has_one_bounded_role_or_geometry_cause(self):
+        excluded_with_bounds = {"role": "list", "states": ENABLED | {"FOCUSED"}}
         for changes, expected in (
             ({"title": {"rect": (20, 685, 220, 30)}}, ("title", "clipped")),
-            ({"employer": {"role": "list"}, "excerpt": {"rect": None}}, ("employer", "role")),
+            ({"employer": excluded_with_bounds, "excerpt": {"rect": None}}, ("employer", "role")),
             ({"address": {"rect": None}}, ("address", "bounds-unavailable")),
             ({"excerpt": {"rect": (20, 702, 220, 30)}}, ("excerpt", "outside")),
             ({"source-status": {"rect": (20, -17, 220, 30)}}, ("source-status", "clipped")),
-            ({"entry-method": {"role": "list"}}, ("entry-method", "role")),
+            ({"entry-method": excluded_with_bounds}, ("entry-method", "role")),
         ):
             with self.subTest(field=expected[0], cause=expected[1]):
                 # A visible assessment label can itself contain the title.
@@ -480,6 +482,28 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
             ("clipped before outside", [clipped, *([outside] * 23)], ("excerpt", "clipped")),
         ):
             with self.subTest(case=case):
+                self.assertEqual(self.refused(self.driver(rows)), expected)
+
+    def test_motion_requires_both_anchors_showing_before_and_after_the_step(self):
+        missing = {"excerpt": None}
+        in_client = self.article(missing)
+        showing = self.article(missing, below=True)
+        for anchor in ("title", "assessment"):
+            stale = self.article({**missing, anchor: {"states": ENABLED - {"SHOWING"}}}, below=True)
+            for when, pair in (("before", (stale, showing)), ("after", (showing, stale))):
+                with self.subTest(anchor=anchor, when=when):
+                    # The stale node retains identical positive bounds and VISIBLE.
+                    rows = [in_client, in_client, *pair, *([in_client] * 20)]
+                    self.assertIsNone(self.refused(self.driver(rows)))
+
+    def test_equal_anchors_separated_by_lost_samples_do_not_establish_motion(self):
+        missing = {"excerpt": None}
+        in_client = self.article(missing)
+        showing = self.article(missing, below=True)
+        stale = self.article({**missing, "assessment": {"states": ENABLED - {"SHOWING"}}}, below=True)
+        for gap, expected in ((stale, None), ([], ("excerpt", "sampling"))):
+            with self.subTest(gap="stale anchor" if gap else "empty sample"):
+                rows = [in_client, in_client, showing, gap, showing, *([in_client] * 19)]
                 self.assertEqual(self.refused(self.driver(rows)), expected)
 
     def test_original_success_and_earlier_window_refusal_leave_no_field_diagnostic(self):
