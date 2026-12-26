@@ -283,7 +283,7 @@ export function mountApplicationPacket(
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
       if (!closeFact && !b.disabled && here() && host.contains(b) && b.getAttribute('aria-disabled') !== 'true'
-          && (!busy || duringRead)) run();
+        && !b.closest('[hidden], [inert]') && (!busy || duringRead)) run();
     };
     return b;
   }
@@ -1463,6 +1463,7 @@ export function mountApplicationPacket(
           attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
         if (stillHere()) continueToGmail(structuredClone(review), stillHere);
       }, true);
+      next.dataset.packetFocus = 'continue-to-gmail';
       actions.append(next);
     }
     actions.append(button('Back to saved version', () => {

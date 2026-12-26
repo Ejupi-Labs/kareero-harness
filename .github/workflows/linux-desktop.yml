@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      saved_search:
+        description: Verify the return from a saved vacancy search
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -158,10 +164,17 @@ jobs:
 
   current-linux-package:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Current candidate Linux x86-64 package verification
+    # A slow or incomplete entered-job visit must not hide an independent
+    # Firefox result. Each leg retains its own package and private account.
+    strategy:
+      fail-fast: false
+      matrix:
+        visit: ${{ fromJSON(github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal' && github.run_attempt == 1 && inputs.saved_search != true && '["standard","firefox"]' || '["standard"]') }}
+    name: Current candidate Linux x86-64 package verification${{ matrix.visit == 'firefox' && ' (Firefox)' || '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
+      INSTALLED_VISIT: ${{ matrix.visit }}
       RUSTUP_TOOLCHAIN: 1.96.0
       EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -189,6 +202,8 @@ jobs:
           test "$CHECK_ENVIRONMENT" = github-hosted
           sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
       - name: Verify native package source and assemble default archive
+        env:
+          SAVED_SEARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.saved_search == true }}
         run: |
           set -eu
           umask 077
@@ -204,12 +219,59 @@ jobs:
           if [ "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness ]; then
             test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
             tree=$(git rev-parse 'HEAD^{tree}')
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-            # Preserve a cleanly retired packet failure while exercising the
-            # independent Browser account. Indeterminate cleanup stops here.
-            entered=0
-            bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
-            case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachment-handback
-            exit "$entered"
+            if [ "$INSTALLED_VISIT" = standard ]; then
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
+              # Preserve a cleanly retired packet failure while exercising the
+              # independent Browser account. Indeterminate cleanup stops here.
+              entered=0
+              bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
+              case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
+              route=first-fact-attachment-handback
+              if [ "$SAVED_SEARCH" = true ]; then route=saved-search; fi
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$route"
+              exit "$entered"
+            elif [ "$INSTALLED_VISIT" = firefox ] &&
+               [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+               [ "$GITHUB_REF" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal ] &&
+               [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+              test "$RUNNER_ENVIRONMENT" = github-hosted
+              test "$GITHUB_SHA" = "$EXPECTED_REVISION"
+              test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+              test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+              harness_status=$(git status --porcelain --untracked-files=all)
+              test -z "$harness_status"
+
+              extension_revision=404e88f8a337a01f96660f40023ce29679185070
+              extension_tree=88d3969e03661c763cf335928b0911155a9c3929
+              mkdir "$output/anonymous-home"
+              anonymous_git() {
+                env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+                  GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 \
+                  /usr/bin/git --no-replace-objects -c credential.helper= -c http.extraHeader= -c http.followRedirects=false "$@"
+              }
+              {
+                anonymous_git init --quiet "$output/addon" &&
+                anonymous_git -C "$output/addon" fetch --quiet --depth=1 --no-tags \
+                  https://github.com/Ejupi-Labs/kareero-browser-extension.git "$extension_revision" &&
+                anonymous_git -C "$output/addon" checkout --quiet --detach "$extension_revision" &&
+                test "$(anonymous_git -C "$output/addon" rev-parse HEAD)" = "$extension_revision" &&
+                test "$(anonymous_git -C "$output/addon" rev-parse 'HEAD^{tree}')" = "$extension_tree" &&
+                extension_status=$(anonymous_git -C "$output/addon" status --porcelain --untracked-files=all) &&
+                test -z "$extension_status"
+              } >"$output/extension-checkout.log" 2>&1 || { echo 'firefox-extension-source-unavailable' >&2; exit 1; }
+              powershell=$(realpath -e "$(command -v pwsh)" 2>/dev/null) || {
+                echo 'firefox-extension-package-unavailable' >&2; exit 1;
+              }
+              env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 POWERSHELL_TELEMETRY_OPTOUT=1 \
+                "$powershell" -NonInteractive -NoProfile -File "$output/addon/tools/package.ps1" \
+                -OutputDirectory "$output/paired" -FirefoxDelivery >"$output/extension-package.log" 2>&1 || {
+                  echo 'firefox-extension-package-unavailable' >&2; exit 1;
+                }
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" \
+                "$EXPECTED_REVISION" "$tree" firefox "$output"
+            else
+              echo 'Unexpected installed visit' >&2
+              exit 1
+            fi
           fi

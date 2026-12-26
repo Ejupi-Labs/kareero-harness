@@ -162,3 +162,15 @@ Run `cargo test --locked --manifest-path src-tauri/crates/listing-inbox/Cargo.to
 4. In the third history place another distinct listing in the empty slot before submitting the retry. Check the second operation after reopening. Require the separate occupant to remain untouched and the second operation to have no receipt or live retry choice. Verify the consumed exchange cannot be reused after the slot clears.
 
 Compare the first assignment before and after each history and account for all recorded submission and status exchanges. None of these scenarios demonstrates a browser timeout or a spoken result. Record real browser evidence separately.
+
+## Save the listing for an earlier goal from real Firefox
+
+Run only in a disposable local account with the reviewed installed package and
+paired Firefox XPI. Follow the [comparison contract](contracts/choose-the-earlier-goal.md).
+Create an earlier research goal and a newer support goal. Quit and reopen.
+Read the synthetic Research Associate listing in Firefox. Check the displayed
+source and excerpt. Allow the local transfer, then choose Send to Kareero once.
+Follow the Browser inbox instruction. Choose Review later and close the app.
+Reopen the waiting entry, choose the research goal, check its destination and
+link once. Quit and reopen. Check both goals. A receipt belongs to the research
+goal alone. Stop on uncertainty and keep the result unconfirmed.

@@ -1,0 +1,19 @@
+# Observe the original Firefox window after selecting the extension file
+
+The temporary add-on visit must use the real file window and one deliberate Return on the verified staged archive. The latest paired visit stopped during dismissal. That result proves neither why dismissal failed nor whether the add-on loaded. Preserve every [original file selection and registration check](choose-the-earlier-goal.md).
+
+## One passive handoff
+
+Keep the original 15 second dismissal deadline. After Return only, distinguish the original transient while still present, positive evidence that its exact window is retiring, and the original active browser after the transient disappears. A window list and subsequent focus or identity samples may straddle destruction. Permit passive observation across this interval only with the same original browser generation, no foreign window or competing chooser and positive evidence for that exact transient’s disappearance. Reject an unknown or failed command without such evidence. Never convert a generic failure or an unaffiliated focus value into ownership.
+
+Validate each completed title, parent and owner response immediately, before any subsequent native query. A conflict observed before disappearance remains terminal even if a later read fails or the next inventory looks healthy. Do not lose partial affirmative conflicts. Once absence is proved, refuse reappearance. Require a complete fresh inventory without the transient, the original main window with both active and keyboard focus, the same browser generation and the existing accessibility registration, selected debugging document and exact one loaded temporary add-on before any further input. Never press Return again, change focus programmatically, change the load path or extend the deadline.
+
+Keep refusals bounded to the existing pre-load phase and never expose titles, paths, native identifiers or chooser content. Test destruction between reads, a stale list entry during confirmed destruction, a changed readable caption or parent before disappearance, a changed registration, competing focus, reappearance and timeout. Preserve the existing previous-picker, exact path readback, grant and single Send cases. A fresh installed visit with the original package pair is required.
+
+## A closing file window can outlive its accessible content
+
+On the installed desktop an incomplete accessible tree stopped a visit before the add-on was confirmed. Retain the single verified selection and the same absolute phase deadlines across nested observations. Distinguish incomplete observations during opening, location selection, file readback and dismissal with fixed refusal codes. Never log the chooser contents, window title, file path or application data.
+
+Before Return, only a complete fresh and exactly owned picker with the expected field and value can authorize the next input. After Return, loss of a child or the whole accessible chooser while the original transient is still listed is neither dismissal nor a new target for input. A passive wait within the existing deadline is permitted while complete window, process, focus, parent, title and original background evidence still bind the same transient. Keep all previously observed conflicts terminal, including competing or returning windows and unknown X errors. Require the existing repeated positive absence and original focus checks and separately prove the actual add-on. Never repeat the load request, location command, path, Return, grant or send.
+
+Exercise incomplete then retired, incomplete forever, loss of accessible content with the same transient, changed background or owner, contradictory partial evidence, absence then reappearance, phase timeouts and zero input during retirement. The complete installed journey must still reach the original desktop editor, job and verified browser exit.

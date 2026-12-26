@@ -94,3 +94,20 @@ verification design leaves no additional product interface or publication depend
 Use the listing inbox integration tests, the production request decoder, a paired Firefox test origin, distinct synthetic listings and a fresh temporary database per history. Extend the existing status rotation coverage with complete assignment and receipt checks. Preserve the first listing's assigned goal while a second operation is unsettled. Exercise a later status with no intervening retry, a committed retry whose original reply was not observed by the caller, and an admitted retry while a third listing occupies the slot. Keep durable request types and current occupancy distinguishable.
 
 Exercise the real local store without browser dispatch or transport interception. Observe closed records through read-only queries after ordinary calls. Never write fixtures into application tables to simulate success. Do not modify the shipping protocol, database, migrations or authorization rules. A native test may discard the return value of an actual operation to model a missing reply. It cannot establish what the popup heard or how many messages a real browser attempted.
+
+## Prove the ordinary path from Firefox to the earlier goal
+
+Extend the existing installed Linux package job for one explicit manual
+comparison. Keep the two current Browser journeys and entered listing intact.
+Reuse their package, ordinary isolated account model, private display, window
+reader, recipient verification and read-only cold observations. Use a fresh
+account for this case. Run real native Firefox with the reviewed paired XPI,
+its repository's loopback fixture and the installed Firefox registration.
+The desktop is the only writer of goals and assignments. The host started
+by Firefox is the only writer of the new observation. No protocol, database,
+production control, permission or distribution changes.
+
+Apply the [comparison contract](contracts/choose-the-earlier-goal.md).
+Record environmental refusals separately from a missing product result.
+The independent verifier must be able to distinguish a direct receiver test
+from a Firefox toolbar action. Keep the earlier paired witness unchanged.

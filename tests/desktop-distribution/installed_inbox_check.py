@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager, closing
+from enum import Enum
 import hashlib
 import json
 import os
@@ -100,6 +101,398 @@ DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-reco
                   'second-window', *REOPEN_STEPS, 'second-window-closed',
                   'original-records-and-word-pair-verified', 'scope-retired')
 
+FIREFOX_SCHEMA = 'installed-firefox-listing-v3'
+FIREFOX_STEPS = (
+    "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
+    "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
+    "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
+    "firefox-receipt-confirmed", "firefox-receipt-dismissed", "firefox-closed",
+)
+# Only fixed private-observer classifications may cross the receipt boundary.
+FIREFOX_EMPTY_NATIVE_REASONS = frozenset("firefox-permission-before-empty-" + detail for detail in (
+    "name", "description", "child-count", "child-count-changed", "interface-inventory",
+    "interactive-interface", "action", "text-count", "text-value", "read", "geometry", "geometry-read",
+    "geometry-interface", "geometry-changed", "geometry-context", "frame-geometry",
+))
+FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + detail for detail in (
+    "empty-visibility", "empty-focus", "empty-geometry", "empty-presentation-name",
+    "empty-presentation-text", "empty-presentation-description", "empty-baseline",
+    "popup-missing", "popup-visibility", "popup-identity", "popup-geometry", "popup-reviewed",
+    "popup-source", "popup-history", "popup-allow-choice", "popup-send-choice", "popup-title", "popup-timestamp",
+))
+# These observations only describe refusals before the native grant is observed.
+FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for detail in (
+    "context", "window", "fragments", "notifications", "root", "ownership", "subtree",
+    "permissions", "duplicates", "wording-conflict", "overlap",
+))
+FIREFOX_PAIRED_OFFER_DISPUTES = frozenset("firefox-permission-offer-paired-" + detail for detail in (
+    "inventory", "count", "baseline", "topology", "question", "departure",
+))
+FIREFOX_PERMISSION_REQUEST_REFUSALS = frozenset(
+    "firefox-permission-pre-request-" + detail
+    for detail in ("context", "popup", "notification", "focus", "focus-timeout", "acquisition")
+) | {"firefox-permission-request-offer-changed"}
+FIREFOX_PERMISSION_CHOICE_PREFIX = "firefox-permission-offer-choice-"
+FIREFOX_PERMISSION_CHOICE_REFUSALS = frozenset(FIREFOX_PERMISSION_CHOICE_PREFIX + detail for detail in (
+    "witness", "unrelated-action", "focus",
+))
+FIREFOX_PERMISSION_CHOICE_TIMEOUT = FIREFOX_PERMISSION_CHOICE_PREFIX + "name-timeout"
+FIREFOX_PERMISSION_MENU_PREFIX = "firefox-permission-offer-paired-menu-"
+FIREFOX_PERMISSION_MENU_REFUSALS = frozenset(FIREFOX_PERMISSION_MENU_PREFIX + detail for detail in (
+    "attributes", "tag", "class", "ownership", "role", "name", "placement", "duplicate", "changed",
+    "visible", "showing", "state", "description", "interface", "children", "text", "action",
+))
+FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS = frozenset(
+    f"{FIREFOX_PERMISSION_MENU_PREFIX}action-{fault}-{placement}"
+    for fault in ("interface-read", "count-read", "count-malformed", "count-changed", "inherited", "other",
+                  "multiple", "single-metadata")
+    for placement in ("placed", "unproved")
+)
+FIREFOX_PAIRED_DIAGNOSTIC = "firefox-permission-offer-paired-diagnostic"
+FIREFOX_QUESTION_ATTRIBUTES = frozenset({
+    "unreadable", "malformed", "duplicate", "complete-unmarked", "complete-marked",
+})
+FIREFOX_QUESTION_PRESENTATION = frozenset({
+    "eligible", "root", "fragments", "ownership", "subtree", "permissions", "duplicates",
+    "wording-conflict", "inactive", "wording-missing", "wording-hidden", "choice-missing",
+    "choice-hidden", "clipped", "disabled", "container", "overlap",
+})
+
+
+FIREFOX_QUESTION_PANEL_STATES = frozenset({
+    "withheld", "attributes", "ownership", "container", "identifiers", "containment",
+    "wording-witnesses", "choice-witnesses", "competing-choice",
+    "help-placement", "help-geometry", "help-duplicate", "label-geometry", "label-duplicate",
+    *(f"extra-{kind}-{visibility}" for kind in ("control", "link", "action", "label")
+      for visibility in ("visible", "hidden")),
+}) | FIREFOX_QUESTION_PRESENTATION - {"eligible"}
+
+
+FIREFOX_WORDING_POSITIONS = {
+    "panel": {"anchor"},
+    "caption": {"anchor", "descendant"},
+    "permissions-heading": {"anchor", "descendant"},
+    "collection-heading": {"anchor", "descendant"},
+    "permission-item": {"anchor", "descendant", "container"},
+    "collection-item": {"anchor", "descendant", "container"},
+    "deny": {"anchor", "descendant", "container"},
+    "allow": {"anchor", "descendant", "container"},
+    "unassigned": {"panel-child", "panel-descendant", "outside-panel"},
+    "ambiguous": {"overlap"},
+}
+FIREFOX_WORDING_ROLES = frozenset({
+    "notification", "container", "button", "link", "heading", "label", "paragraph",
+    "static", "text", "list", "list-item", "graphic", "other",
+})
+# The three slots are name, text and description. Each is empty, unknown or
+# one exact stock phrase (including the bare bullet and prefixed list entries).
+FIREFOX_WORDING_VALUES = frozenset("_ucaspqijIJbdlh")
+FIREFOX_WORDING_EXPECTED = {
+    "panel": "ca", "caption": "cas", "permissions-heading": "p", "collection-heading": "q",
+    "permission-item": "iIb", "collection-item": "jJb", "deny": "d", "allow": "l",
+}
+
+
+def paired_wording_blocker(blocker, counts):
+    fields = blocker.split(".")
+    if len(fields) != 6:
+        return False
+    comparison, owner, position, role, visibility, values = fields
+    if (position not in FIREFOX_WORDING_POSITIONS.get(owner, ())
+            or role not in FIREFOX_WORDING_ROLES or visibility not in ("visible", "hidden")
+            or len(values) != 3 or not set(values) <= FIREFOX_WORDING_VALUES):
+        return False
+    if comparison == "attribution":
+        return (not set(values) <= set("_" + FIREFOX_WORDING_EXPECTED.get(owner, ""))
+                and (position != "outside-panel" or counts[0] == "1"))
+    if comparison == "order":
+        words = set(values[:2]) - {"_"}
+        return (owner, position) == ("caption", "descendant") and words in ({"a"}, {"s"})
+    wording_owner = owner in ("caption", "permissions-heading", "collection-heading")
+    if comparison == "interactive":
+        return wording_owner
+    if comparison == "value" and (wording_owner or owner in ("deny", "allow") and position != "descendant"):
+        words = set(values[:2]) - {"_"}
+        expected = "c" if (owner, position) == ("caption", "anchor") else FIREFOX_WORDING_EXPECTED[owner]
+        return bool(words) and (len(words) > 1 or not words <= set(expected))
+    return False
+
+
+def paired_diagnostic_reason(reason):
+    if not isinstance(reason, str) or len(reason) > 215:
+        return False
+    parts = reason.split(":")
+    if len(parts) not in (7, 10, 11):
+        return False
+    prefix, attributes, topology, markers, candidate, marked, unmarked = parts[:7]
+    if len(parts) >= 10:
+        counts = parts[7]
+        panel, flat = parts[-2:]
+        if (attributes != "complete-unmarked" or len(counts) != 7 or any(count not in "0123" for count in counts)
+                or panel not in FIREFOX_QUESTION_PANEL_STATES
+                or flat not in ("wording", "labels", "choices", "actions", "none")
+                or (flat == "none") == (unmarked == "duplicates")
+                or ((topology != "retained" or markers == "outside") and panel != "withheld")):
+            return False
+        if len(parts) == 11:
+            inventory = counts == "0111112" or (counts[0] == "1" and counts[4:] == "112"
+                                               and all(count in "01" for count in counts[1:4]))
+            if (not inventory or (topology, markers, candidate, marked, panel) !=
+                    ("retained", "inside", "eligible", "withheld", "wording-conflict")
+                    or not paired_wording_blocker(parts[8], counts)):
+                return False
+    if (prefix != FIREFOX_PAIRED_DIAGNOSTIC or attributes not in FIREFOX_QUESTION_ATTRIBUTES
+            or markers not in ("inside", "outside") or candidate not in ("eligible", "ineligible")):
+        return False
+    if topology == "changed":
+        return attributes != "complete-marked" and marked == unmarked == "withheld"
+    if attributes == "unreadable" and marked != "withheld":
+        return False
+    if candidate == "ineligible" and "eligible" in (marked, unmarked):
+        return False
+    if attributes == "complete-marked" and markers == "inside" and candidate == "eligible":
+        return False
+    return (topology == "retained" and unmarked in FIREFOX_QUESTION_PRESENTATION
+            and (marked in FIREFOX_QUESTION_PRESENTATION or marked == "withheld")
+            and (attributes != "complete-marked" or marked != "withheld")
+            and (attributes != "complete-unmarked" or marked == "withheld"))
+
+
+FIREFOX_PENDING_OFFER = frozenset({
+    *FIREFOX_OFFER_DISPUTES,
+    *FIREFOX_EMPTY_NATIVE_REASONS, *FIREFOX_EMPTY_PRESENTATION_REASONS,
+    "firefox-permission-before-inactive", "firefox-permission-before-incomplete",
+    "firefox-permission-before-empty-unconfirmed", "firefox-permission-before-other-content",
+    "firefox-permission-before-partial-wording", "firefox-permission-before-partial-choices",
+    "firefox-permission-offer-inactive", "firefox-permission-offer-container",
+    "firefox-permission-offer-wording-missing", "firefox-permission-offer-wording-hidden",
+    "firefox-permission-offer-choice-missing", "firefox-permission-offer-choice-hidden",
+    "firefox-permission-offer-clipped", "firefox-permission-offer-disabled",
+    "firefox-permission-offer-unconfirmed",
+})
+FIREFOX_FIXTURE_NATIVE = frozenset("firefox-fixture-native-" + detail for detail in (
+    "caption", "context", "permission",
+))
+FIREFOX_PREOPEN_PHASES = ("first", "second", "toolbar", "menu", "popup")
+# Only native-only reasons already issued by before_native_permission may
+# retain their detail before the extension opens. Popup predicates belong to
+# the later reviewed-listing phase; action has its existing precedence.
+FIREFOX_PREOPEN_NATIVE_DETAILS = {
+    **{f"firefox-permission-before-{detail}": detail for detail in (
+        "empty-name", "empty-description", "empty-child-count", "empty-child-count-changed",
+        "empty-interface-inventory", "empty-interactive-interface", "empty-text-count",
+        "empty-text-value", "empty-read", "empty-visibility", "empty-focus", "empty-geometry",
+        "empty-geometry-read", "empty-geometry-interface", "empty-geometry-changed", "empty-geometry-context",
+        "empty-frame-geometry", "empty-presentation-name", "empty-presentation-text", "empty-presentation-description",
+        "inactive", "incomplete", "empty-unconfirmed", "other-content", "partial-wording", "partial-choices",
+    )},
+    "firefox-permission-offer-ambiguous": "offer-ambiguous",
+    "firefox-permission-evidence": "evidence",
+}
+FIREFOX_PREOPEN_DETAILS = (
+    "acquisition", "popup", "context", "permission-fragments", "surface", "action", "baseline",
+    "caption-changed", *FIREFOX_PREOPEN_NATIVE_DETAILS.values(),
+)
+FIREFOX_PREOPEN_CHANGES = (
+    "registration-changed", "object-changed", "traversal-changed",
+    "presence-changed", "presentation-changed",
+)
+FIREFOX_POPUP_GEOMETRY_DETAILS = frozenset(
+    "empty-geometry-context-" + detail for detail in (
+        "frame", "frame-owner", "registration",
+        *(f"{traversal}-{cause}" for traversal in ("first", "second")
+          for cause in ("siblings", "identity", "registration", "ancestor", "presentation",
+                        "interfaces-actions", "unreadable")),
+    )
+)
+FIREFOX_MENU_DETAILS = (
+    "heading", "title-missing", "title-conflict", "title-duplicate", "title-unsupported",
+    "title-hidden", "title-misplaced", "title-heading-unproved", "title-heading-state",
+    "title-leaf-role", "title-leaf-state", "title-leaf-children", "choice", "owner",
+    "disabled", "geometry", "ancestry",
+    "status", "reacquired",
+)
+FIREFOX_RETURN_MENU = frozenset("firefox-permission-return-menu-" + detail for detail in (
+    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "popup", "traversal-changed", "notification-changed",
+))
+FIREFOX_PREOPEN = frozenset(
+    {"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"}
+    | {f"firefox-permission-preopen-{phase}-{detail}"
+       for phase in FIREFOX_PREOPEN_PHASES for detail in FIREFOX_PREOPEN_DETAILS}
+    | {f"firefox-permission-preopen-{phase}-{detail}"
+       for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
+    | {"firefox-permission-preopen-menu-" + detail for detail in FIREFOX_MENU_DETAILS}
+    | {"firefox-permission-preopen-popup-" + detail
+       for detail in ("status", "setup", "registration", "callback", "pump", "timeout", "cleanup")}
+    | {f"firefox-permission-preopen-{phase}-application-name" for phase in ("first", "second")}
+    | {"firefox-permission-preopen-popup-" + detail for detail in FIREFOX_POPUP_GEOMETRY_DETAILS}
+)
+class QuitChoiceStage(Enum):
+    FIRST = "first"
+    SECOND = "second"
+
+
+class QuitChoiceReason(Enum):
+    MISSING = "missing"
+    ADDITIONAL = "additional"
+    NAMES = "names"
+    ORDER = "order"
+    ANCESTRY = "ancestry"
+    VISIBILITY = "visibility"
+    ENABLED = "enabled"
+    POSITION = "position"
+    INVENTORY = "inventory"
+    FOCUS = "focus"
+    FOCUSABLE = "focusable"
+
+
+def firefox_quit_choice_refusal(stage: QuitChoiceStage, reason: QuitChoiceReason) -> str:
+    return f"firefox-close-choice-{stage.value}-{reason.value}"
+
+
+class QuitPermissionStage(Enum):
+    BEFORE_DISMISSAL = "before-dismissal"
+    AFTER_DISMISSAL = "after-dismissal"
+    FINAL = "final"
+
+
+class QuitPermissionReason(Enum):
+    WINDOW = "window"
+    NOTIFICATION = "notification"
+    FRAGMENT = "fragment"
+    STRUCTURAL_MARK = "structural-mark"
+    RETAINED_OFFER = "retained-offer"
+
+
+def firefox_quit_permission_refusal(stage: QuitPermissionStage, reason: QuitPermissionReason) -> str:
+    return f"firefox-close-permission-{stage.value}-{reason.value}"
+
+
+class QuitNoticeScope(Enum):
+    SOLE = "sole"
+    ADDITIONAL = "additional"
+
+
+class QuitNoticeEvidence(Enum):
+    ACTIVE = "active"
+    PERMISSION = "permission"
+    RETAINED = "retained"
+    INACTIVE_EMPTY = "inactive-empty"
+    AMBIGUOUS = "ambiguous"
+
+
+def firefox_quit_notice_refusal(stage: QuitPermissionStage, scope: QuitNoticeScope, evidence: QuitNoticeEvidence) -> str:
+    return f"firefox-close-permission-{stage.value}-notification-{scope.value}-{evidence.value}"
+
+
+FIREFOX_CLOSE_ACTOR_DETAILS = (
+    "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
+    "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
+)
+FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
+    *(firefox_quit_permission_refusal(stage, reason) for stage in QuitPermissionStage for reason in QuitPermissionReason),
+    *(firefox_quit_notice_refusal(stage, scope, evidence) for stage in QuitPermissionStage
+      for scope in QuitNoticeScope for evidence in QuitNoticeEvidence),
+    *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
+    "firefox-close-before-tab-row",
+    *(f"firefox-close-after-tab-{detail}" for detail in
+      ("set", "row", "visibility", "reduced-question", "reduced-unselected", "reduced-changed",
+       "reduced-selected", "reduced-visible-showing", "reduced-visible", "reduced-showing",
+       "second-inventory", "retirement-timeout")),
+    "firefox-close-before-reactivation",
+    *(f"firefox-close-before-panel-{detail}" for detail in
+      ("permission", "identity", "surface", "fixture", "receipt", "dismissal", "reappearance")),
+    *(f"firefox-close-before-panel-permission-{detail}" for detail in
+      ("evidence", "live", "competing", "identity", "departure")),
+    *(f"firefox-close-{phase}-{detail}" for phase in ("before", "after") for detail in FIREFOX_CLOSE_ACTOR_DETAILS),
+})
+
+FIREFOX_HANDOFF_REASONS = {
+    **{f"firefox-close-before-{detail}": f"firefox-handoff-{detail}"
+       for detail in (*FIREFOX_CLOSE_ACTOR_DETAILS, "tab-row", "panel-identity", "panel-surface",
+                      "panel-fixture", "panel-receipt", "panel-dismissal", "panel-reappearance")},
+    **{f"firefox-close-before-panel-permission{detail}": f"firefox-handoff-before-panel-permission{detail}"
+       for detail in ("", "-evidence", "-live", "-competing", "-identity", "-departure")},
+    "firefox-close-input": "firefox-handoff-input",
+}
+FIREFOX_HANDOFF_REASONS.update({
+    reason: reason.replace("firefox-close-", "firefox-handoff-", 1)
+    for stage in QuitPermissionStage
+    for reason in (
+        *(firefox_quit_permission_refusal(stage, detail) for detail in QuitPermissionReason),
+        *(firefox_quit_notice_refusal(stage, scope, evidence)
+          for scope in QuitNoticeScope for evidence in QuitNoticeEvidence),
+    )
+})
+FIREFOX_HANDOFF_REFUSALS = frozenset({
+    *FIREFOX_HANDOFF_REASONS.values(), "firefox-handoff-state", "firefox-handoff-surface",
+})
+FIREFOX_TERMINAL_CLOSE_REFUSALS = FIREFOX_CLOSE_ACTOR_REFUSALS | {
+    "firefox-close", "firefox-close-browser", "firefox-close-panel", "firefox-close-question",
+    "firefox-close-input", "firefox-close-deadline", "firefox-close-exit", "firefox-retirement",
+}
+
+FIREFOX_PICKER_INCOMPLETE = frozenset(
+    f"firefox-file-picker-{phase}-incomplete" for phase in ("opening", "location", "readback", "dismissal")
+)
+
+FIREFOX_FAILURES = {
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,
+    *FIREFOX_PERMISSION_CHOICE_REFUSALS, FIREFOX_PERMISSION_CHOICE_TIMEOUT, *FIREFOX_PERMISSION_REQUEST_REFUSALS,
+    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_TERMINAL_CLOSE_REFUSALS, *FIREFOX_HANDOFF_REFUSALS,
+    *FIREFOX_FIXTURE_NATIVE,
+    "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
+    "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
+    "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
+    "firefox-file-picker-location-owner", "firefox-file-picker-readback-owner",
+    "firefox-file-picker-dismissal-owner",
+    "firefox-file-picker-accessible", "firefox-file-picker-shape", "firefox-file-picker-focus",
+    *FIREFOX_PICKER_INCOMPLETE,
+    "firefox-file-picker-registry", "firefox-file-picker-roots", "firefox-file-picker-incomplete",
+    "firefox-file-picker-caption",
+    "firefox-file-picker-caption-x-property", "firefox-file-picker-caption-x-conflict",
+    "firefox-file-picker-caption-window-changed", "firefox-file-picker-caption-window-conflict",
+    "firefox-file-picker-caption-outer-conflict", "firefox-file-picker-caption-inner",
+    "firefox-file-picker-caption-missing", "firefox-file-picker-caption-unknown",
+    "firefox-file-picker-caption-extended", "firefox-file-picker-caption-changed",
+    "firefox-file-picker-location", "firefox-file-picker-readback",
+    "firefox-file-picker-dismissal", "firefox-fixture", "firefox-toolbar", "firefox-unread",
+    "firefox-listing-mismatch", "firefox-permission-prompt", "firefox-permission-denied",
+    "firefox-permission-prompt-present", "firefox-permission-prompt-unsettled", "firefox-permission-prompt-stale",
+    "firefox-permission-offer-ambiguous", "firefox-permission-offer-changed", "firefox-permission-popup-absent", "firefox-permission-off",
+    "firefox-permission-checking", "firefox-permission-unavailable", "firefox-permission-allowed-offscreen",
+    "firefox-permission-unread-incomplete", "firefox-permission-evidence", "firefox-permission-conflict",
+    "firefox-focus", "firefox-destination", "firefox-duplicate-send", "firefox-unconfirmed-send",
+    "firefox-close", "firefox-close-browser", "firefox-close-panel", "firefox-close-question",
+    "firefox-close-input", "firefox-close-deadline", "firefox-close-exit",
+    "firefox-retirement",
+}
+
+FIREFOX_PREPARE_STAGES = {
+    'firefox-prepare-focus': 'linked-to-earlier-goal',
+    'firefox-original-editor': 'firefox-prepare-focused',
+    'firefox-original-editor-reader-unavailable': 'firefox-prepare-focused',
+    'firefox-original-editor-reader-retirement': 'firefox-prepare-focused',
+    'firefox-listing-return': 'firefox-original-editor-opened',
+}
+FIREFOX_VISIT = (
+    'ordinary-account', 'installed-package', 'empty-workspace', 'firefox-assets-verified',
+    'first-window', 'two-goals-created', 'first-window-closed', 'fresh-goals-verified',
+    'native-pairing-verified', 'fixture-ready', 'second-window',
+    *FIREFOX_STEPS[:-1], 'waiting-item-reviewed', 'deferred-with-focus', 'second-window-closed',
+    'first-records-verified', 'third-window', 'pending-after-restart', 'linked-to-earlier-goal',
+    'firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned',
+    'third-window-closed', 'only-owner-changed', 'fourth-window', 'newer-goal-empty',
+    'original-listing-reopened', 'fourth-window-closed', 'original-records-unchanged',
+    FIREFOX_STEPS[-1], 'fixture-retired', 'pairing-removed', 'scope-retired',
+)
+FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {
+    'firefox-assets', 'firefox-native-conflict', 'firefox-pairing-cleanup',
+    'firefox-capture-time', 'firefox-operation', 'firefox-exchange', 'firefox-assignment',
+    'firefox-goal-identity', 'firefox-side-effect', 'firefox-existing-listing',
+    'firefox-records', 'firefox-fixture-cleanup', 'inbox-defer', 'goal-reopen',
+})
+
 
 ATTACHMENT_SCHEMA = 'installed-browser-attachments-v1'
 ATTACHMENT_VISIT = (
@@ -127,6 +520,24 @@ FIRST_FACT_ATTACHMENT_STEPS = (*STEPS[:6], *FIRST_FACT_PREPARE, 'first-window-cl
     'third-window', *ATTACHMENT_VISIT, 'third-window-closed', 'original-selection-and-files-verified', 'scope-retired')
 
 
+LINKED_PREPARE_STAGES = {
+    'linked-prepare-focus': 'second-capture-linked',
+    'linked-original-editor': 'linked-prepare-focused',
+    'linked-listing-return': 'linked-original-editor-opened',
+}
+LINKED_PREPARE_STEPS = ('linked-prepare-focused', 'linked-original-editor-opened', 'linked-listing-returned')
+SEARCH_STEPS = (
+    'saved-search-goal-reopened', 'saved-search-query-completed', 'saved-search-other-result-matched',
+    'saved-search-other-returned', 'saved-search-original-result-matched', 'saved-search-original-packet-reopened',
+    'saved-search-word-pair-matched', 'saved-search-version-returned', 'saved-search-listing-returned',
+    'saved-search-results-returned', 'saved-search-goal-returned', 'saved-search-agent-selection-preserved',
+)
+SEARCH_FAILURES = {
+    'saved-search-query', 'saved-search-result', 'saved-search-source', 'saved-search-packet',
+    'saved-search-files', 'saved-search-return', 'saved-search-focus', 'saved-search-selection',
+}
+
+
 FIRST_FACT_HANDBACK_SCHEMA = 'installed-browser-first-fact-attachment-handback-v1'
 HANDBACK_VISIT = ('attachment-handback-focus', 'attachment-handback-version', 'attachment-handback-pair-matched',
                   'attachment-handback-returned')
@@ -136,7 +547,20 @@ CLOSE_FAILURES = {'window-close-timeout', 'window-close-exit', 'window-close-gro
                   'window-close-image'}
 
 
-def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False):
+def contract(documents=False, attachments=False, first_fact_attachments=False,
+             first_fact_attachment_handback=False, firefox_assets=None, saved_search=False):
+    packet_modes = (documents, attachments, first_fact_attachments, first_fact_attachment_handback, saved_search)
+    require(all(type(mode) is bool for mode in packet_modes)
+            and sum(packet_modes) + (firefox_assets is not None) <= 1)
+    if firefox_assets is not None:
+        return FIREFOX_SCHEMA, FIREFOX_VISIT, FIREFOX_FAILURES
+    if saved_search:
+        _, handback, failures = contract(False, False, first_fact_attachment_handback=True)
+        linked = handback.index('second-capture-linked') + 1
+        steps = (*handback[:linked], *LINKED_PREPARE_STEPS, *handback[linked:-1],
+                 'fourth-window', *SEARCH_STEPS, 'fourth-window-closed',
+                 'saved-search-records-and-files-verified', 'scope-retired')
+        return 'installed-browser-saved-search-return-v2', steps, failures | SEARCH_FAILURES | set(LINKED_PREPARE_STAGES)
     if first_fact_attachment_handback:
         return (FIRST_FACT_HANDBACK_SCHEMA, FIRST_FACT_HANDBACK_STEPS,
                 (ATTACHMENT_FAILURES | FIRST_FACT_FAILURES | HANDBACK_FAILURES | CLOSE_FAILURES) - {'window-close'})
@@ -335,27 +759,101 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False):
-    schema, _, _ = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback)
-    return {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
-            'observations': [], 'viewports': [], 'recordsSha256': None}
+def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False,
+                first_fact_attachment_handback=False, firefox_assets=None, saved_search=False):
+    schema, _, _ = contract(documents, attachments, first_fact_attachments,
+                            first_fact_attachment_handback, firefox_assets, saved_search)
+    result = {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
+              'observations': [], 'viewports': [], 'recordsSha256': None}
+    if firefox_assets is not None:
+        result.update(browser=dict(firefox_assets), permissionReturn=None)
+    return result
 
 
-def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False):
-    schema, required, failures = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback)
-    if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
+def firefox_pregrant_diagnostic(reason, observations, permission_return):
+    return (observations[-1:] == ['firefox-listing-reviewed'] and permission_return is None
+            and isinstance(reason, str)
+            and (reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS or paired_diagnostic_reason(reason)))
+
+
+def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False,
+                   first_fact_attachment_handback=False, firefox_assets=None, saved_search=False):
+    options = dict(documents=documents, attachments=attachments, first_fact_attachments=first_fact_attachments,
+                   first_fact_attachment_handback=first_fact_attachment_handback, firefox_assets=firefox_assets, saved_search=saved_search)
+    try:
+        schema, required, failures = contract(**options)
+    except CheckFailure:
+        return None
+    windows = ('first-window', 'second-window', 'third-window')
+    if firefox_assets is not None:
+        from installed_firefox_assets import parse_assets
+        if not isinstance(data, dict) or data.get('browser') != firefox_assets:
+            return None
+        try:
+            if parse_assets(json.dumps(firefox_assets)) != firefox_assets:
+                return None
+        except (CheckFailure, ValueError, TypeError):
+            return None
+        windows += ('fourth-window',)
+    elif saved_search:
+        windows += ('fourth-window',)
+    expected = new_receipt(pins, **options)
+    if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(expected)
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
         return None
     steps, views, digest = data['observations'], data['viewports'], data['recordsSha256']
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
-    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window', 'third-window')):
+    if firefox_assets is not None:
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PENDING_OFFER
+                and (not steps or steps[-1] != 'firefox-listing-reviewed')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PAIRED_OFFER_DISPUTES
+                and (not steps or steps[-1] not in ('firefox-listing-reviewed', 'firefox-native-grant-observed',
+                                                   'firefox-local-delivery-allowed'))):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in (
+                FIREFOX_PERMISSION_MENU_REFUSALS | FIREFOX_PERMISSION_CHOICE_REFUSALS)
+                and steps[-1:] not in (['firefox-listing-reviewed'], ['firefox-native-grant-observed'])):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PERMISSION_REQUEST_REFUSALS
+                and steps[-1:] != ['firefox-listing-reviewed']):
+            return None
+        if data['reason'] in (FIREFOX_PERMISSION_CHOICE_TIMEOUT, FIREFOX_PERMISSION_CHOICE_PREFIX + "focus"):
+            if steps[-1:] != ['firefox-listing-reviewed']:
+                return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
+                and (not steps or steps[-1] != 'firefox-fixture-opened')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_RETURN_MENU
+                and (not steps or steps[-1] != 'firefox-native-grant-observed')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PICKER_INCOMPLETE
+                and steps[-1:] != ['firefox-opened']):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
+                and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_TERMINAL_CLOSE_REFUSALS
+                and steps[-1:] != ['original-records-unchanged']):
+            return None
+        at_handoff = steps[-1:] == ['firefox-receipt-confirmed']
+        handoff_failure = isinstance(data['reason'], str) and data['reason'] in FIREFOX_HANDOFF_REFUSALS
+        if at_handoff != handoff_failure:
+            return None
+        track = data['permissionReturn']
+        if 'firefox-local-delivery-allowed' in steps:
+            if track not in ('retained', 'fresh-read'):
+                return None
+        elif track is not None:
+            return None
+    if not isinstance(views, list) or len(views) != sum(s in steps for s in windows):
         return None
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if (documents or attachments or first_fact_attachments or first_fact_attachment_handback) and any(v != {'width': 960, 'height': 700} for v in views):
+    if schema != SCHEMA and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -364,11 +862,20 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         return None
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
-    if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
+    if saved_search and isinstance(data['reason'], str) and data['reason'].startswith('saved-search-'):
+        if 'fourth-window' not in steps or 'fourth-window-closed' in steps:
+            return None
+    pregrant_diagnostic = (firefox_assets is not None
+                           and firefox_pregrant_diagnostic(data['reason'], steps, data['permissionReturn']))
+    if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str)
+            and (data['reason'] in failures or pregrant_diagnostic)
             and len(steps) < len(required)
+            and (data['reason'] not in LINKED_PREPARE_STAGES or steps[-1:] == [LINKED_PREPARE_STAGES[data['reason']]])
+            and (data['reason'] not in FIREFOX_PREPARE_STAGES or steps[-1:] == [FIREFOX_PREPARE_STAGES[data['reason']]])
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
-                ['packet-returned'], ['packet-returned-to-agent'], ['attachment-handback-returned']))
+                ['packet-returned'], ['packet-returned-to-agent'], ['attachment-handback-returned'],
+                ['saved-search-agent-selection-preserved']))
             and (data['reason'] != 'attachment-handback-focus' or steps[-1:] in (
                 ['attachment-no-account'], ['attachment-handback-pair-matched']))
             and (data['reason'] != 'attachment-handback-version' or steps[-1:] in (
@@ -396,20 +903,22 @@ def native_reason(error, fallback):
 
 
 def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False, first_fact_attachments=False,
-                    first_fact_attachment_handback=False):
+                    first_fact_attachment_handback=False, saved_search=False):
     from installed_capture_records import confirm_export, snapshot
     from installed_capture_window import prepare, reopen
     from installed_inbox_receipts import A, B, VerificationError
 
     observed = receipt['observations']
-    options = {'first_fact': True} if first_fact_attachments or first_fact_attachment_handback else {}
-    close_options = {'qualified': True} if first_fact_attachment_handback else {}
-    handback_options = {'handback': True} if first_fact_attachment_handback else {}
+    handback = first_fact_attachment_handback or saved_search
+    options = {'first_fact': True} if first_fact_attachments or handback else {}
+    prepare_options = {**options, 'saved_search': True} if saved_search else options
+    close_options = {'qualified': True} if handback else {}
+    handback_options = {'handback': True} if handback else {}
     try:
         with desktop.launch() as first_window:
             receipt['viewports'].append(first_window.viewport)
             observed.append('first-window')
-            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **options)
+            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **prepare_options)
             require(first.posting == A and second.posting == B, 'native-admission')
             checks = tuple(receiver.checks)
             require([item.operation_id for item in checks] == [first.operation_id, first.operation_id,
@@ -436,7 +945,7 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False,
                        assessment_saved_at=seen, packet_saved_at=reopened, **options)
         observed.append('original-records-and-word-pair-verified')
 
-        if attachments or first_fact_attachments or first_fact_attachment_handback:
+        if attachments or first_fact_attachments or handback:
             from installed_capture_records import confirm_selection, verified_exports
             from installed_capture_window import review_attachments
 
@@ -449,20 +958,37 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False,
             require(len(desktop.past_processes) == 3, 'window-identity')
             observed.append('third-window-closed')
             require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
-            confirm_selection(workspace, first, second, saved, files, checks=checks, export_identity=identity,
-                              assessment_saved_at=seen, packet_saved_at=reopened, **options)
+            before_search = confirm_selection(workspace, first, second, saved, files, checks=checks,
+                                              export_identity=identity, assessment_saved_at=seen,
+                                              packet_saved_at=reopened, **options)
             observed.append('original-selection-and-files-verified')
+            if saved_search:
+                from installed_capture_records import confirm_after_search
+                from installed_capture_window import review_saved_search
+
+                with desktop.launch() as fourth_window:
+                    receipt['viewports'].append(fourth_window.viewport)
+                    observed.append('fourth-window')
+                    review_saved_search(fourth_window, first, second, saved, files, observed.append)
+                    fourth_window.close(**close_options)
+                require(len(desktop.past_processes) == 4, 'window-identity')
+                observed.append('fourth-window-closed')
+                require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
+                confirm_after_search(workspace, first, second, saved, files, checks=checks, export_identity=identity,
+                                     assessment_saved_at=seen, packet_saved_at=reopened, before_search=before_search,
+                                     **options)
+                observed.append('saved-search-records-and-files-verified')
     except VerificationError as failed:
         reason = failed.args[0] if len(failed.args) == 1 else None
-        if not isinstance(reason, str) or reason not in contract(True, attachments, first_fact_attachments, first_fact_attachment_handback)[2]:
+        documents = not (attachments or first_fact_attachments or first_fact_attachment_handback or saved_search)
+        failures = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback, saved_search=saved_search)[2]
+        if not isinstance(reason, str) or reason not in failures:
             reason = native_reason(failed, 'capture-native-state-unconfirmed')
         raise CheckFailure(reason) from None
 
 
 def prove_route(args, pins, receipt):
     from installed_desktop_window import Desktop
-    from installed_inbox_receipts import A, B, CRITERION, GOAL, OTHER_GOAL, Receiver, VerificationError, snapshot
-    from installed_inbox_window import prepare, reopen
 
     observed = receipt['observations']
     home = account_preflight()
@@ -476,6 +1002,21 @@ def prove_route(args, pins, receipt):
     config = Path(os.environ['XDG_CONFIG_HOME']) / APPLICATION
     require(not os.path.lexists(config) and not os.path.lexists(workspace), 'occupied-workspace')
     observed.append('empty-workspace')
+    if args.firefox_assets is not None:
+        from installed_firefox_assets import verify_staged
+        from installed_firefox_visit import prove_firefox
+        stage = Path(__file__).resolve(strict=True).parent
+        verify_staged(stage, args.firefox, args.firefox_assets)
+        observed.append('firefox-assets-verified')
+        with Desktop(launcher, pins['desktopSha256']) as desktop:
+            prove_firefox(desktop, stage, args.firefox, home, workspace, receipt)
+        observed.append('scope-retired')
+        receipt.update(outcome='PASS', reason='complete')
+        return
+
+    from installed_inbox_receipts import A, B, CRITERION, GOAL, OTHER_GOAL, Receiver, VerificationError, snapshot
+    from installed_inbox_window import prepare, reopen
+
     try:
         receiver = Receiver(installed_receiver, os.environ)
         require(receiver.data == workspace, 'native-pairing')
@@ -492,11 +1033,12 @@ def prove_route(args, pins, receipt):
 
     first_fact_attachments = getattr(args, "first_fact_attachments", False)
     first_fact_attachment_handback = getattr(args, "first_fact_attachment_handback", False)
-    if args.documents or args.attachments or first_fact_attachments or first_fact_attachment_handback:
+    saved_search = getattr(args, "saved_search", False)
+    if args.documents or args.attachments or first_fact_attachments or first_fact_attachment_handback or saved_search:
         with Desktop(launcher, pins['desktopSha256']) as desktop:
             prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments,
                             first_fact_attachments=first_fact_attachments,
-                            first_fact_attachment_handback=first_fact_attachment_handback)
+                            first_fact_attachment_handback=first_fact_attachment_handback, saved_search=saved_search)
         observed.append('scope-retired')
         receipt.update(outcome='PASS', reason='complete')
         return
@@ -551,21 +1093,32 @@ def main():
     route.add_argument('--attachments', action='store_true')
     route.add_argument('--first-fact-attachments', action='store_true')
     route.add_argument('--first-fact-attachment-handback', action='store_true')
+    route.add_argument('--firefox-assets')
+    route.add_argument('--saved-search', action='store_true')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
     run.add_argument('package_receipt', type=Path)
+    run.add_argument('--firefox', type=Path)
     sub.add_parser('recover')
     report = sub.add_parser('summarize')
     report.add_argument('result', type=Path)
     report.add_argument('status', type=int)
     args = parser.parse_args()
-    options = dict(documents=args.documents, attachments=args.attachments, first_fact_attachments=args.first_fact_attachments,
-                   first_fact_attachment_handback=args.first_fact_attachment_handback)
-    _, _, failures = contract(**options)
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
+    if args.action == 'run' and (args.firefox is None) != (args.firefox_assets is None):
+        return 2
+    if args.firefox_assets is not None:
+        from installed_firefox_assets import parse_assets
+        try:
+            args.firefox_assets = parse_assets(args.firefox_assets)
+        except CheckFailure:
+            return 2
+    options = dict(documents=args.documents, attachments=args.attachments, first_fact_attachments=args.first_fact_attachments,
+                   first_fact_attachment_handback=args.first_fact_attachment_handback, firefox_assets=args.firefox_assets, saved_search=args.saved_search)
+    _, _, failures = contract(**options)
     if args.action == 'summarize':
         result = None
         try:
@@ -586,7 +1139,11 @@ def main():
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in failures else 'unexpected-failure'
+        reason = failed.reason
+        pregrant_diagnostic = (options['firefox_assets'] is not None and
+                               firefox_pregrant_diagnostic(reason, receipt['observations'], receipt['permissionReturn']))
+        receipt['reason'] = (reason if isinstance(reason, str) and (reason in failures or pregrant_diagnostic)
+                             else 'unexpected-failure')
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:

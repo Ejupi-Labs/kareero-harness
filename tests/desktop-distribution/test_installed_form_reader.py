@@ -348,6 +348,32 @@ class FormReaderTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             visit.empty_application(window, require, returned=returned)
 
+    def test_initial_linked_application_requires_blank_answers_no_approval_and_no_prior_version(self):
+        import installed_first_fact as visit
+        approval = choice(visit.APPROVAL)
+        add = choice(visit.ADD, role='push button')
+        fields = [choice(label, role='entry', text='') for label in (
+            visit.NAME_QUESTION, visit.CONTACT_QUESTION, visit.MOTIVATION_QUESTION)]
+        for field in fields:
+            field['states'] = (field['states'] - {'FOCUSED'}) | {'EDITABLE'}
+        driver = Mock()
+        original = [approval, add, *fields]
+        with patch.object(visit, 'form_observation'):
+            driver.snapshot.return_value = original
+            visit.empty_application(driver, require, check_answers=True, reason='linked-original-editor')
+            for broken in ([dict(approval, states=approval['states'] | {'CHECKED'}), *original[1:]],
+                           [*original[:-1], dict(fields[-1], text='a previous answer')],
+                           [*original, choice('Open saved version 1', role='push button')],
+                           [*original, choice('Saved versions', role='heading')],
+                           [*original, choice('Include an unrelated fact')],
+                           [*original, fields[0]], original[:-1]):
+                driver.snapshot.return_value = broken
+                with self.assertRaisesRegex(ValueError, 'linked-original-editor'):
+                    visit.empty_application(driver, require, check_answers=True, reason='linked-original-editor')
+            driver.click.assert_not_called()
+            driver.type.assert_not_called()
+            driver.toggle.assert_not_called()
+
     def test_first_fact_return_requires_original_live_fields_checked_approval_and_unchecked_initial_focus(self):
         from installed_first_fact import require_initial_include, verify_application_values
         include = choice('Include synthetic contribution')

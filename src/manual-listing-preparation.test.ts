@@ -485,13 +485,14 @@ describe('manual application workspace from the saved Agent listing', () => {
       packetRead = new Promise(done => { resolve = done; });
       return () => resolve(history);
     }
-    async function openListing() {
+    async function openListing(entry: 'Agent' | 'direct saved search' = 'Agent') {
       const action = (name: string) => host.querySelector<HTMLButtonElement>('[data-action="' + name + '"]')!;
       await settle();
       action('open-recent').click(); await settle();
-      action('open-agent').click(); await settle();
+      action(entry === 'Agent' ? 'open-agent' : 'open-saved-search').click(); await settle();
       const opportunities = host.querySelector<HTMLElement>('.agent-saved')!;
       const terms = opportunities.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      if (entry === 'direct saved search') expect(document.activeElement).toBe(terms);
       write(terms, query);
       terms.setSelectionRange(1, 6, 'backward');
       const search = button(opportunities, 'Search saved vacancies');
@@ -538,10 +539,10 @@ describe('manual application workspace from the saved Agent listing', () => {
     return host.querySelector<HTMLTextAreaElement>('#agent-instruction')!;
   }
 
-  it('connects one visible neutral sibling before focus and returns through the original listing and row', async () => {
+  it.each(['Agent', 'direct saved search'] as const)('opens one visible workspace from %s and restores the original listing', async entry => {
     const view = fixture();
     try {
-      const { opportunities, terms, prepare, originalRow, otherRow, backToResults } = await view.openListing();
+      const { opportunities, terms, prepare, originalRow, otherRow, backToResults } = await view.openListing(entry);
       const complete = view.delayPacket();
       const conversation = instruction(view.host).closest('section')!;
       const arrival = vi.fn((event: FocusEvent) => {
@@ -563,8 +564,16 @@ describe('manual application workspace from the saved Agent listing', () => {
       expect([terms, prepare, backToResults, originalRow, otherRow].every(control => opportunities.contains(control))).toBe(true);
       expect(instruction(view.host).closest('[hidden], [inert]')).toBeNull();
       expect(button(view.host, 'Back to goal').closest('[hidden], [inert]')).toBeNull();
-      expect(button(view.host, 'Check session').closest('[hidden], [inert]')).toBeNull();
+      const check = button(view.host, 'Check session');
+      expect(check.closest('[hidden], [inert]')).toBeNull();
       expect(packet.textContent).toContain(listing.listingId);
+
+      const checked = view.delaySession();
+      check.click();
+      checked(); await settle();
+      expect(opportunities.hidden).toBe(true);
+      expect(editor(view.host)).toBe(packet);
+      expect(document.activeElement).toBe(packet.querySelector(':scope > h2'));
 
       complete(); await settle();
       expect(editor(view.host)).toBe(packet);
