@@ -1,4 +1,7 @@
 //! Passive Panta provider policy for Direct goal and person-operated Agent search routes.
+#[cfg(target_os = "linux")]
+mod first_result;
+
 use crate::saved_goal_entries::{
     Caller, Entries, Entry, EntryInput, Move, Route, Unavailable, handle, transition,
 };

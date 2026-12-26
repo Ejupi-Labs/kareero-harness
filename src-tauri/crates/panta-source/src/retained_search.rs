@@ -917,7 +917,9 @@ pub(crate) mod retained_settlement;
 #[cfg(target_os = "linux")]
 use retained_settlement::FirstSettlement;
 #[cfg(target_os = "linux")]
-pub use retained_settlement::{RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult};
+pub use retained_settlement::{
+    RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWitness,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "retained_dispatch.rs"]

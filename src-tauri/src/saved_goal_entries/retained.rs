@@ -69,13 +69,15 @@ fn eligible(state: &Current, caller: &Caller, handle: Uuid) -> Result<Entry, Una
 fn with_original<T>(
     entry: &Entry,
     searches: &mut RetainedSearches,
+    current: impl Fn() -> bool,
     action: impl FnOnce(&mut CurrentRetainedGoal<'_>) -> Result<T, AccessError>,
 ) -> Result<T, Unavailable> {
     // The original goal read pins and requalifies its physical profile and
-    // goal file. The caller is already holding the native navigation owner.
-    entry.goal.read_with_file_check(
-        || true,
-        |saved, check_file| {
+    // goal file. A delayed computation rechecks the owner through `current`;
+    // admission and final release already hold the native navigation lock.
+    entry
+        .goal
+        .read_with_file_check(&current, |saved, check_file| {
             if saved != entry.opened {
                 return Err(Unavailable);
             }
@@ -87,7 +89,7 @@ fn with_original<T>(
                 .with_current_goal(
                     entry.goal.id,
                     |profile, goal| {
-                        if profile != entry.caller.profile || goal != entry.goal.id {
+                        if profile != entry.caller.profile || goal != entry.goal.id || !current() {
                             return Err(AccessError::NoCurrentReview);
                         }
                         check_file().map_err(|_| AccessError::LocalStateUnavailable)
@@ -95,8 +97,23 @@ fn with_original<T>(
                     action,
                 )
                 .map_err(|_| Unavailable)
-        },
-    )
+        })
+}
+
+impl Entry {
+    pub(crate) fn with_original_retained<T>(
+        &self,
+        current: impl Fn() -> bool,
+        action: impl FnOnce(&mut CurrentRetainedGoal<'_>) -> Result<T, AccessError>,
+    ) -> Result<T, Unavailable> {
+        if self.caller.window != "main"
+            || !matches!(self.route, Route::Direct | Route::AgentSearch { .. })
+        {
+            return Err(Unavailable);
+        }
+        let mut searches = RetainedSearches::new(&self.caller.profile);
+        with_original(self, &mut searches, current, action)
+    }
 }
 
 impl Entries {
@@ -121,10 +138,15 @@ impl Entries {
         .map_err(|_| Unavailable)?;
         let stamp = RetainedEntryStamp::issue();
         let mut searches = RetainedSearches::new(&entry.caller.profile);
-        let preview = with_original(&entry, &mut searches, |current| {
-            let now = clock().map_err(|_| AccessError::ClockChanged)?;
-            current.review_start_for_entry(brief, true, now, &stamp)
-        })?
+        let preview = with_original(
+            &entry,
+            &mut searches,
+            || true,
+            |current| {
+                let now = clock().map_err(|_| AccessError::ClockChanged)?;
+                current.review_start_for_entry(brief, true, now, &stamp)
+            },
+        )?
         .ok_or(Unavailable)?;
         state.retained.pending = Some(Pending {
             consent: preview.consent,
@@ -191,10 +213,15 @@ impl Entries {
             mut searches,
             ..
         } = state.retained.pending.take().ok_or(Unavailable)?;
-        let charge = with_original(&entry, &mut searches, |current| {
-            let now = clock().map_err(|_| AccessError::ClockChanged)?;
-            current.reserve_start_for_entry(consent, now, &stamp)
-        })?;
+        let charge = with_original(
+            &entry,
+            &mut searches,
+            || true,
+            |current| {
+                let now = clock().map_err(|_| AccessError::ClockChanged)?;
+                current.reserve_start_for_entry(consent, now, &stamp)
+            },
+        )?;
         // The admitted charge and its worker share the original stamp.
         // Changes to the next review have no authority over this worker.
         let owner = Arc::clone(self);
@@ -231,10 +258,15 @@ impl Entries {
             return HandoffDecision::Unknown;
         };
         let mut searches = RetainedSearches::new(&entry.caller.profile);
-        if with_original(&entry, &mut searches, |current| {
-            clock().map_err(|_| AccessError::ClockChanged)?;
-            send.poll_current(current, stamp, true)
-        })
+        if with_original(
+            &entry,
+            &mut searches,
+            || true,
+            |current| {
+                clock().map_err(|_| AccessError::ClockChanged)?;
+                send.poll_current(current, stamp, true)
+            },
+        )
         .is_ok()
         {
             HandoffDecision::Authorized

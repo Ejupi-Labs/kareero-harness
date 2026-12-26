@@ -15,7 +15,7 @@ pub use retained_search::{
 #[cfg(target_os = "linux")]
 pub use retained_search::{
     FirstSend, HandoffDecision, RetainedDispatchStatus, RetainedEntryStamp, RetainedFirstFailure,
-    RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWait,
+    RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWait, RetainedFirstWitness,
 };
 /// Database definitions for constructing an offline, synthetic past collection in a fixture.
 /// This exposes no writer or admission to a compiled application.

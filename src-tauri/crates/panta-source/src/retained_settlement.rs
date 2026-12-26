@@ -1,8 +1,8 @@
 //! Settlement on the original protected pair and passive local inspection.
 use super::{
     ChargedSearchStart, CurrentRetainedGoal, HEADER_BYTES, Header, MAX_PROFILE_COLLECTIONS,
-    PAGE_BYTES, RetainedShelfOrigin, ShelfStore, UNAVAILABLE, operation_key, retained_outcome,
-    start_origin, uuid,
+    PAGE_BYTES, RetainedSearchHeader, RetainedShelfOrigin, ShelfStore, UNAVAILABLE, operation_key,
+    retained_outcome, start_origin, uuid,
 };
 use crate::{
     AccessError, PageRead, ProviderFailure, ReadFailure, ReadOperation, RetryDelay, ReviewedBrief,
@@ -82,6 +82,22 @@ impl ChargedSearchStart {
     }
 }
 
+/// Native comparison evidence for one validated first link. The projection
+/// may omit private operation information or normalize display fields.
+#[derive(PartialEq, Eq)]
+pub struct RetainedFirstWitness {
+    store: [u8; 32],
+    goal: Uuid,
+    collection: Uuid,
+    consent: Uuid,
+    brief: Uuid,
+    header: Vec<u8>,
+    operation: [u8; 32],
+    origin: [u8; 32],
+    started: i64,
+    commit: Option<FirstCommit>,
+}
+
 impl CurrentRetainedGoal<'_> {
     /// Compute from the same pinned store and goal as the shelf. This is purely
     /// local; a final caller may repeat it under the current reply authority.
@@ -91,6 +107,24 @@ impl CurrentRetainedGoal<'_> {
         collection: Uuid,
         consent: Uuid,
         project: impl FnOnce(RetainedFirstResult) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
+        self.with_original_first_selection(origin, collection, consent, |_, result, _| {
+            project(result)
+        })
+    }
+
+    /// Read the header, outcome and comparison evidence from the very same
+    /// validated row in the original protected snapshot.
+    pub fn with_original_first_selection<T>(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        project: impl FnOnce(
+            RetainedSearchHeader,
+            RetainedFirstResult,
+            RetainedFirstWitness,
+        ) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
         if self.goal != origin.goal {
             return Err(AccessError::NoCurrentReview);
@@ -107,7 +141,27 @@ impl CurrentRetainedGoal<'_> {
                 Some((self.goal, collection)),
             )?
             .ok_or(AccessError::NoCurrentReview)?;
-            project(first.result)
+            let header = RetainedSearchHeader {
+                collection: first.collection,
+                goal: first.goal,
+                brief_id: first.brief_id,
+                start_consent: consent,
+                created: first.started,
+                brief: first.brief,
+            };
+            let witness = RetainedFirstWitness {
+                store: history.binding(),
+                goal: first.goal,
+                collection: first.collection,
+                consent,
+                brief: first.brief_id,
+                header: first.header,
+                operation: first.operation,
+                origin: first.origin,
+                started: first.started,
+                commit: first.commit,
+            };
+            project(header, first.result, witness)
         })
     }
 }
