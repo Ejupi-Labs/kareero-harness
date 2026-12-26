@@ -1,3 +1,4 @@
+import type { CaptureEditorActivation } from './private-experience';
 import { escapeHtml } from './workspace-controls';
 import type { CompanySource } from './native-followed-companies';
 import { validIntroduction, type OpenApplicationCv, type OpenApplicationHold, type OpenApplicationIntent,
@@ -19,7 +20,7 @@ type Options = {
   onPrepare(): boolean;
   onSave(): boolean;
   focusLease(trigger: HTMLElement): FocusLease;
-  protect(controls: ReadonlySet<EventTarget>): void;
+  protect(controls: ReadonlySet<EventTarget>): CaptureEditorActivation | void;
   showSource(source: CompanySource, historical?: boolean): string;
 };
 
@@ -114,11 +115,11 @@ export function mountOpenApplication(options: Options) {
   const button = (key: string) => find<HTMLButtonElement>(`[data-open-action="${key}"]`);
   const select = find<HTMLSelectElement>('select'), introduction = find<HTMLTextAreaElement>('textarea');
   const status = find('[data-open-status]');
-  const command = (key: string, action: (trigger: HTMLButtonElement) => void) => {
+  const command = (key: string, action: (trigger: HTMLButtonElement, event: MouseEvent) => void) => {
     const trigger = button(key);
     trigger.addEventListener('click', event => {
       if (canAct() && event.detail <= 1 && trigger.getAttribute('aria-disabled') !== 'true' &&
-          !trigger.closest('[hidden]')) action(trigger);
+          !trigger.closest('[hidden]')) action(trigger, event);
     }, { signal });
   };
   const buttonAllowed = (name: string, enabled: boolean) => button(name).setAttribute('aria-disabled', String(!enabled));
@@ -237,7 +238,7 @@ export function mountOpenApplication(options: Options) {
     moveAfter(lease, 'editing', visibleHeading('editing'));
   });
 
-  command('review', () => {
+  command('review', (trigger, event) => {
     if (!review || discard || busy || stage !== 'editing') return;
     const file = selectCv();
     if (!file) {
@@ -250,6 +251,7 @@ export function mountOpenApplication(options: Options) {
       introduction.setAttribute('aria-invalid', 'true');
       say('Enter an introduction of up to 4,096 UTF-8 bytes. Line breaks are allowed.');
       introduction.focus();
+      captureEditorActivation?.(trigger, event)?.(introduction);
       return;
     }
     reviewedIntent = Object.freeze({ requestId: review.requestId, fileVersionId: file.fileVersionId, introduction: introduction.value });
@@ -323,11 +325,13 @@ export function mountOpenApplication(options: Options) {
   });
   command('edit-back', () => { if (mayLeave()) visitHome('prepare'); });
   command('result-back', () => { if (mayLeave()) visitHome('history'); });
-  command('keep', () => {
+  command('keep', (trigger, event) => {
     discard = false;
     update();
-    if (stage === 'editing') introduction.focus();
-    else if (stage === 'review') button('save').focus();
+    if (stage === 'editing') {
+      introduction.focus();
+      captureEditorActivation?.(trigger, event)?.(introduction);
+    } else if (stage === 'review') button('save').focus();
     else if (frozen) button('check').focus();
   });
   command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
@@ -382,7 +386,7 @@ export function mountOpenApplication(options: Options) {
     busy = false;
     visitHome('history');
   });
-  options.protect(new Set<EventTarget>(root.querySelectorAll('button')));
+  const captureEditorActivation = options.protect(new Set<EventTarget>(root.querySelectorAll('button'))) || undefined;
   if (initialHold) say(holds[initialHold]);
   update();
   return { mayLeave, busy: () => busy, refreshAvailability: update };

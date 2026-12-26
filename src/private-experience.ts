@@ -40,6 +40,9 @@ function validNote(text: string) {
     !/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cs}]/u.test(text);
 }
 
+export type EditorHandoff = (field: HTMLTextAreaElement) => void;
+export type CaptureEditorActivation = (opener: HTMLButtonElement, event: MouseEvent) => EditorHandoff | undefined;
+
 export function mountPrivateExperience(options: {
   root: HTMLElement;
   target: NoteTarget;
@@ -49,7 +52,7 @@ export function mountPrivateExperience(options: {
   ordinary?: {
     captureFocus: (trigger: HTMLElement, duringFocusIn?: boolean) => { owns(): boolean; release(): void };
     protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) =>
-      ((opener: HTMLButtonElement, field: HTMLTextAreaElement) => void) | void;
+      CaptureEditorActivation | void;
   };
 }): { dispose(): void; mayLeave(): boolean } {
   const { root, target, employer, port, current, ordinary } = options;
@@ -88,7 +91,7 @@ export function mountPrivateExperience(options: {
   const lifetime = new AbortController();
   let active: Action | null = null;
   const activationControls = new Set<EventTarget>();
-  const protectReplacement = ordinary?.protectActivation(activationControls, lifetime.signal);
+  const captureEditorActivation = ordinary?.protectActivation(activationControls, lifetime.signal) || undefined;
   let disposed = false;
   let editorIdentity = 0;
 
@@ -146,11 +149,11 @@ export function mountPrivateExperience(options: {
     render(true);
   }
 
-  function keepEditing() {
+  function keepEditing(handoff?: EditorHandoff) {
     const position = heldPosition;
     heldPosition = undefined;
     discard = false;
-    render(true);
+    render(true, undefined, undefined, handoff);
     const input = panel.querySelector('textarea');
     if (!input || !position || doc.activeElement !== input) return;
     const [start, end, direction, top, left] = position;
@@ -172,7 +175,7 @@ export function mountPrivateExperience(options: {
     panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
   }
 
-  function render(focus = false, preferredAction?: string, outcome?: string, editOpener?: HTMLButtonElement) {
+  function render(focus = false, preferredAction?: string, outcome?: string, handoff?: EditorHandoff) {
     if (!live()) return;
     let editor: HTMLTextAreaElement | undefined;
     const content = doc.createDocumentFragment();
@@ -192,7 +195,8 @@ export function mountPrivateExperience(options: {
         : 'Discard your unsaved note changes?'));
       const choices = document.createElement('div');
       choices.className = 'private-experience-actions';
-      const stay = panelButton(view === 'editing' ? 'Keep editing' : 'Stay here', keepEditing);
+      const stay = panelButton(view === 'editing' ? 'Keep editing' : 'Stay here',
+        event => keepEditing(captureEditorActivation?.(stay, event)));
       stay.setAttribute('data-note-focus', '');
       choices.append(stay, panelButton(pending ? 'Leave without checking' : 'Discard changes', () => {
         if (pending || view === 'reload') note = null;
@@ -209,7 +213,7 @@ export function mountPrivateExperience(options: {
         view = 'editing';
         draft = note?.text ?? '';
         status.textContent = '';
-        render(true, undefined, undefined, event.detail === 0 ? edit : undefined);
+        render(true, undefined, undefined, captureEditorActivation?.(edit, event));
       }, true);
       if (note.text !== null) action('Remove note', () => {
         view = 'remove';
@@ -244,12 +248,18 @@ export function mountPrivateExperience(options: {
       input.disabled = !!active;
       input.setAttribute('data-note-focus', '');
       input.addEventListener('input', () => { if (admitsControl(input)) draft = input.value; });
-      const save = action('Save note', () => {});
+      let saveHandoff: EditorHandoff | undefined;
+      const save = action('Save note', event => {
+        saveHandoff = captureEditorActivation?.(save, event);
+        queueMicrotask(() => { saveHandoff = undefined; });
+      });
       save.type = 'submit';
       action('Cancel', cancel);
       form.addEventListener('submit', event => {
         event.preventDefault();
-        if (admitsControl(form) && !discard) void run('save');
+        const handoff = event.submitter === save ? saveHandoff : undefined;
+        saveHandoff = undefined;
+        if (admitsControl(form) && !discard) void run('save', handoff);
       });
       form.append(label, input, actions);
       content.append(form);
@@ -280,17 +290,17 @@ export function mountPrivateExperience(options: {
       if (preferredAction && button.textContent === preferredAction) preferred = button;
     }
     panel.replaceChildren(content);
-    if (editOpener && editor && protectReplacement) protectReplacement(editOpener, editor);
     if (outcome !== undefined) status.textContent = outcome;
     panel.setAttribute('aria-busy', active ? 'true' : 'false');
     if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');
     if (focus) {
       if (preferred) preferred.focus();
       else focusPrimary();
+      if (editor) handoff?.(editor);
     }
   }
 
-  async function run(action: Action) {
+  async function run(action: Action, handoff?: EditorHandoff) {
     if (!live() || active || (ordinary && doc.hidden)) return;
     const editor = note?.editor ?? '';
     const text = draft ?? '';
@@ -298,6 +308,8 @@ export function mountPrivateExperience(options: {
     if (action === 'save' && !validNote(text)) {
       status.textContent = 'Enter a note of up to 4096 UTF-8 bytes. Use plain text with line breaks or tabs.';
       focusPrimary();
+      const field = panel.querySelector('textarea');
+      if (field) handoff?.(field);
       return;
     }
     const trigger = doc.activeElement;
@@ -388,7 +400,7 @@ export function mountPrivateExperience(options: {
     }
     const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
       ? focused.textContent ?? undefined : undefined;
-    render(restoreFocus, preferredAction, outcome);
+    render(restoreFocus, preferredAction, outcome, reply.status === 'invalid' ? handoff : undefined);
   }
 
   section.addEventListener('keydown', event => {

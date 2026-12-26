@@ -155,10 +155,10 @@ export function mountFollowedCompanies(
     return host.querySelector<HTMLButtonElement>(`[data-company-action="${action}"]`)!;
   }
 
-  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement) => void) {
+  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement, event: MouseEvent) => void) {
     const button = control(action);
-    button.addEventListener('click', () => {
-      if (button.getAttribute('aria-disabled') !== 'true') run(button);
+    button.addEventListener('click', event => {
+      if (button.getAttribute('aria-disabled') !== 'true') run(button, event);
     }, { signal });
     return button;
   }
@@ -215,11 +215,14 @@ export function mountFollowedCompanies(
     };
     view.addEventListener('blur', releaseKeys, { signal });
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
-    return (opener: HTMLButtonElement, field: HTMLTextAreaElement) => {
-      if (activation?.control === opener && activation.enter) {
-        activation.openedEditor = true;
+    return (opener: HTMLButtonElement, event: MouseEvent) => {
+      const press = activation;
+      if (event.detail !== 0 || press?.control !== opener || !press.enter) return;
+      return (field: HTMLTextAreaElement) => {
+        if (signal.aborted || activation !== press || doc.activeElement !== field) return;
+        press.openedEditor = true;
         replacement = field;
-      }
+      };
     };
   }
 
@@ -440,7 +443,7 @@ export function mountFollowedCompanies(
       update();
     }
 
-    async function save(trigger: HTMLButtonElement, action: FollowAction) {
+    async function save(trigger: HTMLButtonElement, action: FollowAction, event?: MouseEvent) {
       if (!active() || !reviewed || busy || committed) return;
       const choice = retryChoice;
       if (action === 'submit') {
@@ -449,6 +452,7 @@ export function mountFollowedCompanies(
           reason.setAttribute('aria-invalid', 'true');
           announce('Enter a reason of up to 4,096 bytes.');
           reason.focus();
+          if (event) captureFollowActivation(trigger, event)?.(reason);
           return;
         }
         frozenReason = reason.value;
@@ -501,7 +505,7 @@ export function mountFollowedCompanies(
     }
 
     const lookup = listen('lookup', signal, lookupSource);
-    const submit = listen('submit', signal, trigger => { void save(trigger, 'submit'); });
+    const submit = listen('submit', signal, (trigger, event) => { void save(trigger, 'submit', event); });
     const check = listen('check', signal, trigger => { void save(trigger, 'check'); });
     const retry = listen('retry', signal, trigger => { void save(trigger, 'retry'); });
     const showSaved = listen('view', signal, () => {
@@ -532,7 +536,7 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    protectActivationKeys(new Set([submit, check, retry]), signal);
+    const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry]), signal);
     update();
     url.focus();
   }
