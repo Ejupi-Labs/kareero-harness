@@ -519,6 +519,24 @@ def pick_document_with_inverse_labels(journey, document):
     activate_pre_packet(journey, 'review-documents', review)
 
 
+# Only the redundant aggregate supplied by a reviewed item can carry these
+# separators. The item name and its paragraph still prove the literal caption.
+REVIEW_CAPTION_EDGE = r'(?:\r\n|[ \t\n\r\u00a0\u202f\u2028\u2029])?'
+
+
+def redundant_review_caption(members, item, item_rows, member, name):
+    return (
+        item['name'] == name and item['role'] == 'list item'
+        and item.get('child_count') == members.get('child_count') == 1
+        and item_rows == [item, member]
+        and member['role'] == member['native_role'] == 'paragraph' and member.get('child_count') == 0
+        and member['parent'] == member['actual_parent'] == item['id']
+        and cv.values(member) == {name}
+        and all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] for row in (item, member))
+        and re.fullmatch(REVIEW_CAPTION_EDGE + re.escape(name) + REVIEW_CAPTION_EDGE, item['text']) is not None
+    )
+
+
 @dataclass(frozen=True)
 class Card:
     packet_id: str
@@ -570,10 +588,13 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
         lineage = cv.ancestors(index, member)
         list_rows = cv.children(tree, members)
         item_ids = {row['id'] for row in item_rows}
+        redundant_item = bool(cv.values(item) - {name}) and redundant_review_caption(
+            members, item, item_rows, member, name,
+        )
         require(all(row == member or row['id'] in lineage for row in exact)
                 and not cv.values(members)
                 and {row['id'] for row in list_rows} == item_ids
-                and not any(cv.values(row) - {name} for row in item_rows)
+                and all(cv.values(row) <= {name} or (row is item and redundant_item) for row in item_rows)
                 and all(row['pid'] == owner['pid'] and row['actual_parent'] == row['parent']
                         for row in item_rows), phase)
     label = cv.action_label('Read saved CV', document.version) if saved else 'Save this packet'
