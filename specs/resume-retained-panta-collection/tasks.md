@@ -11,3 +11,23 @@ The native and UI stages share the [scope](spec.md), [transaction contract](cont
 - [ ] **T007 · Independently verify the revision before delivery.** Both implementation leads review the combined candidate; Architecture, Product Design and independent QA judge their scopes. Recheck exact base/head/test-merge, package, Companion pin where applicable and approved spec, affected CI/CodeQL and product-facing artifacts. Resolve findings on a new exact candidate. Apply release authority and post-merge reconciliation under the [constitution](../../.specify/memory/constitution.md).
 
 T001 establishes the baseline for T002. T003 precedes cold command adoption. T004 establishes the true native authorities before T005 makes them actionable. Integrated and installed measurements follow the complete candidate. The tests use synthetic requests through controlled transport and exercise real native settlement.
+
+## First-page implementation order
+
+- [ ] **T002a** Compare the existing ordinary ledger, prepared writer and cold snapshot on Linux. Prove initialization, migration, rollback, ambiguous finalization and compatibility with already-open clients under the [original ledger rules](data-model.md#the-original-provider-ledger).
+- [ ] **T002b** Join one eligible reviewed consent to the guarded first charge. Exercise contention, withdrawal and changed storage before admitting transport.
+- [ ] **T003a** Reuse that reservation for one controlled first-page read and atomic settlement. Reopen the exact receipt without another request. Cover missing, disputed and completed outcomes.
+- [ ] **T004a** Revalidate both authorized entries and confirmed removal through every delayed reply. Keep the first-page controls unavailable until these checks pass.
+- [ ] **T005a** Compare the common retained view on synthetic examples, then exercise the registered controls in both entries through the [first-page walkthrough](quickstart.md#first-page-storage-and-reopen-checks). Retain the full second-page, row and recovery obligations above.
+
+## Separate the remaining provider upgrade work
+
+- [ ] **T002a.1** Compare the real current connection with an unsupported version marker on a private synthetic pair. Preserve ordinary controls, separately opened clients and the exact material and row results, even on failure. This comparison alone establishes no new reader or writer.
+- [ ] **T002a.2** Qualify exclusion of incompatible clients during migration and subsequent recovery. Include process overlap, open before validation, rollback, interrupted initial setup and downgrade. Preserve the refusal if exclusion cannot be proven.
+- [ ] **T002a.3** Implement and verify the fixed provider-only creation and upgrade operations, exact later schema recognition and original-bound recovery. Retain all shared restrictions, prove ordinary compatibility, then rejoin the original first-page checks.
+
+## First-use Linux delivery
+
+- [ ] **T002a.4** Establish the [first-use comparison](quickstart.md#compare-first-use-on-linux) on the older eager and deferred clients. Show both winning orders and the real pre-change refusal on the current service. Keep the upgrade tests independent.
+- [ ] **T002a.5** Recognize exclusive layouts, bind protected creation to the winning consent, qualify the fixed fresh schema and exercise ordinary use on the protected pair. Cover every interruption, competing entry and detached settlement. Preserve existing ordinary compatibility.
+- [ ] **T003b** Rejoin T002b through T005a on the new generation. No availability change before removal, original-scope disclosure and both cold directions pass. Keep T002a.2 and T002a.3 open for prior-ledger upgrades.

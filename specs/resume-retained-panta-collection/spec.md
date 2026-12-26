@@ -39,3 +39,23 @@
 4. Keyboard, focus, ordinary status and controlled native evidence qualify their exact revisions separately. Collection Forget leaves earlier explicit Keeps intact and yields no automatic network traffic. See the [ordered tasks](tasks.md) and [coverage checklist](checklists/requirements.md).
 
 Periodic collection, a third provider page, provider plugin activation and cross-goal reuse have their own acceptance. This behavior applies to the shared person-operated Panta tool in the two ordinary entries.
+
+## First retained page after closing the application
+
+For a person who has chosen retention, an interruption after Confirm must leave either an unchanged allowance or one identifiable attempt against the original allowance. Once a page is available, quitting and opening the same goal from the other entry shows its actual observations and date without repeating the request. A prior collection header can identify a search whose response is unknown. Never report that search as having zero results. Offer page two only from an eligible recorded first page with a verified continuation.
+
+This first checkpoint covers the original charge, first-page evidence and its local recovery. Before enabling the choice, verify that a person can remove the collection and that a late response cannot restore it. Both entry directions, the second page, separate row actions and all existing recovery criteria remain in scope. Use the [first-page checks](quickstart.md#first-page-storage-and-reopen-checks).
+
+## Keep the allowance when an older installation is still open
+
+A person may have an ordinary search window open while another installation prepares the first saved search. An older client must never consume another request, discard a pending result or remove the upgraded store’s recovery material. If the upgrade cannot be made safely, keep the current allowance and earlier work intact. Explain that saving the search is unavailable and whether the original request needs checking. Never suggest that repeating Confirm restores a missing request.
+
+Use the [upgrade comparison](quickstart.md#compare-ordinary-clients-across-the-upgrade) before making retention available. A closed older window alone cannot establish that it is safe to open a newer store.
+
+## Start on a new Linux profile
+
+Deliver the first useful recovery path separately from upgrading existing history. On a new Linux profile, let the person choose **Keep this search on this device** during the first review. Leave it unchecked. Explain that an ordinary first confirmation creates ordinary history, so saving searches on this profile will need upgrade support. Choosing the new format never opts later requests into retention. Explain before the choice that an older installation will be unable to search Panta on this profile. Do not promise specific wording in earlier installations.
+
+This increment admits first use only when the current native review observes no provider directory and its confirmation wins creation. A later supported installation with a complete protected history can still search normally, or opt in again. A profile with ordinary history keeps its existing search and allowance. Explain that saving a search there is unavailable for now. Never ask anyone to clear their history, create another allowance or repeat an uncertain confirmation. Distinguish an unavailable history from a search with no matching jobs.
+
+This increment does not enable migration. Keep the existing migration, second-page and removal acceptance criteria open. See [eligibility and interrupted setup](quickstart.md#compare-first-use-on-linux).
