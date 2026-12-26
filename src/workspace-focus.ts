@@ -28,8 +28,19 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     if (control.getAttribute('aria-labelledby') === control.id + ' ' + reason.id &&
       control.ownerDocument.getElementById(reason.id) === reason) return reason;
   }
-  // A listing's title and source can fit beside one action even when its other actions cannot.
-  if (!include(context) && !include(adjacentReason()) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
+  // The result starts above the decision. Include it through this named action,
+  // leaving secondary actions below the fold when the whole group is too tall.
+  const identity = context?.querySelector<HTMLElement>(':scope > [data-focus-identity]');
+  function resultHeading() {
+    const start = context?.dataset.focusFrom;
+    if (!context || !start || !identity?.id || !control.id || !context.contains(control) ||
+        control.ownerDocument.getElementById(control.id) !== control ||
+        control.getAttribute('aria-labelledby') !== control.id + ' ' + identity.id ||
+        control.ownerDocument.getElementById(identity.id) !== identity) return;
+    const heading = control.ownerDocument.getElementById(start);
+    if (heading && heading.nextElementSibling === context.parentElement) return heading;
+  }
+  if (!include(resultHeading()) && !include(context) && !include(adjacentReason()) && !include(identity)) {
     const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
     if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
   }
