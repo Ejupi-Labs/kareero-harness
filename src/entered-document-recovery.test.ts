@@ -6,6 +6,7 @@ import { createManualListings, type ManualListing } from './local-manual-listing
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
+import type { SearchAdapter, WithdrawResult } from './local-search';
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(...args) }));
@@ -55,12 +56,15 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture({ acknowledgement, contextReady, saveReply, versionReply, versionReady }: {
+function fixture({ acknowledgement, checkReady, contextReady, saveReply, versionReply, versionReady, searchAdapter, additionalDraft }: {
   acknowledgement?: Promise<void>;
+  checkReady?: Promise<void>;
   contextReady?: Promise<void>;
   saveReply?: (receipt: Saved) => Saved;
   versionReply?: (receipt: Saved) => Saved | null;
   versionReady?: Promise<void>;
+  searchAdapter?: SearchAdapter;
+  additionalDraft?: string;
 } = {}) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
@@ -92,6 +96,8 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
       case 'get_goal_manual_listing':
         return listings.find(item => item.goalId === args.goalId && item.listingId === args.listingId) ?? null;
       case 'get_goal_agent_session': return structuredClone(session(input.goalId));
+      case 'list_campaign_materials':
+        return { reviews: [], nextBefore: null };
       case 'update_goal_agent_session': {
         const mutation = args.input as { goalId: string; expectedRevision: number; action: unknown };
         agentMutations.push(mutation.action);
@@ -119,12 +125,13 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
       }
       case 'preview_application_packet': {
         const draft = structuredClone(args.input as PacketDraft);
+        const newerDraft = additionalDraft !== undefined && draft.narrative === additionalDraft;
         expect(draft).toEqual({ selection: choiceFor(original).selection, baseVersion: 0, name: '', contact: '',
-          narrative: motivation, narrativeApproved: true, facts: [{ id: fact.id, revision: fact.revision,
+          narrative: newerDraft ? additionalDraft : motivation, narrativeApproved: true, facts: [{ id: fact.id, revision: fact.revision,
             cv: cvText, letter: letterText, wordingApproved: true }] });
         review = { draft, source: choiceFor(original).source, reviewedAt: when, facts: [fact],
-          documents: { cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: motivation }, { style: 'body', text: letterText }] } };
-        return { operation, questions: [], reviewed: structuredClone(review) };
+          documents: { cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: draft.narrative }, { style: 'body', text: letterText }] } };
+        return { operation: newerDraft ? newerOperation : operation, questions: [], reviewed: structuredClone(review) };
       }
       case 'save_application_packet':
         expect(input).toEqual(operation);
@@ -137,6 +144,7 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
         return saveReply ? saveReply(structuredClone(committed)) : structuredClone(committed);
       case 'check_application_packet_save':
         expect(input).toEqual(operation);
+        if (checkReady) await checkReady;
         return committed && structuredClone(committed);
       case 'close_unfinished_packet_save':
         expect(input).toEqual(operation);
@@ -174,7 +182,7 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReply, versi
         create: async () => { throw new Error('Unexpected goal write'); },
       },
       manualListingsAdapter: createManualListings(native), agentAdapter: createAgentAdapter(native),
-      readAgentChoices: async () => ({ models: [], accounts: [] }),
+      readAgentChoices: async () => ({ models: [], accounts: [] }), searchAdapter,
     });
     const retire = () => { app.dispose(); host.remove(); mounted.delete(retire); };
     mounted.add(retire);
@@ -286,20 +294,23 @@ function expectOriginalPacketIdentity(panel: HTMLElement) {
   return identity;
 }
 
-async function enter(view: View, entry: Surface, item: Entered) {
+async function openEnteredGoal(view: View, item: Entered) {
   await flush();
   if (item.goalId === earlier.id) {
     await activate(action(view, 'toggle-earlier-goals'));
     await activate(action(view, 'open-earlier-goal'));
   } else await activate(action(view, 'open-recent'));
   expect(view.host.querySelector('h1')?.textContent).toBe(goalFor(item).title);
+}
+
+async function prepareEntered(view: View, entry: Surface, item: Entered, agentLaunch = 'open-agent') {
   let inspect: HTMLButtonElement | undefined;
   if (entry === 'Direct') {
     const toggle = view.host.querySelector<HTMLButtonElement>('.manual-shelf .saved-group > button');
     expect(toggle).not.toBeNull();
     if (toggle!.getAttribute('aria-expanded') === 'false') await activate(toggle!);
   } else {
-    await activate(action(view, 'open-agent'));
+    await activate(action(view, agentLaunch));
     const search = view.host.querySelector<HTMLInputElement>('#agent-saved-terms')!;
     type(search, title);
     await activate(button(view.host, 'Search saved vacancies'));
@@ -333,11 +344,16 @@ async function enter(view: View, entry: Surface, item: Entered) {
   };
 }
 
+async function enter(view: View, entry: Surface, item: Entered, agentLaunch?: string) {
+  await openEnteredGoal(view, item);
+  return prepareEntered(view, entry, item, agentLaunch);
+}
+
 function calls(command: string) { return native.mock.calls.filter(([name]) => name === command); }
 
-async function reviewEnteredPair(first: View) {
+async function reviewEnteredPair(first: View, answer = motivation) {
   const editor = packet(first);
-  type(input(editor, 'Why are you applying?'), motivation);
+  type(input(editor, 'Why are you applying?'), answer);
   input(editor, 'I approve this motivation for the letter').click();
   input(editor, 'Include ' + fact.contribution).click();
   type(input(editor, 'CV wording'), cvText);
@@ -345,6 +361,7 @@ async function reviewEnteredPair(first: View) {
   input(editor, 'I confirm my revised wording matches this fact').click();
   await activate(button(editor, 'Review CV and cover letter'));
   expect(packet(first).textContent).toContain(cvText);
+  expect(packet(first).textContent).toContain(answer);
   expect(packet(first).textContent).toContain(letterText);
   expect(calls('save_application_packet')).toHaveLength(0);
 }
@@ -1078,6 +1095,324 @@ describe.each(surface)('keeping manual edits on Back from %s', entry => {
     expect(localStorage.getItem(storageKey(original))).toBeNull();
     expect(native.mock.calls.slice(returning)).toEqual([['check_application_packet_save', { input: operation }]]);
     expect(calls('save_application_packet')).toHaveLength(1);
+  });
+});
+
+describe('leaving a saved goal with an entered application', () => {
+  const prompt = 'Why are you applying?';
+  const updated = 'My later answer describes the new freshwater survey.';
+  const packetCommands = new Set([
+    'get_packet_context', 'preview_application_packet', 'save_application_packet', 'check_application_packet_save',
+    'get_application_packet', 'close_unfinished_packet_save', 'export_application_packet',
+  ]);
+  const effects = () => native.mock.calls.filter(([name]) => packetCommands.has(name));
+  const heading = (view: View) => view.host.querySelector('h1');
+
+  function choice(view: View, panel: HTMLElement) {
+    const keep = button(view.host, 'Keep editing');
+    const discard = button(view.host, 'Discard edits and continue');
+    expect(panel.contains(keep) && panel.contains(discard)).toBe(true);
+    expect(keep.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+    expect(document.activeElement).toBe(keep);
+    const warning = keep.parentElement!;
+    expect(warning.contains(discard)).toBe(true);
+    expect(warning.textContent).toContain(title);
+    expect(warning.textContent).toMatch(/discard.*unsaved|unsaved.*discard/i);
+    return { keep, discard };
+  }
+
+  const directExits = [
+    { destination: 'Search saved vacancies', opener: 'open-saved-search', collapsed: true, code: 'NumpadEnter' },
+    { destination: 'Open agent session', opener: 'open-agent', collapsed: false, code: 'Enter' },
+    { destination: 'Document review history', opener: 'open-material-history', collapsed: false, code: 'Space' },
+  ] as const;
+
+  it.each(directExits)('keeps the original entered draft or deliberately opens $destination', async row => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Direct', original);
+    const panel = packet(view);
+    const answer = input(panel, prompt);
+    const approval = input(panel, 'I approve this motivation for the letter') as HTMLInputElement;
+    const opener = action(view, row.opener);
+    const shelf = view.host.querySelector<HTMLButtonElement>('.manual-shelf .saved-group > button')!;
+    const browser = view.host.querySelector<HTMLButtonElement>('.browser-shelf .saved-group > button')!;
+    const prepare = view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+    )!;
+    type(answer, motivation);
+    answer.setSelectionRange(2, 11, 'backward');
+    approval.click();
+    await activate(browser);
+    if (row.collapsed) await activate(shelf);
+    expect(!!panel.closest('[hidden]')).toBe(row.collapsed);
+    const before = effects();
+    const key = (node: HTMLElement, event: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(new KeyboardEvent(event, {
+      bubbles: true, cancelable: true, repeat, key: row.code === 'Space' ? ' ' : 'Enter', code: row.code,
+      location: row.code === 'NumpadEnter' ? KeyboardEvent.DOM_KEY_LOCATION_NUMPAD : KeyboardEvent.DOM_KEY_LOCATION_STANDARD,
+    }));
+
+    opener.focus();
+    expect(key(opener, 'keydown')).toBe(true);
+    // jsdom omits native activation. For Space the pointer opens the decision while the key is held.
+    await activate(opener);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(view.host.contains(panel)).toBe(true);
+    const first = choice(view, panel);
+    expect(shelf.getAttribute('aria-expanded')).toBe('true');
+    expect(browser.getAttribute('aria-expanded')).toBe('true');
+    expect(prepare.closest('[hidden]')).not.toBeNull();
+    first.discard.focus();
+    const repeatAllowed = key(first.discard, 'keydown', true);
+    if (repeatAllowed && row.code !== 'Space') first.discard.click();
+    expect(repeatAllowed).toBe(false);
+    key(first.discard, 'keyup');
+    await activate(first.keep);
+    expect(document.activeElement).toBe(opener);
+    expect(input(panel, prompt)).toBe(answer);
+    expect([answer.value, answer.selectionStart, answer.selectionEnd, answer.selectionDirection])
+      .toEqual([motivation, 2, 11, 'backward']);
+    expect(approval.checked).toBe(true);
+    expectEnteredSource(panel, 'Listing details');
+    first.discard.click();
+
+    await activate(opener);
+    const stale = choice(view, panel).discard;
+    type(answer, updated);
+    stale.click();
+    await flush();
+    expect(document.activeElement).toBe(answer);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(answer.value).toBe(updated);
+    expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+    expect(calls('get_goal_agent_session')).toEqual([]);
+    expect(calls('list_campaign_materials')).toEqual([]);
+
+    await activate(opener);
+    const discard = choice(view, panel).discard;
+    if (row.opener === 'open-saved-search') {
+      discard.focus();
+      expect(key(discard, 'keydown')).toBe(true);
+    }
+    await activate(discard);
+    expect(panel.isConnected).toBe(false);
+    const history = row.opener === 'open-material-history';
+    expect(heading(view)?.textContent).toBe(history ? row.destination : 'Agent session');
+    const destinationFocus = row.opener === 'open-saved-search' ? view.host.querySelector('#agent-saved-terms') : heading(view);
+    expect(document.activeElement).toBe(destinationFocus);
+    if (row.opener === 'open-saved-search') {
+      expect(key(destinationFocus as HTMLInputElement, 'keydown', true)).toBe(false);
+      key(destinationFocus as HTMLInputElement, 'keyup');
+    }
+    expect(calls('list_campaign_materials')).toEqual(history
+      ? [['list_campaign_materials', { input: { goalId: earlier.id, before: null } }]] : []);
+    expect(calls('get_goal_agent_session')).toEqual(history
+      ? [] : [['get_goal_agent_session', { input: { goalId: earlier.id } }]]);
+    expect(f.agentMutations).toEqual([]);
+    expect(effects()).toEqual(before);
+    await activate(button(view.host, 'Back to goal'));
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(document.activeElement).toBe(action(view, row.opener));
+    expect(view.host.querySelector('.manual-shelf .saved-group > button')?.getAttribute('aria-expanded')).toBe('true');
+    expect(view.host.querySelector('.browser-shelf .saved-group > button')?.getAttribute('aria-expanded')).toBe('true');
+    await prepareEntered(view, 'Direct', original);
+    expect(input(packet(view), prompt).value).toBe('');
+    expect(f.unexpectedEffects).toEqual([]);
+  });
+
+  it.each(['open-agent', 'open-saved-search'] as const)('guards Agent Back from %s while preserving the original goal entry', async launch => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Agent', original, launch);
+    const terms = view.host.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    const opportunities = terms.closest<HTMLElement>('.agent-saved')!;
+    const back = button(view.host, 'Back to goal');
+    await reviewEnteredPair(view);
+    const reviewed = packet(view);
+    const readLetter = button(reviewed, 'Read cover letter');
+    const before = effects();
+    await activate(back);
+    expect(heading(view)?.textContent).toBe('Agent session');
+    expect(opportunities.hidden).toBe(true);
+    const first = choice(view, reviewed);
+    await activate(first.keep);
+    expect(document.activeElement).toBe(back);
+    expect(button(reviewed, 'Read cover letter')).toBe(readLetter);
+    expect(reviewed.textContent).toContain(letterText);
+    expect(terms.value).toBe(title);
+    first.discard.click();
+    expect(packet(view)).toBe(reviewed);
+    expect(opportunities.hidden).toBe(true);
+    await activate(back);
+    await activate(choice(view, reviewed).discard);
+    expect(reviewed.isConnected).toBe(false);
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(document.activeElement).toBe(action(view, launch));
+    expect(view.host.querySelector('#agent-saved-terms')).toBeNull();
+    expect(effects()).toEqual(before);
+    expect(f.agentMutations).toEqual([{ kind: 'search_saved_vacancies', terms: title }]);
+  });
+
+  it.each([
+    ['Open Connections', 'AI and Gmail connections'],
+    ['Settings', 'Settings'],
+  ] as const)('keeps Agent answers when cancelling %s and then opens only %s', async (label, destination) => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, 'Agent', original);
+    const panel = packet(view);
+    const opener = button(view.host, label);
+    const answer = input(panel, prompt);
+    type(answer, motivation);
+    const before = effects();
+    await activate(opener);
+    expect(heading(view)?.textContent).toBe('Agent session');
+    await activate(choice(view, panel).keep);
+    expect(document.activeElement).toBe(opener);
+    expect(input(panel, prompt)).toBe(answer);
+    expect(answer.value).toBe(motivation);
+    expect(view.host.querySelector<HTMLElement>('.agent-saved')?.hidden).toBe(true);
+    await activate(opener);
+    await activate(choice(view, panel).discard);
+    expect(heading(view)?.textContent).toBe(destination);
+    expect(panel.isConnected).toBe(false);
+    expect(effects()).toEqual(before);
+    expect(f.unexpectedEffects).toEqual([]);
+  });
+
+  it.each(surface)('refuses departure during a save and reopens its exact unresolved Check from %s', async entry => {
+    let loseReply!: () => void;
+    let finishCheck!: () => void;
+    const acknowledgement = new Promise<void>((_resolve, reject) => {
+      loseReply = () => reject(new Error('Acknowledgement unavailable'));
+    });
+    const checkReady = new Promise<void>(resolve => { finishCheck = resolve; });
+    const f = fixture({ acknowledgement, checkReady });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const live = packet(view);
+    const before = effects();
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const leave = () => entry === 'Agent' ? button(view.host, 'Back to goal') : action(view, 'open-agent');
+    try {
+      await activate(leave());
+      expect(view.host.contains(live), 'the in-flight save retains its mounted packet').toBe(true);
+      expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+      expect(effects()).toEqual(before);
+    } finally {
+      loseReply();
+      await flush();
+    }
+    expect(packet(view)).toBe(live);
+    expect(button(live, 'Check this save')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+
+    await activate(leave());
+    expect(live.isConnected).toBe(false);
+    if (entry === 'Direct') await activate(button(view.host, 'Back to goal'));
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    await prepareEntered(view, entry, original);
+    const check = button(packet(view), 'Check this save');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(effects()).toEqual(before);
+    const checking = packet(view);
+    try {
+      await activate(check);
+      await activate(leave());
+      expect(view.host.contains(checking), 'the in-flight Check retains its mounted packet').toBe(true);
+      expect(view.host.querySelectorAll('.packet-confirm')).toHaveLength(0);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    } finally {
+      finishCheck();
+      await flush();
+    }
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(packet(view).textContent).toContain(letterText);
+  });
+
+  it('requires a separate decision for newer work when an earlier exact save can be recovered', async () => {
+    const f = fixture({ additionalDraft: updated });
+    const earlierVisit = f.mount();
+    const laterVisit = f.mount();
+    await enter(earlierVisit, 'Direct', original);
+    await enter(laterVisit, 'Direct', original);
+    await reviewEnteredPair(laterVisit, updated);
+    await reviewEnteredPair(earlierVisit);
+    await activate(button(packet(earlierVisit), 'Save reviewed version'));
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const before = effects();
+    await activate(button(packet(laterVisit), 'Save reviewed version'));
+    const pending = packet(laterVisit);
+    const check = button(pending, 'Check this save');
+    expect(effects()).toEqual(before);
+    const opener = action(laterVisit, 'open-agent');
+    await activate(opener);
+    expect(laterVisit.host.contains(pending)).toBe(true);
+    await activate(choice(laterVisit, pending).keep);
+    expect(document.activeElement).toBe(opener);
+    expect(button(pending, 'Check this save')).toBe(check);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    expect(effects()).toEqual(before);
+    await activate(opener);
+    await activate(choice(laterVisit, pending).discard);
+    await activate(button(laterVisit.host, 'Back to goal'));
+    await prepareEntered(laterVisit, 'Direct', original);
+    await activate(button(packet(laterVisit), 'Check this save'));
+    expect(packet(laterVisit).textContent).toContain(motivation);
+    expect(packet(laterVisit).textContent).not.toContain(updated);
+    expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+  });
+
+  it('refuses a substituted save reference while a prepared search decision settles', async () => {
+    const reviewId = id(190);
+    let finish!: (result: WithdrawResult) => void;
+    const withdrawal = new Promise<WithdrawResult>(resolve => { finish = resolve; });
+    const withdraw = vi.fn<SearchAdapter['withdraw']>(() => withdrawal);
+    const start = vi.fn<SearchAdapter['start']>(async () => ({ status: 'unavailable' }));
+    const searchAdapter: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
+      prepare: async () => ({ status: 'review', review: { reviewId, goalId: earlier.id,
+        tool: 'local_listing_fixture_v1', fixtureInput: { title: earlier.title, aim: earlier.aim } } }) };
+    const f = fixture({ searchAdapter });
+    const view = f.mount();
+    await openEnteredGoal(view, original);
+    const search = view.host.querySelector<HTMLElement>('.goal-search-host')!;
+    await activate(button(search, 'Prepare search'));
+    await activate(button(search, 'Review search'));
+    expect(button(search, 'Run search')).toBeTruthy();
+    await prepareEntered(view, 'Direct', original);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const pending = packet(view);
+    const before = effects();
+    expect(button(pending, 'Check this save')).toBeTruthy();
+    const key = storageKey(original);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(operation);
+    const replacement = { ...operation, digest: newerOperation.digest };
+    try {
+      await activate(action(view, 'open-agent'));
+      expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId });
+      expect(view.host.contains(pending)).toBe(true);
+      localStorage.setItem(key, JSON.stringify(replacement));
+    } finally {
+      finish({ status: 'withdrawn' });
+      await flush();
+    }
+    expect(heading(view)?.textContent).toBe(earlier.title);
+    expect(view.host.contains(pending)).toBe(true);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(replacement);
+    expect(effects()).toEqual(before);
+    expect(calls('get_goal_agent_session')).toEqual([]);
+    expect(start).not.toHaveBeenCalled();
   });
 });
 

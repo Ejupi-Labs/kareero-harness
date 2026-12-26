@@ -10,7 +10,7 @@ import type { Operation, PacketDraft, Saved } from './local-packets';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { SearchAdapter, WithdrawResult } from './local-search';
 import type { Posting, SavedVacancy } from './vacancy-reads';
-import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
+import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import {
   capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
@@ -1574,8 +1574,14 @@ describe('leaving a goal with application edits', () => {
     return { ...f, wording, materials };
   }
 
-  it.each(['later wording edit', 'failed withdrawal', 'later Keep editing'] as const)(
-    'keeps live Browser answers and Campaign CV wording after %s', async fault => {
+  it.each([
+    { fault: 'later wording edit', withManual: false },
+    { fault: 'failed withdrawal', withManual: false },
+    { fault: 'later Keep editing', withManual: false },
+    { fault: 'failed withdrawal', withManual: true },
+    { fault: 'later Keep editing', withManual: true },
+  ] as const)(
+    'keeps live Browser answers and Campaign CV wording after $fault with entered draft=$withManual', async ({ fault, withManual }) => {
       let release!: (result: WithdrawResult) => void;
       const deferred = new Promise<WithdrawResult>(resolve => { release = resolve; });
       const withdraw = vi.fn<SearchAdapter['withdraw']>(() => deferred);
@@ -1583,30 +1589,89 @@ describe('leaving a goal with application edits', () => {
       const adapter: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
         prepare: async () => ({ status: 'review', review: { reviewId: requestId, goalId: goal.id,
           tool: 'local_listing_fixture_v1', fixtureInput: { title: goal.title, aim: goal.aim } } }) };
-      const f = await goalVisitWithCampaignWording(capturedApplicationPeer(), adapter);
+      const peer = capturedApplicationPeer();
+      const entered = { goalId: goal.id, listingId: fixtureId(880), title: 'Entered freshwater field placement',
+        employer: null, url: 'https://manual-fixture.example/jobs/water-count', excerpt: 'Record field observations.',
+        enteredAt: goal.createdAt };
+      const enteredScope = { goalId: entered.goalId, vacancyId: `manual:${entered.listingId}` };
+      if (withManual) {
+        const native = peer.native.getMockImplementation()!;
+        peer.native.mockImplementation(async (name, args) => {
+          if (name === 'list_goal_manual_listings' && args?.goalId === goal.id) {
+            return { listings: [structuredClone(entered)], nextAfterListingId: null };
+          }
+          const input = args?.input as AssessmentScope | undefined;
+          if (name === 'get_packet_context' && input?.vacancyId === enteredScope.vacancyId) {
+            expect(input).toEqual(enteredScope);
+            const posting: PostingChoice = {
+              selection: { ...enteredScope, postingIndex: null, revision: 'c'.repeat(64) },
+              source: { ...enteredScope, goalTitle: goal.title, listingId: entered.listingId, listingTitle: entered.title,
+                provider: 'Manual', postingIndex: null, source: null, observedAt: entered.enteredAt, lastCheckedAt: null,
+                referenceState: 'entered', advertisedType: null, manualObservation: entered },
+            };
+            return structuredClone({ postings: [posting], facts, history: [] });
+          }
+          return native(name, args);
+        });
+      }
+      const f = await goalVisitWithCampaignWording(peer, adapter);
       const root = f.view.root;
       const local = root.querySelector<HTMLElement>('.goal-search-host')!;
       await press(button(local, 'Prepare search'));
       await press(button(local, 'Review search'));
       const browser = await f.openBrowser();
       setText(browser, motivation, answer);
+      const manualAnswer = 'I recorded the details from the original entered listing.';
+      let manual: HTMLElement | undefined;
+      let manualField: ReturnType<typeof field> | undefined;
+      if (withManual) {
+        const shelf = root.querySelector<HTMLElement>('.manual-shelf')!;
+        const toggle = action(shelf, '.saved-group > button');
+        await press(toggle);
+        await press(button(shelf, 'Prepare application packet'));
+        manual = shelf.querySelector<HTMLElement>(panelSelector)!;
+        const evidence = manual.querySelector('.manual-listing-evidence');
+        expect(evidence?.textContent).toContain(entered.listingId);
+        expect(evidence?.textContent).toContain(entered.url);
+        setText(manual, motivation, manualAnswer);
+        manualField = field(manual, motivation);
+        manualField.setSelectionRange(2, 10, 'backward');
+        await press(toggle);
+        expect(visible(manual)).toBe(false);
+      }
       const text = 'I recorded the updated field count.';
       const changeWording = () => {
         setText(root, 'Your CV wording', text);
         f.wording.setSelectionRange(2, 10, 'backward');
       };
-      const retainsBoth = () => {
+      const retainsDrafts = () => {
         expect(browser.isConnected && f.wording.isConnected).toBe(true);
         expect(field(browser, motivation).value).toBe(answer);
         expect(field(root, 'Your CV wording')).toBe(f.wording);
         expect(f.wording.value).toBe(text);
         expect([f.wording.selectionStart, f.wording.selectionEnd, f.wording.selectionDirection]).toEqual([2, 10, 'backward']);
+        if (manual) {
+          expect(manual.isConnected).toBe(true);
+          const fieldRetained = field(manual, motivation);
+          expect(fieldRetained).toBe(manualField);
+          expect(fieldRetained.value).toBe(manualAnswer);
+          expect([fieldRetained.selectionStart, fieldRetained.selectionEnd, fieldRetained.selectionDirection])
+            .toEqual([2, 10, 'backward']);
+        }
       };
       if (fault !== 'later wording edit') changeWording();
       const nativeBefore = f.materials.mock.calls.length;
       try {
         await press(button(root, 'Search saved vacancies'));
+        const manualFirst = !!manual?.contains(document.activeElement);
+        if (manualFirst) await press(decision(root, manual!, entered.title).discard);
         await press(decision(root, browser, listing.payload.title).discard);
+        if (manual) {
+          expect(withdraw).not.toHaveBeenCalled();
+          expect(visible(manual)).toBe(true);
+          if (!manualFirst) await press(decision(root, manual, entered.title).discard);
+          retainsDrafts();
+        }
         if (fault !== 'later wording edit') {
           expect(document.activeElement).toBe(button(root, 'Keep editing'));
           expect(withdraw).not.toHaveBeenCalled();
@@ -1622,13 +1687,13 @@ describe('leaving a goal with application edits', () => {
           await press(keep);
           expect(document.activeElement).toBe(f.wording);
         }
-        retainsBoth();
+        retainsDrafts();
       } finally {
         release({ status: fault === 'failed withdrawal' ? 'unavailable' : 'withdrawn' });
         await settle();
       }
       f.stayed();
-      retainsBoth();
+      retainsDrafts();
       expect(start).not.toHaveBeenCalled();
       expect(f.materials.mock.calls).toHaveLength(nativeBefore);
       f.noEffects();
