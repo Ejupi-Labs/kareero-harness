@@ -103,6 +103,55 @@ fn other_criteria() -> Value {
     json!({"terms":"process operator", "canton":"ZH", "location":"remote_ch_eligible", "internshipOnly":true})
 }
 
+fn provider_entries_absent(profile: &std::path::Path) -> std::io::Result<bool> {
+    for entry in fs::read_dir(profile)? {
+        let name = entry?.file_name();
+        let name = name.as_encoded_bytes();
+        if name == b"swiss-listing-access"
+            || name.starts_with(b".new-swiss-listing-access-")
+            || name == b"request-budget.sqlite3"
+            || matches!(
+                name,
+                b"request-budget.sqlite3-journal"
+                    | b"request-budget.sqlite3-wal"
+                    | b"request-budget.sqlite3-shm"
+            )
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn fresh_provider_inventory_refuses_unsafe_names_without_following_them() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    assert!(provider_entries_absent(&profile).is_err());
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("unrelated"), []).unwrap();
+    assert!(provider_entries_absent(&profile).unwrap());
+    for name in [
+        "swiss-listing-access",
+        ".new-swiss-listing-access-staged",
+        "request-budget.sqlite3",
+        "request-budget.sqlite3-journal",
+        "request-budget.sqlite3-wal",
+        "request-budget.sqlite3-shm",
+    ] {
+        let entry = profile.join(name);
+        std::os::unix::fs::symlink(profile.join("missing"), &entry).unwrap();
+        assert!(!provider_entries_absent(&profile).unwrap());
+        fs::remove_file(&entry).unwrap();
+        fs::write(&entry, []).unwrap();
+        assert!(!provider_entries_absent(&profile).unwrap());
+        fs::remove_file(&entry).unwrap();
+        fs::create_dir(&entry).unwrap();
+        assert!(!provider_entries_absent(&profile).unwrap());
+        fs::remove_dir(&entry).unwrap();
+    }
+}
+
 fn ledger_path(caller: &Caller) -> std::path::PathBuf {
     caller
         .profile
@@ -210,11 +259,14 @@ fn save(caller: &Caller) -> Value {
     );
     let other = write(&entries, caller, second, &initial, other_criteria());
     assert!(!caller.profile.join("swiss-listing-access").exists());
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     json!({"entry":first.to_string(),"first":saved,"second":other})
 }
 
 fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     let entries = Entries::default();
+    let second = open(&entries, caller, SECOND);
+    assert_eq!(read(&entries, caller, second, SECOND), evidence["second"]);
     let direct = open(&entries, caller, FIRST);
     assert_ne!(json!(direct.to_string()), evidence["entry"]);
     let parent = entries
@@ -239,11 +291,14 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     assert_eq!(saved["criteria"], first_criteria());
     assert!(!caller.profile.join("swiss-listing-access").exists());
 
+    assert!(provider_entries_absent(&caller.profile).unwrap());
+
     let service = VacancyService::new(&caller.profile);
     let mut working = saved["criteria"].clone();
     working["internshipOnly"] = json!(true);
     assert!(!ledger_path(caller).exists());
     let cancelled = prepare_from_copy(&service, FIRST, &working);
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     let initial_budget = ledger_digest(caller);
     assert_eq!(count(caller), 0);
     assert!(
@@ -254,6 +309,7 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
             })
             .unwrap()
     );
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     assert_eq!(
         confirm_fixture(
             &service,
@@ -266,6 +322,7 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
         .code,
         "stale_review"
     );
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     assert_eq!(count(caller), 0);
     assert_eq!(ledger_digest(caller), initial_budget);
 
@@ -289,6 +346,7 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     );
     assert_eq!(read(&entries, caller, entry, FIRST), saved);
     assert_eq!(ledger_digest(caller), initial_budget);
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     let confirmation = || ReviewInput {
         goal_id: FIRST.into(),
         review_id: review.review_id.clone(),
