@@ -11,52 +11,97 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct DisplayFirstInput {
-    entry: String,
-    collection: String,
-    original_read: String,
+// A derived struct also accepts a sequence. Only a named JSON map is a wire input.
+macro_rules! object_input {
+    ($name:ident { $($field:ident: $type:ty),+ $(,)? }) => {
+        pub(super) struct $name { $($field: $type),+ }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Wire { $($field: $type),+ }
+
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $name;
+                    fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        out.write_str("a retained request object")
+                    }
+
+                    fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                        let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                        Ok($name { $($field: wire.$field),+ })
+                    }
+                }
+                deserializer.deserialize_map(Object)
+            }
+        }
+    };
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct DisplayInput {
-    entry: String,
-    display: String,
-}
+#[serde(try_from = "String")]
+struct RowKind(RetainedRowKind);
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum RowKind {
-    SaveMatch,
-    KeepSource,
-}
+impl TryFrom<String> for RowKind {
+    type Error = &'static str;
 
-impl From<RowKind> for RetainedRowKind {
-    fn from(value: RowKind) -> Self {
-        match value {
-            RowKind::SaveMatch => Self::SaveMatch,
-            RowKind::KeepSource => Self::KeepSource,
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "saveMatch" => Ok(Self(RetainedRowKind::SaveMatch)),
+            "keepSource" => Ok(Self(RetainedRowKind::KeepSource)),
+            _ => Err("unrecognized retained row action"),
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RowInput {
+object_input!(DisplayFirstInput {
+    entry: String,
+    collection: String,
+    original_read: String
+});
+object_input!(DisplayInput {
+    entry: String,
+    display: String
+});
+object_input!(RowInput {
     entry: String,
     display: String,
     operation: String,
-    kind: RowKind,
+    kind: RowKind
+});
+object_input!(ForgetInput {
+    entry: String,
+    display: String,
+    operation: String
+});
+object_input!(ForgetCheckInput {
+    entry: String,
+    collection: String,
+    original_read: String,
+    operation: String
+});
+
+fn check_caller(
+    caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
+) -> Result<(), AccessError> {
+    if returning().as_ref().is_ok_and(|current| current == caller) {
+        Ok(())
+    } else {
+        Err(AccessError::NoCurrentReview)
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ForgetInput {
-    entry: String,
-    display: String,
-    operation: String,
+fn recheck_entry(
+    entries: &Entries,
+    caller: &Caller,
+    entry: Uuid,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
+) -> Result<(), Unavailable> {
+    check_caller(caller, returning).map_err(|_| Unavailable)?;
+    entries.get(caller, entry).map(|_| ())
 }
 
 fn id(value: &str) -> Result<Uuid, Unavailable> {
@@ -81,6 +126,7 @@ fn kind_tag(kind: RetainedRowKind) -> &'static str {
 pub(super) fn display_first(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: DisplayFirstInput,
 ) -> Result<Value, Unavailable> {
     let entry = id(&input.entry)?;
@@ -91,7 +137,8 @@ pub(super) fn display_first(
         entry,
         selection,
         computed,
-        |mut reply, display, rows| {
+        |mut reply, display, rows, can_forget| {
+            check_caller(caller, returning)?;
             let value = reply
                 .as_object_mut()
                 .ok_or(AccessError::LocalStateUnavailable)?;
@@ -99,6 +146,7 @@ pub(super) fn display_first(
                 "operation": row.operation, "kind": kind_tag(row.kind), "listingId": row.listing,
             })).collect();
             value.insert("display".into(), json!(display));
+            value.insert("canForget".into(), json!(can_forget));
             value.insert("actions".into(), json!(actions));
             Ok(reply)
         },
@@ -109,14 +157,18 @@ pub(super) fn display_first(
 pub(super) fn dismiss_display(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: DisplayInput,
 ) -> Result<(), Unavailable> {
-    entries.dismiss_retained_display(caller, id(&input.entry)?, id(&input.display)?)
+    let entry = id(&input.entry)?;
+    entries.dismiss_retained_display(caller, entry, id(&input.display)?)?;
+    recheck_entry(entries, caller, entry, returning)
 }
 
 pub(super) fn keep_row(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: RowInput,
 ) -> Result<&'static str, Unavailable> {
     let entry = id(&input.entry)?;
@@ -126,10 +178,11 @@ pub(super) fn keep_row(
         entry,
         display,
         id(&input.operation)?,
-        input.kind.into(),
+        input.kind.0,
     )?;
     // The effect path rechecks the exact reference and consumes it under the owner lock.
     let result = entries.keep_retained_row(caller, entry, display, &reference)?;
+    recheck_entry(entries, caller, entry, returning)?;
     Ok(match result {
         RetainedRowStatus::Saved => "saved",
         RetainedRowStatus::SourceKept => "sourceKept",
@@ -144,30 +197,47 @@ pub(super) fn keep_row(
 pub(super) fn review_forget(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: DisplayInput,
 ) -> Result<Value, Unavailable> {
-    let proposal =
-        entries.review_retained_forget(caller, id(&input.entry)?, id(&input.display)?)?;
-    Ok(json!({
-        "operation": proposal.reference.operation, "goalTitle": proposal.goal_title, "brief": proposal.brief,
-    }))
+    entries.review_retained_forget_with(
+        caller,
+        id(&input.entry)?,
+        id(&input.display)?,
+        |proposal| {
+            check_caller(caller, returning)?;
+            Ok(json!({
+                "operation": proposal.reference.operation,
+                "goalTitle": proposal.goal_title,
+                "brief": proposal.brief,
+                "scope": {
+                    "collection": proposal.reference.collection,
+                    "originalRead": proposal.reference.consent,
+                    "pages": 1,
+                },
+            }))
+        },
+    )
 }
 
 pub(super) fn cancel_forget(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: ForgetInput,
 ) -> Result<(), Unavailable> {
     let entry = id(&input.entry)?;
     let display = id(&input.display)?;
     let reference =
         entries.retained_removal_reference(caller, entry, display, id(&input.operation)?)?;
-    entries.cancel_retained_forget(caller, entry, display, reference)
+    entries.cancel_retained_forget(caller, entry, display, reference)?;
+    recheck_entry(entries, caller, entry, returning)
 }
 
 pub(super) fn confirm_forget(
     entries: &Entries,
     caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
     input: ForgetInput,
 ) -> Result<&'static str, Unavailable> {
     let entry = id(&input.entry)?;
@@ -175,8 +245,31 @@ pub(super) fn confirm_forget(
     let reference =
         entries.retained_removal_reference(caller, entry, display, id(&input.operation)?)?;
     let result = entries.confirm_retained_forget(caller, entry, display, reference)?;
-    Ok(match result {
+    recheck_entry(entries, caller, entry, returning)?;
+    Ok(removal_status(result))
+}
+
+pub(super) fn check_forget(
+    entries: &Entries,
+    caller: &Caller,
+    returning: impl FnOnce() -> Result<Caller, Unavailable>,
+    input: ForgetCheckInput,
+) -> Result<&'static str, Unavailable> {
+    let entry = id(&input.entry)?;
+    let selection = (id(&input.collection)?, id(&input.original_read)?);
+    let status = entries.check_retained_forget_selection(
+        caller,
+        entry,
+        selection,
+        id(&input.operation)?,
+        || check_caller(caller, returning),
+    )?;
+    Ok(removal_status(status))
+}
+
+fn removal_status(result: RetainedForgetStatus) -> &'static str {
+    match result {
         RetainedForgetStatus::Confirmed => "confirmed",
         RetainedForgetStatus::Uncertain => "uncertain",
-    })
+    }
 }

@@ -91,7 +91,7 @@ impl Entries {
         selection: FirstSelection,
         computed: ComputedFirst,
     ) -> Result<(Response, Uuid, Vec<RetainedRowReference>), Unavailable> {
-        self.release_first_encoded(caller, handle, selection, computed, |reply, _, _| {
+        self.release_first_encoded(caller, handle, selection, computed, |reply, _, _, _| {
             serde_json::to_string(&reply)
                 .map(Response::new)
                 .map_err(|_| AccessError::LocalStateUnavailable)
@@ -104,7 +104,7 @@ impl Entries {
         handle: Uuid,
         selection: FirstSelection,
         computed: ComputedFirst,
-        encode: impl FnOnce(Value, Uuid, &[RetainedRowReference]) -> Result<T, AccessError>,
+        encode: impl FnOnce(Value, Uuid, &[RetainedRowReference], bool) -> Result<T, AccessError>,
     ) -> Result<(T, Uuid, Vec<RetainedRowReference>), Unavailable> {
         if &computed.owner.caller != caller
             || computed.handle != handle
@@ -140,7 +140,12 @@ impl Entries {
                                 if reply != computed.reply {
                                     return Err(AccessError::NoCurrentReview);
                                 }
-                                let encoded = encode(reply, computed.request, &actions)?;
+                                let encoded = encode(
+                                    reply,
+                                    computed.request,
+                                    &actions,
+                                    witness.removal_supported(),
+                                )?;
                                 Ok((encoded, brief, actions))
                             },
                         )?;

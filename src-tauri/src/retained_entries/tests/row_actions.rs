@@ -404,7 +404,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
         let replacement = open();
         let (old, current) = (&first["display"], &replacement["display"]);
         assert_ne!(old, current);
-        assert!(dismiss_display(entries, caller, shown(old)).is_err());
+        assert!(dismiss_display(entries, caller, current_caller, shown(old)).is_err());
 
         let actions = replacement["actions"].as_array().unwrap();
         assert_eq!(actions.len(), 2);
@@ -428,6 +428,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &first["actions"][0]["operation"], "saveMatch")
             )
             .is_err()
@@ -436,6 +437,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &matched["operation"], "keepSource")
             )
             .is_err()
@@ -450,22 +452,46 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             })
         );
         assert!(review_forget(entries, caller, || Err(Unavailable), shown(current)).is_err());
-        assert!(confirm_forget(entries, caller, forget(old, &removal["operation"])).is_err());
+        assert!(
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(old, &removal["operation"])
+            )
+            .is_err()
+        );
         assert!(
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &matched["operation"], "saveMatch")
             )
             .is_err()
         );
-        assert!(cancel_forget(entries, caller, forget(current, &matched["operation"])).is_err());
-        cancel_forget(entries, caller, forget(current, &removal["operation"])).unwrap();
+        assert!(
+            cancel_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &matched["operation"])
+            )
+            .is_err()
+        );
+        cancel_forget(
+            entries,
+            caller,
+            current_caller,
+            forget(current, &removal["operation"]),
+        )
+        .unwrap();
 
         assert_eq!(
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &matched["operation"], "saveMatch")
             )
             .unwrap(),
@@ -475,6 +501,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &pending["operation"], "keepSource")
             )
             .unwrap(),
@@ -484,17 +511,32 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             keep_row(
                 entries,
                 caller,
+                current_caller,
                 row(current, &matched["operation"], "saveMatch")
             )
             .is_err()
         );
         let next = review_forget(entries, caller, current_caller, shown(current)).unwrap();
-        assert!(confirm_forget(entries, caller, forget(current, &removal["operation"])).is_err());
+        assert!(
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &removal["operation"])
+            )
+            .is_err()
+        );
         assert_eq!(
-            confirm_forget(entries, caller, forget(current, &next["operation"])).unwrap(),
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &next["operation"])
+            )
+            .unwrap(),
             "confirmed"
         );
-        assert!(dismiss_display(entries, caller, shown(current)).is_err());
+        assert!(dismiss_display(entries, caller, current_caller, shown(current)).is_err());
         let removal_check = || {
             serde_json::from_value::<ForgetCheckInput>(json!({
                 "entry": entry, "collection": page.selection.0, "originalRead": page.selection.1,
@@ -554,27 +596,60 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
     }
 }
 
-#[test]
-fn older_protected_first_page_grants_no_forget_affordance() {
+#[tokio::test]
+async fn older_protected_first_page_grants_no_forget_affordance() {
     use crate::retained_entries::display_requests::{DisplayInput, display_first, review_forget};
     use serde_json::json;
     let f = Fixture::new();
-    let entries = Arc::new(Entries::default());
-    let entry = open_first_search(&f, &entries, false);
+    let page = first_page(&f, false).await;
     let caller = &f.caller;
     let current_caller = || Ok(caller.clone());
+
+    // Fixture-only conversion to the recognized original unindexed schema.
+    // Preserve the main inode, first-page bytes and every other table.
+    let ledger = caller
+        .profile
+        .join("swiss-listing-access/request-budget.sqlite3");
+    let db = Connection::open(ledger).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+         PRAGMA legacy_alter_table=ON;
+         PRAGMA journal_mode=PERSIST;
+         BEGIN IMMEDIATE;
+         DROP INDEX active_collections_by_goal;
+         ALTER TABLE retained_collections RENAME TO indexed_collections;
+         CREATE TABLE retained_collections (
+        collection TEXT PRIMARY KEY NOT NULL CHECK(length(collection)=36),
+        goal TEXT NOT NULL CHECK(length(goal)=36),
+        brief TEXT NOT NULL UNIQUE CHECK(length(brief)=36),
+        provider TEXT NOT NULL CHECK(provider='Panta'),
+        header BLOB NOT NULL CHECK(length(header) BETWEEN 1 AND 4096),
+        created INTEGER NOT NULL CHECK(created>=0)
+    ) STRICT;
+         INSERT INTO retained_collections SELECT collection,goal,brief,provider,header,created
+             FROM indexed_collections;
+         DROP TABLE indexed_collections;
+         COMMIT;",
+    )
+    .unwrap();
+    db.close().unwrap();
+
     let display = display_first(
-        &entries,
+        &page.owner,
         caller,
         current_caller,
         serde_json::from_value(json!({
-            "entry": entry, "collection": f.collection, "originalRead": f.consent
+            "entry": page.entry, "collection": page.selection.0, "originalRead": page.selection.1
         }))
         .unwrap(),
     )
     .unwrap();
+    assert_eq!(display["result"]["status"], "page");
     assert_eq!(display["canForget"], false);
-    let input: DisplayInput =
-        serde_json::from_value(json!({ "entry": entry, "display": display["display"] })).unwrap();
-    assert!(review_forget(&entries, caller, current_caller, input).is_err());
+    let input: DisplayInput = serde_json::from_value(json!({
+        "entry": page.entry, "display": display["display"]
+    }))
+    .unwrap();
+    assert!(review_forget(&page.owner, caller, current_caller, input).is_err());
+    no_more_reads(&page).await;
 }
