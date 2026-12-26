@@ -1,7 +1,7 @@
 import { isGoalId } from './local-goals';
 import type { RetainedDisplay, RetainedForgetReview, RetainedForgetStatus, RetainedRemovalReference,
   RetainedSearchActions } from './retained-search-actions';
-import { focusWithoutMovingReadingPosition, watchReadingPosition } from './workspace-focus';
+import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type RemovalOptions = {
   api: RetainedSearchActions;
@@ -12,7 +12,7 @@ type RemovalOptions = {
   active: () => boolean;
   hold: (held: boolean) => void;
   purge: (reference: RetainedRemovalReference) => void;
-  removed: (reference: RetainedRemovalReference, initiator: HTMLElement) => void;
+  removed: (reference: RetainedRemovalReference, initiator: HTMLElement, restore: boolean) => void;
 };
 
 type State = 'ready' | 'reviewing' | 'reviewed' | 'cancelling' | 'blocked' | 'confirming'
@@ -39,11 +39,14 @@ export function mountRetainedRemoval(area: HTMLElement, options: RemovalOptions)
     const restore = position.capture();
     const epoch = focusChanges;
     const owned = doc.activeElement === control;
-    return () => owned && doc.activeElement === control && focusChanges === epoch && restore();
+    const view = doc.defaultView;
+    const top = view?.scrollY, left = view?.scrollX;
+    return () => owned && doc.activeElement === control && focusChanges === epoch
+      && view?.scrollY === top && view?.scrollX === left && restore();
   }
   function focusIf(shouldFocus: boolean, target: HTMLElement) {
     if (shouldFocus && owns() && target.isConnected && !target.closest('[hidden], [inert]'))
-      focusWithoutMovingReadingPosition(target);
+      focusWorkspaceControl(target, target.closest('[data-focus-context]'));
   }
   function button(label: string, handler: (button: HTMLButtonElement) => void, primary = false) {
     const control = doc.createElement('button');
@@ -155,7 +158,7 @@ export function mountRetainedRemoval(area: HTMLElement, options: RemovalOptions)
   function answer(outcome: RetainedForgetStatus, exact: RetainedRemovalReference, focus: boolean) {
     if (outcome === 'confirmed') {
       showState('removed', 'Retained search removed.');
-      try { removed({ ...exact }, initiator); }
+      try { removed({ ...exact }, initiator, focus); }
       finally { dispose(); }
       return;
     }
