@@ -94,6 +94,12 @@ async fn forget_uses_only_the_current_display_and_reopens_a_content_free_receipt
                 .unwrap(),
             RetainedForgetStatus::Uncertain
         );
+        let observer = Entries::default();
+        let other_handle = open_first_search(&f, &observer, !agent);
+        let parallel = display(&observer, caller, other_handle, selection);
+        let other_review = observer
+            .review_retained_forget(caller, other_handle, parallel)
+            .unwrap();
         assert_eq!(original_files(&history), files);
 
         assert_eq!(
@@ -113,6 +119,23 @@ async fn forget_uses_only_the_current_display_and_reopens_a_content_free_receipt
                 .is_err()
         );
         assert!(owner.release_list(caller, entry, old_shelf).is_err());
+        // A confirmed Check also retires a matching display in another visit.
+        assert_eq!(
+            observer
+                .check_retained_forget(caller, other_handle, reference)
+                .unwrap(),
+            RetainedForgetStatus::Confirmed
+        );
+        assert!(
+            observer
+                .cancel_retained_forget(caller, other_handle, parallel, other_review.reference)
+                .is_err()
+        );
+        assert!(
+            observer
+                .dismiss_retained_display(caller, other_handle, parallel)
+                .is_err()
+        );
         assert_eq!(waiter.wait().await, RetainedDispatchStatus::Settled);
 
         let after = original_files(&history);
