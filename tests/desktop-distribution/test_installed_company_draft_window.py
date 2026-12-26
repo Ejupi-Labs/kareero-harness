@@ -1048,6 +1048,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         def describe(item, **_):
             projected = row((), *roles[item], showing=item is not hidden)
+            if isinstance(item.name, str):
+                projected["observed_name"] = " ".join(item.name.split())
             if item is hidden:
                 projected["states"].discard("VISIBLE")
             if item is focused:
@@ -1616,6 +1618,34 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 with self.subTest(route=route, fault=fault):
                     self.check_original_save_slot(route, wrapped, fault)
 
+    def test_pre_save_wrapper_uses_observed_name_and_reports_only_the_failed_binding(self):
+        for fault in ('aggregate text', 'object marker', 'named wrapper', 'missing name', 'invalid name',
+                      'wrapper role', 'wrapper hidden', 'form hidden', 'focusable wrapper', 'editable wrapper',
+                      'focused wrapper', 'outside membership', 'changed proof', 'wrong depth',
+                      'missing ancestry', 'crossed identity', 'missing context'):
+            with self.subTest(fault=fault):
+                self.check_original_save_slot('labelled', True, fault)
+
+    def test_stock_note_capture_distinguishes_missing_name_without_rereading_it(self):
+        app, desktop, _, _, _, node = self.native_tree()
+        stock = stock_applicant_window(desktop.pyatspi)
+        for state in stock.STATES:
+            setattr(desktop.pyatspi, 'STATE_' + state, state)
+        for raw, observed in (('', ''), (' 	 ', ''), ('Named wrapper', 'Named wrapper'), (None, None), (0, None)):
+            with self.subTest(raw=raw):
+                panel = node()
+                panel.getRoleName.return_value = 'panel'
+                panel.getState.return_value.contains.return_value = False
+                panel.queryText.return_value.characterCount = 1
+                panel.queryText.return_value.getText.return_value = '\ufffc'
+                with patch.object(type(panel), 'name', new_callable=PropertyMock, create=True) as name:
+                    name.return_value = raw
+                    record = stock.describe(panel, strict=True, defer_relations_for=lambda _: False)
+                    name.assert_called_once_with()
+                self.assertEqual(record['text'], '\ufffc')
+                self.assertEqual(record.get('observed_name'), observed)
+                self.assertEqual('observed_name' in record, isinstance(raw, str))
+
     def check_original_save_slot(self, route, wrapped, fault):
         app, desktop, display, _, _, node = self.native_tree()
         app.window = '0x29'
@@ -1662,8 +1692,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
         note_heading, _ = native((*note_path, 0), 'heading', driver.NOTE_REGION)
         employer, _ = native((*note_path, 1), 'paragraph', title)
         privacy, _ = native((*note_path, 2), 'paragraph', driver.NOTE_PRIVACY)
-        holder = native(slot_path, 'panel')[0] if wrapped else note
-        form, _ = native(form_path, 'form', title + ' ' + driver.NOTE_PRIVACY)
+        holder, holder_row = native(slot_path, 'panel') if wrapped else (note, None)
+        if holder_row is not None:
+            holder_row['observed_name'] = ''
+        form, form_row = native(form_path, 'form', title + ' ' + driver.NOTE_PRIVACY)
         label, _ = native((*form_path, 0), 'label', 'Your private note')
         field, current = native((*form_path, 1), 'entry', 'Your private note', editable=True)
         save, save_row = native((*form_path, 2), 'push button', 'Save note')
@@ -1698,6 +1730,57 @@ class CompanyDraftWindowTests(unittest.TestCase):
         if fault == 'rival form':
             rival, _ = native((*note_path, 4), 'form', 'Rival')
             children(note, note_heading, employer, privacy, holder if wrapped else form, rival)
+
+        route_faults = {
+            'rival form': 'form-inventory',
+            'named wrapper': 'wrapper-name',
+            'missing name': 'wrapper-name',
+            'invalid name': 'wrapper-name',
+            'wrapper role': 'wrapper-role',
+            'wrapper hidden': 'visibility',
+            'form hidden': 'visibility',
+            'focusable wrapper': 'wrapper-state',
+            'editable wrapper': 'wrapper-state',
+            'focused wrapper': 'wrapper-state',
+            'outside membership': 'membership',
+            'changed proof': 'proof',
+            'wrong depth': 'depth',
+            'missing ancestry': 'ancestry',
+            'crossed identity': 'identity',
+            'missing context': 'context',
+        }
+        if fault == 'aggregate text':
+            holder_row['text'] = 'Your private note Save note Cancel'
+        elif fault == 'object marker':
+            holder_row['text'] = '\ufffc'
+        elif fault == 'named wrapper':
+            holder_row.update(name='Named container', observed_name='Named container')
+        elif fault == 'missing name':
+            del holder_row['observed_name']
+        elif fault == 'invalid name':
+            holder_row['observed_name'] = None
+        elif fault == 'wrapper role':
+            holder_row['role'] = 'paragraph'
+        elif fault in ('wrapper hidden', 'form hidden'):
+            (holder_row if fault == 'wrapper hidden' else form_row)['states'].discard('SHOWING')
+        elif fault in ('focusable wrapper', 'editable wrapper', 'focused wrapper'):
+            holder_row['states'].add(fault.split()[0].upper())
+        elif fault == 'outside membership':
+            save_row['path'] = (*note_path, 5)
+        elif fault in ('changed proof', 'wrong depth'):
+            proof = current['note_form_proof']
+            if fault == 'wrong depth':
+                for record in rows:
+                    if driver.inside(record, form_path):
+                        record['path'] = (*form_path, 0, *record['path'][len(form_path):])
+            identity = replacement if fault == 'changed proof' else form
+            current['note_form_proof'] = proof._replace(controls=((identity, form_row['path']), *proof.controls[1:]))
+        elif fault == 'missing ancestry':
+            rows.remove(holder_row)
+        elif fault == 'crossed identity':
+            holder_row['identity'] = company
+        elif fault == 'missing context':
+            rows = [record for record in rows if record['identity'] is not privacy]
 
         def note_state(state):
             visible = not (keys and (fault == 'hidden note' or fault == 'hidden owner' and not wrapped))
@@ -1745,7 +1828,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
             now[0] += 1
 
         app.key.side_effect = press
-        positive = fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy')
+        positive = fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy',
+                             'aggregate text', 'object marker')
 
         def activate():
             binding = driver.note_save_route(rows, panel, current, driver.NOTE)
@@ -1757,12 +1841,15 @@ class CompanyDraftWindowTests(unittest.TestCase):
             if positive:
                 self.assertEqual(driver.note_step('save', activate), (replacement, form_path))
             else:
-                with self.assertRaisesRegex(CheckFailure, r'^company-draft-private-note-save-[a-z-]+$') as error:
+                reason = (f'^company-draft-private-note-save-slot-{route_faults[fault]}$' if fault in route_faults
+                          else r'^company-draft-private-note-save-[a-z-]+$')
+                with self.assertRaisesRegex(CheckFailure, reason) as error:
                     driver.note_step('save', activate)
                 self.assertIn(str(error.exception), driver.NOTE_REFUSALS)
-        self.assertEqual(keys, [] if fault in ('lost focus', 'changed before Return', 'rival form') else ['Return'])
+        before_input = fault in route_faults or fault in ('lost focus', 'changed before Return')
+        self.assertEqual(keys, [] if before_input else ['Return'])
         if positive:
-            self.assertEqual(bool(waits), fault != 'prompt')
+            self.assertEqual(bool(waits), fault in ('idle delay', 'busy delay', 'replacement while busy'))
         if fault == 'read error':
             self.assertEqual(len(after_save_slot_reads), 1)
         if fault == 'stuck':
