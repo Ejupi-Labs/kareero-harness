@@ -1127,6 +1127,71 @@ describe('leaving a saved goal with an entered application', () => {
     { destination: 'Document review history', opener: 'open-material-history', collapsed: false, code: 'Space' },
   ] as const;
 
+  it.each(surface)('keeps the selected cover letter and reveals the departure and return controls from %s', async entry => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const panel = packet(view);
+    const opener = entry === 'Agent' ? button(view.host, 'Back to goal') : action(view, 'open-agent');
+    const letter = [...panel.querySelectorAll('h3')].find(node => node.textContent === 'Cover letter')!;
+    const text = letter.nextElementSibling!.firstChild!;
+    const selection = document.getSelection()!;
+    const before = effects();
+    const focus = HTMLElement.prototype.focus;
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    vi.stubGlobal('innerHeight', 480);
+    vi.stubGlobal('scrollY', 0);
+    // jsdom supplies no layout. Position the warning below the viewport beside the buttons.
+    const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = (top: number, height: number) => new DOMRect(45, top - window.scrollY, 500, height);
+      if (this === opener) return box(75, 50);
+      if (this.matches('.packet-confirm')) return box(715, 191);
+      if (this.matches('.packet-confirm > p')) return box(730, 60);
+      if (this.matches('.packet-confirm > button') && this.textContent === 'Keep editing') return box(804, 50);
+      return rect.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions) => {
+      if (typeof position === 'object' && position.top !== undefined) vi.stubGlobal('scrollY', position.top);
+    });
+    const nativeFocus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      focus.call(this, options);
+      // WebKit can collapse a selection when focus moves to a button in the decision.
+      if (this.matches('[data-packet-departure]') && !selection.isCollapsed) selection.collapseToEnd();
+    });
+    const visibleWithOutline = (control: HTMLElement) => {
+      const { top, bottom } = control.getBoundingClientRect();
+      return top >= 10 && bottom + 10 <= window.innerHeight;
+    };
+    try {
+      opener.focus();
+      selection.setBaseAndExtent(text, 12, text, 0);
+      opener.click();
+      await flush();
+      const { keep } = choice(view, panel);
+      const warning = document.getElementById(keep.getAttribute('aria-describedby')!)!;
+      expect(panel.contains(warning)).toBe(true);
+      expect(visibleWithOutline(warning)).toBe(true);
+      expect(visibleWithOutline(keep)).toBe(true);
+      expect.soft([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+        .toEqual([text, 12, text, 0]);
+      expect.soft(selection.toString()).toBe(motivation.slice(0, 12));
+      expect(visibleWithOutline(opener)).toBe(false);
+      selection.removeAllRanges();
+      await activate(keep);
+      expect(document.activeElement).toBe(opener);
+      expect(visibleWithOutline(opener)).toBe(true);
+      expect(packet(view)).toBe(panel);
+      expect(effects()).toEqual(before);
+    } finally {
+      selection.removeAllRanges();
+      nativeFocus.mockRestore();
+      scroll.mockRestore();
+      boxes.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(directExits)('keeps the original entered draft or deliberately opens $destination', async row => {
     const f = fixture();
     const view = f.mount();
