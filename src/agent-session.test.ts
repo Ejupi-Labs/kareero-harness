@@ -53,6 +53,31 @@ const withApplication = (status: AgentApplication['status'], revision: number): 
 });
 
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+// A page of twenty is prepared in five groups. Only control the clock
+// while the first page is being constructed, before later navigation.
+async function publishFirstOpeningPage(root: HTMLElement, open: () => void, pendingFocus?: HTMLElement) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    open();
+    await flush();
+    const list = root.querySelector('.verified-openings ul')!;
+    const status = root.querySelector('.verified-opening-status')!;
+    const next = root.querySelector<HTMLButtonElement>('.verified-opening-results > button')!;
+    for (let turn = 0; turn < 4; turn++) {
+      if (pendingFocus) expect(document.activeElement).toBe(pendingFocus);
+      expect(list.children).toHaveLength(0);
+      expect(status.textContent).toBe('Reading verified openings…');
+      expect(next.hidden).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersToNextTimerAsync();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expect(list.children).toHaveLength(20);
+    expect(next.hidden).toBe(false);
+  } finally { vi.useRealTimers(); }
+}
+
 const deferred = () => {
   let resolve!: (value: unknown) => void;
   const promise = new Promise<unknown>(done => { resolve = done; });
@@ -143,6 +168,7 @@ describe('goal agent session through the normal desktop shell', () => {
         view.action('open-earlier-goal').click(); await flush();
       }
       const parent = surface === 'direct' ? requestId : applicationId;
+      expect(view.root.querySelector('[data-action=verified-opening-history]')).toBeNull();
       view.button('Previously verified openings').click(); await flush();
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: parent }],
@@ -150,7 +176,7 @@ describe('goal agent session through the normal desktop shell', () => {
       const requests = timeline.filter(([name]) => name === 'goal_campaign_search');
       if (outcome === 'denied') {
         expect(requests).toEqual([]);
-        expect(view.root.textContent).toContain('Verified openings could not be read for this goal.');
+        expect(view.root.textContent).toContain('The current applicant could not be confirmed for this goal.');
       } else {
         expect(requests).toEqual([['goal_campaign_search', {
           action: 'current_verified_opening', entry: mandateId, request: { action: 'search', terms: '', continuation: null },
@@ -173,6 +199,135 @@ describe('goal agent session through the normal desktop shell', () => {
       }
       expect(timeline.filter(([name]) => name === 'open_saved_goal_entry')).toHaveLength(1);
       expect(timeline.some(([name]) => name.includes('panta') || name === 'suspend_person_agent_view')).toBe(false);
+    });
+  });
+  describe.each(['direct', 'agent'] as const)('initial verified-opening title and answer from %s', surface => {
+    it.each(['prompt', 'delayed', 'held Enter', 'held selected', 'later field'] as const)('keeps distinct section naming and current first-answer ownership for %s data', async timing => {
+      const current = Array.from({ length: 21 }, (_, index) => {
+        const postingId = String(4201 + index);
+        return {
+          reference: String(index + 1).padStart(64, '0'), title: 'Firmware engineer',
+          employer: index < 2 ? null : 'Example Circuits', originGoalLabel: null,
+          identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId },
+          verificationId: '123e4567-e89b-42d3-a456-' + String(index + 100).padStart(12, '0'),
+          apiUrl: 'https://example.test/api/jobs/' + postingId, sourceUrl: 'https://example.test/jobs/' + postingId,
+          responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+          observedAt: 1797068000,
+        };
+      });
+      const firstPage = { openings: current.slice(0, 20), next: { offset: 20, seal: 'a'.repeat(64) }, unavailableSources: ['expired'] };
+      const lastPage = { openings: current.slice(20), next: null, unavailableSources: ['expired'] };
+      const delayed = deferred();
+      const requests: unknown[] = [];
+      const caller: Call = async (command, args) => {
+        if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+        if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+        if (command === 'enter_verified_openings') return mandateId;
+        if (command === 'return_from_verified_openings') return operationId;
+        if (command === 'leave_saved_goal_entry') return null;
+        if (command === 'goal_campaign_search') {
+          requests.push(args?.input);
+          const request = (args?.input as { request: { continuation: unknown } }).request;
+          if (request.continuation) return lastPage;
+          return timing === 'prompt' ? firstPage : delayed.promise;
+        }
+        throw new Error(command);
+      };
+      const view = setup(async command => {
+        if (command === 'get_goal_agent_session') return empty();
+        throw new Error(command);
+      }, undefined, { retainedInvoke: caller });
+      if (surface === 'agent') {
+        await view.open();
+        view.button('Choose a source').click();
+      } else {
+        await flush(); view.action('toggle-earlier-goals').click(); await flush();
+        view.action('open-earlier-goal').click(); await flush();
+      }
+      const arrivals: Array<[string | null, string | null, string | null, string | null]> = [];
+      const observeArrival = (event: FocusEvent) => {
+        const target = event.target as HTMLElement;
+        if (target.id !== 'verified-openings-heading') return;
+        const status = view.root.querySelector('.verified-opening-status')!;
+        arrivals.push([target.getAttribute('aria-describedby'), status.textContent, status.getAttribute('aria-live'), target.textContent]);
+      };
+      document.addEventListener('focusin', observeArrival);
+      try {
+        const opener = view.button('Previously verified openings');
+        opener.focus();
+        const held = timing === 'held Enter' || timing === 'held selected';
+        if (held) opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        let later: HTMLInputElement | undefined;
+        if (timing === 'prompt') {
+          await publishFirstOpeningPage(view.root, () => opener.click());
+        } else {
+          opener.click(); await flush();
+          expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe('Reading verified openings…');
+          expect(arrivals).toEqual([]);
+          if (timing === 'later field') {
+            later = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+            later.focus();
+          }
+          await publishFirstOpeningPage(view.root, () => delayed.resolve(firstPage), later);
+        }
+        if (held) {
+          const pendingHeading = view.root.querySelector('#verified-openings-heading')!;
+          const pendingStatus = view.root.querySelector('.verified-opening-status')!;
+          expect(pendingHeading.textContent).toBe('Previously verified openings');
+          expect(pendingHeading.nextElementSibling).toBe(pendingStatus);
+          expect(pendingStatus.textContent).toContain('verification expired.');
+          expect(arrivals).toEqual([]);
+          if (timing === 'held selected') {
+            const range = document.createRange(); range.selectNodeContents(pendingStatus);
+            document.getSelection()!.removeAllRanges(); document.getSelection()!.addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+          }
+          document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+          await flush();
+        }
+        const section = view.root.querySelector('.verified-openings')!;
+        const heading = section.querySelector<HTMLHeadingElement>('h1')!;
+        const status = section.querySelector('.verified-opening-status')!;
+        const title = heading.querySelector(':scope > span');
+        const answer = 'Showing 20 openings, numbers 1 to 20. Some other stored postings were withheld because their verification expired.';
+        expect(status.textContent).toBe(answer);
+        expect(heading.id).toBe('verified-openings-heading');
+        const passive = later !== undefined || timing === 'held selected';
+        expect(heading.textContent).toBe(passive ? 'Previously verified openings' : 'Previously verified openings ' + answer);
+        expect(heading.tabIndex).toBe(-1);
+        expect(heading.contains(status)).toBe(!passive);
+        expect((passive ? status : heading).nextElementSibling?.textContent).toContain(earlier.title);
+        expect(status.hasAttribute('hidden')).toBe(false);
+        expect(heading.hasAttribute('aria-label')).toBe(false);
+        expect(heading.hasAttribute('aria-describedby')).toBe(false);
+        expect(section.querySelectorAll('[role=status]')).toHaveLength(1);
+        expect(view.root.querySelector(':scope > [role=status]')?.textContent).not.toContain('Showing 20 openings');
+        const labels = Array.from(section.querySelectorAll('button[aria-label^="Review opening"]'), node => node.getAttribute('aria-label'));
+        expect(labels).toEqual(current.slice(0, 20).map(row => expect.stringContaining(row.identity.postingId)));
+        expect(labels.every(label => !label?.includes('4221') && !label?.includes('4222'))).toBe(true);
+        expect(requests).toEqual([{ action: 'current_verified_opening', entry: mandateId, request: { action: 'search', terms: '', continuation: null } }]);
+        if (passive) {
+          if (later) expect(document.activeElement).toBe(later);
+          else {
+            expect(document.getSelection()?.toString()).toBe(answer);
+            document.getSelection()?.removeAllRanges();
+          }
+          expect(heading.hasAttribute('aria-describedby')).toBe(false);
+          expect(status.getAttribute('aria-live')).toBe('polite');
+          expect(arrivals).toEqual([]);
+        } else {
+          expect(document.activeElement).toBe(heading);
+          expect(arrivals).toEqual([[null, answer, 'off', 'Previously verified openings ' + answer]]);
+        }
+        // The landmark has its own visible name source, rather than borrowing
+        // the described keyboard focus destination or the current status.
+        expect(section.getAttribute('aria-labelledby')).not.toBe(heading.id);
+        expect(title?.id).toBe(section.getAttribute('aria-labelledby'));
+        expect(title?.textContent).toBe('Previously verified openings');
+        expect(title?.hasAttribute('tabindex')).toBe(false);
+        expect(heading.hasAttribute('aria-labelledby')).toBe(false);
+        expect(section.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
+      } finally { document.removeEventListener('focusin', observeArrival); }
     });
   });
   describe.each(['direct', 'agent'] as const)('Settings from verified openings on %s', surface => {
@@ -214,7 +369,7 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(timeline.filter(([name]) => name === 'goal_campaign_search')).toHaveLength(1);
       entry.click(); await flush();
       expect(view.root.textContent).toContain(authority === 'available'
-        ? 'No verified openings match this search.' : 'Verified openings could not be read for this goal.');
+        ? 'No verified openings match this search.' : 'The current applicant could not be confirmed for this goal.');
       expect(timeline.filter(([name]) => name === 'enter_verified_openings')).toEqual([
         ['enter_verified_openings', { entry: surface === 'agent' ? applicationId : requestId }],
         ...(authority !== 'revoked parent' ? [['enter_verified_openings', { entry: secondManualId }]] : []),
@@ -229,6 +384,138 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(timeline.filter(([name]) => name === 'goal_campaign_search')).toHaveLength(authority === 'available' ? 2 : 1);
       expect(timeline.some(([name]) => name.includes('panta') || name.includes('assess'))).toBe(false);
     });
+  });
+  describe.each(['direct', 'agent'] as const)('public opening recovery from %s', surface => {
+    it.each(['stale page', 'stale preview', 'domain failure'] as const)('handles %s through the existing child', async fault => {
+      const row = { reference: '7'.repeat(64), title: 'Firmware engineer', employer: 'Example Circuits',
+        identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId: '4201' },
+        verificationId: applicationId, apiUrl: 'https://example.test/api/jobs/4201', sourceUrl: 'https://example.test/jobs/4201',
+        responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+        observedAt: 1797068000, originGoalLabel: null };
+      const requests: unknown[] = [];
+      const caller: Call = async (command, args) => {
+        if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+        if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+        if (command === 'enter_verified_openings') return mandateId;
+        if (command === 'return_from_verified_openings') return fault === 'domain failure' ? operationId : null;
+        if (command === 'leave_saved_goal_entry') return null;
+        if (command === 'goal_campaign_search') {
+          const request = (args?.input as { request: { action: string; continuation?: unknown } }).request;
+          requests.push(args?.input);
+          if (request.continuation || request.action === 'preview') throw fault === 'domain failure' ? 'review_unavailable' : 'stale_parent';
+          return { openings: [row], next: { offset: 20, seal: 'a'.repeat(64) }, unavailableSources: [] };
+        }
+        throw new Error(command);
+      };
+      const view = setup(async command => { if (command === 'get_goal_agent_session') return empty(); throw new Error(command); },
+        undefined, { retainedInvoke: caller });
+      if (surface === 'agent') { await view.open(); view.button('Choose a source').click(); }
+      else { await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush(); }
+      view.button('Previously verified openings').click(); await flush();
+      const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+      const live = view.root.querySelector('.verified-opening-status')!;
+      const workspaceStatus = view.root.querySelector(':scope > [role=status]')!;
+      expect(live.textContent).toContain('Showing 1 opening, number 1.');
+      expect(live.getAttribute('aria-live')).toBe('off');
+      expect(view.root.querySelector('#verified-openings-heading')?.contains(live)).toBe(true);
+      expect(view.root.querySelector('#verified-openings-heading')?.hasAttribute('aria-describedby')).toBe(false);
+      expect(workspaceStatus.textContent).not.toContain('Showing 1 opening');
+      input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
+      view.button(fault === 'stale preview' ? 'Review opening' : 'Next page of verified openings').click(); await flush();
+      if (fault === 'domain failure') {
+        expect(view.root.textContent).toContain('The next page could not be read');
+        view.button('Restart search').click(); await flush();
+        expect(requests).toHaveLength(4);
+        expect(view.root.textContent).toContain('Firmware engineer');
+      } else {
+        expect(view.root.textContent).toContain('The current applicant could not be confirmed');
+        expect(live.textContent).toContain('The current applicant could not be confirmed');
+        expect(view.root.textContent).not.toContain('Firmware engineer');
+        expect(input.readOnly).toBe(true);
+        expect(input.value).toBe('Firmware');
+        input.form!.requestSubmit(); await flush();
+        expect(requests).toHaveLength(3);
+      }
+      view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click(); await flush();
+      expect(document.activeElement?.textContent).toBe('Previously verified openings');
+      expect(workspaceStatus.textContent).not.toContain('The current applicant could not be confirmed');
+      expect(live.isConnected).toBe(false);
+    });
+  });
+  describe.each(['direct', 'agent'] as const)('reading through a delayed page failure from %s', surface => {
+    it.each([['wheel', 'success'], ['touchmove', 'success'], ['PageUp', 'stale'], ['selection', 'success']] as const)
+      ('preserves later %s while Next remains focused and the retry is %s', async (movement, retry) => {
+        const rows = Array.from({ length: 20 }, (_, index) => ({
+          reference: String(index + 1).padStart(64, '0'), title: 'Firmware engineer', employer: 'Example Circuits',
+          identity: { authority: 'greenhouse', tenant: 'example-circuits', postingId: String(4200 + index) },
+          verificationId: applicationId, apiUrl: 'https://example.test/api/jobs/4200', sourceUrl: 'https://example.test/jobs/4200',
+          responseSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64),
+          observedAt: 1797068000, originGoalLabel: null,
+        }));
+        const cursor = { offset: 20, seal: 'a'.repeat(64) };
+        let reject!: (error: unknown) => void;
+        const pending = new Promise((_, fail) => { reject = fail; });
+        const requests: unknown[] = [];
+        let nextReads = 0;
+        const caller: Call = async (command, args) => {
+          if (command === 'open_saved_goal_entry') return { goal: earlier, entry: requestId };
+          if (command === 'enter_person_agent') return { entry: applicationId, session: empty() };
+          if (command === 'enter_verified_openings') return mandateId;
+          if (command === 'return_from_verified_openings') return operationId;
+          if (command === 'leave_saved_goal_entry') return null;
+          if (command === 'goal_campaign_search') {
+            const request = (args?.input as { request: { continuation?: unknown } }).request;
+            requests.push(args?.input);
+            if (!request.continuation) return { openings: rows, next: cursor, unavailableSources: ['expired', 'provenance_unavailable'] };
+            if (++nextReads === 1) return pending;
+            if (retry === 'stale') throw 'stale_parent';
+            return { openings: [], next: null, unavailableSources: [] };
+          }
+          throw new Error(command);
+        };
+        const view = setup(async command => { if (command === 'get_goal_agent_session') return empty(); throw new Error(command); },
+          undefined, { retainedInvoke: caller });
+        if (surface === 'agent') { await view.open(); view.button('Choose a source').click(); }
+        else { await flush(); view.action('toggle-earlier-goals').click(); await flush(); view.action('open-earlier-goal').click(); await flush(); }
+        await publishFirstOpeningPage(view.root, () => view.button('Previously verified openings').click());
+        const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+        input.value = 'Firmware'; input.form!.requestSubmit(); await flush();
+        const mixedStatus = 'Showing 20 openings, numbers 1 to 20. Some other stored postings were withheld because their verification expired. '
+          + 'Some other stored postings were withheld because their original verification could not be confirmed.';
+        expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(mixedStatus);
+        expect(view.root.querySelector(':scope > [role=status]')?.textContent).not.toBe(mixedStatus);
+        const next = view.button('Next page of verified openings');
+        const middle = view.root.querySelectorAll('li')[10];
+        const position = Object.getOwnPropertyDescriptor(window, 'scrollY')!;
+        next.focus(); next.click(); await flush();
+        try {
+          Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 });
+          if (movement === 'PageUp') window.dispatchEvent(new KeyboardEvent('keydown', { key: movement }));
+          else if (movement === 'selection') document.getSelection()!.selectAllChildren(middle);
+          else window.dispatchEvent(new Event(movement));
+          window.dispatchEvent(new Event('scroll'));
+          const text = document.getSelection()!.toString();
+          reject('review_unavailable'); await flush();
+          expect(view.root.querySelectorAll('li')[10]).toBe(middle);
+          expect(document.activeElement).toBe(next);
+          expect(window.scrollY).toBe(640);
+          expect(document.getSelection()!.toString()).toBe(text);
+          expect(input.value).toBe('Firmware');
+          expect(next.hidden).toBe(false);
+          expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('The next page could not be read');
+          next.click(); await flush();
+          expect(requests.slice(-2)).toEqual(Array(2).fill({ action: 'current_verified_opening', entry: mandateId,
+            request: { action: 'search', terms: 'Firmware', continuation: cursor } }));
+          expect(view.root.querySelector('.verified-openings li')).toBeNull();
+          expect(next.hidden).toBe(true);
+          if (retry === 'stale') {
+            expect(input.readOnly).toBe(true);
+            expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('Career profile');
+          } else expect(view.root.querySelector('.verified-opening-status')?.textContent).toContain('No verified openings match');
+          view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click(); await flush();
+          expect(document.activeElement?.textContent).toBe('Previously verified openings');
+        } finally { Object.defineProperty(window, 'scrollY', position); }
+      });
   });
   it.each(['direct', 'agent'] as const)('pages and reopens the exact verified posting from the %s goal entry', async surface => {
     const rows = Array.from({ length: 21 }, (_, index) => {
@@ -247,7 +534,7 @@ describe('goal agent session through the normal desktop shell', () => {
       if (!request.terms) return { openings: [], next: null, unavailableSources: [] };
       expect(request.terms).toBe('Firmware');
       if (request.continuation) expect(request.continuation).toEqual(continuation);
-      return request.continuation ? { openings: [final], next: null, unavailableSources: [] }
+      return request.continuation ? { openings: [final], next: null, unavailableSources: ['expired' as const] }
         : { openings: rows.slice(0, 20), next: continuation, unavailableSources: [] };
     });
     const preview = vi.fn(async (request: { reference: string }) => {
@@ -272,19 +559,34 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button('Previously verified openings').click();
     await flush();
     expect(enter).toHaveBeenCalledWith(earlier, surface);
-    const input = view.root.querySelector<HTMLInputElement>('input[type=search]')!;
+    const input = view.root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
     input.value = 'Firmware';
     input.dispatchEvent(new Event('input'));
-    input.form!.requestSubmit();
-    await flush();
+    input.focus();
+    await publishFirstOpeningPage(view.root, () => input.form!.requestSubmit(), input);
+    const heading = view.root.querySelector('#verified-opening-results-heading')!;
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getAttribute('aria-describedby')).toBe('verified-opening-results-status');
+    expect(view.root.querySelector('.verified-opening-status')?.getAttribute('aria-live')).toBe('off');
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
+    expect(view.root.querySelector(':scope > [role=status]')?.textContent).not.toContain('Showing 20 openings');
     const rowButtons = () => Array.from(view.root.querySelectorAll<HTMLButtonElement>('button[aria-label^="Review opening"]'));
     expect(rowButtons().map(row => row.getAttribute('aria-label'))).toEqual(rows.slice(0, 20).map(row =>
       expect.stringContaining(row.identity.postingId)));
     const next = view.button('Next page of verified openings');
     next.focus(); next.click();
     await flush();
-    expect(document.activeElement?.textContent).toBe('Search results');
+    const finalAnswer = 'Showing 1 opening, number 21. Some other stored postings were withheld because their verification expired.';
+    expect(document.activeElement).toBe(heading);
+    expect(heading.textContent).toBe('Last page ' + finalAnswer);
+    expect(heading.hasAttribute('aria-describedby')).toBe(false);
+    expect(heading.querySelector('[role=status]')?.textContent).toBe(finalAnswer);
+    expect(heading.querySelector('[role=status]')?.getAttribute('aria-live')).toBe('off');
+    expect(view.root.querySelectorAll('.verified-opening-status')).toHaveLength(1);
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
+    expect(view.root.querySelector('#verified-opening-results-name')?.textContent).toBe('Last page');
     expect(rowButtons()).toHaveLength(1);
+    expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(finalAnswer);
     expect(rowButtons()[0].getAttribute('aria-label')).toContain('4220');
     rowButtons()[0].focus(); rowButtons()[0].click();
     await flush();
@@ -292,8 +594,17 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.root.textContent).toContain('Originally verified for Software engineering');
     expect(view.root.textContent).toContain('Board validation is required.');
     view.button('Back to search results').click();
+    const pendingStatus = view.root.querySelector('.verified-opening-status')!;
+    expect(heading.textContent).toBe('Search results');
+    expect(pendingStatus.textContent).toBe('Reading verified openings…');
     await flush();
+    expect(view.root.querySelector('.verified-opening-status')).not.toBe(pendingStatus);
+    expect(view.root.querySelector('.verified-opening-status')?.previousElementSibling).toBe(heading);
+    expect(view.root.querySelector('.verified-opening-results')?.getAttribute('aria-label')).toBe('Search results');
     expect(input.value).toBe('Firmware');
+    expect(view.root.querySelector('.verified-opening-status')?.textContent).toBe(finalAnswer);
+    expect(heading.textContent).toBe('Search results');
+    expect(heading.querySelector('[role=status]')).toBeNull();
     expect(document.activeElement).toBe(rowButtons()[0]);
     expect(search.mock.calls.at(-1)?.[0]).toEqual({ terms: 'Firmware', continuation });
     view.button(surface === 'agent' ? 'Back to agent session' : 'Back to goal').click();

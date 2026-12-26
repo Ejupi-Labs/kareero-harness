@@ -341,3 +341,17 @@ fn returning_a_computed_public_opening_requires_the_original_campaign_file_and_c
     assert!(replaced.is_err());
     assert_eq!(reads.phase_one + reads.payloads, 0);
 }
+
+#[test]
+fn a_completed_public_scan_rejects_restoration_of_the_campaign_before_release() {
+    let ws = Workspace::new();
+    let (page, _) = ws.scan(true);
+    assert!(page.is_ok());
+    let named = ws.profile.join(campaign::FILE);
+    let displaced = ws.profile.join("held-original-campaign");
+    fs::rename(&named, &displaced).unwrap();
+    fs::rename(&displaced, &named).unwrap();
+    let (page, reads) = ws.scan(true);
+    assert!(page.is_err());
+    assert_eq!(reads.phase_one + reads.payloads, 0);
+}

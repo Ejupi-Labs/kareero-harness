@@ -5,7 +5,7 @@ import { object } from './campaign-packet-row';
 import { isGoalId, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 import type { ObservationVersion } from './verified-opening-observation';
-import type { VerifiedOpening, VerifiedOpeningReader } from './verified-openings';
+import { VerifiedOpeningEntryUnavailable, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
 
 type Page = Awaited<ReturnType<VerifiedOpeningReader['search']>>;
 type Preview = Awaited<ReturnType<VerifiedOpeningReader['preview']>>;
@@ -85,13 +85,29 @@ function receipt(value: unknown): value is VerifiedAssessmentReceipt {
 }
 
 export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_openings'> | undefined,
-  call: Invoke = invoke): VerifiedOpeningReader | undefined {
+  call: Invoke = invoke, controlledHistory = false): VerifiedOpeningReader | undefined {
   if (!entry) return;
-  const read = (action: 'search' | 'preview' | 'history' | 'check', request: object) => entry.useCurrent(child => call('goal_campaign_search', {
-    input: { action: 'current_verified_opening', entry: child, request: { action, ...request } },
-  }));
+  let retired = false;
+  const read = async (action: 'search' | 'preview' | 'history' | 'check', request: object) => {
+    if (retired) throw new VerifiedOpeningEntryUnavailable();
+    let admitted = false;
+    try {
+      const result = await entry.useCurrent(child => {
+        admitted = true;
+        return call('goal_campaign_search', { input: { action: 'current_verified_opening', entry: child, request: { action, ...request } } });
+      });
+      if (!admitted || retired) throw new VerifiedOpeningEntryUnavailable();
+      return result;
+    } catch (error) {
+      if (error === 'stale_parent' || error instanceof VerifiedOpeningEntryUnavailable || retired) {
+        retired = true;
+        throw new VerifiedOpeningEntryUnavailable();
+      }
+      throw error;
+    }
+  };
   return {
-    history: {
+    history: controlledHistory ? {
       async historyPage(continuation) {
         const value = await read('history', { continuation });
         if (!object(value) || !Array.isArray(value.rows) || value.rows.length > 20 || !value.rows.every(historyRow)) {
@@ -108,15 +124,19 @@ export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_op
         if (!receipt(value)) throw new Error('The saved assessment could not be confirmed');
         return value;
       },
-    },
+    } : undefined,
     async search(request) {
       const result = await read('search', request);
-      if (!page(result)) throw new Error('Verified openings are unavailable for this entry');
+      if (!page(result) || (!controlledHistory && result.openings.some(row => row.originGoalLabel !== null))) {
+        throw new Error('Verified openings are unavailable for this entry');
+      }
       return result;
     },
     async preview(request) {
       const result = await read('preview', request);
-      if (!preview(result)) throw new Error('The original verified opening is unavailable');
+      if (!preview(result) || (!controlledHistory && result.status === 'available' && result.opening.originGoalLabel !== null)) {
+        throw new Error('The original verified opening is unavailable');
+      }
       return result;
     },
   };

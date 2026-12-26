@@ -3,7 +3,7 @@
 //! continuity with the live kernel queue makes this proposal unusable.
 use super::*;
 use std::cell::RefCell;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(super) struct EventQueue(File);
 
@@ -59,12 +59,13 @@ impl EventQueue {
     }
 }
 
-pub(super) struct OriginalContinuity(Mutex<Option<EventQueue>>);
+#[derive(Clone)]
+pub(crate) struct OriginalContinuity(Arc<Mutex<Option<EventQueue>>>);
 impl OriginalContinuity {
-    pub(super) fn new() -> Result<Self, Unconfirmed> {
-        Ok(Self(Mutex::new(Some(EventQueue::open()?))))
+    pub(crate) fn new() -> Result<Self, Unconfirmed> {
+        Ok(Self(Arc::new(Mutex::new(Some(EventQueue::open()?)))))
     }
-    pub(super) fn observe(&self, original: &File, immutable: bool) -> Result<(), Unconfirmed> {
+    pub(crate) fn observe(&self, original: &File, immutable: bool) -> Result<(), Unconfirmed> {
         let events = if immutable {
             libc::IN_MODIFY | libc::IN_CLOSE_WRITE
         } else {
@@ -93,7 +94,7 @@ impl OriginalContinuity {
             Err(Unconfirmed)
         }
     }
-    pub(super) fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };

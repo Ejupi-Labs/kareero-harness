@@ -1,0 +1,30 @@
+{
+  "pages": [
+    {
+      "state": "complete",
+      "items": [
+        {
+          "jobKey": "COPY-01",
+          "position": "Synthetic ordinary copy opening",
+          "organization": "Atlas-01",
+          "workplace": "Renens-01",
+          "state": "open"
+        },
+        {
+          "jobKey": "COPY-02",
+          "position": "Synthetic multiline copy opening",
+          "organization": "Atlas field-like value\u2028Location literal inside employer Fin",
+          "workplace": "Renens-02",
+          "state": "open"
+        },
+        {
+          "jobKey": "COPY-03",
+          "position": "Synthetic mixed-direction copy opening",
+          "organization": "Atlas ירושלים — مجلة Fin",
+          "workplace": "Renens-03",
+          "state": "closed"
+        }
+      ]
+    }
+  ]
+}
