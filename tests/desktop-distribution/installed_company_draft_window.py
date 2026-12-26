@@ -27,6 +27,9 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
 NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
+EDIT_REFUSALS = frozenset('company-draft-private-edit-' + action for action in (
+    'edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original',
+))
 NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 NOTE_SAVING = 'Saving private note…'
 NOTE_SAVED = 'Private note saved.'
@@ -1424,62 +1427,98 @@ def private_save(app, company):
     note_step('save-result', lambda: await_note_save(app, panel, binding, deadline, NOTE))
 
 
-def discard_private_edit(app, company):
-    try:
-        edit_and_discard_note(app, company)
-    except CheckFailure as error:
-        if str(error) in ('company-draft-control', 'company-draft-focus', 'company-draft-text'):
-            raise CheckFailure('company-draft-note') from None
-        raise
+def resume_note_editor(app, panel, action, expected, anchors=None):
+    """Press once. Only the exact prior view may be observed while it is replaced."""
+    editing = action == 'Edit note'
+    need(editing or action == 'Keep editing', 'control')
+    prompt = NOTE if editing else 'Discard your unsaved note changes?'
+    buttons = (action, 'Remove note', 'Close private note') if editing else (action, 'Discard changes')
 
-
-def edit_and_discard_note(app, company):
-    panel = (company, 'Private note')
     with exact_inventory(app):
-        _, tree = focus(app, panel, 'Edit note')
-        _, _, anchors = later_note_editor_anchors(tree, panel, reason='note')
+        trigger, tree = focus(app, panel, action)
+        note, before, bound = later_note_editor_anchors(tree, panel, anchors, reason='note')
+        need('BUSY' not in note['states'] and present(before, prompt)
+             and not any('EDITABLE' in item['states'] or item['name'] == 'Your private note' for item in before)
+             and tuple(item['name'] for item in before if item['role'] in BUTTONS) == buttons, 'note')
+        require_bound_note_focus(tree, trigger)
+        deadline = time.monotonic() + 15
         app.key('Return')
 
-    def editing(expected, original=None):
-        def bind(tree):
-            nonlocal original
-            _, _, current_anchors = later_note_editor_anchors(tree, panel, anchors, reason='note')
-            current = scoped_control(tree, panel, 'Your private note', ENTRIES)
-            need(current.get('raw_note') == expected, 'note')
-            if original is None:
-                current['note_editor_proof'] = editor_proof(tree, panel, current, current_anchors)
-                original = current
-            else:
-                verify_editor_proof(tree, panel, current, original)
-            return current
+        def observe(pending):
+            need(time.monotonic() < deadline, 'focus')
+            inventory = snapshot(app)
+            note, branch, _ = later_note_editor_anchors(inventory, panel, bound, reason='note')
+            need('BUSY' not in note['states'], 'note')
+            if pending and branch == before:
+                current = scoped_control(inventory, panel, action)
+                require_bound_note_focus(inventory, current)
+                keyboard(app)
+                need(time.monotonic() < deadline, 'focus')
+                return None
+            field = scoped_control(inventory, panel, 'Your private note', ENTRIES)
+            need(field.get('raw_note') == expected, 'text')
+            save = scoped_control(inventory, panel, 'Save note')
+            cancel = scoped_control(inventory, panel, 'Cancel')
+            need([item for item in branch if item['role'] in BUTTONS] == [save, cancel], 'control')
+            require_bound_note_focus(inventory, field)
+            app.visible(field)
+            keyboard(app)
+            field['note_editor_proof'] = editor_proof(inventory, panel, field, bound)
+            need(time.monotonic() < deadline, 'focus')
+            return field
 
-        with exact_inventory(app):
-            _, tree = focus(app, panel, 'Your private note', ENTRIES, inspect_tree=bind)
-        current = bind(tree)
-        require_bound_note_focus(tree, current)
-        return original
+        while (first := observe(True)) is None:
+            remaining = deadline - time.monotonic()
+            need(remaining > 0, 'focus')
+            time.sleep(min(.10, remaining))
+        current = observe(False)
+        need(current['note_editor_proof'] == first['note_editor_proof'], 'control')
+        return current
+
+
+def private_edit_step(step, operation):
+    try:
+        return operation()
+    except CheckFailure as error:
+        reason = 'company-draft-private-edit-' + step
+        if reason not in EDIT_REFUSALS or str(error) not in (
+                'company-draft-control', 'company-draft-focus', 'company-draft-text',
+                'company-draft-note', 'company-draft-tree'):
+            raise
+        raise CheckFailure(reason) from None
+
+
+def discard_private_edit(app, company):
+    panel = (company, NOTE_REGION)
+    field = private_edit_step('edit', lambda: resume_note_editor(app, panel, 'Edit note', NOTE))
+    anchors = field['note_editor_proof'][0]
+
+    def select():
+        app.key('ctrl+a')
+        checked_note_text(app, panel, field, NOTE)
+
+    def replace():
+        write_note_text(app, UNSAVED)
+        checked_note_text(app, panel, field, UNSAVED)
 
     def verify_unsaved(tree):
         current = scoped_control(tree, panel, 'Your private note', ENTRIES)
         verify_editor_proof(tree, panel, current, field)
         need(current.get('raw_note') == UNSAVED, 'note')
 
-    field = editing(NOTE)
-    app.key('ctrl+a')
-    editing(NOTE, field)
-    write_note_text(app, UNSAVED)
-    checked_note_text(app, panel, field, UNSAVED)
-    with exact_inventory(app):
-        focus(app, company, 'Prepare an open application', inspect_tree=verify_unsaved)
-        app.key('Return')
-    evidence(app, panel, 'note', 'Discard your unsaved note changes?')
-    press(app, panel, 'Keep editing')
-    field = editing(UNSAVED)
-    with exact_inventory(app):
-        focus(app, panel, 'Cancel', inspect_tree=verify_unsaved)
-        app.key('Return')
-    press(app, panel, 'Discard changes')
-    opened_note_evidence(app, panel, 'note', NOTE)
+    def request_decision(region, action):
+        with exact_inventory(app):
+            focus(app, region, action, inspect_tree=verify_unsaved)
+            app.key('Return')
+        evidence(app, panel, 'note', 'Discard your unsaved note changes?')
+
+    private_edit_step('selection', select)
+    private_edit_step('replacement', replace)
+    private_edit_step('leave', lambda: request_decision(company, 'Prepare an open application'))
+    field = private_edit_step('keep', lambda: resume_note_editor(app, panel, 'Keep editing', UNSAVED, anchors))
+    private_edit_step('cancel', lambda: request_decision(panel, 'Cancel'))
+    private_edit_step('discard', lambda: press(app, panel, 'Discard changes'))
+    private_edit_step('original', lambda: opened_note_evidence(app, panel, 'note', NOTE))
 
 
 def cv_options(tree, heading, documents, expected):
