@@ -244,7 +244,7 @@ fn alternate_attempt(db: &Connection, consent: Uuid, ordinal: Option<i64>, state
     if ordinal == Some(1) {
         collection = Uuid::new_v4().to_string();
         db.execute(
-            "INSERT INTO retained_collections VALUES (?1,?2,?3,'Panta',?4,31)",
+            "INSERT INTO retained_collections(collection,goal,brief,provider,header,created) VALUES (?1,?2,?3,'Panta',?4,31)",
             params![
                 collection,
                 Uuid::new_v4().to_string(),
@@ -978,4 +978,269 @@ fn unsupported_attempt_counts_and_identifiers_are_withheld_on_cold_read_and_befo
         assert!(!accessed.get(), "{fault} exposed rows before mutation");
         assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
     }
+}
+
+fn first_removal(store: &Original, consent: Uuid) -> PantaForget {
+    let first = read_panta_history(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        &BINDING,
+        |rows| {
+            assert!(rows.panta_has_removal_index());
+            let (goal, collection, brief): (String, String, String) = rows.query_row(
+                "SELECT goal,collection,brief FROM retained_collections",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            Ok(PantaFirstIdentity {
+                goal: Uuid::parse_str(&goal).unwrap(),
+                collection: Uuid::parse_str(&collection).unwrap(),
+                brief: Uuid::parse_str(&brief).unwrap(),
+                consent,
+                started: 29,
+                operation: [4; 32],
+                origin: [5; 32],
+            })
+        },
+    )
+    .unwrap();
+    let mut marker = [42; 53];
+    marker[..5].copy_from_slice(b"\0KRF\x01");
+    marker[5..21].copy_from_slice(Uuid::new_v4().as_bytes());
+    PantaForget {
+        first,
+        header: b"review".to_vec(),
+        outcome: None,
+        marker,
+    }
+}
+
+fn removal_state(store: &Original) -> (i64, Vec<u8>, i64, i64, i64, String, i64) {
+    read_panta_history(store.pair(&store.journal(false)), &Unrelated, &BINDING, |rows| Ok(rows.query_row(
+        "SELECT c.removed,c.header,(SELECT count(*) FROM retained_outcomes),p.last_clock,p.hold_until,a.state,a.retry_at
+         FROM retention_store s JOIN attempts a ON a.consent=s.first_consent
+         JOIN collection_attempts l ON l.consent=a.consent JOIN retained_collections c ON c.collection=l.collection
+         JOIN provider p ON p.singleton=1", [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+    )?)).unwrap()
+}
+
+#[test]
+fn removal_is_atomic_and_preserves_original_terminal_accounting() {
+    let (store, consent) = funded();
+    let mut request = first_removal(&store, consent);
+    assert_eq!(
+        write_panta_history(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |rows| {
+                assert_eq!(record_first(rows, consent, 31)?, 1);
+                assert_eq!(
+                    rows.execute(SETTLE, params!["retryable", 120, consent.to_string()])?,
+                    1
+                );
+                assert_eq!(rows.execute(ADVANCE, params![31, 120])?, 1);
+                Ok(())
+            }
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    request.outcome = Some(PantaOutcomeWitness {
+        observed: 31,
+        digest: RESPONSE_DIGEST,
+    });
+    let old = removal_state(&store);
+    for failure in ["stale", "stale-header", "malformed", "after"] {
+        let mut candidate = request.clone();
+        if failure == "stale" {
+            candidate.outcome.as_mut().unwrap().digest = [1; 32];
+        } else if failure == "stale-header" {
+            candidate.header = b"other review".to_vec();
+        } else if failure == "malformed" {
+            candidate.marker[5..21].fill(0);
+        }
+        let after = Cell::new(false);
+        assert_eq!(
+            forget_panta_first(
+                store.pair(&store.journal(true)),
+                &Current::default(),
+                &BINDING,
+                |_| Ok(candidate),
+                |rows| {
+                    after.set(true);
+                    assert_eq!(
+                        rows.query_row("SELECT count(*) FROM retained_outcomes", [], |row| row
+                            .get::<_, i64>(0))?,
+                        0
+                    );
+                    assert_eq!(
+                        rows.query_row("SELECT removed FROM retained_collections", [], |row| row
+                            .get::<_, i64>(
+                            0
+                        ))?,
+                        1
+                    );
+                    Err::<(), _>(PrivateStoreUnavailable)
+                }
+            ),
+            PreparedPairResult::RolledBack
+        );
+        assert_eq!(after.get(), failure == "after");
+        assert_eq!(removal_state(&store), old);
+    }
+    let marker = request.marker;
+    assert_eq!(
+        forget_panta_first(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |rows| {
+                assert!(rows.execute("DELETE FROM retained_outcomes", []).is_err());
+                Ok(request)
+            },
+            |rows| {
+                assert!(
+                    rows.execute("UPDATE retained_collections SET removed=0", [])
+                        .is_err()
+                );
+                Ok(())
+            }
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        removal_state(&store),
+        (1, marker.to_vec(), 0, 31, 120, "retryable".into(), 120)
+    );
+}
+
+#[test]
+fn removed_first_charge_can_settle_only_via_its_dedicated_exact_binding() {
+    let (store, consent) = funded();
+    let request = first_removal(&store, consent);
+    let first = request.first.clone();
+    let marker = request.marker;
+    assert_eq!(
+        forget_panta_first(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |_| Ok(request),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(
+        write_panta_history(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            |rows| {
+                assert_eq!(record_first(rows, consent, 31)?, 0);
+                assert_eq!(
+                    rows.execute(SETTLE, params!["finished", 0, consent.to_string()])?,
+                    0
+                );
+                assert!(rows.execute("DELETE FROM retained_outcomes", []).is_err());
+                assert!(
+                    rows.execute("UPDATE retained_collections SET removed=0", [])
+                        .is_err()
+                );
+                Ok(())
+            }
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let payload = PantaRemovedSettlement {
+        first,
+        marker,
+        observed: 31,
+        accounting: PantaRemovedAccounting::Retryable {
+            retry_at: i64::MAX,
+            hold_until: i64::MAX,
+        },
+    };
+    let old = removal_state(&store);
+    for fault in ["marker", "operation", "clock", "hold", "after"] {
+        let mut candidate = payload.clone();
+        match fault {
+            "marker" => candidate.marker[52] ^= 1,
+            "operation" => candidate.first.operation[0] ^= 1,
+            "clock" => candidate.observed = 28,
+            "hold" => {
+                candidate.accounting = PantaRemovedAccounting::Retryable {
+                    retry_at: 120,
+                    hold_until: 119,
+                }
+            }
+            "after" => {}
+            _ => unreachable!(),
+        }
+        let after = Cell::new(false);
+        assert_eq!(
+            settle_removed_panta_first(
+                store.pair(&store.journal(true)),
+                &Current::default(),
+                &BINDING,
+                |_| Ok(candidate),
+                |_| {
+                    after.set(true);
+                    Err::<(), _>(PrivateStoreUnavailable)
+                }
+            ),
+            PreparedPairResult::RolledBack
+        );
+        assert_eq!(after.get(), fault == "after");
+        assert_eq!(removal_state(&store), old);
+    }
+    for expected in [
+        PreparedPairResult::CommittedCandidate(()),
+        PreparedPairResult::RolledBack,
+    ] {
+        assert_eq!(
+            settle_removed_panta_first(
+                store.pair(&store.journal(true)),
+                &Current::default(),
+                &BINDING,
+                |_| Ok(payload.clone()),
+                |_| Ok(())
+            ),
+            expected
+        );
+    }
+    assert_eq!(
+        removal_state(&store),
+        (
+            1,
+            marker.to_vec(),
+            0,
+            31,
+            i64::MAX,
+            "retryable".into(),
+            i64::MAX
+        )
+    );
+}
+
+#[test]
+fn an_indexed_table_without_its_exact_partial_index_is_not_prior_version_three() {
+    let (store, _) = funded();
+    let db = Connection::open(store.temporary.path().join(DIRECTORY).join(MAIN)).unwrap();
+    db.execute_batch("PRAGMA journal_mode=PERSIST; DROP INDEX active_collections_by_goal")
+        .unwrap();
+    db.close().unwrap();
+    assert!(cold(&store, &BINDING).is_err());
+    let called = Cell::new(false);
+    let result = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Current::default(),
+        &BINDING,
+        |_| {
+            called.set(true);
+            Ok(())
+        },
+    );
+    assert!(!called.get());
+    assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
 }

@@ -3,7 +3,11 @@
 use super::*;
 
 mod panta_history;
-pub use panta_history::{initialize_panta_history, read_panta_history, write_panta_history};
+pub use panta_history::{
+    PantaFirstIdentity, PantaForget, PantaOutcomeWitness, PantaRemovedAccounting,
+    PantaRemovedSettlement, forget_panta_first, initialize_panta_history, read_panta_history,
+    settle_removed_panta_first, write_panta_history,
+};
 
 use rusqlite::{Params, Row};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -65,6 +69,9 @@ pub struct PreparedRows<'a> {
     permitted_changes: Option<&'static [&'static str]>,
 }
 impl PreparedRows<'_> {
+    pub fn panta_has_removal_index(&self) -> bool {
+        false
+    }
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
         if let Some(permitted) = self.permitted_changes
             && !permitted.iter().any(|statement| {

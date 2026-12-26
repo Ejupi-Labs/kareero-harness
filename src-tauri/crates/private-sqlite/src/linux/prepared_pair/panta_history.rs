@@ -135,6 +135,65 @@ const CHANGES: &[&str] = &[
     "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
 ];
 
+#[derive(Clone, Debug)]
+pub struct PantaFirstIdentity {
+    pub goal: Uuid,
+    pub collection: Uuid,
+    pub brief: Uuid,
+    pub consent: Uuid,
+    pub started: i64,
+    pub operation: [u8; 32],
+    pub origin: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PantaOutcomeWitness {
+    pub observed: i64,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Debug)]
+pub struct PantaForget {
+    pub first: PantaFirstIdentity,
+    pub header: Vec<u8>,
+    pub outcome: Option<PantaOutcomeWitness>,
+    pub marker: [u8; 53],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PantaRemovedAccounting {
+    Finished { hold_until: i64 },
+    Retryable { retry_at: i64, hold_until: i64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct PantaRemovedSettlement {
+    pub first: PantaFirstIdentity,
+    pub marker: [u8; 53],
+    pub observed: i64,
+    pub accounting: PantaRemovedAccounting,
+}
+
+pub fn forget_panta_first<T>(
+    _pair: PreparedPair<'_>,
+    _guard: &impl PreparedPairCustody,
+    _binding: &[u8; 32],
+    _before: impl FnOnce(&PreparedRows<'_>) -> Result<PantaForget, PrivateStoreUnavailable>,
+    _after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    PreparedPairResult::CheckOriginal
+}
+
+pub fn settle_removed_panta_first<T>(
+    _pair: PreparedPair<'_>,
+    _guard: &impl PreparedPairCustody,
+    _binding: &[u8; 32],
+    _before: impl FnOnce(&PreparedRows<'_>) -> Result<PantaRemovedSettlement, PrivateStoreUnavailable>,
+    _after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    PreparedPairResult::CheckOriginal
+}
+
 pub(super) fn reserved(store: &PrivateStore<'_>) -> bool {
     store.directory_name == DIRECTORY && store.leaf_name == MAIN
 }
