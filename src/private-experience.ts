@@ -248,17 +248,26 @@ export function mountPrivateExperience(options: {
       input.disabled = !!active;
       input.setAttribute('data-note-focus', '');
       input.addEventListener('input', () => { if (admitsControl(input)) draft = input.value; });
-      let saveHandoff: EditorHandoff | undefined;
-      const save = action('Save note', event => {
-        saveHandoff = captureEditorActivation?.(save, event);
-        queueMicrotask(() => { saveHandoff = undefined; });
+      let pendingSave: { click: MouseEvent; handoff: EditorHandoff } | undefined;
+      const save = action('Save note', click => {
+        const handoff = captureEditorActivation?.(save, click);
+        const submission = handoff ? { click, handoff } : undefined;
+        pendingSave = submission;
+        if (submission) {
+          // Native activation may run a microtask checkpoint before submitting.
+          doc.defaultView?.setTimeout(() => {
+            if (pendingSave === submission) pendingSave = undefined;
+          }, 0);
+        }
       });
       save.type = 'submit';
       action('Cancel', cancel);
       form.addEventListener('submit', event => {
         event.preventDefault();
-        const handoff = event.submitter === save ? saveHandoff : undefined;
-        saveHandoff = undefined;
+        const submission = pendingSave;
+        pendingSave = undefined;
+        const handoff = event.submitter === save && !submission?.click.defaultPrevented
+          ? submission?.handoff : undefined;
         if (admitsControl(form) && !discard) void run('save', handoff);
       });
       form.append(label, input, actions);
@@ -270,7 +279,8 @@ export function mountPrivateExperience(options: {
     } else if (view === 'check') {
       action('Check', () => void run('check'), true);
     } else if (view === 'reload') {
-      action('Read current note', () => void run('open'), true);
+      const read = action('Read current note',
+        event => void run('open', captureEditorActivation?.(read, event)), true);
       action('Close private note', () => {
         if (draft !== null) askToDiscard();
         else {
@@ -400,7 +410,8 @@ export function mountPrivateExperience(options: {
     }
     const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
       ? focused.textContent ?? undefined : undefined;
-    render(restoreFocus, preferredAction, outcome, reply.status === 'invalid' ? handoff : undefined);
+    const returnsToEditor = view === 'editing' && (reply.status === 'invalid' || reply.status === 'ready');
+    render(restoreFocus, preferredAction, outcome, returnsToEditor ? handoff : undefined);
   }
 
   section.addEventListener('keydown', event => {

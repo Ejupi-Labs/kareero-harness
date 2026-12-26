@@ -169,7 +169,7 @@ export function mountFollowedCompanies(
   }
 
   function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
-    let activation: { key: string; control: EventTarget; enter: boolean; openedEditor?: boolean } | undefined;
+    let activation: { key: string; control: EventTarget; enter: boolean; editorAction?: boolean } | undefined;
     let replacement: HTMLTextAreaElement | undefined;
     const blockedKeys = new Set<string>();
     doc.addEventListener('keydown', event => {
@@ -190,7 +190,7 @@ export function mountFollowedCompanies(
       }
     }, { signal, capture: true });
     doc.addEventListener('keyup', event => {
-      if (event.isComposing && activation?.openedEditor && event.code === activation.key) {
+      if (event.isComposing && activation?.editorAction && event.code === activation.key) {
         activation = undefined;
         replacement = undefined;
         return;
@@ -217,10 +217,10 @@ export function mountFollowedCompanies(
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
     return (opener: HTMLButtonElement, event: MouseEvent) => {
       const press = activation;
-      if (event.detail !== 0 || press?.control !== opener || !press.enter) return;
+      if (event.detail !== 0 || event.defaultPrevented || press?.control !== opener || !press.enter) return;
+      press.editorAction = true;
       return (field: HTMLTextAreaElement) => {
-        if (signal.aborted || activation !== press || doc.activeElement !== field) return;
-        press.openedEditor = true;
+        if (signal.aborted || event.defaultPrevented || activation !== press || doc.activeElement !== field) return;
         replacement = field;
       };
     };
