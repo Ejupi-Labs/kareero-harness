@@ -145,6 +145,62 @@ class CargoArtifactTests(unittest.TestCase):
         self.assertIn("--v9-current", current)
         self.assertNotIn("--v9-current", Path(__file__).with_name("qualify_bound.sh").read_text())
 
+    def test_confirmed_passage_profile_is_selected_explicitly_and_exclusively(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import sys
+        from unittest.mock import patch
+        from select_artifact import main
+
+        root = self.target.parent
+        source, messages = root / "metadata.json", root / "build.jsonl"
+        source.write_text(json.dumps(self.metadata))
+        prefix = ["select_artifact.py", str(source), str(messages), str(self.manifest), str(self.target)]
+        flags = ["--confirmed-passages"]
+        profile = {"test": True, "opt_level": "1", "debug_assertions": True}
+
+        def choose(item, arguments):
+            messages.write_text(json.dumps(item) + "\n" + json.dumps(self.finished) + "\n")
+            with patch.object(sys, "argv", prefix + arguments), redirect_stdout(StringIO()) as output:
+                status = main()
+                if status:
+                    self.assertEqual(output.getvalue(), "")
+                else:
+                    self.assertEqual(output.getvalue().splitlines()[0], str(self.artifact))
+                return status
+
+        good = {**self.record, "profile": profile}
+        self.assertEqual(choose(good, flags), 0)
+        self.assertEqual(choose(self.record, []), 0)
+        for arguments in (flags + ["--v9-current"], ["--v9-current"] + flags, flags * 2, ["--confirmed"]):
+            self.assertEqual(choose(good, arguments), 1)
+        for wrong in (self.record, {**good, "profile": {"test": True, "opt_level": "1"}},
+                      {**good, "profile": {"test": True, "debug_assertions": True}},
+                      {**good, "executable": str(self.artifact.with_name("another-test"))},
+                      *({**good, "profile": {**profile, **changes}} for changes in
+                        ({"opt_level": 1}, {"opt_level": "0"}, {"debug_assertions": 1},
+                         {"debug_assertions": False}, {"test": False}))):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(choose(wrong, flags), 1)
+
+    def test_confirmed_passages_require_all_three_options_in_the_actual_build(self):
+        import shlex
+        wrapper = Path(__file__).with_name("qualify_bound.sh").read_text()
+        lines = wrapper.replace("\\\n", " ").splitlines()
+        build, = (shlex.split(line) for line in lines if line.startswith("cargo test "))
+        selector, = (shlex.split(line) for line in lines if '"$verifier/select_artifact.py"' in line)
+        self.assertEqual(build, [
+            "cargo", "test", "--manifest-path", "$root/src-tauri/Cargo.toml",
+            "--locked", "--package", "kareero", "--lib", "--no-run",
+            "--config", "profile.test.package.kareero.opt-level=1",
+            "--config", "profile.test.package.kareero.debug-assertions=true",
+            "--config", "profile.test.package.kareero.overflow-checks=true",
+            "--message-format=json", ">$logs/cargo.jsonl", "2>$logs/cargo.log",
+        ])
+        self.assertEqual(selector[-3:], ["$CARGO_TARGET_DIR", "--confirmed-passages", ">$logs/selected"])
+        self.assertEqual(wrapper.count("--confirmed-passages"), 1)
+        self.assertNotIn("--confirmed-passages", Path(__file__).with_name("qualify.sh").read_text())
+
     def test_missing_duplicate_unexpected_and_incomplete_build_refuse(self):
         bad_target = {**self.record, "target": {**self.record["target"], "name": "kareero"}}
         for records in (
