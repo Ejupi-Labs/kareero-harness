@@ -96,12 +96,52 @@ INSPECTION_FIRST_STAGES = {
 }
 
 
+# A phase maps only the actor operations that can reach its launch timer.
+RECORDED_CHECKS = ("winner", "original-readback", "publication-startup", "publisher-startup", "contender-startup",
+                   "current", "publisher-current", "contender-current", "held", "competing-request", "competing-refusal", "fenced",
+                   "witnessed", "claimed", "completed", "release", "publication-proof", "lineage", "cold-first", "cold-last",
+                   "draft-first", "draft-second")
+RECORDED_ACTORS = {
+    "publisher-startup": ("publisher", ("read", "verify")),
+    "contender-startup": ("contender", ("read", "verify")),
+    "publisher-current": ("publisher", ("command", "read", "verify")),
+    "contender-current": ("contender", ("command", "read", "verify")),
+    "held": ("publisher", ("command", "read", "verify")),
+    "competing-request": ("contender", ("command",)),
+    "competing-refusal": ("contender", ("command", "read", "verify", "wait")),
+    **{phase: ("publisher", ("command", "read", "verify"))
+       for phase in ("fenced", "witnessed", "claimed", "completed", "release")},
+    "answer": ("publisher", ("command", "read", "verify", "wait")),
+    "interruption": ("publisher", ("command", "read", "verify", "wait")),
+    **{phase: ("cold-reader", ("command", "read", "verify", "wait"))
+       for phase in ("cold-first", "cold-last")},
+    **{phase: ("writer", ("command", "read", "verify", "wait"))
+       for phase in ("draft-first", "draft-second")},
+}
+
+
+def recorded_refusals(steps):
+    if len(steps) not in (5, 6) or steps != STEPS[:len(steps)]:
+        return ()
+    route = "campaign" if len(steps) == 5 else "panta"
+    terminal = "answer" if route == "campaign" else "interruption"
+    checks = tuple(f"recorded-{route}-{phase}-check" for phase in (*RECORDED_CHECKS, terminal))
+    protocol = tuple(f"recorded-{route}-{phase}-protocol" for phase in RECORDED_ACTORS
+                     if phase not in ("competing-request", "interruption")
+                     and (phase != "answer" or route == "campaign"))
+    timers = tuple(f"recorded-{route}-{phase}-{role}-deadline-{cutoff}"
+                   for phase, (role, cutoffs) in RECORDED_ACTORS.items()
+                   if phase not in ("answer", "interruption") or phase == terminal for cutoff in cutoffs)
+    roots = ("recorded-retained-roots-check", "recorded-retained-counts-check") if len(steps) == 5 else ()
+    return roots + checks + protocol + timers
+
+
 def eligible_refusals(observed_steps):
     steps = tuple(observed_steps)
     deadlines = tuple(category for role in DEADLINE_ROLES
                       if (category := deadline_refusal(role, steps)) is not None)
     if len(steps) not in (3, 4) or steps != STEPS[:len(steps)]:
-        return deadlines
+        return deadlines + recorded_refusals(steps)
     route = ("campaign", "panta")[len(steps) - 3]
     phases = {**PRODUCER_CUTOFFS, **ROUTE_CUTOFFS[route]}
     producer = tuple(f"{DEADLINE_PREFIX}producer-{route}-{phase}-{cutoff}"

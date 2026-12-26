@@ -268,11 +268,12 @@ def require_parent_release(case, inventory, producer):
                             (process / "fdinfo" / descriptor.name).read_text().splitlines()))
 
 class BoundActorDeadline(observe.Refusal):
-    def __init__(self, role, *, route=None, phase=None, cutoff=None):
+    def __init__(self, role, *, route=None, phase=None, cutoff=None, actor=None):
         self.role = role
         self.route = route
         self.phase = phase
         self.cutoff = cutoff
+        self.actor = actor
         super().__init__("BOUND_ACTOR_DEADLINE")
 
     def refusal(self, steps):
@@ -343,6 +344,64 @@ class InspectionFirstFailure:
             self.checkpoint = previous
 
 
+class RecordedFailure:
+    """Retain the first typed refusal at an active publication checkpoint."""
+
+    CHECKS = frozenset((
+        "BOUND_RESERVATION", "BOUND_RECORDED", "DISK", "COUNTS", "IMAGE", "ORDINARY_STATE",
+        "ORDINARY_MOVE", "ORDINARY_ACTOR", "ORDINARY_RETIREMENT", "ORDINARY_INSPECTION",
+        "ORDINARY_COUNTS", "ORDINARY_GATE", "RESERVATION_RECORDS", "RESERVATION_LOCK", "INSPECTION_RECORDS", "PUBLISHED_SAVE_RECORDS",
+    ))
+    PROTOCOL = frozenset(("RESERVATION_SEQUENCE", "BOUND_PROTOCOL_EOF", "BOUND_PROTOCOL_HARNESS",
+                          "RESERVATION_ACTOR"))
+
+    def __init__(self, route):
+        self.route = route
+        self.checkpoint = None
+        self.failed = False
+        self.category = None
+
+    def actor_role(self, actor):
+        if not self.failed and self.checkpoint is not None and self.checkpoint[2] is actor:
+            return self.checkpoint[3]
+        return None
+
+    def capture(self, error):
+        if self.failed or self.checkpoint is None or error is None:
+            return
+        self.failed = True
+        phase, protocol, actor, role = self.checkpoint
+        base = f"recorded-{self.route}-{phase}" if self.route is not None else f"recorded-{phase}"
+        if isinstance(error, BoundActorDeadline):
+            from bound_receipt import RECORDED_ACTORS
+
+            allowed_role, cutoffs = RECORDED_ACTORS.get(phase, (None, ()))
+            if actor is not None and error.actor is actor and error.role == role == allowed_role and error.cutoff in cutoffs:
+                self.category = f"{base}-{role}-deadline-{error.cutoff}"
+        elif isinstance(error, observe.Refusal) and len(error.args) == 1 and type(error.args[0]) is str:
+            if protocol and error.args[0] in self.PROTOCOL:
+                self.category = f"{base}-protocol"
+            elif error.args[0] in self.CHECKS:
+                self.category = f"{base}-check"
+
+    def refusal(self, steps):
+        from bound_receipt import recorded_refusals
+
+        return self.category if self.category in recorded_refusals(tuple(steps)) else None
+
+    @contextmanager
+    def at(self, phase, *, protocol=False, actor=None, role=None):
+        previous = self.checkpoint
+        self.checkpoint = phase, protocol, actor, role
+        try:
+            yield
+        except Exception as error:
+            self.capture(error)
+            raise
+        finally:
+            self.checkpoint = previous
+
+
 class BoundReadDeadline:
     deadline_route = None
     deadline_phase = "readiness"
@@ -352,6 +411,9 @@ class BoundReadDeadline:
         failure = getattr(self.run.args, "inspection_failure", None)
         if failure is not None:
             failure.capture(sys.exception())
+        recording = getattr(self.run.args, "recorded_failure", None)
+        if recording is not None:
+            recording.capture(sys.exception())
         super().cleanup()
 
     def __exit__(self, exc_type, error, traceback):
@@ -361,14 +423,20 @@ class BoundReadDeadline:
         super().__exit__(exc_type, error, traceback)
 
     def _process_refusal(self, failure):
-        if (self.bound_role is not None and getattr(self.run.args, "inspection_failure", None) is not None
-                and failure in ("EOF", "HARNESS")):
+        recording = getattr(self.run.args, "recorded_failure", None)
+        if (failure in ("EOF", "HARNESS")
+                and ((self.bound_role is not None and getattr(self.run.args, "inspection_failure", None) is not None)
+                     or (recording is not None and recording.actor_role(self) is not None))):
             return "BOUND_PROTOCOL_" + failure
         return super()._process_refusal(failure)
 
     def _bound_time_left(self, cutoff, *, phase=None, now=None):
         remaining = self.deadline - (time.monotonic() if now is None else now)
         if remaining <= 0:
+            recording = getattr(self.run.args, "recorded_failure", None)
+            role = recording.actor_role(self) if recording is not None else None
+            if role is not None:
+                raise BoundActorDeadline(role, cutoff=cutoff, actor=self)
             if self.bound_role is None:
                 raise observe.Refusal(self._process_refusal("DEADLINE"))
             route = self.deadline_route
@@ -989,21 +1057,24 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
     import ordinary_publication_records as records
     import published_save_records as saved
 
+    failure = run.args.recorded_failure
     Actor = actor_type()
-    binding, bindings, generation, claims, positions, passages, proof, original_material = candidate
-    original = case.last
-    child = publication.INSPECTION_CHILD + "/"
-    witness_leaf, snapshot_leaf = child + recorded.WITNESS, child + recorded.SNAPSHOT
-    binding_digest = digest(binding)
-    initial = ledger(case, original, generation, binding, claims, positions, prior=passages)
-    reservation = verify_winner(
-        initial[0], initial[1], generation=generation, binding=binding, lock=initial[3],
-        operation=route + "-confirmed-first", attempt=route + "-confirmed-attempt",
-        configuration=observe.digest(b"confirmed passages reservation configuration"),
-        commitment=initial[4], proofs=(proof,) * 3,
-    )
-    require(digest(reservation) == proof and first.materials_rows(case) == original_material)
-    documents = observe.documents_on_disk(case.root, original)
+    with failure.at("winner"):
+        binding, bindings, generation, claims, positions, passages, proof, original_material = candidate
+        original = case.last
+        child = publication.INSPECTION_CHILD + "/"
+        witness_leaf, snapshot_leaf = child + recorded.WITNESS, child + recorded.SNAPSHOT
+        binding_digest = digest(binding)
+        initial = ledger(case, original, generation, binding, claims, positions, prior=passages)
+        reservation = verify_winner(
+            initial[0], initial[1], generation=generation, binding=binding, lock=initial[3],
+            operation=route + "-confirmed-first", attempt=route + "-confirmed-attempt",
+            configuration=observe.digest(b"confirmed passages reservation configuration"),
+            commitment=initial[4], proofs=(proof,) * 3,
+        )
+    with failure.at("original-readback"):
+        require(digest(reservation) == proof and first.materials_rows(case) == original_material)
+        documents = observe.documents_on_disk(case.root, original)
     events = []
 
     def boundary(step, actor, **state):
@@ -1041,178 +1112,223 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         )
 
     with publication.Movement(case.root / publication.DATA) as movement, ExitStack() as stack:
-        movement.watch_passive(case.root, original)
-        publisher = stack.enter_context(Actor(run, case, route, "bound-publication"))
-        contender = stack.enter_context(Actor(run, case, route, "bound-publication-contender"))
-        actors = {"publisher": actor_identity(publisher), "contender": actor_identity(contender)}
-        for actor in (publisher, contender):
-            actor.reply()
-            actor.payload("publication-current", binding_digest, proof)
-            boundary("publication-current", actor)
-            case.unchanged(original)
-            movement.quiet()
-        only_processes(publisher, contender)
-        publisher.reply()
-        publisher.materials("HELD")
-        publisher.payload("publication-held", binding_digest, proof)
-        case.unchanged(original)
-        still_held(publisher, original, "publication-held")
-        phase(original, 0)
-        boundary("publication-held", publisher, held=True, phase=0)
-        publication_events(movement, case)
-        contender.reply()
-        contender.paused("publication-refused")
-        still_held(publisher, original, "publication-refused")
-        case.unchanged(original)
-        phase(original, 0)
-        events.append({"step": "publication-refused", "process": actor_identity(contender),
-                       "ledgerUnchanged": True, "observed_ns": time.monotonic_ns()})
-        contender.finish()
-        publication_events(movement, case)
-        only_processes(publisher)
-        run.report["publicationRefusals"] += 1
-
-        publisher.reply()
-        publisher.payload("publication-fenced", binding_digest, proof)
-        fenced = case.snapshot()
-        first.unchanged_files(original, fenced, changed=(first.LEDGER,))
-        still_held(publisher, fenced, "publication-fenced")
-        phase(fenced, 1)
-        publication_events(movement, case, ledger_changed=True)
-        boundary("publication-fenced", publisher, held=True, phase=1)
-
-        publisher.reply()
-        publisher.payload("publication-witnessed", binding_digest, proof)
-        witnessed = case.snapshot()
-        first.unchanged_files(fenced, witnessed, added=(witness_leaf,))
-        still_held(publisher, witnessed, "publication-witnessed")
-        phase(witnessed, 1)
-        require(case.read(witness_leaf, 16) == bytes.fromhex(reservation["store_witness"].replace("-", "")))
-        publication_events(movement, case, witness=True)
-        boundary("publication-witnessed", publisher, held=True, phase=1, witness=True)
-
-        publisher.reply()
-        publisher.payload("publication-claimed", binding_digest, proof)
-        claimed = case.snapshot()
-        first.unchanged_files(witnessed, claimed, changed=(first.LEDGER,))
-        still_held(publisher, claimed, "publication-claimed")
-        phase(claimed, 2)
-        publication_events(movement, case, ledger_changed=True)
-        boundary("publication-claimed", publisher, held=True, phase=2, witness=True)
-
-        publisher.reply()
-        publisher.payload("publication-completed", binding_digest, proof)
-        published = case.snapshot()
-        first.unchanged_files(claimed, published, changed=(first.LEDGER,), added=(snapshot_leaf,))
-        still_held(publisher, published, "publication-completed")
-        snapshot_digest = complete(published)
-        publication_events(movement, case, ledger_changed=True, snapshot=True)
-        boundary("publication-completed", publisher, held=True, phase=2, witness=True, snapshot=True,
-                 pairedRename=True, completion=True)
-
-        publisher.reply()
-        publisher.payload("publication-before-reply", binding_digest, proof)
-        interrupted.verify_released(case, published)
-        require_parent_release(case, published, publisher)
-        publication.require_retired_descriptors(publisher, case, "before-reply")
-        case.unchanged(published)
-        require(complete(published) == snapshot_digest and first.materials_rows(case) == original_material)
-        boundary("publication-before-reply", publisher, released=True, completion=True)
-        original_publisher = actor_identity(publisher)
-        group = os.getpgid(publisher.process.pid)
-        require(group == publisher.process.pid)
-        answer = None
-        if route == "panta":
-            only_processes(publisher)
-            publisher.interrupt()
-            run.report["plannedInterruptions"] += 1
-        else:
+        with failure.at("publication-startup"):
+            movement.watch_passive(case.root, original)
+            publisher = Actor(run, case, route, "bound-publication")
+        with failure.at("publisher-startup", protocol=True, actor=publisher, role="publisher"):
+            stack.enter_context(publisher)
+        with failure.at("publication-startup"):
+            contender = Actor(run, case, route, "bound-publication-contender")
+        with failure.at("contender-startup", protocol=True, actor=contender, role="contender"):
+            stack.enter_context(contender)
+        with failure.at("current"):
+            actors = {"publisher": actor_identity(publisher), "contender": actor_identity(contender)}
+        for role, actor in (("publisher", publisher), ("contender", contender)):
+            with failure.at(role + "-current", protocol=True, actor=actor, role=role):
+                actor.reply()
+                actor.payload("publication-current", binding_digest, proof)
+                boundary("publication-current", actor)
+            with failure.at("current"):
+                case.unchanged(original)
+                movement.quiet()
+        with failure.at("current"):
+            only_processes(publisher, contender)
+        with failure.at("held", protocol=True, actor=publisher, role="publisher"):
             publisher.reply()
-            publisher.payload("publication-answered", binding_digest, proof)
-            answer = {"step": "publication-answered", "process": actor_identity(publisher),
-                      "bindingDigest": binding_digest, "reservationDigest": proof}
-            publisher.finish()
-        recorded.verify_publication_trace(
-            route, actors, events, {"process": original_publisher, "group": group,
-                                    "status": publisher.process.returncode,
-                                    "retired": observe.exited(original_publisher[0]), "answer": answer},
-            binding_digest=binding_digest, reservation_digest=proof, deadline_ns=deadline,
-        )
-        publication_events(movement, case)
+            publisher.materials("HELD")
+            publisher.payload("publication-held", binding_digest, proof)
+        with failure.at("held"):
+            case.unchanged(original)
+            still_held(publisher, original, "publication-held")
+            phase(original, 0)
+            boundary("publication-held", publisher, held=True, phase=0)
+            publication_events(movement, case)
+        with failure.at("competing-request", actor=contender, role="contender"):
+            contender.reply()
+        with failure.at("competing-refusal", protocol=True, actor=contender, role="contender"):
+            contender.paused("publication-refused")
+        with failure.at("competing-refusal"):
+            still_held(publisher, original, "publication-refused")
+            case.unchanged(original)
+            phase(original, 0)
+            events.append({"step": "publication-refused", "process": actor_identity(contender),
+                           "ledgerUnchanged": True, "observed_ns": time.monotonic_ns()})
+        with failure.at("competing-refusal", protocol=True, actor=contender, role="contender"):
+            contender.finish()
+        with failure.at("competing-refusal"):
+            publication_events(movement, case)
+            only_processes(publisher)
+            run.report["publicationRefusals"] += 1
 
-    run.no_actors()
-    def cold(inventory, material):
-        case.unchanged(inventory)
-        interrupted.verify_released(case, inventory)
-        require(complete(inventory) == snapshot_digest and first.materials_rows(case) == material)
+        with failure.at("fenced", protocol=True, actor=publisher, role="publisher"):
+            publisher.reply()
+            publisher.payload("publication-fenced", binding_digest, proof)
+        with failure.at("fenced"):
+            fenced = case.snapshot()
+            first.unchanged_files(original, fenced, changed=(first.LEDGER,))
+            still_held(publisher, fenced, "publication-fenced")
+            phase(fenced, 1)
+            publication_events(movement, case, ledger_changed=True)
+            boundary("publication-fenced", publisher, held=True, phase=1)
+
+        with failure.at("witnessed", protocol=True, actor=publisher, role="publisher"):
+            publisher.reply()
+            publisher.payload("publication-witnessed", binding_digest, proof)
+        with failure.at("witnessed"):
+            witnessed = case.snapshot()
+            first.unchanged_files(fenced, witnessed, added=(witness_leaf,))
+            still_held(publisher, witnessed, "publication-witnessed")
+            phase(witnessed, 1)
+            require(case.read(witness_leaf, 16) == bytes.fromhex(reservation["store_witness"].replace("-", "")))
+            publication_events(movement, case, witness=True)
+            boundary("publication-witnessed", publisher, held=True, phase=1, witness=True)
+
+        with failure.at("claimed", protocol=True, actor=publisher, role="publisher"):
+            publisher.reply()
+            publisher.payload("publication-claimed", binding_digest, proof)
+        with failure.at("claimed"):
+            claimed = case.snapshot()
+            first.unchanged_files(witnessed, claimed, changed=(first.LEDGER,))
+            still_held(publisher, claimed, "publication-claimed")
+            phase(claimed, 2)
+            publication_events(movement, case, ledger_changed=True)
+            boundary("publication-claimed", publisher, held=True, phase=2, witness=True)
+
+        with failure.at("completed", protocol=True, actor=publisher, role="publisher"):
+            publisher.reply()
+            publisher.payload("publication-completed", binding_digest, proof)
+        with failure.at("completed"):
+            published = case.snapshot()
+            first.unchanged_files(claimed, published, changed=(first.LEDGER,), added=(snapshot_leaf,))
+            still_held(publisher, published, "publication-completed")
+            snapshot_digest = complete(published)
+            publication_events(movement, case, ledger_changed=True, snapshot=True)
+            boundary("publication-completed", publisher, held=True, phase=2, witness=True, snapshot=True,
+                     pairedRename=True, completion=True)
+
+        with failure.at("release", protocol=True, actor=publisher, role="publisher"):
+            publisher.reply()
+            publisher.payload("publication-before-reply", binding_digest, proof)
+        with failure.at("release"):
+            interrupted.verify_released(case, published)
+            require_parent_release(case, published, publisher)
+            publication.require_retired_descriptors(publisher, case, "before-reply")
+            case.unchanged(published)
+            require(complete(published) == snapshot_digest and first.materials_rows(case) == original_material)
+            boundary("publication-before-reply", publisher, released=True, completion=True)
+            original_publisher = actor_identity(publisher)
+            group = os.getpgid(publisher.process.pid)
+            require(group == publisher.process.pid)
+            answer = None
+        if route == "panta":
+            with failure.at("interruption", actor=publisher, role="publisher"):
+                only_processes(publisher)
+                publisher.interrupt()
+                run.report["plannedInterruptions"] += 1
+        else:
+            with failure.at("answer", protocol=True, actor=publisher, role="publisher"):
+                publisher.reply()
+                publisher.payload("publication-answered", binding_digest, proof)
+                answer = {"step": "publication-answered", "process": actor_identity(publisher),
+                          "bindingDigest": binding_digest, "reservationDigest": proof}
+                publisher.finish()
+        with failure.at("publication-proof"):
+            recorded.verify_publication_trace(
+                route, actors, events, {"process": original_publisher, "group": group,
+                                        "status": publisher.process.returncode,
+                                        "retired": observe.exited(original_publisher[0]), "answer": answer},
+                binding_digest=binding_digest, reservation_digest=proof, deadline_ns=deadline,
+            )
+            publication_events(movement, case)
+
+    with failure.at("publication-proof"):
+        run.no_actors()
+
+    def cold(inventory, material, stage):
+        with failure.at(stage):
+            case.unchanged(inventory)
+            interrupted.verify_released(case, inventory)
+            require(complete(inventory) == snapshot_digest and first.materials_rows(case) == material)
         with publication.Movement(case.root / publication.DATA) as movement:
-            movement.watch_passive(case.root, inventory)
-            with Actor(run, case, route, "bound-cold-recorded") as reader:
-                reader.reply()
-                reader.payload("cold-recorded", binding_digest, proof)
-                only_processes(reader)
-                case.unchanged(inventory)
-                movement.quiet()
-                reader.finish()
-                movement.quiet()
-            run.no_actors()
-        case.unchanged(inventory)
-        require(complete(inventory) == snapshot_digest and first.materials_rows(case) == material)
-        # The authenticated cold marker follows both exact native entry checks.
-        response = {"state": "recorded", "binding": binding}
-        return {"process": actor_identity(reader), "retired": observe.exited(reader.process.pid),
-                "unchanged": True, "draft": material["cv_drafts"][0][-1],
-                "entries": (("history", response), ("receipt", response)), "reservationDigest": proof}
+            with failure.at(stage):
+                movement.watch_passive(case.root, inventory)
+                reader = Actor(run, case, route, "bound-cold-recorded")
+            with ExitStack() as actors:
+                with failure.at(stage, protocol=True, actor=reader, role="cold-reader"):
+                    actors.enter_context(reader)
+                    reader.reply()
+                    reader.payload("cold-recorded", binding_digest, proof)
+                    only_processes(reader)
+                    case.unchanged(inventory)
+                    movement.quiet()
+                    reader.finish()
+                    movement.quiet()
+            with failure.at(stage):
+                run.no_actors()
+        with failure.at(stage):
+            case.unchanged(inventory)
+            require(complete(inventory) == snapshot_digest and first.materials_rows(case) == material)
+            # The authenticated cold marker follows both exact native entry checks.
+            response = {"state": "recorded", "binding": binding}
+            return {"process": actor_identity(reader), "retired": observe.exited(reader.process.pid),
+                    "unchanged": True, "draft": material["cv_drafts"][0][-1],
+                    "entries": (("history", response), ("receipt", response)), "reservationDigest": proof}
 
-    cold_first = cold(published, original_material)
+    cold_first = cold(published, original_material, "cold-first")
     drafts = []
     inventory, material = published, original_material
-    for _ in range(2):
+    for stage in ("draft-first", "draft-second"):
         with publication.Movement(case.root / publication.DATA) as movement:
-            movement.watch_passive(case.root, inventory)
-            writer = writer_actor_type()(run, case, "baseline")
-            writer.environment["KAREERO_INSPECTION_WRITER_CASE"] = "draft-save"
-            with writer:
-                writer.prepared()
-                staged_inventory = case.snapshot()
-                first.unchanged_files(inventory, staged_inventory, changed=(first.ORIGINAL,))
-                staged = first.materials_rows(case)
-                recorded.verify_draft_stage(material, staged, route)
-                require(complete(staged_inventory) == snapshot_digest)
+            with failure.at(stage):
+                movement.watch_passive(case.root, inventory)
+                writer = writer_actor_type()(run, case, "baseline")
+                writer.environment["KAREERO_INSPECTION_WRITER_CASE"] = "draft-save"
+            with ExitStack() as actors:
+                with failure.at(stage, protocol=True, actor=writer, role="writer"):
+                    actors.enter_context(writer)
+                    writer.prepared()
+                    staged_inventory = case.snapshot()
+                    first.unchanged_files(inventory, staged_inventory, changed=(first.ORIGINAL,))
+                    staged = first.materials_rows(case)
+                    recorded.verify_draft_stage(material, staged, route)
+                    require(complete(staged_inventory) == snapshot_digest)
+                    first.observe_events(movement, case, {
+                        first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
+                        **first.writer_source_closes(route, "whole"),
+                    })
+                    writer.begin("WRITER HELD store-begin")
+                    writer.finish()
+            with failure.at(stage):
+                run.no_actors()
+                current = case.snapshot()
+                first.unchanged_files(staged_inventory, current, changed=(first.ORIGINAL,))
+                changed = first.materials_rows(case)
+                recorded.verify_draft_commit(material, staged, changed, route)
+                require(complete(current) == snapshot_digest and observe.documents_on_disk(case.root, current) == documents)
                 first.observe_events(movement, case, {
                     first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
                     **first.writer_source_closes(route, "whole"),
                 })
-                writer.begin("WRITER HELD store-begin")
-                writer.finish()
-            run.no_actors()
-            current = case.snapshot()
-            first.unchanged_files(staged_inventory, current, changed=(first.ORIGINAL,))
-            changed = first.materials_rows(case)
-            recorded.verify_draft_commit(material, staged, changed, route)
-            require(complete(current) == snapshot_digest and observe.documents_on_disk(case.root, current) == documents)
-            first.observe_events(movement, case, {
-                first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
-                **first.writer_source_closes(route, "whole"),
-            })
         drafts.append((staged, changed))
         inventory, material = current, changed
 
-    _, current_draft = recorded.verify_draft_updates(original_material, drafts, binding["contentDigest"], route)
-    scope = observe.closed_json(material["cv_drafts"][0][3])
-    revisions = [observe.closed_json(row[3]) for row in sorted(material["cv_draft_revisions"], key=lambda item: item[2])]
-    retained_bindings = tuple(saved.saved_lineage(scope, journey.draft, revisions, index, document, route)
-                              for index, document in enumerate(documents[0][:len(bindings)]))
-    require(retained_bindings == bindings)
-    cold_last = cold(inventory, material)
-    run.report["recordedReads"] += recorded.verify_recorded_reads(
-        (cold_first, cold_last), binding=binding, reservation_digest=proof,
-        draft_before=original_material["cv_drafts"][0][-1], draft_after=current_draft,
-    )
-    run.report["recordedOriginals"] += 1
-    run.report["draftUpdates"] += len(drafts)
-    case.last = inventory
-    run.retained[case.root.name] = inventory
+    with failure.at("lineage"):
+        _, current_draft = recorded.verify_draft_updates(original_material, drafts, binding["contentDigest"], route)
+        scope = observe.closed_json(material["cv_drafts"][0][3])
+        revisions = [observe.closed_json(row[3]) for row in sorted(material["cv_draft_revisions"], key=lambda item: item[2])]
+        retained_bindings = tuple(saved.saved_lineage(scope, journey.draft, revisions, index, document, route)
+                                  for index, document in enumerate(documents[0][:len(bindings)]))
+        require(retained_bindings == bindings)
+    cold_last = cold(inventory, material, "cold-last")
+    with failure.at("lineage"):
+        run.report["recordedReads"] += recorded.verify_recorded_reads(
+            (cold_first, cold_last), binding=binding, reservation_digest=proof,
+            draft_before=original_material["cv_drafts"][0][-1], draft_after=current_draft,
+        )
+        run.report["recordedOriginals"] += 1
+        run.report["draftUpdates"] += len(drafts)
+        case.last = inventory
+        run.retained[case.root.name] = inventory
 
 
 def verify_midpoint(native, args, image, journeys, completed):
@@ -1273,6 +1389,8 @@ def run(args, observed, mark, deadline, renew, sample):
         for name, inventory in native.retained.items():
             observe.unchanged(inventory, observe.snapshot(args.home / name, args.uid, physical=True))
         require(observe.installed_image(args.executable, args.digest) == image)
+
+    def verify_retained_counts():
         for counts in (publication.PUBLISHED_SAVE_COUNTS, publication.INSPECTION_COUNTS):
             require(all(observed[key] == count for key, count in counts.items()))
         observed["actors"] = len(native.identities)
@@ -1307,17 +1425,25 @@ def run(args, observed, mark, deadline, renew, sample):
         if order == "writer-first":
             completed.append((case, journey, case.last.copy()))
         mark(route + "-" + order)
-    allowances.complete()
-    verify_retained_roots()
-    require((observed["publishedSaveActors"] + observed["inspectionActors"],
-             observed["boundActors"], observed["reservationWriterActors"]) == (24, 14, 6))
-    require(all(observed[key] == count for key, count in bound_receipt.RESERVATION_COUNTS.items()))
-    require([route for _, route, _, _ in recorded_cases] == ["campaign", "panta"])
+    args.recorded_failure = RecordedFailure(None)
+    with args.recorded_failure.at("retained-counts"):
+        allowances.complete()
+    with args.recorded_failure.at("retained-roots"):
+        verify_retained_roots()
+    with args.recorded_failure.at("retained-counts"):
+        verify_retained_counts()
+        require((observed["publishedSaveActors"] + observed["inspectionActors"],
+                 observed["boundActors"], observed["reservationWriterActors"]) == (24, 14, 6))
+        require(all(observed[key] == count for key, count in bound_receipt.RESERVATION_COUNTS.items()))
+        require([route for _, route, _, _ in recorded_cases] == ["campaign", "panta"])
     for case, route, journey, candidate in recorded_cases:
         sample()
+        args.recorded_failure = RecordedFailure(route)
         run_recorded_case(native, case, route, journey, candidate, deadline)
+        args.recorded_failure = None
         mark(route + "-recorded")
     verify_retained_roots()
+    verify_retained_counts()
     require((observed["publishedSaveActors"] + observed["inspectionActors"],
              observed["boundActors"], observed["reservationWriterActors"]) == (24, 22, 10))
     require(all(observed[key] == count for key, count in bound_receipt.COUNTS.items()))
@@ -1373,11 +1499,14 @@ def main():
             try:
                 run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew, timer._time)
             except BoundActorDeadline as error:
+                recording = getattr(args, "recorded_failure", None)
                 failure = getattr(args, "inspection_failure", None)
-                if failure is None or not failure.failed:
-                    refusal = error.refusal(steps)
-                else:
+                if recording is not None:
+                    refusal = recording.refusal(steps)
+                elif failure is not None and failure.failed:
                     refusal = failure.refusal(steps)
+                else:
+                    refusal = error.refusal(steps)
             else:
                 require(renewed and tuple(steps) == bound_receipt.STEPS)
                 receipt.update(outcome="PASS", cleanup=True,
@@ -1391,7 +1520,7 @@ def main():
     except Exception:
         # Only a checkpoint already observed can survive a failed unwind.
         status = 1
-        failure = getattr(args, "inspection_failure", None)
+        failure = getattr(args, "recorded_failure", None) or getattr(args, "inspection_failure", None)
         if failure is not None:
             refusal = failure.refusal(steps)
     if timer.timed_out:
