@@ -14,6 +14,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(
 const id = (number: number) => `104e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
 const when = '2026-12-01T10:20:30.000Z';
 const savedAt = '2026-12-01T10:25:00.000Z';
+const newerSavedAt = '2026-12-01T10:27:00.000Z';
 const earlier: Goal = { id: id(1), title: 'Water research', aim: null, createdAt: when };
 const later: Goal = { id: id(2), title: 'Field studies', aim: null, createdAt: savedAt };
 const title = 'Research assistant';
@@ -42,6 +43,7 @@ const letterText = 'I mapped a freshwater habitat and recorded the findings.';
 const applicantName = 'Synthetic River Applicant';
 const applicantContact = 'Local test contact only';
 const operation: Operation = { ...scopeFor(original), operationId: id(8), digest: 'c'.repeat(64) };
+const newerOperation: Operation = { ...scopeFor(original), operationId: id(9), digest: 'd'.repeat(64) };
 const paths = { cv: 'local/original/CV.docx', letter: 'local/original/Cover letter.docx' };
 const storageKey = (item: Entered) => `application-packet-pending.${item.goalId}.manual:${item.listingId}`;
 const surface = ['Direct', 'Agent'] as const;
@@ -56,14 +58,23 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, beforeCommit?: Promise<void>, fromEmptyProfile = false) {
+function fixture({ acknowledgement, contextReady, saveReply, versionReply, versionReady, beforeCommit, fromEmptyProfile = false }: {
+  acknowledgement?: Promise<void>;
+  contextReady?: Promise<void>;
+  saveReply?: (receipt: Saved) => Saved;
+  versionReply?: (receipt: Saved) => Saved | null;
+  versionReady?: Promise<void>;
+  beforeCommit?: Promise<void>;
+  fromEmptyProfile?: boolean;
+} = {}) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
+  let newer: Saved | null = null;
   let review: Reviewed | undefined;
   let unavailable = false;
   let versionUnavailable = false;
   let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
-  let contextGate = opening;
+  let contextGate = contextReady;
   let nextRequest = 20;
   let confirmedFact: Fact | null = fromEmptyProfile ? null : fact;
   const agentMutations: unknown[] = [];
@@ -106,8 +117,11 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
         if (unavailable && item === original) throw { code: 'store_unavailable' };
         if (replacementContext && item === original)
           return { postings: [choiceFor(item)], ...structuredClone(replacementContext) };
-        return { postings: [choiceFor(item)], facts: confirmedFact ? [confirmedFact] : [], history: committed && item === original
-          ? [{ version: committed.version, operationId: committed.operation.operationId, savedAt: committed.savedAt }] : [] };
+        const history = item === original
+          ? [newer, committed].filter(v => v !== null).map(v => ({
+            version: v.version, operationId: v.operation.operationId, savedAt: v.savedAt,
+          })) : [];
+        return { postings: [choiceFor(item)], facts: confirmedFact ? [confirmedFact] : [], history };
       }
       case 'list_profile_facts':
         if (!fromEmptyProfile) throw new Error('Unavailable in the controlled local profile');
@@ -151,16 +165,22 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
         committed = { operation, version: 1, savedAt, reviewed: structuredClone(review!) };
         if (!acknowledgement) throw new Error('Acknowledgement unavailable');
         await acknowledgement;
-        return structuredClone(committed);
+        return saveReply ? saveReply(structuredClone(committed)) : structuredClone(committed);
       case 'check_application_packet_save':
         expect(input).toEqual(operation);
         return committed && structuredClone(committed);
       case 'close_unfinished_packet_save':
         expect(input).toEqual(operation);
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
-      case 'get_application_packet':
-        expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
-        return !versionUnavailable && committed ? structuredClone(committed) : null;
+      case 'get_application_packet': {
+        const selected = (input as Operation).operationId;
+        const version = selected === newerOperation.operationId ? newer : committed;
+        expect(input).toEqual({ ...scopeFor(original), operationId: selected === newerOperation.operationId
+          ? newerOperation.operationId : operation.operationId });
+        if (versionReady) await versionReady;
+        if (versionUnavailable || !version) return null;
+        return versionReply ? versionReply(structuredClone(version)) : structuredClone(version);
+      }
       case 'export_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
@@ -193,6 +213,18 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
     get confirmedFact() { return confirmedFact && structuredClone(confirmedFact); },
+    retainNewerVersion() {
+      expect(committed).not.toBeNull();
+      const version = structuredClone(committed!);
+      version.version = 2;
+      version.savedAt = newerSavedAt;
+      version.operation = newerOperation;
+      version.reviewed.draft.baseVersion = 1;
+      version.reviewed.documents.cv[0].text = 'Mapped the northern shoreline during the second survey.';
+      version.reviewed.documents.letter[0].text = 'I would like to continue the next freshwater survey.';
+      newer = version;
+      return version;
+    },
     loseCurrentFacts() { unavailable = true; },
     restoreCurrentFacts() { unavailable = false; },
     loseSavedVersion() { versionUnavailable = true; },
@@ -369,7 +401,7 @@ function assertEnteredDocuments(view: View, review: Reviewed) {
 }
 
 it.each(surface)('confirms the first career fact in an entered application via %s and reopens the same saved pair elsewhere', async entry => {
-  const f = fixture(Promise.resolve(), undefined, undefined, true);
+  const f = fixture({ acknowledgement: Promise.resolve(), fromEmptyProfile: true });
   const otherEntry = entry === 'Direct' ? 'Agent' : 'Direct';
   const first = f.mount();
   const back = await enter(first, entry, original);
@@ -520,7 +552,7 @@ it.each(['opening', 'later scroll', 'return to application'] as const)(
   'distinguishes the workspace reveal from a new scroll during %s', async mode => {
     let finish!: () => void;
     const opening = new Promise<void>(resolve => { finish = resolve; });
-    const f = fixture(Promise.resolve(), opening, undefined, true);
+    const f = fixture({ acknowledgement: Promise.resolve(), contextReady: opening, fromEmptyProfile: true });
     const view = f.mount();
     const page = document.documentElement;
     const start = page.scrollTop;
@@ -583,7 +615,7 @@ it.each(['opening', 'later scroll', 'return to application'] as const)(
 
 it.each(surface)('opens an entered packet from %s with focus on the new heading during loading', async entry => {
   let loaded!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { loaded = resolve; }) });
   const view = f.mount();
   await enter(view, entry, original);
   expect(document.activeElement).toBe(packet(view).querySelector('h2'));
@@ -597,7 +629,7 @@ it.each(surface)('opens an entered packet from %s with focus on the new heading 
 
 it.each(surface)('keeps a later keyboard move while opening an entered packet from %s', async entry => {
   let loaded!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { loaded = resolve; }) });
   const view = f.mount();
   await enter(view, entry, original);
   const back = button(packet(view), 'Back to listing');
@@ -614,7 +646,7 @@ it.each(surface)('keeps a later keyboard move while opening an entered packet fr
 
 it.each(surface)('populates a delayed %s opening without reclaiming outside focus or selection', async entry => {
   let loaded!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { loaded = resolve; }) });
   const view = f.mount();
   const back = await enter(view, entry, original);
   expect(document.activeElement).toBe(packet(view).querySelector('h2'));
@@ -640,7 +672,7 @@ it.each(surface)('populates a delayed %s opening without reclaiming outside focu
 
 it.each(surface)('leaves the next %s view untouched when a retired first context read fails', async entry => {
   let loaded!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { loaded = resolve; }) });
   f.loseCurrentFacts();
   const view = f.mount();
   await enter(view, entry, original);
@@ -653,9 +685,741 @@ it.each(surface)('leaves the next %s view untouched when a retired first context
   expect(view.host.innerHTML).toBe(before);
 });
 
+describe.each(surface)('reading and recognizing manual applications from %s', entry => {
+  const firstLabel = 'Open version 1 · ' + savedAt;
+  const newerLabel = 'Open version 2 · ' + newerSavedAt;
+
+  function resultHeading(panel: HTMLElement, value: Saved, label: string) {
+    const headings = [...panel.querySelectorAll('h3')].filter(node =>
+      node.textContent === `CV and letter · Version ${value.version} · ${label}`);
+    expect(headings).toHaveLength(1);
+    const heading = headings[0] as HTMLHeadingElement;
+    expect(heading.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
+    expect(heading.tabIndex).toBe(-1);
+    const savedTime = [...panel.querySelectorAll('p')].filter(node =>
+      node.textContent === `Saved ${value.savedAt} · evidence reviewed ${value.reviewed.reviewedAt}`);
+    expect(savedTime).toEqual([heading.nextElementSibling]);
+    expect(document.activeElement).toBe(heading);
+    return heading;
+  }
+
+  function readingControls(panel: HTMLElement, documents: Reviewed['documents']) {
+    const readCv = button(panel, 'Read CV');
+    const readLetter = button(panel, 'Read cover letter');
+    const headings = [...panel.querySelectorAll<HTMLHeadingElement>('h3')]
+      .filter(node => node.textContent === 'CV' || node.textContent === 'Cover letter');
+    expect(headings.map(node => node.textContent)).toEqual(['CV', 'Cover letter']);
+    const [cv, letter] = headings;
+    const source = expectEnteredSource(panel, title);
+    const evidence = [...panel.querySelectorAll('summary')].find(node => node.textContent === 'Evidence used in this version')!;
+    const order = [readCv, readLetter, source, evidence, cv, letter];
+    order.slice(1).forEach((node, i) =>
+      expect(order[i].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
+    for (const [heading, expected] of [[cv, documents.cv], [letter, documents.letter]] as const) {
+      expect(heading.tabIndex).toBe(-1);
+      expect([...heading.parentElement!.children].slice(1).map(node => node.textContent))
+        .toEqual(expected.map(part => part.text));
+    }
+    return { readCv, readLetter, cv, letter };
+  }
+
+  function enterKey(node: HTMLElement, type: 'keydown' | 'keyup', repeat = false) {
+    return node.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
+  }
+
+  async function saveBeforeHistory(options: Parameters<typeof fixture>[0] = {}) {
+    const f = fixture({ acknowledgement: Promise.resolve(), ...options });
+    const first = f.mount();
+    await enter(first, entry, original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    first.retire();
+    return f;
+  }
+
+  it('reads the original document headings locally and keeps selection and held Return', async () => {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const preview = packet(view);
+    const { readCv, readLetter, cv, letter } = readingControls(preview, {
+      cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: motivation }, { style: 'body', text: letterText }],
+    });
+    const save = button(preview, 'Save reviewed version');
+    const before = native.mock.calls.length;
+    const selection = document.getSelection()!;
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const height = window.innerHeight;
+    const boxes = [
+      vi.spyOn(cv, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, height + 20, 200, 30)),
+      vi.spyOn(cv.nextElementSibling!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, height + 55, 200, 20)),
+      vi.spyOn(letter, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, height + 20, 200, 30)),
+      vi.spyOn(letter.nextElementSibling!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, height + 55, 200, height)),
+    ];
+    try {
+      readCv.focus();
+      expect(enterKey(readCv, 'keydown')).toBe(true);
+      readCv.click(); // jsdom does not dispatch the native click for Enter.
+      await flush();
+      expect(document.activeElement).toBe(cv);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll).toHaveBeenLastCalledWith({ top: window.scrollY + 85, behavior: 'instant' });
+      save.focus();
+      expect(enterKey(save, 'keydown', true)).toBe(false);
+      enterKey(save, 'keyup');
+      expect(native.mock.calls.slice(before)).toEqual([]);
+
+      const text = cv.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(text, 0, text, 6);
+      readLetter.click();
+      expect(document.activeElement).toBe(save);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe('Mapped');
+      expect(scroll).toHaveBeenCalledTimes(1);
+      selection.removeAllRanges();
+      await activate(readLetter);
+      expect(document.activeElement).toBe(letter);
+      expect(scroll).toHaveBeenCalledTimes(2);
+      expect(scroll).toHaveBeenLastCalledWith({ top: window.scrollY + 60, behavior: 'instant' });
+      expect(native.mock.calls.slice(before)).toEqual([]);
+    } finally {
+      selection.removeAllRanges();
+      scroll.mockRestore();
+      boxes.forEach(box => box.mockRestore());
+    }
+
+    await activate(save);
+    const saved = packet(view);
+    const reading = readingControls(saved, f.saved!.reviewed.documents);
+    const settledFocus = document.activeElement;
+    readCv.click();
+    expect(document.activeElement).toBe(settledFocus);
+    await activate(reading.readCv);
+    expect(document.activeElement).toBe(reading.cv);
+    await activate(reading.readLetter);
+    expect(document.activeElement).toBe(reading.letter);
+    expect(native.mock.calls.slice(before)).toEqual([['save_application_packet', { input: operation }]]);
+  });
+
+  it('focuses one honest saved receipt without treating the new receipt as verified history', async () => {
+    let acknowledge!: () => void;
+    const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const before = native.mock.calls.length;
+    await activate(button(packet(view), 'Save reviewed version'));
+    const focuses: EventTarget[] = [];
+    view.host.addEventListener('focusin', event => { if (event.target) focuses.push(event.target); });
+    const height = window.innerHeight;
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.packet-saved-receipt-heading')) return new DOMRect(10, height + 20, 200, 30);
+      if (this.matches('.packet-saved-receipt-heading + p')) return new DOMRect(10, height + 55, 200, 20);
+      return originalBounds.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      acknowledge();
+      await flush();
+      const panel = packet(view);
+      expect(focuses).toEqual([resultHeading(panel, f.saved!, 'Saved copy')]);
+      expect(panel.textContent).not.toContain('Latest saved');
+      expect(scroll.mock.calls).toEqual([[{ top: window.scrollY + 85, behavior: 'instant' }]]);
+    } finally {
+      scroll.mockRestore();
+      bounds.mockRestore();
+    }
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    expect(native.mock.calls.slice(before)).toEqual([['save_application_packet', { input: operation }]]);
+  });
+
+  it('retains the original pending save if the matching operation returns different documents', async () => {
+    const changedLetter = 'I reviewed a different cover letter.';
+    const f = fixture({ acknowledgement: Promise.resolve(), saveReply: receipt => {
+      receipt.reviewed.documents.letter[0].text = changedLetter;
+      return receipt;
+    } });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const before = native.mock.calls.length;
+    await activate(button(packet(view), 'Save reviewed version'));
+    const pending = packet(view);
+    expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+    expect(pending.textContent).not.toContain(changedLetter);
+    expect(pending.textContent).not.toContain('Export Word documents');
+    expect(native.mock.calls.slice(before)).toEqual([['save_application_packet', { input: operation }]]);
+    await activate(button(pending, 'Check this save'));
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    expect(packet(view).textContent).toContain(motivation);
+    expect(packet(view).textContent).not.toContain(changedLetter);
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(native.mock.calls.slice(before)).toEqual([
+      ['save_application_packet', { input: operation }],
+      ['check_application_packet_save', { input: operation }],
+    ]);
+  });
+
+  it('recognizes the earlier and latest exact rows from independently read cold history', async () => {
+    const f = await saveBeforeHistory();
+    const laterVersion = f.retainNewerVersion();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const historyNames = () => [...packet(view).querySelectorAll('.packet-history button')].map(node => node.textContent);
+    expect(historyNames()).toEqual([newerLabel, firstLabel]);
+    expect(calls('get_application_packet')).toEqual([]);
+    for (const [label, value, state] of [[firstLabel, f.saved!, 'Earlier copy'], [newerLabel, laterVersion, 'Latest saved']] as const) {
+      const chosen = button(packet(view), label);
+      chosen.focus();
+      const focuses: EventTarget[] = [];
+      const record = (event: FocusEvent) => { if (event.target) focuses.push(event.target); };
+      view.host.addEventListener('focusin', record);
+      try {
+        await activate(chosen);
+        const panel = packet(view);
+        expect(focuses).toEqual([resultHeading(panel, value, state)]);
+        readingControls(panel, value.reviewed.documents);
+        expect(historyNames()).toEqual([newerLabel, firstLabel]);
+      } finally {
+        view.host.removeEventListener('focusin', record);
+      }
+    }
+    expect(calls('get_application_packet')).toEqual([operation, newerOperation].map(item => ['get_application_packet', {
+      input: { ...scopeFor(original), operationId: item.operationId },
+    }]));
+    expect(calls('get_packet_context')).toHaveLength(2);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it('refuses duplicate version numbers before presenting any cold History Open', async () => {
+    const f = await saveBeforeHistory();
+    f.replaceContext({ facts: [fact], history: [
+      { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
+      { version: 2, operationId: id(10), savedAt: '2026-12-01T10:29:00.000Z' },
+      { version: 1, operationId: operation.operationId, savedAt },
+    ] });
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    expect(panel.querySelector('[role=status]')?.textContent).toMatch(/saved versions could not be verified/i);
+    expect(panel.querySelector('.packet-history')).toBeNull();
+    expect(button(panel, 'Load packet')).toBeTruthy();
+    expect(calls('get_application_packet')).toEqual([]);
+  });
+
+  it('uses neutral wording for an exact copy from distinct out-of-order history rows', async () => {
+    const f = await saveBeforeHistory();
+    f.retainNewerVersion();
+    f.replaceContext({ facts: [fact], history: [
+      { version: 1, operationId: operation.operationId, savedAt },
+      { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
+    ] });
+    const view = f.mount();
+    await enter(view, entry, original);
+    expect(button(packet(view), newerLabel)).toBeTruthy();
+    const before = native.mock.calls.length;
+    await activate(button(packet(view), firstLabel));
+    resultHeading(packet(view), f.saved!, 'Saved copy');
+    expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+  });
+
+  it.each([
+    ['missing', 'newer', 'Earlier copy'],
+    ['wrong time', 'unavailable', 'Saved copy'],
+    ['missing', 'contradictory', 'Saved copy'],
+  ] as const)('updates an open copy in place after a %s Open and a %s refresh', async (refusal, refresh, label) => {
+    let refuse = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => {
+      if (!refuse) return receipt;
+      if (refusal === 'missing') return null;
+      return { ...receipt, savedAt: newerSavedAt };
+    } });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, f.saved!, 'Latest saved');
+    const time = heading.nextElementSibling;
+    const reading = readingControls(panel, f.saved!.reviewed.documents);
+    const history = panel.querySelector('.packet-history');
+    const historyButton = button(panel, firstLabel);
+    const before = native.mock.calls.length;
+    refuse = true;
+    await activate(historyButton);
+    expect(document.activeElement).toBe(historyButton);
+    expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+
+    if (refresh === 'newer') f.retainNewerVersion();
+    if (refresh === 'unavailable') f.loseCurrentFacts();
+    if (refresh === 'contradictory') f.replaceContext({ facts: [fact], history: [
+      { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
+      { version: 1, operationId: operation.operationId, savedAt: newerSavedAt },
+    ] });
+    const settle = f.delayContext();
+    const selection = document.getSelection()!;
+    const page = document.documentElement;
+    const previousTop = page.scrollTop;
+    try {
+      await activate(button(panel, 'Load packet'));
+      reading.letter.focus();
+      const text = reading.letter.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(text, 0, text, 12);
+      page.scrollTop = previousTop + 51;
+      page.dispatchEvent(new Event('scroll'));
+      settle();
+      await flush();
+      expect(packet(view)).toBe(panel);
+      expect(heading.isConnected).toBe(true);
+      expect(heading.textContent).toBe(`CV and letter · Version 1 · ${label}`);
+      expect(heading.nextElementSibling).toBe(time);
+      expect(document.activeElement).toBe(reading.letter);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe(motivation.slice(0, 12));
+      expect(page.scrollTop).toBe(previousTop + 51);
+      const retained = readingControls(panel, f.saved!.reviewed.documents);
+      expect(retained.cv).toBe(reading.cv);
+      expect(retained.letter).toBe(reading.letter);
+      if (refresh === 'newer') expect(button(panel, newerLabel)).toBeTruthy();
+      else {
+        expect(panel.querySelector('.packet-history')).toBe(history);
+        expect(panel.querySelector('[role=status]')?.textContent).toMatch(/saved versions could not be verified/i);
+        expect(button(panel, 'Load packet')).toBeTruthy();
+      }
+      expect(native.mock.calls.slice(before)).toEqual([
+        ['get_application_packet', { input: { ...scopeFor(original), operationId: operation.operationId } }],
+        ['get_packet_context', { input: scopeFor(original) }],
+      ]);
+    } finally {
+      settle();
+      selection.removeAllRanges();
+      page.scrollTop = previousTop;
+    }
+  });
+
+  async function refreshWhileReceiptLabelIsSelected(backward: boolean) {
+    let missVersion = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => missVersion ? null : receipt });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, f.saved!, 'Latest saved');
+    missVersion = true;
+    await activate(button(panel, firstLabel));
+    expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+    f.retainNewerVersion();
+    const settle = f.delayContext();
+    await activate(button(panel, 'Load packet'));
+    const text = heading.firstChild!;
+    const end = text.textContent!.length;
+    const start = end - 'Saved copy'.length;
+    const selection = document.getSelection()!;
+    const anchor = backward ? end : start;
+    const focus = backward ? start : end;
+    heading.focus();
+    selection.setBaseAndExtent(text, anchor, text, focus);
+    settle();
+    await flush();
+    return { view, panel, heading, text, selection, anchor, focus };
+  }
+
+  it.each(['forward', 'backward'] as const)('holds a %s selection of the receipt label until it no longer intersects', async direction => {
+    const { view, panel, heading, text, selection, anchor, focus } =
+      await refreshWhileReceiptLabelIsSelected(direction === 'backward');
+    try {
+      expect(button(panel, newerLabel)).toBeTruthy();
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      expect(document.activeElement).toBe(heading);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset])
+        .toEqual([text, anchor, text, focus]);
+      expect(selection.toString()).toBe('Saved copy');
+      const time = heading.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(time, 0, time, 5);
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      expect(packet(view)).toBe(panel);
+      expect(heading.firstChild).toBe(text);
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Earlier copy');
+      expect(document.activeElement).toBe(heading);
+      expect(selection.anchorNode).toBe(time);
+      expect(selection.toString()).toBe('Saved');
+      expect(calls('get_packet_context')).toHaveLength(3);
+      expect(calls('get_application_packet')).toHaveLength(2);
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
+  it('does not publish a deferred receipt label after leaving its manual packet', async () => {
+    const { view, panel, heading, selection } = await refreshWhileReceiptLabelIsSelected(false);
+    try {
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      // Depart through the existing Back without creating a separate selection gesture.
+      button(panel, 'Back to listing').click();
+      await flush();
+      expect(heading.isConnected).toBe(false);
+      const restored = document.activeElement;
+      expect(restored?.getAttribute('aria-label')).toContain(original.listingId);
+      const before = native.mock.calls.length;
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await flush();
+      expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+      expect(document.activeElement).toBe(restored);
+      expect(native.mock.calls.slice(before)).toEqual([]);
+      expect(view.host.querySelector('.packet-editor')).toBeNull();
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
+  it('refuses changed documents for a previously observed operation and keeps the open pair', async () => {
+    const replacement = 'This is a different cover letter for the same operation.';
+    let replaceFirst = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => {
+      if (replaceFirst && receipt.operation.operationId === operation.operationId)
+        receipt.reviewed.documents.letter[0].text = replacement;
+      return receipt;
+    } });
+    const newer = f.retainNewerVersion();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    resultHeading(packet(view), f.saved!, 'Earlier copy');
+    await activate(button(packet(view), newerLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, newer, 'Latest saved');
+    const reading = readingControls(panel, newer.reviewed.documents);
+    const requested = button(panel, firstLabel);
+    const before = native.mock.calls.length;
+    replaceFirst = true;
+    await activate(requested);
+    expect(packet(view)).toBe(panel);
+    expect(heading.isConnected).toBe(true);
+    expect(document.activeElement).toBe(requested);
+    expect(heading.textContent).toBe('CV and letter · Version 2 · Saved copy');
+    expect(readingControls(panel, newer.reviewed.documents).letter).toBe(reading.letter);
+    expect(panel.textContent).not.toContain(replacement);
+    expect(panel.querySelector('[role=status]')?.textContent).toMatch(/could not verify this version/i);
+    expect(button(panel, 'Load packet')).toBeTruthy();
+    expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+  });
+
+  it('keeps canceled draft edits and refuses a deliberate Open with the wrong saved time', async () => {
+    const f = await saveBeforeHistory();
+    f.replaceContext({ facts: [fact], history: [{ version: 1, operationId: operation.operationId, savedAt: newerSavedAt }] });
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const phrase = input(panel, 'Why are you applying?');
+    type(phrase, 'Keep my new answer.');
+    const listed = button(panel, 'Open version 1 · ' + newerSavedAt);
+    const before = native.mock.calls.length;
+    await activate(listed);
+    await activate(button(panel, 'Keep editing'));
+    expect(document.activeElement).toBe(listed);
+    expect(phrase.value).toBe('Keep my new answer.');
+    expect(native.mock.calls.slice(before)).toEqual([]);
+    await activate(listed);
+    await activate(button(panel, 'Discard edits and open version 1'));
+    expect(packet(view)).toBe(panel);
+    expect(panel.textContent).not.toContain('CV and letter · Version 1');
+    expect(document.activeElement).toBe(listed);
+    expect(button(panel, 'Load packet')).toBeTruthy();
+    expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+  });
+
+  it('leaves later focus and source selection in place when History Open settles', async () => {
+    let resume!: () => void;
+    const f = await saveBeforeHistory({ versionReady: new Promise<void>(resolve => { resume = resolve; }) });
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    const excerpt = expectEnteredSource(panel, 'Listing details').querySelector('.manual-preparation-excerpt')!.firstChild!;
+    const before = native.mock.calls.length;
+    await activate(button(panel, firstLabel));
+    const selection = document.getSelection()!;
+    try {
+      back.focus();
+      selection.setBaseAndExtent(excerpt, 0, excerpt, 11);
+      resume();
+      await flush();
+      expect(packet(view)).toBe(panel);
+      expect(document.activeElement).toBe(back);
+      expect(selection.anchorNode).toBe(excerpt);
+      expect(selection.toString()).toBe(original.excerpt!.slice(0, 11));
+      expect(panel.textContent).not.toContain('CV and letter · Version 1');
+      expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
+        input: { ...scopeFor(original), operationId: operation.operationId },
+      }]]);
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+});
+
+describe.each(surface)('keeping manual edits on Back from %s', entry => {
+  function prepareOrigin(view: View) {
+    const origin = view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label^="Prepare application packet"][aria-label$="listing ${original.listingId}"]`,
+    );
+    expect(origin).not.toBeNull();
+    return origin!;
+  }
+
+  it.each(['Enter', 'NumpadEnter'] as const)('leaves the original Prepare idle until %s is released after Discard', async code => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const prepare = prepareOrigin(view);
+    type(input(panel, 'Why are you applying?'), motivation);
+    await activate(button(panel, 'Back to listing'));
+    const discard = button(panel, 'Discard edits and go back');
+    discard.focus();
+    const before = native.mock.calls.length;
+    const returnKey = (type: 'keydown' | 'keyup', repeat = false) => new KeyboardEvent(type, {
+      bubbles: true, cancelable: true, key: 'Enter', code, repeat,
+      location: code === 'NumpadEnter' ? KeyboardEvent.DOM_KEY_LOCATION_NUMPAD : KeyboardEvent.DOM_KEY_LOCATION_STANDARD,
+    });
+    const press = (control: HTMLButtonElement, repeat = false) => {
+      const down = returnKey('keydown', repeat);
+      control.dispatchEvent(down);
+      // jsdom omits the native button click on an uncanceled Enter keydown.
+      if (!down.defaultPrevented) control.click();
+      return down;
+    };
+
+    expect(press(discard).defaultPrevented).toBe(false);
+    expect(panel.isConnected).toBe(false);
+    expect(document.activeElement).toBe(prepare);
+    expect(native.mock.calls.slice(before)).toEqual([]);
+    const repeated = press(prepare, true);
+    await flush();
+    expect.soft(repeated.defaultPrevented).toBe(true);
+    expect.soft(native.mock.calls.slice(before)).toEqual([]);
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(document.activeElement).toBe(prepare);
+
+    expect(prepare.dispatchEvent(returnKey('keyup'))).toBe(true);
+    expect(press(prepare).defaultPrevented).toBe(false);
+    await flush();
+    expect(packet(view)).not.toBe(panel);
+    expect(input(packet(view), 'Why are you applying?').value).toBe('');
+    expect(native.mock.calls.slice(before)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+  });
+
+  it('keeps the edited form on cancel and rejects a choice made before a later edit', async () => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    const answer = input(panel, 'Why are you applying?');
+    type(answer, motivation);
+    answer.setSelectionRange(2, 11, 'backward');
+    const before = native.mock.calls.length;
+    await activate(back);
+    expect(packet(view)).toBe(panel);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    const firstKeep = button(panel, 'Keep editing');
+    const firstDiscard = button(panel, 'Discard edits and go back');
+    expect(document.activeElement).toBe(firstKeep);
+    expect(firstKeep.closest('.packet-confirm')?.textContent).toMatch(/will discard your unsaved edits/i);
+    expect(back.nextElementSibling).toBe(firstKeep.closest('.packet-confirm'));
+    await activate(firstKeep);
+    expect(document.activeElement).toBe(back);
+    expect(input(panel, 'Why are you applying?')).toBe(answer);
+    expect([answer.value, answer.selectionStart, answer.selectionEnd, answer.selectionDirection])
+      .toEqual([motivation, 2, 11, 'backward']);
+    firstDiscard.click();
+    expect(packet(view)).toBe(panel);
+    expect(panel.querySelector('.packet-confirm')).toBeNull();
+
+    await activate(back);
+    const obsolete = button(panel, 'Discard edits and go back');
+    type(answer, 'The applicant edited this answer after the decision.');
+    obsolete.click();
+    expect(packet(view)).toBe(panel);
+    expect(panel.querySelector('.packet-confirm')).toBeNull();
+    expect(document.activeElement).toBe(answer);
+    expect(answer.value).toBe('The applicant edited this answer after the decision.');
+    await activate(back);
+    expect(button(panel, 'Discard edits and go back')).not.toBe(obsolete);
+    await activate(button(panel, 'Discard edits and go back'));
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(origin.closest('[hidden]')).toBeNull();
+    expect(document.activeElement).toBe(origin);
+    if (entry === 'Agent') {
+      expect(view.host.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe(title);
+      await activate(button(view.host, 'Back to saved results'));
+      expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('saved-listing-manual:' + original.listingId);
+    }
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it.each(['Enter', ' '] as const)('keeps the reviewed pair and blocks a held %j from approving departure', async key => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    const read = button(panel, 'Read cover letter');
+    const documentHeading = [...panel.querySelectorAll('h3')].find(node => node.textContent === 'Cover letter')!;
+    const text = documentHeading.nextElementSibling!.firstChild!;
+    const selection = document.getSelection()!;
+    const before = native.mock.calls.length;
+    const press = (node: HTMLElement, type: 'keydown' | 'keyup', repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key, code: key === ' ' ? 'Space' : 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    try {
+      back.focus();
+      selection.setBaseAndExtent(text, 12, text, 0);
+      expect(press(back, 'keydown')).toBe(true);
+      // The DOM fixture does not synthesize a click. For Space this also
+      // exercises activating Back with a pointer while the key stays held.
+      back.click();
+      await flush();
+      const keep = button(panel, 'Keep editing');
+      const discard = button(panel, 'Discard edits and go back');
+      expect(document.activeElement).toBe(keep);
+      expect(press(discard, 'keydown', true)).toBe(false);
+      expect(press(discard, 'keyup')).toBe(false);
+      expect(packet(view)).toBe(panel);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.toString()).toBe(motivation.slice(0, 12));
+      keep.click();
+      await flush();
+      expect(document.activeElement).toBe(back);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.anchorOffset).toBe(12);
+      expect(selection.focusOffset).toBe(0);
+      expect(button(panel, 'Read cover letter')).toBe(read);
+      expect(panel.textContent).toContain(cvText);
+      expect(panel.textContent).toContain(letterText);
+      expect(button(panel, 'Save reviewed version')).toBeTruthy();
+      expect(native.mock.calls.slice(before)).toEqual([]);
+    } finally {
+      selection.removeAllRanges();
+    }
+    await activate(back);
+    await activate(button(panel, 'Discard edits and go back'));
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(document.activeElement).toBe(prepareOrigin(view));
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it('does not let a hidden or replaced Back decision depart', async () => {
+    const f = fixture();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    const panel = packet(view);
+    const back = button(panel, 'Back to listing');
+    type(input(panel, 'Why are you applying?'), motivation);
+    const before = native.mock.calls.length;
+    await activate(back);
+    const hiddenChoice = button(panel, 'Discard edits and go back');
+    panel.hidden = true;
+    hiddenChoice.click();
+    expect(panel.isConnected).toBe(true);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    panel.hidden = false;
+    hiddenChoice.click();
+    expect(panel.isConnected).toBe(true);
+    await activate(back);
+    const stale = button(panel, 'Discard edits and go back');
+    back.replaceWith(back.cloneNode(true));
+    stale.click();
+    expect(packet(view)).toBe(panel);
+    expect(origin.closest('[hidden]')).not.toBeNull();
+    expect(native.mock.calls.slice(before)).toEqual([]);
+  });
+
+  it('keeps the Back decision and focus while a late history refresh settles', async () => {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const beforeClose = f.mount();
+    await enter(beforeClose, entry, original);
+    await reviewEnteredPair(beforeClose);
+    await activate(button(packet(beforeClose), 'Save reviewed version'));
+    beforeClose.retire();
+    f.loseSavedVersion();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    await activate(button(panel, 'Open version 1 · ' + savedAt));
+    const answer = input(panel, 'Why are you applying?');
+    type(answer, motivation);
+    f.retainNewerVersion();
+    const settle = f.delayContext();
+    const before = native.mock.calls.length;
+    await activate(button(panel, 'Load packet'));
+    const back = button(panel, 'Back to listing');
+    await activate(back);
+    const keep = button(panel, 'Keep editing');
+    expect(document.activeElement).toBe(keep);
+    settle();
+    await flush();
+    expect(packet(view)).toBe(panel);
+    expect(button(panel, 'Keep editing')).toBe(keep);
+    expect(document.activeElement).toBe(keep);
+    expect(button(panel, 'Open version 2 · ' + newerSavedAt)).toBeTruthy();
+    await activate(keep);
+    expect(document.activeElement).toBe(back);
+    expect(answer.value).toBe(motivation);
+    expect(native.mock.calls.slice(before)).toEqual([['get_packet_context', { input: scopeFor(original) }]]);
+  });
+
+  it('leaves a pending save through ordinary Back and deliberately checks the exact operation on return', async () => {
+    let acknowledge!: () => void;
+    const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    const origin = prepareOrigin(view);
+    await reviewEnteredPair(view);
+    await activate(button(packet(view), 'Save reviewed version'));
+    const before = native.mock.calls.length;
+    expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+    await back();
+    expect(view.host.querySelector('.packet-editor')).toBeNull();
+    expect(origin.closest('[hidden]')).toBeNull();
+    expect(native.mock.calls.slice(before)).toEqual([]);
+    acknowledge();
+    await flush();
+    expect(JSON.parse(localStorage.getItem(storageKey(original))!)).toEqual(operation);
+    view.retire();
+
+    const returned = f.mount();
+    await enter(returned, entry, original);
+    const check = button(packet(returned), 'Check this save');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    const returning = native.mock.calls.length;
+    await activate(check);
+    expect(button(packet(returned), 'Export Word documents')).toBeTruthy();
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    expect(native.mock.calls.slice(returning)).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('save_application_packet')).toHaveLength(1);
+  });
+});
+
 it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
   let acknowledge!: () => void;
-  const f = fixture(new Promise<void>(resolve => { acknowledge = resolve; }));
+  const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
   const first = f.mount();
   await enter(first, 'Direct', original);
   await reviewEnteredPair(first);
@@ -807,7 +1571,7 @@ it.each(surface)('closes the exact interrupted entered save and starts a fresh r
 
 it.each(surface)('opens the exact late winner during Close from %s without rereading current evidence', async entry => {
   let commit!: () => void;
-  const f = fixture(undefined, undefined, new Promise<void>(resolve => { commit = resolve; }));
+  const f = fixture({ beforeCommit: new Promise<void>(resolve => { commit = resolve; }) });
   const first = f.mount();
   await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
   await reviewEnteredPair(first);
@@ -841,7 +1605,7 @@ it.each(surface)('opens the exact late winner during Close from %s without rerea
 
 it.each(surface)('opens the %s editor before waiting and leaves later navigation alone', async entry => {
   let resume!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
   const view = f.mount();
   await enter(view, entry, original);
   expect(document.activeElement).toBe(packet(view).querySelector('h2'));
@@ -857,7 +1621,7 @@ it.each(surface)('opens the %s editor before waiting and leaves later navigation
 
 it.each(surface)('retiring the %s editor during a failed read leaves the next view untouched', async entry => {
   let resume!: () => void;
-  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
   f.loseCurrentFacts();
   const view = f.mount();
   await enter(view, entry, original);
@@ -879,7 +1643,7 @@ for (const failed of [false, true]) {
   it.each(surface)('keeps focus on the %s heading when the person waits for a ' +
     (failed ? 'failed' : 'successful') + ' first read', async entry => {
     let resume!: () => void;
-    const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+    const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
     if (failed) f.loseCurrentFacts();
     const view = f.mount();
     await enter(view, entry, original);
@@ -936,7 +1700,6 @@ it.each(['a replacement heading', 'a changed title'] as const)(
 
 describe.each(surface)('passive saved history from %s', entry => {
   const historyLabel = 'Open version 1 · ' + savedAt;
-  const newerSavedAt = '2026-12-01T10:27:00.000Z';
   const newerHistoryLabel = 'Open version 2 · ' + newerSavedAt;
 
   function expectHistoryList(panel: HTMLElement, labels: string[]) {
@@ -957,7 +1720,7 @@ describe.each(surface)('passive saved history from %s', entry => {
   }
 
   async function saveBeforeReopening() {
-    const f = fixture(Promise.resolve());
+    const f = fixture({ acknowledgement: Promise.resolve() });
     const first = f.mount();
     await enter(first, entry, original);
     await reviewEnteredPair(first);

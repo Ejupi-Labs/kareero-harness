@@ -1,6 +1,7 @@
 """Pure controls for the installed window's accessibility evidence."""
 
 import importlib.util
+from itertools import count
 from pathlib import Path
 import re
 import sys
@@ -121,6 +122,136 @@ def history_driver(expected):
     driver.client = Mock(return_value=VIEW)
     driver.key = Mock()
     return driver
+
+
+SAVE_RESULT = ("Listing saved", "This listing is saved without a goal.", "Choose a saved goal")
+LINK_RESULT = ("Listing linked", f"Linked to {window.GOAL} on this device.", "Return to this goal")
+MANUAL_SOURCE = f"{window.EMPLOYER} · Entered manually"
+
+
+def assignment_projection(result, viewport, *, fault=None):
+    heading, status, action = result
+    left, top, width, height = viewport
+    focused = ENABLED | {"FOCUSED", "FOCUSABLE"}
+
+    def node(key, parent, depth, label, role, y=0, size=1, states=ENABLED):
+        return dict(record(label, role, rect=(left + 38, top + y, width - 76, size), states=states),
+                    id=key, parent=parent, depth=depth)
+
+    rows = [
+        node(0, None, 0, "Kareero", "application", states=focused),
+        node(1, 0, 1, "Kareero", "frame", states=focused),
+        node(2, 1, 2, "", "document web", states=focused),
+        node(3, 2, 3, heading, "heading", 134, 54),
+        node(4, 2, 3, "", "section"),
+        node(5, 4, 4, window.TITLE, "heading", 207, 48),
+        node(6, 4, 4, MANUAL_SOURCE, "paragraph", 259, 38),
+        node(7, 4, 4, status, "paragraph", 302, 65),
+        node(8, 4, 4, f"{action} {status}", "push button", 370, 97, focused),
+        node(9, 4, 4, "Review later", "push button", 510, 62, ENABLED | {"FOCUSABLE"}),
+    ]
+    if fault == "measured compact arrival":
+        rows[7]["rect"] = (left + 38, top + 497, 524, 100)
+        rows[8]["rect"] = (left + 38, top + 625, 382, 97)
+        rows[8]["states"].discard("SHOWING")
+    elif fault == "clipped continuation":
+        rows[8]["rect"] = (left + 38, top + height - 90, 382, 97)
+    elif fault == "no continuation extent":
+        rows[8]["rect"] = (left + 38, top + 370, 382, 0)
+    elif fault == "no standalone status":
+        rows.remove(rows[7])
+    elif fault == "crossed status":
+        rows[7]["name"] = "Linked to Field visits on this device."
+    elif fault == "no focus":
+        rows[8]["states"].discard("FOCUSED")
+    elif fault == "focus on a second action":
+        rows[9]["states"].add("FOCUSED")
+    elif fault == "bare accessible button name":
+        rows[8]["name"] = action
+    elif fault == "duplicate action":
+        rows.append(dict(rows[8], id=10, states=ENABLED | {"FOCUSABLE"}))
+    elif fault == "stale source":
+        rows[6]["name"] = "Linden Lab · Captured in Browser"
+    elif fault == "clipped title":
+        rows[5]["rect"] = (left + 38, top - 4, width - 76, 48)
+    elif fault == "no current heading":
+        rows[3]["name"] = "Review listing"
+    elif fault == "detached title and source":
+        rows.append(node(10, 2, 3, "", "section"))
+        rows[5]["parent"] = rows[6]["parent"] = 10
+    elif fault == "duplicate source":
+        rows.append(dict(rows[6], id=10))
+    return rows
+
+
+def assignment_visit(viewport, *, rejected=None, fault=None):
+    driver = window.Window.__new__(window.Window)
+    driver.client = Mock(return_value=viewport)
+    driver.type = Mock()
+    driver.active = Mock()
+    driver.disclose = Mock(side_effect=CheckFailure("reached assessment"))
+    driver.mark = Mock()
+    events = []
+    phase = None
+    scrolled = False
+    samples = count()
+
+    def snapshot():
+        assert phase in (SAVE_RESULT, LINK_RESULT)
+        strict = getattr(driver, "_form_observation", False)
+        events.append((phase, "owned snapshot" if strict else "ordinary snapshot"))
+        if phase == rejected and fault == "lost window ownership":
+            raise CheckFailure("window-identity")
+        current_fault = fault if phase == rejected and not scrolled else None
+        if current_fault == "cues split across snapshots":
+            current_fault = ("clipped title", "stale source")[next(samples) % 2]
+        rows = assignment_projection(phase, viewport, fault=current_fault)
+        if strict:
+            return rows
+        return [{key: value for key, value in row.items() if key not in ("id", "parent", "depth")}
+                for row in rows]
+
+    def expect(name, roles=window.BUTTONS, reason="control-unavailable"):
+        if phase is not None:
+            return window.Window.expect(driver, name, roles, reason)
+        return None
+
+    def observe(*values, reason, **kwargs):
+        if phase is not None:
+            events.append((phase, "reading scan"))
+            return window.Window.observe(driver, *values, reason=reason, **kwargs)
+        return None
+
+    def click(name, reason="control-unavailable", roles=window.BUTTONS):
+        nonlocal phase, scrolled
+        if phase is not None:
+            return window.Window.click(driver, name, reason, roles)
+        if name == "Save listing":
+            phase = SAVE_RESULT
+        elif name == "Link to selected goal":
+            phase = LINK_RESULT
+        scrolled = False
+        return None
+
+    def key(name, reason):
+        nonlocal phase
+        assert phase in (SAVE_RESULT, LINK_RESULT) and reason == "listing-link"
+        events.append((phase, name))
+        if name == "Return":
+            phase = None
+
+    def wheel(*_):
+        nonlocal scrolled
+        events.append((phase, "wheel"))
+        scrolled = True
+
+    driver.snapshot = snapshot
+    driver.expect = expect
+    driver.observe = observe
+    driver.click = click
+    driver.key = key
+    driver.wheel = wheel
+    return driver, events
 
 
 class Observations(unittest.TestCase):
@@ -321,6 +452,47 @@ class Observations(unittest.TestCase):
         ):
             with self.assertRaises(CheckFailure):
                 window.unique_control(invalid, pattern, window.BUTTONS)
+
+    def test_short_manual_save_and_link_prove_one_owned_view_before_reading_or_return(self):
+        for viewport in ((30, 42, 600, 480), (30, 42, 960, 700)):
+            with self.subTest(viewport=viewport):
+                driver, events = assignment_visit(viewport)
+                with patch.object(window.time, "sleep"), self.assertRaisesRegex(CheckFailure, "^reached assessment$"):
+                    driver.prepare()
+                driver.mark.assert_has_calls([call("fact-confirmed"), call("goal-saved"),
+                                              call("listing-reviewed"), call("listing-linked")])
+                for result in (SAVE_RESULT, LINK_RESULT):
+                    seen = [event for stage, event in events if stage == result]
+                    self.assertIn("owned snapshot", seen)
+                    self.assertNotIn("wheel", seen)
+                    self.assertNotIn("Tab", seen)
+                    self.assertEqual(seen.count("Return"), 1)
+                    self.assertLess(seen.index("owned snapshot"), seen.index("Return"))
+                    if "reading scan" in seen:
+                        self.assertLess(seen.index("owned snapshot"), seen.index("reading scan"))
+
+    def test_short_manual_result_refuses_unproven_arrival_without_recovery_or_activation(self):
+        faults = ("clipped continuation", "no continuation extent", "no standalone status", "crossed status",
+                  "no focus", "focus on a second action", "bare accessible button name", "duplicate action",
+                  "stale source", "clipped title", "no current heading", "detached title and source",
+                  "duplicate source", "cues split across snapshots", "lost window ownership")
+        for result in (SAVE_RESULT, LINK_RESULT):
+            scenarios = (*faults, "measured compact arrival") if result == SAVE_RESULT else faults
+            for fault in scenarios:
+                with self.subTest(result=result[0], fault=fault):
+                    driver, events = assignment_visit((30, 42, 600, 480), rejected=result, fault=fault)
+                    timer = count()
+                    reason = "window-identity" if fault == "lost window ownership" else "listing-link"
+                    with patch.object(window.time, "sleep"), patch.object(window.time, "monotonic", timer.__next__):
+                        with self.assertRaisesRegex(CheckFailure, f"^{reason}$"):
+                            driver.prepare()
+                    seen = [event for stage, event in events if stage == result]
+                    self.assertIn("owned snapshot", seen)
+                    self.assertNotIn("reading scan", seen)
+                    self.assertNotIn("wheel", seen)
+                    self.assertNotIn("Tab", seen)
+                    self.assertNotIn("Return", seen)
+                    self.assertNotIn(call("listing-linked"), driver.mark.call_args_list)
 
     def test_scoped_dynamic_control_requires_full_match_and_unique_visible_target(self):
         pattern = re.compile(r"Assess for this goal for Research assistant, entered manually, listing [0-9a-f-]{36}")
