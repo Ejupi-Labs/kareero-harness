@@ -6,7 +6,9 @@ from unittest.mock import Mock, patch
 
 import installed_first_fact as fact
 from test_installed_capture_window import FIRST, SECOND as CAPTURED_SECOND, CheckFailure as CaptureFailure, capture
-from test_installed_packet_window import LISTING, VIEW, CheckFailure as EnteredFailure, record, window as entered
+from test_installed_packet_window import (
+    CROSSED_LISTING, LISTING, VIEW, CheckFailure as EnteredFailure, record, window as entered,
+)
 
 
 SECOND = SimpleNamespace(**vars(CAPTURED_SECOND), observed_at="2026-04-20T08:31:45.123456Z")
@@ -94,7 +96,7 @@ class ConfirmedReturn:
         append("Application packet", "heading", packet)
         for label in self.labels:
             append(label, "heading" if label in (entered.TITLE, SECOND.title) else "paragraph", packet,
-                   rect=(20, -900, 400, 40))
+                   text=label, rect=(20, -900, 400, 40))
         experience = append("Application experience and answers", "panel", packet)
         for label, role, value in ((fact.NAME_QUESTION, "entry", fact.NAME),
                                    (fact.CONTACT_QUESTION, "text", fact.CONTACT),
@@ -186,6 +188,8 @@ class FirstFactReturn(unittest.TestCase):
                         row = next(item for item in rows if item["name"] == (label or visit.include))
                         if attribute == "states":
                             row["states"].symmetric_difference_update({value})
+                        elif attribute == "name":
+                            row.update(name=value, text=value)
                         else:
                             row[attribute] = value
 
@@ -206,12 +210,76 @@ class FirstFactReturn(unittest.TestCase):
                         if observed == read:
                             label = LISTING if source == entered else "Receipt " + SECOND.receipt_id
                             row = next(item for item in rows if item["name"] == label)
-                            row["name"] = ("Another reference" if source == entered else "Receipt " + FIRST.receipt_id)
+                            foreign = CROSSED_LISTING if source == entered else "Receipt " + FIRST.receipt_id
+                            row.update(name=foreign, text=foreign)
 
                     visit.mutate = mutate
                     with self.assertRaises(FAILURES):
                         visit.run()
                     self.assertEqual(visit.keys, [] if read == 1 else KEYS)
+
+    def test_return_requires_name_and_live_text_to_agree_before_first_move_and_space(self):
+        for source, original, changed in (
+            (entered, LISTING, CROSSED_LISTING),
+            (capture, SECOND.url, "https://example.invalid/another-posting"),
+        ):
+            for read in (1, 10):
+                for channel in ("name", "text"):
+                    with self.subTest(source=source.__name__, read=read, channel=channel):
+                        visit = ConfirmedReturn(source)
+
+                        def mutate(rows, observed):
+                            if observed == read:
+                                row = next(item for item in rows if item["name"] == original)
+                                row[channel] = changed
+
+                        visit.mutate = mutate
+                        with self.assertRaises(FAILURES):
+                            visit.run()
+                        self.assertEqual(visit.keys, [] if read == 1 else KEYS)
+
+    def test_return_refuses_conflicting_inline_source_under_a_matching_paragraph(self):
+        for read in (1, 10):
+            for conflict in ("child channels", "joined text"):
+                with self.subTest(read=read, conflict=conflict):
+                    visit = ConfirmedReturn(capture)
+
+                    def mutate(rows, observed):
+                        if observed != read:
+                            return
+                        parent = next(row for row in rows if row["name"] == "Captured " + SECOND.observed_at)
+                        other_time = "2026-04-20T08:30:45.123456Z"
+                        named_time = SECOND.observed_at if conflict == "child channels" else other_time
+                        for name, text in (("Captured", "Captured"), (named_time, other_time)):
+                            rows.append(dict(parent, id=len(rows), parent=parent["id"], depth=parent["depth"] + 1,
+                                             role="static", name=name, text=text))
+
+                    visit.mutate = mutate
+                    with self.assertRaises(CaptureFailure):
+                        visit.run()
+                    self.assertEqual(visit.keys, [] if read == 1 else KEYS)
+
+    def test_nested_web_document_cannot_supply_identity_or_answer_controls(self):
+        for source in (entered, capture):
+            identity = LISTING if source == entered else SECOND.url
+            for label, read in ((identity, 1), (identity, 10), (fact.APPROVAL, None)):
+                with self.subTest(source=source.__name__, label=label, read=read):
+                    visit = ConfirmedReturn(source)
+
+                    def mutate(rows, observed):
+                        if read is not None and observed != read:
+                            return
+                        proof = next(row for row in rows if row["name"] == label)
+                        packet = next(row for row in rows if row["name"] == "Application packet")["parent"]
+                        document = next(row for row in rows if row["role"] == "document web")
+                        nested = dict(document, id=len(rows), parent=packet, depth=rows[packet]["depth"] + 1)
+                        rows.append(nested)
+                        proof.update(parent=nested["id"], depth=nested["depth"] + 1)
+
+                    visit.mutate = mutate
+                    with self.assertRaises(FAILURES):
+                        visit.run()
+                    self.assertEqual(visit.keys, KEYS if read == 10 else [])
 
     def test_an_extra_choice_or_a_relocated_control_cannot_authorize_the_next_move(self):
         for source in (entered, capture):
@@ -245,7 +313,8 @@ class FirstFactReturn(unittest.TestCase):
         def mutate(rows, read):
             if read == 10:
                 selected = next(row for row in rows if row["name"] == "Receipt " + SECOND.receipt_id)
-                rows.append(dict(selected, id=len(rows), name="Receipt " + FIRST.receipt_id))
+                foreign = "Receipt " + FIRST.receipt_id
+                rows.append(dict(selected, id=len(rows), name=foreign, text=foreign))
 
         visit.mutate = mutate
         with self.assertRaises(CaptureFailure):
