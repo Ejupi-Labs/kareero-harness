@@ -457,6 +457,7 @@ it.each(surface)('retiring the %s editor during a failed read leaves the next vi
   f.loseCurrentFacts();
   const view = f.mount();
   await enter(view, entry, original);
+  const former = packet(view);
   view.retire();
   const next = document.body.appendChild(document.createElement('button'));
   next.focus();
@@ -465,6 +466,9 @@ it.each(surface)('retiring the %s editor during a failed read leaves the next vi
   await flush();
   expect(document.activeElement).toBe(next);
   expect(view.host.innerHTML).toBe(before);
+  expect(former.isConnected).toBe(false);
+  expect(former.getAttribute('aria-busy')).not.toBe('true');
+  expect(former.querySelector('textarea, .packet-history')).toBeNull();
 });
 
 for (const failed of [false, true]) {
@@ -475,11 +479,22 @@ for (const failed of [false, true]) {
     if (failed) f.loseCurrentFacts();
     const view = f.mount();
     await enter(view, entry, original);
-    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    const panel = packet(view);
+    const heading = panel.firstElementChild!;
+    expect(heading.matches('h2')).toBe(true);
+    expect(heading.textContent).toBe('Application packet');
+    expect(heading.id).not.toBe('');
+    expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading.id)).toEqual([heading]);
+    expect(panel.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(panel.parentElement?.hasAttribute('aria-busy')).toBe(false);
+    expect(panel.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(heading);
     resume();
     await flush();
-    expect(button(packet(view), failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
-    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(packet(view)).toBe(panel);
+    expect(panel.firstElementChild).toBe(heading);
+    expect(button(panel, failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
+    expect(document.activeElement).toBe(heading);
     expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
   });
 }
@@ -504,7 +519,13 @@ describe.each(surface)('passive saved history from %s', entry => {
     const settle = f.delayContext();
     const view = f.mount();
     await enter(view, entry, original);
-    const heading = packet(view).querySelector('h2')!;
+    const panel = packet(view);
+    const heading = panel.querySelector('h2')!;
+    const back = button(panel, 'Back to listing');
+    const before = new Set(panel.children);
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver(records => mutations.push(...records));
+    observer.observe(panel, { childList: true });
     expect(document.activeElement).toBe(heading);
     const page = document.scrollingElement ?? document.documentElement;
     const previous = page.scrollTop;
@@ -519,8 +540,23 @@ describe.each(surface)('passive saved history from %s', entry => {
       }
       settle();
       await flush();
-      expect(button(packet(view), historyLabel)).toBeTruthy();
-      expect(packet(view).querySelector('h2')).toBe(heading);
+      const history = button(panel, historyLabel).closest('.packet-history')!;
+      const question = input(panel, 'Why are you applying?');
+      const published = [...panel.children].filter(node => !before.has(node));
+      const evidence = panel.querySelector(':scope > .manual-listing-evidence');
+      expect(evidence?.textContent).toContain(original.listingId);
+      expect(published[0]).toBe(evidence);
+      expect(history.parentElement).toBe(panel);
+      expect(published.some(node => node.contains(question))).toBe(true);
+      expect(published.at(-1)).toBe(history);
+      mutations.push(...observer.takeRecords());
+      const inserted = mutations.filter(record => [...record.addedNodes].some(node => published.includes(node as Element)));
+      expect(inserted.map(record => [...record.addedNodes])).toEqual([published]);
+      expect(mutations.flatMap(record => [...record.removedNodes]).some(node => published.includes(node as Element))).toBe(false);
+      expect(movement === 'deliberate reading' ? back.nextElementSibling : history.nextElementSibling)
+        .toBe(movement === 'deliberate reading' ? published[0] : back);
+      expect(packet(view)).toBe(panel);
+      expect(panel.firstElementChild).toBe(heading);
       expect(document.activeElement).toBe(user);
       expect(page.scrollTop).toBe(73);
       if (user !== heading) {
@@ -534,6 +570,7 @@ describe.each(surface)('passive saved history from %s', entry => {
       expect(calls('check_application_packet_save')).toHaveLength(0);
       expect(calls('export_application_packet')).toHaveLength(0);
     } finally {
+      observer.disconnect();
       selection.removeAllRanges();
       page.scrollTop = previous;
     }
@@ -548,10 +585,15 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(packet(view).textContent).toMatch(/saved versions could not be verified/i);
     expect(packet(view).textContent).not.toContain(historyLabel);
     f.restoreCurrentFacts();
-    await activate(button(packet(view), 'Load packet'));
+    const load = button(packet(view), 'Load packet');
+    await activate(load);
+    expect(load.isConnected).toBe(true);
+    expect(load.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(load);
     expect(calls('get_packet_context')).toHaveLength(3);
     expect(calls('get_application_packet')).toHaveLength(0);
     await activate(button(packet(view), historyLabel));
+    expect(load.isConnected).toBe(false);
     expect(calls('get_application_packet')).toEqual([['get_application_packet', {
       input: { ...scopeFor(original), operationId: operation.operationId },
     }]]);
