@@ -281,6 +281,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 relation.getTarget.side_effect = (node(), node()).__getitem__
                 field.getRelationSet.return_value = [relation]
                 desktop.get_text = lambda *_a, **_kw: 'Context'
+                desktop.normalize = lambda text: ' '.join(text.split())
                 desktop._writing_value = Mock(side_effect=[None, driver.NOTE])
 
                 def describe(item, **_kwargs):
