@@ -227,6 +227,23 @@ function parseHeader(value: unknown, millisecondsField = false): RetainedHeader 
     brief: toNativeBrief(fromNativeBrief(value.brief)), created };
 }
 
+export function parseRetainedSelection(value: unknown): RetainedSelection {
+  if (!record(value) || !keys(value, ['collection', 'originalRead'])
+    || !isGoalId(value.collection) || !isGoalId(value.originalRead)) return reject();
+  return { collection: value.collection, originalRead: value.originalRead };
+}
+
+export function parseRetainedFirst(value: unknown, selection: RetainedSelection): RetainedFirst {
+  if (!record(value) || !keys(value, ['header', 'result'])) return reject();
+  const header = parseHeader(value.header, true);
+  if (header.collection !== selection.collection || header.originalRead !== selection.originalRead) return reject();
+  return { header, result: parseResult(value.result, header) };
+}
+
+export function parseRetainedNativeBrief(value: unknown): RetainedHeader['brief'] {
+  return toNativeBrief(fromNativeBrief(value));
+}
+
 function parseReview(value: unknown, brief: VacancyBrief): RetainedReview {
   if (!record(value) || !keys(value, ['collection', 'consent', 'brief', 'fields'])
     || !isGoalId(value.collection) || !isGoalId(value.consent)) return reject();
@@ -291,20 +308,17 @@ export function createRetainedSearchRequests(entry: RetainedSearchEntry, invoke:
       return member(result, ['settled', 'uncertain'] as const) ? result : reject();
     },
     async open(selection) {
-      if (!record(selection) || !keys(selection, ['collection', 'originalRead'])
-        || !isGoalId(selection.collection) || !isGoalId(selection.originalRead)) return reject();
-      const { collection, originalRead } = selection;
+      const { collection, originalRead } = parseRetainedSelection(selection);
       const listed = shelf.find(row => row.collection === collection);
       const confirmed = reviewed.get(collection);
       const reply = await request('open_retained_panta_first', { collection, originalRead });
-      if (!record(reply) || !keys(reply, ['header', 'result'])) return reject();
-      const header = parseHeader(reply.header, true);
-      if (header.collection !== collection || header.originalRead !== originalRead
-        || (listed && (listed.originalRead !== originalRead || listed.briefId !== header.briefId || listed.created !== header.created
+      const first = parseRetainedFirst(reply, { collection, originalRead });
+      const { header } = first;
+      if ((listed && (listed.originalRead !== originalRead || listed.briefId !== header.briefId || listed.created !== header.created
           || !sameBrief(fromNativeBrief(listed.brief), fromNativeBrief(header.brief))))
         || (confirmed && (confirmed.consent !== originalRead
           || !sameBrief(confirmed.brief, fromNativeBrief(header.brief))))) return reject();
-      return { header, result: parseResult(reply.result, header) };
+      return first;
     },
   };
 }
