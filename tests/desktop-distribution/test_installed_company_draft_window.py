@@ -608,8 +608,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     'missing Edit': 'tree-inventory',
                 }
                 with (patch.object(driver, 'press'), patch.object(driver, 'opened_note_evidence') as opened,
-                      patch.object(driver, 'focus', side_effect=(({'raw_note': '', 'identity': before[-4]['identity']}, before),
-                                                                 (before[-3], before))),
+                      patch.object(driver, 'open_empty_note_editor',
+                                   return_value={**before[-4], 'raw_note': ''}) as open_editor,
+                      patch.object(driver, 'focus', return_value=(before[-3], before)) as focus_save,
                       patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
                       patch.object(driver, 'destination_tree', side_effect=passive) as observe,
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
@@ -624,6 +625,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                             driver.private_save(app, company)
                 app.key.assert_called_once_with('Return')
                 opened.assert_called_once()
+                panel = (company, driver.NOTE_REGION)
+                open_editor.assert_called_once_with(app, panel)
+                focus_save.assert_called_once_with(app, panel, 'Save note')
                 self.assertEqual(observe.call_count, len(probes))
                 if fault in ('immediate', 'delayed') or fault in full_faults:
                     inventory.assert_called_once_with(app)
@@ -930,7 +934,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     field["states"].remove("FOCUSED")
                 elif fault == "offscreen":
                     field["rect"] = (20, 900, 100, 30)
-                    app.visible.side_effect = CheckFailure("company-draft-focus")
+                    def visible(candidate):
+                        _, top, _, height = candidate["rect"]
+                        driver.need(top + height <= app.client.return_value[3], "focus")
+
+                    app.visible.side_effect = visible
                 elif fault == "readonly":
                     field["states"].remove("EDITABLE")
                 elif fault == "disabled Save":
