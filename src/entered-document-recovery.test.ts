@@ -374,6 +374,24 @@ it.each(surface)('confirms the first career fact in an entered application via %
   const first = f.mount();
   const back = await enter(first, entry, original);
   const editor = packet(first);
+  const packetHeading = editor.firstElementChild;
+  const packetIdentity = expectOriginalPacketIdentity(editor);
+  const listingDetails = expectEnteredSource(editor, 'Listing details');
+  const listingHeading = listingDetails.querySelector(':scope > h3');
+  const listingHeadingId = listingHeading?.id;
+
+  function expectSameEnteredPacket() {
+    const current = packet(first);
+    expect(current).toBe(editor);
+    expect(current.firstElementChild).toBe(packetHeading);
+    expectOriginalPacketIdentity(current).forEach((node, index) => expect(node).toBe(packetIdentity[index]));
+    const details = expectEnteredSource(current, 'Listing details');
+    expect(details).toBe(listingDetails);
+    expect(details.parentElement).toBe(current);
+    expect(details.querySelector(':scope > h3')).toBe(listingHeading);
+    expect(details.getAttribute('aria-labelledby')).toBe(listingHeadingId);
+  }
+
   const opportunities = first.host.querySelector<HTMLElement>('.agent-saved');
   const add = button(editor, 'Add a career fact');
   expect([...editor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
@@ -399,6 +417,7 @@ it.each(surface)('confirms the first career fact in an entered application via %
   expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
   type(input(profileVisit, 'What did you do?'), fact.contribution);
   await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
   assertFirstFactAnswers(first);
   expect(f.confirmedFact).toBeNull();
   expect(calls('confirm_profile_fact')).toHaveLength(0);
@@ -416,10 +435,10 @@ it.each(surface)('confirms the first career fact in an entered application via %
   expect(calls('confirm_profile_fact')).toHaveLength(1);
   expect(calls('save_application_packet')).toHaveLength(0);
   await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
   assertFirstFactAnswers(first);
   const include = input(packet(first), 'Include ' + fact.contribution) as HTMLInputElement;
   if (entry === 'Agent') {
-    expect(packet(first)).toBe(editor);
     expect(opportunities?.hidden).toBe(true);
   }
   expect(document.activeElement).toBe(include);
