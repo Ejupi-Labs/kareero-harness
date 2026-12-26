@@ -781,7 +781,7 @@ fn indexed_change<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
     binding: &[u8; 32],
-    change: impl FnOnce(&Connection, Clock) -> Result<Clock, PrivateStoreUnavailable>,
+    change: impl FnOnce(&mut Connection, Clock) -> Result<Clock, PrivateStoreUnavailable>,
     after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
     if !reserved(&pair.main) {
