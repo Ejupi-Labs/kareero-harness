@@ -224,13 +224,27 @@ def actor_identity(actor):
     return actor.identity[0], int(actor.identity[1])
 
 
+def original_parents():
+    import ordinary_publication as publication
+
+    # resolve_locations appends the bundle name only to the XDG configuration base.
+    return publication.CONFIG, publication.DATA
+
+
+def require_parent_locks(case, inventory, actor):
+    import first_reservation as first
+
+    for leaf in original_parents():
+        first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+
+
 def require_parent_release(case, inventory, producer):
     import ordinary_publication as publication
 
     producer.attest()
     process = Path("/proc") / str(producer.process.pid)
     originals = set()
-    for leaf in ("configuration", publication.DATA):
+    for leaf in original_parents():
         before = inventory[leaf]
         require(publication.native_identity(case.root / leaf) == (before.device, before.inode, *before.handle))
         originals.add((before.device, before.inode))
@@ -432,8 +446,7 @@ def run_case(run, case, route, order, journey, deadline):
         verify_parent_and_file_locks(inventory, actor)
 
     def verify_parent_and_file_locks(inventory, actor):
-        for leaf in ("configuration", publication.DATA):
-            first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+        require_parent_locks(case, inventory, actor)
         first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
         first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
 
