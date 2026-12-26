@@ -1676,3 +1676,5 @@ fn the_followup_fixture_refuses_indeterminate_and_active_original_journals() {
         require_original_v3_refuses(&store);
     }
 }
+
+mod followup;
