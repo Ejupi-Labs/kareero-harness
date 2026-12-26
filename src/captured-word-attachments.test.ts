@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApplicationPacket } from './application-packet';
 import * as packets from './local-packets';
@@ -553,6 +555,20 @@ describe('Save the two reviewed Word files locally', () => {
     expect(f.host.textContent).not.toContain(longFolder);
   });
 
+  function expectReceiptButtonLine(control: HTMLButtonElement) {
+    const sheet = document.createElement('style');
+    sheet.textContent = readFileSync(join(import.meta.dirname, 'vacancy-search.css'), 'utf8');
+    document.head.append(sheet);
+    try {
+      const style = getComputedStyle(control);
+      expect(style.display).toBe('block');
+      expect(style.getPropertyValue('max-inline-size')).toBe('100%');
+      expect(style.whiteSpace).toBe('normal');
+    } finally {
+      sheet.remove();
+    }
+  }
+
   it('keeps one owned Word file receipt from pending through the literal folder result', async () => {
     const f = await opened();
     const save = f.button(saveBoth)!;
@@ -565,6 +581,7 @@ describe('Save the two reviewed Word files locally', () => {
     expect(status).not.toBeNull();
     const originalControls = () => {
       expect(receipt!.firstElementChild).toBe(save);
+      expectReceiptButtonLine(save);
       expect(save.nextElementSibling).toBe(status);
       expect(status.parentElement).toBe(receipt);
       expect(status.getAttribute('aria-atomic')).toBe('true');
@@ -597,6 +614,7 @@ describe('Save the two reviewed Word files locally', () => {
     originalControls();
     expect(receipt!.children).toHaveLength(4);
     expect(status.nextElementSibling).toBe(f.button(copyPath));
+    expectReceiptButtonLine(f.button(copyPath)!);
     expect(receipt!.lastElementChild).toBe(field.parentElement);
     expect(heading?.nextElementSibling).toBe(field);
     expect(field.readOnly).toBe(true);
@@ -732,6 +750,7 @@ describe('Save the two reviewed Word files locally', () => {
     expect(f.inputs(exportCommand)).toHaveLength(1);
     expect(f.host.textContent).toMatch(/files may already exist/i);
     expect(f.host.textContent).not.toContain('private native diagnostic');
+    expectReceiptButtonLine(save);
     expect(f.button(copyPath)).toBeUndefined();
     expect(f.host.querySelector('.packet-attachment-location')).toBeNull();
   });
