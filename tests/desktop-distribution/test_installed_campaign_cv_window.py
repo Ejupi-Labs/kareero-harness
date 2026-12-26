@@ -1165,6 +1165,79 @@ class KeyboardEvidence(unittest.TestCase):
             with self.assertRaises(cv.WindowFailure):
                 cv.paragraph_groups(modified, tree[0], expected)
 
+    @staticmethod
+    def numbered_passages():
+        expected = [(f'Saved words {number}', f'Profile fact {number}') for number in range(1, 11)]
+        tree = [dict(row('list', None, 'list'), pid=84, child_count=len(expected))]
+        for number, (words, caption) in enumerate(expected, 1):
+            item = f'item{number}'
+            tree.append(dict(row(item, 'list', 'list item', position=number - 1), pid=84, child_count=3))
+            leaves = [
+                row(f'marker{number}', item, 'text', text=f'{number}. '),
+                row(f'words{number}', item, 'paragraph', text=words, position=1),
+                row(f'caption{number}', item, 'paragraph', text=caption, position=2),
+            ]
+            if number == 10:
+                for leaf in leaves:
+                    leaf['states'] = {'VISIBLE'}
+                    leaf['rect'] = None
+            tree.extend(dict(leaf, pid=84, child_count=0) for leaf in leaves)
+        return tree, expected
+
+    def test_exact_native_list_ordinals_leave_the_original_words_and_sources_separate(self):
+        tree, expected = self.numbered_passages()
+        groups = cv.paragraph_groups(tree, tree[0], expected)
+        self.assertEqual([[node['id'] for node in group] for group in groups],
+                         [[f'words{number}', f'caption{number}'] for number in range(1, 11)])
+
+    def test_native_list_ordinal_requires_three_exact_direct_leaves(self):
+        tree, expected = self.numbered_passages()
+        mutations = [
+            ('wrong ordinal', 'marker10', {'text': '9. '}),
+            ('leading zero', 'marker10', {'text': '010. '}),
+            ('non-ASCII digits', 'marker10', {'text': '１０. '}),
+            ('missing full stop', 'marker10', {'text': '10 '}),
+            ('two spaces', 'marker10', {'text': '10.  '}),
+            ('tab', 'marker10', {'text': '10.\t'}),
+            ('nonbreaking space', 'marker10', {'text': '10.\u00a0'}),
+            ('accessible name', 'marker10', {'name': '10. '}),
+            ('non-text role', 'marker10', {'role': 'static', 'native_role': 'static'}),
+            ('projected role alias', 'marker10', {'native_role': 'list marker'}),
+            ('reordered sibling', 'marker10', {'position': 1}),
+            ('unreported direct leaf', 'item10', {'child_count': 2}),
+            ('extra unobserved child', 'item10', {'child_count': 4}),
+            ('marker with child', 'marker10', {'child_count': 1}),
+            ('caption with child', 'caption10', {'child_count': 1}),
+            ('foreign process', 'words10', {'pid': 42}),
+            ('stale actual owner', 'marker10', {'actual_parent': 'item9'}),
+            ('stale logical owner', 'caption10', {'parent': 'item9'}),
+            ('hidden ordinal', 'marker10', {'states': set()}),
+            ('editable words', 'words10', {'states': {'VISIBLE', 'EDITABLE'}}),
+            ('actionable caption', 'caption10', {'role': 'push button', 'native_role': 'push button'}),
+            ('source substituted', 'caption10', {'text': 'Profile fact 9'}),
+            ('source has competing value', 'caption10', {'name': 'Profile fact 9'}),
+        ]
+        for label, key, change in mutations:
+            with self.subTest(label=label), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+                cv.paragraph_groups([dict(node, **change) if node['id'] == key else node for node in tree],
+                                    tree[0], expected)
+
+        item, marker, words, caption = tree[-4:]
+        extra_rows = [
+            ('intervening text', dict(marker, id='extra', text='Unrelated passage')),
+            ('duplicate marker', dict(marker, id='extra')),
+            ('competing caption', dict(caption, id='extra', text='Profile fact 9')),
+            ('hidden sibling', dict(marker, id='extra', text='', states=set())),
+        ]
+        for label, extra in extra_rows:
+            with self.subTest(label=label), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+                cv.paragraph_groups([*tree[:-4], dict(item, child_count=4), marker,
+                                     dict(extra, position=1), dict(words, position=2), dict(caption, position=3)],
+                                    tree[0], expected)
+        with self.subTest('marker after words'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+            cv.paragraph_groups([*tree[:-3], dict(words, position=0), dict(marker, position=1), caption],
+                                tree[0], expected)
+
     def test_select_and_checkbox_reacquire_replaced_controls_in_the_same_form(self):
         heading = 'Choose what to include'
         form = row('form', None, 'section')
