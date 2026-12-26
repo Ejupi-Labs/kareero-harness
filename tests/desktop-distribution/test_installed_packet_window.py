@@ -371,6 +371,135 @@ class LinkedManualShelfControls(unittest.TestCase):
         driver.mark.assert_any_call("manual-listing-opened")
 
 
+class ManualListingEvidenceDiagnostics(unittest.TestCase):
+    def article(self, changes=None, *, reference=LISTING, action_reference=LISTING, below=False, shift=0):
+        changes = changes or {}
+        rows = []
+
+        def add(key, parent, depth, value, role, y, **overrides):
+            item = record(value, role, rect=(20, y - shift, 220, 30))
+            item.update(id=key, parent=parent, depth=depth, **overrides)
+            rows.append(item)
+
+        add(0, None, 0, "Application", "application", 0)
+        add(1, 0, 1, "Kareero", "frame", 0)
+        add(2, 1, 2, "", "document web", 0)
+        add(3, 2, 3, "", "section", 90)
+        add(4, 3, 4, "", "article", 90)
+        add(5, 4, 5, window.TITLE, "heading", 100)
+        rows[-1].update(changes.get("title", {}))
+        add(6, 4, 5, "", "description list", 134)
+        for index, (term, field, value) in enumerate((
+            ("Entry method", "entry-method", "Entered manually"),
+            ("Original posting", "address", window.ADDRESS),
+            ("Employer", "employer", window.EMPLOYER),
+            ("Excerpt", "excerpt", window.EXCERPT),
+            ("Source status", "source-status", "Source unverified"),
+            ("Listing ID", "reference", reference),
+        )):
+            y = 140 + 38 * index
+            add(7 + index * 2, 6, 6, term, "description term", y)
+            change = changes.get(field, {})
+            if change is not None:
+                key = 8 + index * 2
+                add(key, 6, 6, value, "description value", y)
+                rows[-1].update(change)
+        add(19, 3, 4, "", "section", 370)
+        label = f"Assess for this goal for {window.TITLE}, entered manually, listing {action_reference}"
+        add(20, 19, 5, label, "push button", 805 if below else 370)
+        return rows
+
+    def driver(self, rows):
+        driver = object.__new__(window.Window)
+        driver.listing_ref = LISTING
+        driver.client = Mock(return_value=VIEW)
+        driver.snapshot = Mock(side_effect=rows)
+        driver.wheel = Mock()
+        driver.key = Mock()
+        driver.click = Mock()
+        return driver
+
+    def refused(self, driver):
+        with (patch.object(window.time, "sleep") as pause,
+              patch.object(window.time, "monotonic", return_value=0),
+              self.assertRaisesRegex(CheckFailure, "^listing-evidence$") as raised):
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertEqual(raised.exception.reason, "listing-evidence")
+        self.assertEqual(str(raised.exception), "listing-evidence")
+        self.assertEqual(driver.snapshot.call_args_list, [call()] * 24)
+        self.assertEqual(driver.wheel.call_args_list, [call(4, 36, "listing-link")]
+                         + [call(5, 2, "listing-link")] * 22)
+        self.assertEqual(pause.call_args_list, [call(0.17)] + [call(0.13)] * 22)
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+        return getattr(raised.exception, "manual_listing_diagnostic", None)
+
+    def test_first_missing_field_has_one_bounded_role_or_geometry_cause(self):
+        for changes, expected in (
+            ({"title": {"rect": (20, 685, 220, 30)}}, ("title", "clipped")),
+            ({"employer": {"role": "list"}, "excerpt": {"rect": None}}, ("employer", "role")),
+            ({"address": {"rect": None}}, ("address", "bounds-unavailable")),
+            ({"excerpt": {"rect": (20, 702, 220, 30)}}, ("excerpt", "outside")),
+            ({"source-status": {"rect": (20, -17, 220, 30)}}, ("source-status", "clipped")),
+            ({"entry-method": {"role": "list"}}, ("entry-method", "role")),
+        ):
+            with self.subTest(field=expected[0], cause=expected[1]):
+                # A visible assessment label can itself contain the title.
+                rows = self.article(changes, below=expected[0] == "title")
+                self.assertEqual(self.refused(self.driver([rows] * 24)), expected)
+
+    def test_foreign_mismatched_and_duplicate_rows_cannot_supply_a_diagnostic(self):
+        changes = {"excerpt": {"rect": (20, 680, 220, 30)}}
+        for issue in ("wrong article identifier", "wrong assessment reference", "foreign field", "duplicate action"):
+            with self.subTest(issue=issue):
+                if issue == "wrong article identifier":
+                    rows = self.article(changes, reference=CROSSED_LISTING)
+                elif issue == "wrong assessment reference":
+                    rows = self.article(changes, action_reference=CROSSED_LISTING)
+                elif issue == "foreign field":
+                    rows = self.article({"excerpt": None})
+                    rows.append(dict(record(window.EXCERPT, "description value", rect=(20, 680, 220, 30)),
+                                     id=21, parent=2, depth=3))
+                else:
+                    rows = self.article(changes)
+                    rows.append(dict(next(row for row in rows if row["id"] == 20), id=21))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+
+    def test_sampling_and_unobserved_motion_require_direct_evidence_on_the_same_sweep(self):
+        missing = {"excerpt": None}
+        complete = self.article(missing)
+        stationary = self.article(missing, below=True)
+        moving = self.article(missing, below=True, shift=160)
+        clipped = self.article({"excerpt": {"rect": (20, 689, 220, 30)}})
+        outside = self.article({"excerpt": {"rect": (20, 715, 220, 30)}})
+        for case, rows, expected in (
+            ("sample lost", [complete, [], *([complete] * 22)], ("excerpt", "sampling")),
+            ("downward motion unobserved", [stationary] * 24, ("excerpt", "motion-unobserved")),
+            ("no below edge evidence", [complete] * 24, None),
+            ("observed motion", [stationary, stationary, stationary, *([moving] * 21)], None),
+            ("clipped before outside", [clipped, *([outside] * 23)], ("excerpt", "clipped")),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.refused(self.driver(rows)), expected)
+
+    def test_original_success_and_earlier_window_refusal_leave_no_field_diagnostic(self):
+        driver = self.driver([self.article()])
+        driver.listing_details("listing-link", missing_reason="listing-evidence")
+        driver.snapshot.assert_called_once_with()
+        driver.wheel.assert_not_called()
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+
+        driver = self.driver([CheckFailure("window-identity")])
+        with self.assertRaisesRegex(CheckFailure, "^window-identity$") as refused:
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertIsNone(getattr(refused.exception, "manual_listing_diagnostic", None))
+        driver.snapshot.assert_called_once_with()
+        driver.wheel.assert_not_called()
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+
+
 class Observations(unittest.TestCase):
     def test_cold_history_requires_the_verified_first_window_timestamp_before_open(self):
         expected = "2026-01-02T03:04:05Z"
