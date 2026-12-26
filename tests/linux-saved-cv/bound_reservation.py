@@ -762,26 +762,31 @@ def main():
             try:
                 run(args, observed, mark, int(timer.deadline * 1_000_000_000))
             except BoundActorDeadline as error:
-                timer._time()
                 refusal = bound_receipt.deadline_refusal(error.role, steps)
             else:
-                timer._time()
                 receipt.update(outcome="PASS", cleanup=True,
                                counts={key: observed[key] for key in bound_receipt.COUNTS})
                 status = 0
+            finally:
+                # The visit clock remains active through a failed actor unwind.
+                timer._time()
     except VisitTimeout:
         status = 124
     except Exception:
         # Only a checkpoint already observed can survive a failed unwind.
+        status = 1
         failure = getattr(args, "inspection_failure", None)
         if failure is not None and failure.category in bound_receipt.eligible_refusals(steps):
             refusal = failure.category
     if timer.timed_out:
         status = 124
+        refusal = bound_receipt.VISIT_DEADLINE
+    elif status != 1:
+        refusal = None
     if status != 0:
         receipt.update(outcome="INCOMPLETE", cleanup=False)
         receipt.pop("counts", None)
-    if status == 1 and refusal is not None:
+    if refusal is not None:
         receipt["refusal"] = refusal
         sys.stderr.write(bound_receipt.deadline_trace(args.digest, refusal).decode("ascii"))
         sys.stderr.flush()

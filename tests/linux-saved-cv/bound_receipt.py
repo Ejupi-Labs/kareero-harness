@@ -14,6 +14,7 @@ COUNTS = {
     "uninspectedReads": 4, "reservedReads": 4,
 }
 CLEANUP = {"actorsRetired", "mountsReleased", "rootsDisposed", "imageUnchanged"}
+VISIT_DEADLINE = "bound-visit-deadline"
 
 
 def require(condition):
@@ -94,7 +95,7 @@ def verify_receipt(raw, *, revision, tree, executable, observed_steps, cleanup, 
         require(payload.get("outcome") == "INCOMPLETE")
     if refusal is not None:
         require(payload.get("outcome") == "INCOMPLETE" and not any(cleanup.values())
-                and refusal in eligible_refusals(steps))
+                and (refusal == VISIT_DEADLINE or refusal in eligible_refusals(steps)))
         expected["refusal"] = refusal
         require(raw == (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"))
     require(payload == expected)

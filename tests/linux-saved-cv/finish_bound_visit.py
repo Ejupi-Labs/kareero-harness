@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from bound_receipt import CLEANUP, STEPS, deadline_trace, eligible_refusals, verify_receipt
+from bound_receipt import CLEANUP, STEPS, VISIT_DEADLINE, deadline_trace, eligible_refusals, verify_receipt
 import observe
 
 
@@ -33,8 +33,9 @@ def evaluate(*, revision, tree, executable, trace, raw, status, cleanup):
         result["lastStep"] = step
     if type(status) is not int or cleanup != "confirmed":
         return result
-    if status == 1:
-        for refusal in eligible_refusals(observed):
+    if status in (1, 124):
+        refusals = eligible_refusals(observed) if status == 1 else (VISIT_DEADLINE,)
+        for refusal in refusals:
             if trace[offset:] == deadline_trace(executable, refusal):
                 try:
                     return verify_receipt(raw, revision=revision, tree=tree, executable=executable,
