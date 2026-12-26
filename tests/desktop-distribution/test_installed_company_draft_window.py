@@ -890,12 +890,16 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 entry.update(identity=entry["path"], rect=(20, 40, 100, 30))
             return tree
 
+        self.assertIn("company-draft-private-note-add-focus-identity", driver.NOTE_REFUSALS)
+        self.assertNotIn("company-draft-private-note-editing-focus-identity", driver.NOTE_REFUSALS)
+
         for stage, fault, expected in (
             ("add", "stable", None), ("add", "moved", None),
             ("add", "replaced", "focus-identity"), ("add", "window", "focus-keyboard-window"),
             ("add", "expired", "focus-deadline"), ("add", "hidden", "focus-target"),
             ("add", "ancestor", "focus-ancestor"), ("add", "mixed", "focus-rival"),
-            ("add", "unrelated", "focus-rival"), ("pending", "missing", None),
+            ("add", "unrelated", "focus-rival"), ("add", "traversal-rivals", "focus-rival"),
+            ("pending", "missing", None),
             ("pending", "rival", "focus-rival"), ("first", "missing", "focus-target"),
             ("first", "ancestor", "focus-ancestor"), ("last", "unrelated", "focus-rival"),
             ("last", "window", "focus-keyboard-window"),
@@ -928,6 +932,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     sample[-1]["states"].add("FOCUSED")
                     if stage == "pending":
                         pending[2]["states"].add("BUSY")
+                if fault == "traversal-rivals":
+                    target["states"].remove("FOCUSED")
+                    sample[-2]["states"].add("FOCUSED")
+                    outside = row((2,), "entry", "Outside company")
+                    outside.update(identity="outside-company")
+                    outside["states"].add("FOCUSED")
+                    sample.append(outside)
                 samples = [initial, add, *later]
                 if stage == "pending":
                     samples.append(pending)
