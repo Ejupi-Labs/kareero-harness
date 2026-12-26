@@ -492,6 +492,113 @@ class ReviewedWordReaderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^reader-local-parent$'):
                 scoped()
 
+    def passive_save_view(self):
+        view = live_embedded_view(original_application=True)
+        view.client = (0, 0, 850, 690)
+        view.document.actual_states = {"VISIBLE", "ENABLED", "SENSITIVE", "FOCUSED", "FOCUSABLE"}
+        view.field.actual_states = {"VISIBLE", "SHOWING", "FOCUSED", "FOCUSABLE"}
+
+        def geometry(node, x, y, width, height):
+            node.queryComponent = lambda: SimpleNamespace(getExtents=lambda _: SimpleNamespace(
+                x=x, y=y, width=width, height=height))
+
+        geometry(view.frame, *view.client)
+        geometry(view.document, 0, -1765, 850, 2455)
+        geometry(view.field, 20, 491, 810, 23)
+        status = EmbeddedNode("status bar", 84, name="Saving the two Word files on this device…",
+                              states={"VISIBLE", "SHOWING"})
+        receipt = EmbeddedNode("landmark", 84, name="Word file save result", children=[view.field, status],
+                               states={"VISIBLE", "SHOWING"})
+        status.index = 1
+        status.application = receipt.application = view.root
+        receipt.parent = view.document
+        view.document.children = [receipt]
+        path = (0, 0, 0, 0, 0, 0, 0)
+        save_path = (*path, 0)
+        scope = path, {
+            path: ((84, "84"), "landmark", "Word file save result", None),
+            save_path: ((84, "84"), "push button", None, None),
+        }
+        return view, receipt, status, scope, save_path, geometry
+
+    def test_passive_receipt_retains_the_original_disabled_save_from_pending_to_confirmed(self):
+        view, _, status, scope, save_path, _ = self.passive_save_view()
+        references = reader.LiveReferences()
+        bindings = {}
+
+        def read():
+            rows = read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings,
+                                  receipt_save_path=save_path)
+            focused, = (row for row in rows if row["role"] == "push button" and "FOCUSED" in row["states"])
+            self.assertEqual(focused["states"], {"VISIBLE", "SHOWING", "FOCUSED", "FOCUSABLE"})
+            return focused
+
+        pending = read()
+        self.assertEqual(pending["name"], "Save both Word files")
+        view.field.actual_name = "Word files saved"
+        status.actual_name = "Saved CV.docx and Cover letter.docx in a new local folder."
+        saved = read()
+        self.assertEqual(saved["name"], "Word files saved")
+        self.assertEqual(saved["native"], pending["native"])
+        self.assertEqual(saved["parent"], pending["parent"])
+
+    def test_passive_receipt_cannot_accept_a_different_focus_or_borrow_another_save_status(self):
+        for fault in (
+            "missing focus", "competing focus", "ENABLED", "SENSITIVE", "EDITABLE", "DEFUNCT",
+            "not visible", "not showing", "not focusable", "clipped", "role", "owner",
+            "reparented", "reverse position", "wrong slot", "competing label",
+            "saved while pending", "pending after success", "refused status", "competing status", "pending copy",
+        ):
+            with self.subTest(fault=fault):
+                view, receipt, status, scope, save_path, geometry = self.passive_save_view()
+                if fault in {"ENABLED", "SENSITIVE", "EDITABLE", "DEFUNCT"}:
+                    view.field.actual_states.add(fault)
+                elif fault in {"missing focus", "not visible", "not showing", "not focusable"}:
+                    view.field.actual_states.remove({
+                        "missing focus": "FOCUSED", "not visible": "VISIBLE",
+                        "not showing": "SHOWING", "not focusable": "FOCUSABLE",
+                    }[fault])
+                elif fault == "competing focus":
+                    status.actual_states.add("FOCUSED")
+                elif fault == "clipped":
+                    geometry(view.field, 20, 680, 810, 23)
+                elif fault == "role":
+                    view.field.role = "entry"
+                elif fault == "owner":
+                    view.field.pid = 42
+                elif fault == "reparented":
+                    view.field.parent = view.document
+                elif fault == "reverse position":
+                    view.field.index = 1
+                elif fault == "wrong slot":
+                    save_path = (*scope[0], 1)
+                elif fault == "competing label":
+                    view.field.actual_text = "Save a different version"
+                    view.field.labels = (status,)
+                elif fault == "saved while pending":
+                    view.field.actual_name = "Word files saved"
+                elif fault == "pending after success":
+                    status.actual_name = "Saved CV.docx and Cover letter.docx in a new local folder."
+                elif fault == "refused status":
+                    status.actual_name = "Kareero could not confirm the export."
+                else:
+                    role, name = (("status bar", "Checking the two reviewed Word files…")
+                                  if fault == "competing status" else ("push button", "Copy folder path"))
+                    competing = EmbeddedNode(role, 84, name=name, states={"VISIBLE", "SHOWING"})
+                    competing.application = view.root
+                    competing.parent = receipt
+                    competing.index = 2
+                    receipt.children.append(competing)
+                with self.assertRaises((ValueError, RuntimeError)):
+                    read_live_view(view, reader.LiveReferences(), receipt_scope=scope, receipt_identity={},
+                                   receipt_save_path=save_path)
+
+    def test_unscoped_and_unanchored_scrolled_reads_still_refuse_the_disabled_save(self):
+        view, _, _, scope, _, _ = self.passive_save_view()
+        for options in ({}, {"receipt_scope": scope, "receipt_identity": {}}):
+            with self.subTest(scoped=bool(options)), self.assertRaisesRegex(ValueError, "^reader-state$"):
+                read_live_view(view, reader.LiveReferences(), **options)
+
     def test_scrolled_live_review_keeps_the_original_embedding_and_contained_focus(self):
         for fault in (None, 'showing counterpart', 'nonlive', 'unbridged document', 'wrong document role',
                       'sibling focus', 'unscrolled', 'outside client', 'short bottom', 'short width',
