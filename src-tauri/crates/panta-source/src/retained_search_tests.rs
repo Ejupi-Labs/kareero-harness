@@ -1249,3 +1249,158 @@ fn first_withdrawal_and_unretainable_page_are_distinct_closed_outcomes() {
         );
     }
 }
+
+#[test]
+fn first_settlement_rejects_an_earlier_clock_and_rejoins_exact_committed_evidence() {
+    use super::retained_settlement::{FirstCommit, verify_first_settled};
+
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let review = opt_in(&mut searches, selected, START);
+    let charged = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    let before = files(dir.path());
+    assert!(
+        charged
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START - 1)
+            .is_err()
+    );
+    assert_eq!(files(dir.path()), before);
+    charged
+        .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
+        .unwrap();
+
+    let original = protected_reader(dir.path()).unwrap().unwrap();
+    original
+        .read(|rows| {
+            let expected = rows.query_row(
+                "SELECT observed,digest FROM retained_outcomes WHERE consent=?1",
+                [review.consent.to_string()],
+                |row| {
+                    Ok(FirstCommit {
+                        observed: row.get(0)?,
+                        digest: row.get::<_, Vec<u8>>(1)?.try_into().unwrap(),
+                    })
+                },
+            )?;
+            verify_first_settled(rows, original.binding(), &charged.charge, expected)?;
+            assert!(
+                verify_first_settled(
+                    rows,
+                    original.binding(),
+                    &charged.charge,
+                    FirstCommit {
+                        observed: expected.observed + 1,
+                        ..expected
+                    }
+                )
+                .is_err()
+            );
+            let mut wrong = expected.digest;
+            wrong[0] ^= 1;
+            assert!(
+                verify_first_settled(
+                    rows,
+                    original.binding(),
+                    &charged.charge,
+                    FirstCommit {
+                        digest: wrong,
+                        ..expected
+                    }
+                )
+                .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn damaged_foreign_outcome_does_not_poison_a_shelf_or_authorize_accounting() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let foreign = goal();
+    let selected = goal();
+    let review = opt_in(&mut searches, foreign, START);
+    let charge = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    charge
+        .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START)
+        .unwrap();
+    let local = opt_in(&mut searches, selected, START + 1);
+    let local_charge = searches
+        .reserve_start(local.consent, START + 1, |_| Ok(()))
+        .unwrap();
+    drop(local_charge);
+    drop(charge);
+    drop(searches);
+    {
+        // Modify only the synthetic payload and keep the original PERSIST pair and schema.
+        let db = Connection::open(
+            dir.path()
+                .join("swiss-listing-access/request-budget-v3.sqlite3"),
+        )
+        .unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "persist");
+        assert_eq!(
+            db.execute(
+                "UPDATE retained_outcomes SET outcome=x'00' WHERE consent=?1",
+                [review.consent.to_string()]
+            )
+            .unwrap(),
+            1
+        );
+    }
+    let before = files(dir.path());
+    let mut cold = RetainedSearches::new(dir.path());
+    cold.with_current_goal(
+        selected,
+        |_, _| Ok(()),
+        |current| {
+            let origin = current.pin_shelf()?;
+            assert_eq!(current.with_original_list(&origin, Ok)?.len(), 1);
+            assert!(matches!(
+                current.with_original_first_result(&origin, local.collection, local.consent, Ok)?,
+                RetainedFirstResult::InFlight
+            ));
+            for (collection, consent) in [
+                (review.collection, review.consent),
+                (local.collection, review.consent),
+                (review.collection, local.consent),
+            ] {
+                assert!(matches!(
+                    current.with_original_first_result(&origin, collection, consent, Ok),
+                    Err(AccessError::NoCurrentReview)
+                ));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    cold.with_current_goal(
+        foreign,
+        |_, _| Ok(()),
+        |current| {
+            let origin = current.pin_shelf()?;
+            assert!(matches!(
+                current.with_original_first_result(&origin, review.collection, review.consent, Ok),
+                Err(AccessError::LocalStateUnavailable)
+            ));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let (root, _) = ReviewRoot::pin_protected_review(dir.path()).unwrap();
+    let ordinary = ProtectedBudget::open(dir.path(), Arc::new(root), true).unwrap();
+    assert_eq!(
+        ordinary.reserve(goal(), goal(), &[7; 32], AttemptKind::Initial, START + 2),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(files(dir.path()), before);
+}
