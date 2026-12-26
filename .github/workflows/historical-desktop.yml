@@ -459,7 +459,6 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       RUSTUP_TOOLCHAIN: 1.96.0
-      CHECK_ENVIRONMENT: ${{ runner.environment }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -471,6 +470,8 @@ jobs:
           node-version: 24.18.1
           package-manager-cache: false
       - name: Check controlled inputs and refusals before building
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -eu
           test "$CHECK_ENVIRONMENT" = github-hosted
@@ -489,6 +490,8 @@ jobs:
           rustup toolchain install 1.96.0 --profile minimal
           rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
       - name: Verify the original package and both isolated returns
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -eu
           umask 077

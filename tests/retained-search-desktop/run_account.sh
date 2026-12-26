@@ -70,18 +70,25 @@ for source in "$driver"/*.py "$driver/../desktop-distribution/"{linux_package_sm
     [[ $(sudo -n sha256sum "$stage/$name" | cut -d' ' -f1) == "$(sha256sum "$source" | cut -d' ' -f1)" ]]
 done
 sudo -n install -m 0440 -g "$account" "$archive" "$stage/$filename"
+# Keep the ordinary session policy, with its one socket in the new user's runtime directory.
+printf '%s\n' '#!/bin/sh' 'exec /usr/bin/dbus-daemon "$@" --address="unix:path=$XDG_RUNTIME_DIR/bus"' \
+    | sudo -n tee "$stage/isolated-bus" >/dev/null
+sudo -n chgrp "$account" "$stage/isolated-bus"
+sudo -n chmod 0550 "$stage/isolated-bus"
 sudo -n chgrp "$account" "$stage"
 sudo -n chmod 0750 "$stage"
 started=yes
 sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
     --working-directory="$stage/home" --property=RuntimeMaxSec=660s --property=TimeoutStopSec=15s \
     --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax=256 \
+    --property=TemporaryFileSystem=/run:ro \
     --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
     --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
     /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
     XDG_CONFIG_HOME="$stage/home/config" XDG_DATA_HOME="$stage/home/.local/share" \
     XDG_CACHE_HOME="$stage/home/cache" XDG_STATE_HOME="$stage/home/state" XDG_RUNTIME_DIR="$stage/home/runtime" \
     GDK_BACKEND=x11 GTK_MODULES=atk-bridge \
-    /usr/bin/dbus-run-session -- /usr/bin/xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+    /usr/bin/xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+    /usr/bin/dbus-run-session --dbus-daemon="$stage/isolated-bus" -- \
     /usr/bin/python3 -EsB "$stage/installed_trial.py" "$origin" "$stage/$filename" "$3" "$4" "$5" "$6" \
     </dev/null | head -c 1025

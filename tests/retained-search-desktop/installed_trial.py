@@ -142,6 +142,11 @@ def _stage_scripts(stage):
     _need(required <= found, "account")
 
 
+def require_private_services():
+    # A read-only view of host services could still expose Unix sockets.
+    _need(not os.listdir("/run"), "account")
+
+
 def _preflight(stage):
     with _guard("account"):
         uid = os.geteuid()
@@ -170,8 +175,13 @@ def _preflight(stage):
         }.items():
             _need(os.environ.get(key) == value, "account")
         _need(re.fullmatch(r":[0-9]{1,6}(?:\.0)?", os.environ.get("DISPLAY", "")), "account")
+        require_private_services()
+        path = home / "runtime/bus"
         bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
-        _need(bus.startswith("unix:path=") and ";" not in bus, "account")
+        _need(re.fullmatch(re.escape("unix:path=" + str(path)) + r"(?:,guid=[0-9a-f]{32})?", bus), "account")
+        info = path.lstat()
+        _need(stat.S_ISSOCK(info.st_mode) and info.st_uid == uid, "account")
+        _need(Path(os.environ["XAUTHORITY"]).is_file(), "account")
         _need(not any(key.startswith(("WEBKIT_DISABLE_", "LD_")) for key in os.environ), "account")
         _need(not any(key in os.environ for key in ("CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR", "GTK_PATH")), "account")
         return home
@@ -356,6 +366,7 @@ def _retire_manager(manager):
 @contextmanager
 def _desktop():
     with _guard("desktop"):
+        _command(["dbus-update-activation-environment", "DISPLAY", "XAUTHORITY"], "desktop", 4)
         keys = _command(["gsettings", "list-keys", "org.gnome.desktop.interface"], "desktop", 4)
         if b"toolkit-accessibility" in keys.splitlines():
             _command(["gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true"],
