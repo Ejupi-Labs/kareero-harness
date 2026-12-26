@@ -552,6 +552,9 @@ impl VacancyStore {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod retained_tests;
+
 #[cfg(test)]
 mod official_tests {
     use super::*;
