@@ -5,7 +5,8 @@ observations. The ledger, original file, kernel locks and retained review rows
 are checked independently of their reported boundary names.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import ctypes
 import fcntl
 import os
@@ -16,6 +17,8 @@ import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
+from receipt import GUARD_FIRST_SEQUENCE_REFUSALS
+from visit_progress import VisitTimeout
 
 
 COUNTS = {
@@ -42,6 +45,43 @@ RESERVED_BYTE = 0x40000001
 
 def require(condition, category="RESERVATION_RECORDS"):
     observe.require(condition, category)
+
+
+_sequence_failures = ContextVar("guard_first_sequence_failures", default=None)
+
+
+@contextmanager
+def guard_sequence(report, route, ordinal):
+    if (report.get("schema"), report.get("case"), route, ordinal) != (
+            "linux-saved-cv-v9", "FIRST_RESERVATION", "campaign", 2):
+        yield
+        return
+    failures = []
+    reset = _sequence_failures.set(failures)
+    try:
+        yield
+    except VisitTimeout:
+        raise
+    except Exception as error:
+        # Actor teardown can replace the original exception while unwinding.
+        if failures and failures[0] is not error:
+            raise failures[0] from None
+        raise
+    finally:
+        _sequence_failures.reset(reset)
+
+
+def sequence_require(condition, boundary):
+    if condition:
+        return
+    failures = _sequence_failures.get()
+    label = f"RESERVATION_SEQUENCE_{boundary}"
+    if failures is None or label not in GUARD_FIRST_SEQUENCE_REFUSALS:
+        raise observe.Refusal("RESERVATION_SEQUENCE")
+    failure = observe.Refusal(label)
+    if not failures:
+        failures.append(failure)
+    raise failure
 
 
 def require_kernel_lock(raw, pid, device, inode, kind, start, end, access='WRITE'):
@@ -150,11 +190,11 @@ class ReservationActor(publication.Actor):
         return remaining
 
     def grant_choice_correction(self, route):
-        require(route in ("campaign", "panta") and self._v9_choice()
+        sequence_require(route in ("campaign", "panta") and self._v9_choice()
                 and getattr(self.run, "progress", None) is not None
                 and self.point == "passages-confirmed" and self._verified_first_choice
                 and not self._correction_granted and self.deadline == self.launched_at + 120,
-                "RESERVATION_SEQUENCE")
+                "CHOICE_CORRECTION")
         self._choice_time_left()
         self.deadline = self.launched_at + 180
         self._correction_granted = True
@@ -186,8 +226,48 @@ class ReservationActor(publication.Actor):
     def accept(self, token):
         require(token == 'INSPECTION ready -', 'RESERVATION_SEQUENCE')
 
+    def sequence_boundary(self, expected):
+        mode = getattr(self, "mode", None)
+        if expected == "FIRST RESERVATION COMPLETE":
+            return {
+                "choose-passages": "CHOICE_COMPLETION", "reserve-recorded": "WINNER_COMPLETION",
+                "race-lose": "COMPETITOR_COMPLETION",
+                "cold": self.cold_boundary("COMPLETION"),
+            }.get(mode)
+        if expected.startswith("RESERVATION MATERIALS "):
+            if mode == "choose-passages":
+                return "CHOICE_CORRECTION" if getattr(self, "point", None) == "passages-confirmed" else "CHOICE_CONFIRMATION"
+            if mode == "reserve-recorded":
+                return "WINNER_PROPOSAL"
+        if expected.startswith("INSPECTION "):
+            return self.checkpoint_boundary(expected.split(" ", 2)[1])
+        return None
+
+    def cold_boundary(self, edge):
+        ordinal = getattr(self, "_guard_sequence_read", None)
+        if ordinal == 1:
+            return f"COLD_FIRST_{edge}"
+        if ordinal == 2:
+            return f"COLD_SECOND_{edge}"
+        return None
+
+    def checkpoint_boundary(self, point):
+        mode = getattr(self, "mode", None)
+        if mode == "choose-passages":
+            return {"passages-confirmed": "CHOICE_CONFIRMATION", "passages-corrected": "CHOICE_CORRECTION"}.get(point)
+        if mode == "reserve-recorded":
+            return {
+                "passages-reopened": "WINNER_REOPEN", "reservation-before-commit": "WINNER_PROPOSAL",
+                "reservation-after-commit": "WINNER_COMMITMENT", "reservation-confirmed": "WINNER_REPLY",
+            }.get(point)
+        if mode == "race-lose" and point == "reservation-refused":
+            return "COMPETITOR_REFUSAL"
+        if mode == "cold" and point == "reservation-cold":
+            return self.cold_boundary("READ")
+        return None
+
     def marker(self, expected):
-        require(self.nonempty() == expected, 'RESERVATION_SEQUENCE')
+        sequence_require(self.nonempty() == expected, self.sequence_boundary(expected))
 
     def paused(self, point, digest=None):
         self.marker(f'INSPECTION {point} {digest or "-"}')
@@ -205,9 +285,9 @@ class ReservationActor(publication.Actor):
 
     def payload(self, point, binding_digest, expected=None):
         fields = self.nonempty().split(' ')
-        require(len(fields) == 4 and fields[:3] == ['RESERVATION', 'PAYLOAD', point]
-                and observe.DIGEST.fullmatch(fields[3]) and (expected is None or fields[3] == expected),
-                'RESERVATION_SEQUENCE')
+        sequence_require(len(fields) == 4 and fields[:3] == ['RESERVATION', 'PAYLOAD', point]
+                         and observe.DIGEST.fullmatch(fields[3]) and (expected is None or fields[3] == expected),
+                         self.checkpoint_boundary(point))
         self.paused(point, binding_digest)
         return fields[3]
 
@@ -240,10 +320,18 @@ class WriterActor(publication.Actor):
         self.environment['KAREERO_INSPECTION_WRITER_ORDER'] = order
 
     def accept(self, token):
-        require(token == 'WRITER READY', 'RESERVATION_SEQUENCE')
+        sequence_require(token == 'WRITER READY', 'WRITER_READY')
 
     def marker(self, expected):
-        require(self.nonempty() == expected, 'RESERVATION_SEQUENCE')
+        resumed = getattr(self, "_sequence_resumed", False)
+        boundary = {
+            "WRITER PREPARED": "WRITER_READY",
+            "WRITER BEFORE store-open": "WRITER_RESUME_STORE_OPEN" if resumed else "WRITER_STORE_OPEN",
+            "WRITER BEFORE store-begin": "WRITER_RESUME_STORE_BEGIN" if resumed else "WRITER_STORE_BEGIN",
+            "WRITER BLOCKED": "WRITER_BLOCKED",
+            "RESERVATION WRITER COMPLETE": "WRITER_COMPLETION",
+        }.get(expected)
+        sequence_require(self.nonempty() == expected, boundary)
 
     def prepared(self):
         self.reply()
@@ -252,6 +340,7 @@ class WriterActor(publication.Actor):
         self._process_boundary = "CHECKPOINT"
 
     def begin(self, outcome):
+        self._sequence_resumed = outcome == 'WRITER HELD store-begin'
         self.reply()
         self.marker('WRITER BEFORE store-open')
         self.marker('WRITER BEFORE store-begin')
@@ -716,8 +805,9 @@ def guard_first(run, case, route, journey):
     run.no_actors()
     report['reservationWriterAfterRelease'] += 1
     require(ledger(case, final, generation, chosen, proof, passages=passages) == reservation)
-    for _ in range(2):
+    for ordinal in (1, 2):
         with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, 'cold') as reader:
+            reader._guard_sequence_read = ordinal
             movement.watch_passive(case.root, final)
             reader.reply()
             reader.payload('reservation-cold', digest, proof)

@@ -1461,8 +1461,11 @@ class Run:
         self.report["case"] = "FIRST_RESERVATION"
         for ordinal, (route, writer_first, case, journey) in enumerate(journeys, 1):
             self.progress.mark("first-reservation", ordinal)
-            qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
-            qualify(self, case, route, journey)
+            if writer_first:
+                first_reservation.writer_first(self, case, route, journey)
+            else:
+                with first_reservation.guard_sequence(self.report, route, ordinal):
+                    first_reservation.guard_first(self, case, route, journey)
         import later_word_save
         require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
         self.no_actors()
