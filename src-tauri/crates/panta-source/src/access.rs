@@ -497,3 +497,7 @@ impl PantaAccess {
 #[cfg(test)]
 #[path = "collection_request_tests.rs"]
 mod collection_request_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "first_use_tests.rs"]
+mod first_use_tests;
