@@ -25,22 +25,21 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     node.type = 'button'; node.addEventListener('click', run);
     return node;
   }
-  const trigger = button('Saved criteria', toggle);
+  const criteriaTitle = 'Saved criteria';
+  const trigger = button(criteriaTitle, toggle);
   const panel = el('section', undefined, 'saved-panta-criteria');
   panel.id = 'saved-panta-criteria'; panel.hidden = true;
-  const title = el('h3', 'Saved criteria'); title.id = 'saved-panta-criteria-heading'; title.tabIndex = -1;
-  panel.setAttribute('aria-labelledby', title.id);
+  panel.setAttribute('aria-label', criteriaTitle);
   trigger.setAttribute('aria-controls', panel.id); trigger.setAttribute('aria-expanded', 'false');
-  const status = el('p', '', 'vacancy-notice'); status.setAttribute('role', 'status');
+  let title: HTMLHeadingElement;
+  let status: HTMLParagraphElement;
   let currentMessage: HTMLSpanElement | null = null;
   const earlierMessages = new Map<HTMLSpanElement, [HTMLSpanElement, HTMLBRElement]>();
-  const body = el('div');
-  const actions = el('div', undefined, 'actions');
-  const cancel = button('Cancel', cancelCurrent);
-  const actionArea = el('div', undefined, 'actions'); actionArea.append(actions, cancel);
-  panel.append(title, status);
-  if (identity) panel.append(identity);
-  panel.append(body, actionArea);
+  let body: HTMLDivElement;
+  let actions: HTMLDivElement;
+  let actionArea: HTMLDivElement;
+  let cancel: HTMLButtonElement | undefined;
+  let cancelPreparation: Preparation | null = null;
   const reading = watchReadingPosition(doc);
   let answerVisit: AbortController | undefined;
   let alive = true;
@@ -115,8 +114,32 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     focusWithoutMovingReadingPosition(destination);
     if (doc.activeElement === destination) revealAnswer(destination);
   }
+  function comparisonAction(label: string, run: () => void) {
+    const control = button(label, () => {
+      if (attached() && !panel.hidden && panel.contains(control)) run();
+    });
+    return control;
+  }
+  function showCancel(label: string) {
+    if (cancel && cancelPreparation === prepared) {
+      cancel.textContent = label;
+      return;
+    }
+    const preparation = prepared;
+    const former = cancel;
+    const control = comparisonAction(label, () => {
+      if (control === cancel && prepared === preparation) cancelCurrent();
+    });
+    cancel = control;
+    cancelPreparation = preparation;
+    if (former) {
+      const focused = doc.activeElement === former;
+      former.replaceWith(control);
+      if (focused) focusWithoutMovingReadingPosition(control);
+    } else actionArea.append(control);
+  }
   function idle(focus?: string) {
-    cancel.textContent = inFlight || unconfirmed ? 'Close' : 'Cancel';
+    showCancel(inFlight || unconfirmed ? 'Close' : 'Cancel');
     const shouldFocus = !!focus && ownsFocus();
     resetComparison();
     if (snapshot) {
@@ -125,12 +148,12 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
         working = el('p', '', 'supporting'); body.append(working); describeWorking();
       } else body.append(el('p', 'No saved criteria for this goal.'));
       if (!inFlight) {
-        if (snapshot.criteria) actions.append(button(actionLabels.fill, () => prepare('fill')));
-        actions.append(button(actionLabels.save, () => prepare('save')));
-        if (snapshot.criteria) actions.append(button(actionLabels.remove, () => prepare('remove')));
+        if (snapshot.criteria) actions.append(comparisonAction(actionLabels.fill, () => prepare('fill')));
+        actions.append(comparisonAction(actionLabels.save, () => prepare('save')));
+        if (snapshot.criteria) actions.append(comparisonAction(actionLabels.remove, () => prepare('remove')));
       }
     }
-    actions.append(button('Check saved criteria again', () => void check()));
+    actions.append(comparisonAction('Check saved criteria again', () => void check()));
     if (shouldFocus && focus) focusAction(focus);
   }
   function revealAnswer(anchor: HTMLElement) {
@@ -173,7 +196,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     // Retain a connected focus target without letting the old, taller comparison scroll it away.
     if (body.contains(doc.activeElement) || actions.contains(doc.activeElement)) focusWithoutMovingReadingPosition(title);
     resetComparison(); busy = operation;
-    cancel.textContent = operation === 'change' || inFlight || unconfirmed ? 'Close' : 'Cancel';
+    showCancel(operation === 'change' || inFlight || unconfirmed ? 'Close' : 'Cancel');
     report(message);
     const anchor = doc.activeElement === trigger ? trigger : title;
     revealAnswer(anchor);
@@ -182,12 +205,27 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   function close(restore = ownsFocus()) {
     answerVisit?.abort(); answerVisit = undefined;
     token++; prepared = null; busy = null; snapshot = null;
-    panel.hidden = true; trigger.setAttribute('aria-expanded', 'false'); resetComparison(); report('');
+    panel.hidden = true; trigger.setAttribute('aria-expanded', 'false');
+    panel.replaceChildren();
+    working = currentMessage = null;
+    earlierMessages.clear();
+    cancel = undefined; cancelPreparation = null;
     if (restore && alive && trigger.isConnected) focusWorkspaceControl(trigger);
   }
   function toggle() {
     if (!attached()) return;
     if (!panel.hidden) { close(); return; }
+    title = el('h3', criteriaTitle); title.tabIndex = -1;
+    status = el('p', '', 'vacancy-notice'); status.setAttribute('role', 'status');
+    body = el('div');
+    actions = el('div', undefined, 'actions');
+    actionArea = el('div', undefined, 'actions'); actionArea.append(actions);
+    showCancel('Cancel');
+    const content = doc.createDocumentFragment();
+    content.append(title, status);
+    if (identity) content.append(identity);
+    content.append(body, actionArea);
+    panel.append(content);
     panel.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     void check();
   }
@@ -250,21 +288,20 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     }
     const shouldFocus = ownsFocus();
     if (shouldFocus) focusWithoutMovingReadingPosition(title);
-    prepared = comparison; resetComparison(); cancel.textContent = 'Cancel'; report('');
+    prepared = comparison; resetComparison(); showCancel('Cancel'); report('');
     if (operation === 'fill') body.append(el('p', 'Fill the form with the saved criteria? This will replace your current terms and filters.'));
     if (operation === 'save') body.append(el('p', snapshot.criteria ? 'Replace the saved criteria with the current form?' : 'Save these criteria on this device for this goal?'));
     if (operation === 'remove') body.append(el('p', 'Remove the saved criteria for this goal? The current form stays as it is.'));
     if (snapshot.criteria) body.append(el('h4', 'Currently saved'), facts(snapshot.criteria));
     if (operation !== 'remove') body.append(el('h4', 'Current form'), facts(formValues));
-    actions.append(button(confirmationLabels[operation], confirm));
+    actions.append(comparisonAction(confirmationLabels[operation], () => confirm(comparison)));
     if (shouldFocus && doc.activeElement === title) revealWorkspaceControl(title, body.firstElementChild as HTMLElement | null);
   }
   function stillSame(comparison: Preparation) {
     return version === comparison.version && samePantaCriteria(controls.read(), comparison.form);
   }
-  function confirm() {
-    const comparison = prepared;
-    if (!attached() || panel.hidden || !comparison || busy || inFlight) return;
+  function confirm(comparison: Preparation) {
+    if (!attached() || panel.hidden || prepared !== comparison || busy || inFlight) return;
     prepared = null;
     if (!stillSame(comparison)) {
       report('Your form changed. Review the current values again.'); idle(actionLabels[comparison.operation]); return;

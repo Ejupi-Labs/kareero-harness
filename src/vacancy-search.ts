@@ -817,7 +817,7 @@ export function mountVacancySearch(
     resultActions.clear();
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
-    const panel = el('section');
+    const panel = el(screen === 'brief' && !busy ? 'div' : 'section');
     const home = screen === 'home' && !busy;
     if (!home) shelf.group.remove();
     if (references) references.hidden = !home;
