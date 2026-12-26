@@ -914,13 +914,102 @@ def opened_note_evidence(app, panel, stage, *words):
          and 'BUSY' not in region['states'] and all(present(branch, word) for word in words), stage)
 
 
+def open_empty_note_editor(app, panel):
+    company_name, _ = panel
+
+    def anchors(tree):
+        company, note = note_binding(tree, panel, 'control')
+        branch = [row for row in tree if inside(row, note['path'])]
+        company_title = only((row for row in tree if row['role'] == 'heading'
+                              and values(row) == {company_name} and 'VISIBLE' in row['states']), 'control')
+        note_title = only((row for row in branch if row['path'] == (*note['path'], 0)
+                           and row['role'] == 'heading' and values(row) == {NOTE_REGION}
+                           and 'VISIBLE' in row['states']), 'control')
+        descriptions = tuple(only((row for row in branch if row['role'] == 'paragraph'
+                                   and values(row) == {text} and ENABLED <= row['states']
+                                   and row['path'][:-1] == note['path']), 'control')
+                             for text in (company_name, NOTE_PRIVACY))
+        bound = tuple(native_binding(row, 'control') for row in
+                      (company, note, company_title, note_title, *descriptions))
+        need(len({identity for identity, _ in bound}) == len(bound), 'control')
+        return note, branch, bound
+
+    def keyboard_controls(tree):
+        return [row for row in tree if 'FOCUSED' in row['states']
+                and ('FOCUSABLE' in row['states'] or row['role'] in BUTTONS + ENTRIES + SELECTS)]
+
+    def focused(tree, control):
+        need(keyboard_controls(tree) == [control] and 'SHOWING' in control['states'], 'focus')
+        app.visible(control)
+        keyboard(app)
+
+    def start():
+        add, tree = focus(app, panel, 'Add note')
+        note, branch, bound = anchors(tree)
+        need('BUSY' not in note['states'] and add is scoped_control(tree, panel, 'Add note')
+             and present(branch, 'No private note saved.'), 'control')
+        native_binding(add, 'control')
+        need(not any(row['name'] in ('Your private note', 'Save note', 'Cancel') for row in branch), 'control')
+        focused(tree, add)
+        deadline = time.monotonic() + 15
+        app.key('Return')
+        return branch, bound, deadline
+
+    def observe(before, bound, deadline):
+        original_buttons = {(native_binding(row, 'control'), row['name'])
+                            for row in before if row['role'] in BUTTONS}
+        original_add = next(binding for binding, name in original_buttons if name == 'Add note')
+
+        def read(*, allow_pending):
+            need(time.monotonic() < deadline, 'focus')
+            tree = snapshot(app)
+            need(time.monotonic() < deadline, 'focus')
+            note, branch, current = anchors(tree)
+            need(current == bound, 'control')
+            if allow_pending and (branch == before or 'BUSY' in note['states']):
+                waiting = [(native_binding(row, 'control'), row['name'])
+                           for row in branch if row['role'] in BUTTONS]
+                need(len(waiting) == len(set(waiting)) and set(waiting) <= original_buttons
+                     and not any(row['name'] == 'Your private note' for row in branch), 'control')
+                active = [native_binding(row, 'focus') for row in keyboard_controls(tree)]
+                need(active in ([], [original_add]), 'focus')
+                return None
+            need('BUSY' not in note['states'], 'control')
+            need(not any(row['name'] == 'Add note' for row in branch), 'control')
+            field = scoped_control(tree, panel, 'Your private note', ENTRIES)
+            need(tuple(field.get('note_description_targets', ())) == tuple(
+                identity for identity, _ in bound[-2:]), 'control')
+            need(field.get('raw_note') == '', 'text')
+            save = scoped_control(tree, panel, 'Save note')
+            cancel = scoped_control(tree, panel, 'Cancel')
+            need([row for row in branch if row['role'] in BUTTONS] == [save, cancel], 'control')
+            focused(tree, field)
+            proof = tuple(native_binding(row, 'control') for row in (field, save, cancel))
+            need(len({identity for identity, _ in (*bound, *proof)}) == len(bound) + len(proof), 'control')
+            need(time.monotonic() < deadline, 'focus')
+            return field, proof
+
+        while True:
+            result = read(allow_pending=True)
+            if result is not None:
+                break
+            remaining = deadline - time.monotonic()
+            need(remaining > 0, 'focus')
+            time.sleep(min(.06, remaining))
+        field, proof = read(allow_pending=False)
+        need(proof == result[1], 'control')
+        return field
+
+    with exact_inventory(app):
+        before, bound, deadline = note_step('add', start)
+        return note_step('editing', lambda: observe(before, bound, deadline))
+
+
 def private_save(app, company):
     panel = (company, 'Private note')
     note_step('open', lambda: press(app, panel, 'Open private note'))
     note_step('open', lambda: opened_note_evidence(app, panel, 'control', 'No private note saved.'))
-    note_step('add', lambda: press(app, panel, 'Add note'))
-    field, _ = note_step('editing', lambda: focus(app, panel, 'Your private note', ENTRIES))
-    note_step('editing', lambda: need(field.get('raw_note') == '', 'text'))
+    field = open_empty_note_editor(app, panel)
     note_step('text-input', lambda: write_note_text(app, NOTE))
     note_step('readback', lambda: checked_note_text(app, panel, field, NOTE))
     binding, deadline = note_step('save', lambda: save_verified_note(app, panel, field, NOTE))
