@@ -654,8 +654,7 @@ impl Released {
             &|| {
                 #[cfg(test)]
                 released_read_tests::apply_refusal(&owner);
-                let current =
-                    self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok();
+                let current = self.source.physical_current(&owner).is_ok();
                 #[cfg(test)]
                 released_read_tests::observe(released_read_tests::Cut::Child);
                 current
