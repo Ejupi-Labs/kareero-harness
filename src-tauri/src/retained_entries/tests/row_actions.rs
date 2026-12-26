@@ -1,3 +1,5 @@
+mod competing_removal;
+
 use super::*;
 use crate::{
     pending_source_store,
