@@ -947,6 +947,177 @@ function assertFirstCapturedAnswers(view: ReturnType<typeof mount>) {
   expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(true);
 }
 
+describe('protecting a manual packet on a nonlocal return from Browser attachments', () => {
+  const entered = { goalId: goal.id, listingId: fixtureId(881), title: 'Entered stream survey',
+    employer: null, url: 'https://manual-fixture.example/jobs/stream', excerpt: 'Record field observations.',
+    enteredAt: goal.createdAt };
+  const manualScope = { goalId: goal.id, vacancyId: 'manual:' + entered.listingId };
+  const posting: PostingChoice = {
+    selection: { ...manualScope, postingIndex: null, revision: 'c'.repeat(64) },
+    source: { ...manualScope, goalTitle: goal.title, listingId: entered.listingId, listingTitle: entered.title,
+      provider: 'Manual', postingIndex: null, source: null, observedAt: entered.enteredAt, lastCheckedAt: null,
+      referenceState: 'entered', advertisedType: null, manualObservation: entered },
+  };
+  const words = 'My newer draft for the entered stream survey.';
+
+  async function visit(origin: Entry, label: 'Cancel' | 'Return to saved documents') {
+    const peer = publicApplicationPeer(false, false, label === 'Cancel' && origin === 'Direct' ? 'other' : 'exact');
+    const operation = { ...manualScope, operationId: fixtureId(882), digest: 'c'.repeat(64) };
+    let receipt: Saved | undefined;
+    let complete!: (value: Saved) => void;
+    const pending = new Promise<Saved>(done => { complete = done; });
+    const manualSave = vi.fn(() => pending);
+    const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as AssessmentScope | undefined;
+      if (command === 'get_goal_agent_session') {
+        const session = await peer.native(command, args) as AgentSnapshot;
+        return args?.input && (args.input as AssessmentScope).goalId === goal.id ? { ...session,
+          packet: origin === 'Agent' && label === 'Cancel' ? null : session.packet,
+          vacancies: [...session.vacancies, { id: manualScope.vacancyId, title: entered.title,
+            employer: entered.employer, provider: 'Manual', observedAt: entered.enteredAt }],
+        } : session;
+      }
+      if (command === 'get_goal_manual_listing') {
+        expect(args).toEqual({ goalId: goal.id, listingId: entered.listingId });
+        return structuredClone(entered);
+      }
+      if (input?.vacancyId === manualScope.vacancyId) {
+        expect(input.goalId).toBe(goal.id);
+        if (command === 'get_packet_context') return { postings: [posting], facts, history: [] };
+        if (command === 'save_application_packet') {
+          expect(input).toEqual(operation);
+          return manualSave();
+        }
+      }
+      if (command === 'preview_application_packet' &&
+          (args?.input as PacketDraft | undefined)?.selection.vacancyId === manualScope.vacancyId) {
+        const draft = args!.input as PacketDraft;
+        const reviewed = { draft, source: posting.source, reviewedAt: entered.enteredAt, facts: [],
+          documents: { cv: [], letter: [{ style: 'body' as const, text: draft.narrative }] } };
+        receipt = { operation, version: 1, savedAt: entered.enteredAt, reviewed };
+        return { operation, reviewed, questions: [] };
+      }
+      return peer.native(command, args);
+    });
+    const access = { ...peer, native };
+    const external = installPeer(access);
+    const view = mount(access);
+    await openPublicApplication(view, origin);
+    await press(historyRow(view.panel(), finishedOriginal));
+    await press(button(view.panel(), 'Review Word attachments'));
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    const area = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    if (label === 'Cancel' && !buttons(area, label).length) throw new Error('Expected the nonlocal switch offer');
+    const opener = button(area, label);
+
+    const row = [...view.root.querySelectorAll<HTMLElement>('.agent-vacancy')]
+      .find(item => item.querySelector('h4')?.textContent === entered.title)!;
+    await press(button(row, 'View saved listing'));
+    await press(button(view.root, 'Prepare application packet'));
+    const panel = view.root.querySelector<HTMLElement>('.agent-manual-packet .packet-editor')!;
+    setText(panel, 'Why are you applying?', words);
+    const answer = field(panel, 'Why are you applying?') as HTMLTextAreaElement;
+    answer.setSelectionRange(2, 12, 'backward');
+    const key = 'application-packet-pending.' + goal.id + '.' + manualScope.vacancyId;
+    function unchanged() {
+      expect(panel.isConnected).toBe(true);
+      expect(answer.isConnected).toBe(true);
+      expect(answer.value).toBe(words);
+      expect([answer.selectionStart, answer.selectionEnd, answer.selectionDirection]).toEqual([2, 12, 'backward']);
+    }
+    function noExternalAction() {
+      expect(external.fetch).not.toHaveBeenCalled();
+      expect(external.openedWindow).not.toHaveBeenCalled();
+      expect(peer.session().applications).toEqual([]);
+    }
+    return { view, peer, area, panel, opener, unchanged, noExternalAction, manualSave, key, operation,
+      finishSave: () => complete(structuredClone(receipt!)) };
+  }
+
+  it.each([
+    ['Direct', 'Cancel'], ['Direct', 'Return to saved documents'],
+    ['Agent', 'Cancel'], ['Agent', 'Return to saved documents'],
+  ] as const)('protects the manual words through Keep and explicit discard on %s %s', async (origin, label) => {
+    const f = await visit(origin, label);
+    await press(f.opener);
+    const keep = button(f.panel, 'Keep editing');
+    const stale = button(f.panel, 'Discard edits and continue');
+    expect(document.activeElement).toBe(keep);
+    await press(keep);
+    expect(document.activeElement).toBe(f.opener);
+    stale.click();
+    await settle();
+    f.unchanged();
+    await press(f.opener);
+    await press(button(f.panel, 'Discard edits and continue'));
+    expect(f.panel.isConnected).toBe(false);
+    expect(f.view.panel().textContent).toContain(publicOriginal.commitReceiptId);
+    expect(f.view.panel().textContent).toContain(publicOriginal.payload.title);
+    expect(f.view.panel().textContent).not.toContain(words);
+    expect(f.manualSave).not.toHaveBeenCalled();
+    f.noExternalAction();
+  });
+
+  it('refuses a held departure and an invalidated attachment before discarding manual words', async () => {
+    const f = await visit('Direct', 'Cancel');
+    const enter = (target: HTMLElement, type: string, repeat = false) => target.dispatchEvent(
+      new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
+    f.opener.focus();
+    expect(enter(f.opener, 'keydown')).toBe(true);
+    f.opener.click();
+    await settle();
+    const discard = button(f.panel, 'Discard edits and continue');
+    expect(enter(discard, 'keydown', true)).toBe(false);
+    enter(discard, 'keyup');
+    f.unchanged();
+    const files = structuredClone(publicFiles);
+    files[0].sha256 = 'f'.repeat(64);
+    f.peer.attachmentsWith(() => ({ packet: finishedOriginal, attachments: files }));
+    await press(discard);
+    f.unchanged();
+    f.noExternalAction();
+  });
+
+  it('keeps the active Career child and returns to the manual application before departure', async () => {
+    const f = await visit('Agent', 'Return to saved documents');
+    await press(button(f.panel, 'Add a career fact'));
+    const child = f.view.root.querySelector<HTMLElement>('.application-fact-visit')!;
+    setText(child, 'What did you do?', 'My unsaved field measurements.');
+    await press(f.opener);
+    expect(child.isConnected).toBe(true);
+    expect(field(child, 'What did you do?').value).toBe('My unsaved field measurements.');
+    await press(button(child, 'Back to application'));
+    expect(field(f.panel, 'Why are you applying?').value).toBe(words);
+    await press(f.opener);
+    await press(button(f.panel, 'Keep editing'));
+    expect(document.activeElement).toBe(f.opener);
+    f.noExternalAction();
+  });
+
+  it('holds departure through an unresolved manual Save and allows return after its exact receipt', async () => {
+    const f = await visit('Direct', 'Return to saved documents');
+    tick(f.panel, 'I approve this motivation for the letter');
+    await press(button(f.panel, review));
+    await press(button(f.panel, save));
+    expect(f.manualSave).toHaveBeenCalledOnce();
+    const claim = localStorage.getItem(f.key);
+    expect(claim).not.toBeNull();
+    await press(f.opener);
+    expect(f.panel.isConnected).toBe(true);
+    expect(localStorage.getItem(f.key)).toBe(claim);
+    expect(buttons(f.panel, 'Discard edits and continue')).toHaveLength(0);
+    f.finishSave();
+    await settle();
+    expect(localStorage.getItem(f.key)).toBeNull();
+    expect(f.panel.textContent).toContain('Version 1');
+    await press(f.opener);
+    expect(f.panel.isConnected).toBe(false);
+    expect(f.view.panel().textContent).toContain(publicOriginal.commitReceiptId);
+    expect(f.manualSave).toHaveBeenCalledOnce();
+    f.noExternalAction();
+  });
+});
+
 describe('continuing from the personal saved-search packet into the local attachment decision', () => {
   async function openPair(peer: ReturnType<typeof publicApplicationPeer>, beforeInspection?: (view: ReturnType<typeof mount>) => void) {
     const view = mount(peer, !!beforeInspection);
