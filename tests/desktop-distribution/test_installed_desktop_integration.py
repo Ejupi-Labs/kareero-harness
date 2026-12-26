@@ -22,19 +22,20 @@ class IntegratedVisitControls(unittest.TestCase):
         self.pins = {name: 'a' * width for name, width in check.PIN_LENGTHS.items()}
         self.browser = expected_pins()
         self.routes = (
-            ({}, [], 'STEPS', 2),
-            ({'documents': True}, ['--documents'], 'DOCUMENT_STEPS', 2),
-            ({'attachments': True}, ['--attachments'], 'ATTACHMENT_STEPS', 3),
-            ({'first_fact_attachments': True}, ['--first-fact-attachments'], 'FIRST_FACT_ATTACHMENT_STEPS', 3),
-            ({'first_fact_attachment_handback': True}, ['--first-fact-attachment-handback'], 'FIRST_FACT_HANDBACK_STEPS', 3),
-            ({'firefox_assets': self.browser}, ['--firefox-assets', json.dumps(self.browser)], 'FIREFOX_VISIT', 4),
+            ({}, [], check.STEPS, 2),
+            ({'documents': True}, ['--documents'], check.DOCUMENT_STEPS, 2),
+            ({'attachments': True}, ['--attachments'], check.ATTACHMENT_STEPS, 3),
+            ({'first_fact_attachments': True}, ['--first-fact-attachments'], check.FIRST_FACT_ATTACHMENT_STEPS, 3),
+            ({'first_fact_attachment_handback': True}, ['--first-fact-attachment-handback'], check.FIRST_FACT_HANDBACK_STEPS, 3),
+            ({'saved_search': True}, ['--saved-search'], check.contract(saved_search=True)[1], 4),
+            ({'firefox_assets': self.browser}, ['--firefox-assets', json.dumps(self.browser)], check.FIREFOX_VISIT, 4),
         )
         self.arguments = ['installed_inbox_check.py', *[argument for name, pin in self.pins.items()
                           for argument in ('--' + name, pin)]]
 
     def receipt(self, options, steps, windows):
         result = check.new_receipt(self.pins, **options)
-        result.update(outcome='PASS', reason='complete', observations=list(getattr(check, steps)),
+        result.update(outcome='PASS', reason='complete', observations=list(steps),
                       viewports=[{'width': 960, 'height': 700}] * windows, recordsSha256='b' * 64)
         if 'firefox_assets' in options:
             result['permissionReturn'] = 'retained'
@@ -50,11 +51,11 @@ class IntegratedVisitControls(unittest.TestCase):
         return code, output.getvalue()
 
     def test_every_mode_keeps_its_own_complete_and_negative_receipts(self):
-        for options, _, step_name, windows in self.routes:
-            with self.subTest(mode=step_name):
-                complete = self.receipt(options, step_name, windows)
+        for options, _, steps, windows in self.routes:
+            with self.subTest(mode=tuple(options)):
+                complete = self.receipt(options, steps, windows)
                 failed = check.new_receipt(self.pins, **options)
-                failed.update(observations=list(getattr(check, step_name)[:2]))
+                failed.update(observations=list(steps[:2]))
                 self.assertEqual(check.checked_result(complete, self.pins, 0, **options), complete)
                 self.assertEqual(check.checked_result(failed, self.pins, 0, **options), failed)
                 self.assertFalse(check.accepted(failed))
@@ -85,9 +86,9 @@ class IntegratedVisitControls(unittest.TestCase):
                     read.assert_not_called()
 
     def test_each_single_mode_uses_the_same_contract_at_run_recovery_and_summary(self):
-        for options, flags, step_name, windows in self.routes:
-            with self.subTest(mode=step_name):
-                complete = self.receipt(options, step_name, windows)
+        for options, flags, steps, windows in self.routes:
+            with self.subTest(mode=tuple(options)):
+                complete = self.receipt(options, steps, windows)
                 run = ['run', 'archive', 'package']
                 if 'firefox_assets' in options:
                     run += ['--firefox', '/verified/firefox']
@@ -103,7 +104,8 @@ class IntegratedVisitControls(unittest.TestCase):
                 self.assertEqual((code, json.loads(output)), (0, complete))
         for flags, run in (([], ['run', 'archive', 'package', '--firefox', '/verified/firefox']),
                            (self.routes[-1][1], ['run', 'archive', 'package']),
-                           (['--documents'], ['run', 'archive', 'package', '--firefox', '/verified/firefox'])):
+                           (['--documents'], ['run', 'archive', 'package', '--firefox', '/verified/firefox']),
+                           (['--saved-search'], ['run', 'archive', 'package', '--firefox', '/verified/firefox'])):
             with patch.object(check, 'prove_route') as prove:
                 self.assertEqual(self.run_main(flags + run)[0], 2)
                 prove.assert_not_called()
@@ -118,8 +120,9 @@ class IntegratedVisitControls(unittest.TestCase):
         for args, result in (
                 ([], '480s 256'), (['documents'], '480s 256'), (['attachments'], '480s 256'),
                 (['first-fact-attachments'], '480s 256'), (['first-fact-attachment-handback'], '720s 256'),
-                (['firefox', '/verified/output'], '480s 768'), (['firefox'], ''),
+                (['saved-search'], '960s 256'), (['firefox', '/verified/output'], '480s 768'), (['firefox'], ''),
                 (['firefox', 'documents'], ''), (['documents', 'firefox'], ''),
+                (['firefox', '/verified/output', 'saved-search'], ''), (['saved-search', 'firefox', '/verified/output'], ''),
                 (['first-fact-attachment-handback', 'firefox'], ''), (['unknown'], '')):
             with self.subTest(args=args):
                 process = subprocess.run(['bash', '--noprofile', '--norc', '-c',
