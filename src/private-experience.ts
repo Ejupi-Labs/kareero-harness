@@ -26,7 +26,7 @@ function paragraph(text: string, className = '') {
   return element;
 }
 
-function control(text: string, activate: () => void) {
+function control(text: string, activate: (event: MouseEvent) => void) {
   const element = document.createElement('button');
   element.type = 'button';
   element.textContent = text;
@@ -48,7 +48,8 @@ export function mountPrivateExperience(options: {
   current: () => boolean;
   ordinary?: {
     captureFocus: (trigger: HTMLElement, duringFocusIn?: boolean) => { owns(): boolean; release(): void };
-    protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) => void;
+    protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) =>
+      ((opener: HTMLButtonElement, field: HTMLTextAreaElement) => void) | void;
   };
 }): { dispose(): void; mayLeave(): boolean } {
   const { root, target, employer, port, current, ordinary } = options;
@@ -87,7 +88,7 @@ export function mountPrivateExperience(options: {
   const lifetime = new AbortController();
   let active: Action | null = null;
   const activationControls = new Set<EventTarget>();
-  ordinary?.protectActivation(activationControls, lifetime.signal);
+  const protectReplacement = ordinary?.protectActivation(activationControls, lifetime.signal);
   let disposed = false;
   let editorIdentity = 0;
 
@@ -162,8 +163,8 @@ export function mountPrivateExperience(options: {
     return node.isConnected && panel.contains(node) && live() && !active && (!ordinary || !doc.hidden);
   }
 
-  function panelButton(label: string, activate: () => void) {
-    const button = control(label, () => { if (admitsControl(button)) activate(); });
+  function panelButton(label: string, activate: (event: MouseEvent) => void) {
+    const button = control(label, event => { if (admitsControl(button)) activate(event); });
     return button;
   }
 
@@ -171,12 +172,13 @@ export function mountPrivateExperience(options: {
     panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
   }
 
-  function render(focus = false, preferredAction?: string, outcome?: string) {
+  function render(focus = false, preferredAction?: string, outcome?: string, editOpener?: HTMLButtonElement) {
     if (!live()) return;
+    let editor: HTMLTextAreaElement | undefined;
     const content = doc.createDocumentFragment();
     const actions = document.createElement('div');
     actions.className = 'private-experience-actions';
-    function action(label: string, activate: () => void, primary = false) {
+    function action(label: string, activate: (event: MouseEvent) => void, primary = false) {
       const button = panelButton(label, activate);
       if (primary) button.setAttribute('data-note-focus', '');
       button.disabled = !!active;
@@ -203,11 +205,11 @@ export function mountPrivateExperience(options: {
       action('Open private note', () => void run('open'), true);
     } else if (view === 'reading' && note) {
       content.append(paragraph(note.text ?? 'No private note saved.', 'private-experience-text'));
-      action(note.text === null ? 'Add note' : 'Edit note', () => {
+      const edit = action(note.text === null ? 'Add note' : 'Edit note', event => {
         view = 'editing';
         draft = note?.text ?? '';
         status.textContent = '';
-        render(true);
+        render(true, undefined, undefined, event.detail === 0 ? edit : undefined);
       }, true);
       if (note.text !== null) action('Remove note', () => {
         view = 'remove';
@@ -231,6 +233,7 @@ export function mountPrivateExperience(options: {
       const label = document.createElement('label');
       label.textContent = 'Your private note';
       const input = document.createElement('textarea');
+      editor = input;
       input.id = noteIdentity + '-field-' + ++editorIdentity;
       label.htmlFor = input.id;
       input.setAttribute('aria-describedby', employerLabel.id + ' ' + privacy.id);
@@ -277,6 +280,7 @@ export function mountPrivateExperience(options: {
       if (preferredAction && button.textContent === preferredAction) preferred = button;
     }
     panel.replaceChildren(content);
+    if (editOpener && editor && protectReplacement) protectReplacement(editOpener, editor);
     if (outcome !== undefined) status.textContent = outcome;
     panel.setAttribute('aria-busy', active ? 'true' : 'false');
     if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');

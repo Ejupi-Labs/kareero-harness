@@ -169,17 +169,24 @@ export function mountFollowedCompanies(
   }
 
   function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
-    let activation: { key: string; control: EventTarget } | undefined;
+    let activation: { key: string; control: EventTarget; enter: boolean } | undefined;
+    let replacement: HTMLTextAreaElement | undefined;
     const blockedKeys = new Set<string>();
     doc.addEventListener('keydown', event => {
       const key = verifiedOpeningActivationKey(event);
-      if (!key || !event.target || !controls.has(event.target)) return;
+      if (!key || !event.target) return;
+      if (replacement && event.repeat && event.key === 'Enter' && key === activation?.key && event.target === replacement
+        && replacement.isConnected && doc.activeElement === replacement) {
+        event.preventDefault();
+        return;
+      }
+      if (!controls.has(event.target)) return;
       if (event.repeat || activation || blockedKeys.has(key)
         || (blockDisabled && (event.target as HTMLButtonElement).getAttribute('aria-disabled') === 'true')) {
         if (activation?.key !== key) blockedKeys.add(key);
         event.preventDefault();
       } else if (!event.defaultPrevented) {
-        activation = { key, control: event.target };
+        activation = { key, control: event.target, enter: event.key === 'Enter' };
       }
     }, { signal, capture: true });
     doc.addEventListener('keyup', event => {
@@ -190,11 +197,22 @@ export function mountFollowedCompanies(
         // A release belongs to the control that received the press.
         if (event.target !== activation.control) event.preventDefault();
         activation = undefined;
+        replacement = undefined;
       }
     }, { signal, capture: true });
-    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
+    doc.addEventListener('focusout', event => {
+      if (event.target === replacement) replacement = undefined;
+    }, { signal, capture: true });
+    const releaseKeys = () => {
+      activation = undefined;
+      replacement = undefined;
+      blockedKeys.clear();
+    };
     view.addEventListener('blur', releaseKeys, { signal });
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
+    return (opener: HTMLButtonElement, field: HTMLTextAreaElement) => {
+      if (activation?.control === opener && activation.enter) replacement = field;
+    };
   }
 
   function focusLease(
