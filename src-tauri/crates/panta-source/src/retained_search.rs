@@ -196,18 +196,35 @@ pub(crate) struct RetainedAdmission {
     brief: ReviewedBrief,
 }
 
-fn check_capacity(db: &Rows<'_>, goal: Uuid) -> Result<(), AccessError> {
-    let full: bool = db.query_row(
+fn exceeds_capacity(
+    db: &Rows<'_>,
+    goal: Uuid,
+    goal_offset: usize,
+    profile_offset: usize,
+) -> Result<bool, AccessError> {
+    let query = if db.has_removal_index() {
+        "SELECT EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
+                       WHERE goal=?1 AND removed=0 LIMIT 1 OFFSET ?2)
+             OR EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
+                       WHERE removed=0 LIMIT 1 OFFSET ?3)"
+    } else {
         "SELECT EXISTS(SELECT 1 FROM retained_collections WHERE goal=?1 LIMIT 1 OFFSET ?2)
-             OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET ?3)",
-        params![
-            goal.to_string(),
-            MAX_GOAL_COLLECTIONS - 1,
-            MAX_PROFILE_COLLECTIONS - 1
-        ],
-        |r| r.get(0),
-    )?;
-    if full {
+             OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET ?3)"
+    };
+    Ok(db.query_row(
+        query,
+        params![goal.to_string(), goal_offset, profile_offset],
+        |row| row.get(0),
+    )?)
+}
+
+fn check_capacity(db: &Rows<'_>, goal: Uuid) -> Result<(), AccessError> {
+    if exceeds_capacity(
+        db,
+        goal,
+        MAX_GOAL_COLLECTIONS - 1,
+        MAX_PROFILE_COLLECTIONS - 1,
+    )? {
         return Err(AccessError::CollectionCapacity);
     }
     Ok(())
@@ -275,25 +292,35 @@ fn uuid(text: &str) -> Result<Uuid, AccessError> {
 }
 
 fn shelf(db: &Rows<'_>, goal: Uuid) -> Result<Vec<RetainedSearchHeader>, AccessError> {
-    let overflow:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM retained_collections WHERE goal=?1 LIMIT 1 OFFSET 16) OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET 64)",[goal.to_string()],|r|r.get(0))?;
-    if overflow {
+    if exceeds_capacity(db, goal, MAX_GOAL_COLLECTIONS, MAX_PROFILE_COLLECTIONS)? {
         return Err(UNAVAILABLE);
     }
     // Left joins preserve visible damage; a missing parent or an invalid charge must not
     // be misreported as an empty shelf. Check sizes before extracting any stored blob.
-    let query = "SELECT CASE WHEN length(CAST(c.collection AS BLOB))=36 THEN c.collection END,
+    let (source, live) = if db.has_removal_index() {
+        (
+            "retained_collections c INDEXED BY active_collections_by_goal",
+            " AND c.removed=0",
+        )
+    } else {
+        ("retained_collections c", "")
+    };
+    let query = format!(
+        "SELECT CASE WHEN length(CAST(c.collection AS BLOB))=36 THEN c.collection END,
         CASE WHEN length(CAST(c.brief AS BLOB))=36 THEN c.brief END,c.created,length(c.header),
         CASE WHEN length(c.header) BETWEEN 1 AND 4096 THEN c.header END,
         CASE WHEN length(CAST(a.consent AS BLOB))=36 THEN a.consent END,
         CASE WHEN length(CAST(a.brief AS BLOB))=36 THEN a.brief END,
         CASE WHEN length(a.operation)=32 THEN a.operation END,a.started,c.provider='Panta',
         CASE WHEN length(x.origin)=32 THEN x.origin END
-        FROM retained_collections c LEFT JOIN collection_attempts x ON x.collection=c.collection AND x.ordinal=1
-        LEFT JOIN attempts a ON a.consent=x.consent WHERE c.goal=?1 ORDER BY c.created,c.collection LIMIT 1 OFFSET ?2";
+        FROM {source} LEFT JOIN collection_attempts x ON x.collection=c.collection AND x.ordinal=1
+        LEFT JOIN attempts a ON a.consent=x.consent WHERE c.goal=?1{live}
+        ORDER BY c.created,c.collection LIMIT 1 OFFSET ?2"
+    );
     let mut results = Vec::new();
     for offset in 0..MAX_GOAL_COLLECTIONS {
         let header = db
-            .query_row(query, params![goal.to_string(), offset], |row| {
+            .query_row(&query, params![goal.to_string(), offset], |row| {
                 Ok(read_header(row, goal))
             })
             .optional()?
@@ -919,6 +946,7 @@ use retained_settlement::FirstSettlement;
 #[cfg(target_os = "linux")]
 pub use retained_settlement::{
     RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult, RetainedFirstWitness,
+    RetainedForgetReview, RetainedForgetStatus,
 };
 
 #[cfg(target_os = "linux")]

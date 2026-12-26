@@ -5,17 +5,20 @@ use crate::{
     retained_search::{
         RetainedAdmission,
         retained_settlement::{
-            FirstCharge, FirstSettlement, settle_first_rows, validate_first_structure,
-            validate_links, verify_first_in_flight, verify_first_settled,
+            FirstCharge, FirstSettlement, RetainedForgetReview, has_removed_charge, prepare_forget,
+            prepare_removed_settlement, settle_first_rows, validate_first_structure,
+            validate_links, verify_first_in_flight, verify_first_settled, verify_forgotten,
+            verify_removed_settlement,
         },
     },
 };
 use private_sqlite::{
-    PreparedPairResult, PrivateStoreUnavailable, initialize_panta_history, read_panta_history,
-    write_panta_history,
+    PreparedPairResult, PrivateStoreUnavailable, forget_panta_first, initialize_panta_history,
+    read_panta_history, settle_removed_panta_first, write_panta_history,
 };
 use rusqlite::params;
 use std::{
+    cell::Cell,
     path::Path,
     sync::{
         Arc,
@@ -250,6 +253,34 @@ impl ProtectedBudget {
         })
     }
 
+    pub(crate) fn forget_first(&self, review: &RetainedForgetReview) -> Result<(), AccessError> {
+        self.verify()?;
+        let writer = self.history.reopen_writable()?;
+        let pair = writer.pair()?;
+        let binding = self.binding();
+        let result = forget_panta_first(
+            pair,
+            &writer,
+            &binding,
+            |rows| {
+                let rows = Rows::Protected(rows);
+                validate_links(&rows, binding).map_err(|_| PrivateStoreUnavailable)?;
+                prepare_forget(&rows, binding, review).map_err(|_| PrivateStoreUnavailable)
+            },
+            |rows| {
+                let rows = Rows::Protected(rows);
+                validate_links(&rows, binding).map_err(|_| PrivateStoreUnavailable)?;
+                verify_forgotten(&rows, binding, review).map_err(|_| PrivateStoreUnavailable)
+            },
+        );
+        match result {
+            PreparedPairResult::CommittedCandidate(()) | PreparedPairResult::CheckOriginal => {
+                Ok(())
+            }
+            PreparedPairResult::RolledBack => Err(UNAVAILABLE),
+        }
+    }
+
     pub(crate) fn settle_first(
         &self,
         charge: &FirstCharge,
@@ -257,10 +288,75 @@ impl ProtectedBudget {
         now: i64,
     ) -> Result<(), AccessError> {
         let binding = self.binding();
-        let expected = self.write(None, |rows| {
-            settle_first_rows(rows, binding, charge, evidence, now)
-        })?;
+        let mut evidence = Some(evidence);
+        let mut removed = false;
+        let result = self.write(None, |rows| {
+            if has_removed_charge(rows, binding, charge)? {
+                // Refuse the ordinary writer before consuming the detached evidence.
+                removed = true;
+                return Err(UNAVAILABLE);
+            }
+            settle_first_rows(
+                rows,
+                binding,
+                charge,
+                evidence.take().ok_or(UNAVAILABLE)?,
+                now,
+            )
+        });
+        if removed {
+            return self.settle_removed_first(charge, evidence.take().ok_or(UNAVAILABLE)?, now);
+        }
+        let expected = result?;
         self.read(|rows| verify_first_settled(rows, binding, charge, expected))
+    }
+
+    fn settle_removed_first(
+        &self,
+        charge: &FirstCharge,
+        evidence: FirstSettlement,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        self.verify()?;
+        let pair = self.history.pair()?;
+        let binding = self.binding();
+        let expected = Cell::new(None);
+        let result = settle_removed_panta_first(
+            pair,
+            &self.history,
+            &binding,
+            |rows| {
+                let rows = Rows::Protected(rows);
+                validate_links(&rows, binding).map_err(|_| PrivateStoreUnavailable)?;
+                let (payload, proof) =
+                    prepare_removed_settlement(&rows, binding, charge, evidence, now)
+                        .map_err(|_| PrivateStoreUnavailable)?;
+                expected.set(Some(proof));
+                Ok(payload)
+            },
+            |rows| {
+                let rows = Rows::Protected(rows);
+                validate_links(&rows, binding).map_err(|_| PrivateStoreUnavailable)?;
+                verify_removed_settlement(
+                    &rows,
+                    binding,
+                    charge,
+                    expected.get().ok_or(PrivateStoreUnavailable)?,
+                )
+                .map_err(|_| PrivateStoreUnavailable)
+            },
+        );
+        match result {
+            PreparedPairResult::CommittedCandidate(()) => {
+                let expected = expected.get().ok_or(UNAVAILABLE)?;
+                self.read(|rows| verify_removed_settlement(rows, binding, charge, expected))
+            }
+            PreparedPairResult::RolledBack => Err(UNAVAILABLE),
+            PreparedPairResult::CheckOriginal => {
+                self.disputed.store(true, Ordering::Release);
+                Err(UNAVAILABLE)
+            }
+        }
     }
 
     pub(crate) fn settle(

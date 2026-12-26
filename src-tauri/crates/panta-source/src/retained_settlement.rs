@@ -8,8 +8,13 @@ use crate::{
     AccessError, PageRead, ProviderFailure, ReadFailure, ReadOperation, RetryDelay, ReviewedBrief,
     budget::{Rows, Settlement, retry_deadline, settle_rows},
 };
+use private_sqlite::{
+    PantaFirstIdentity, PantaForget, PantaOutcomeWitness, PantaRemovedAccounting,
+    PantaRemovedSettlement,
+};
 use retained_outcome::{Binding, decode, encode};
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub use super::retained_outcome::{
@@ -84,7 +89,7 @@ impl ChargedSearchStart {
 
 /// Native comparison evidence for one validated first link. The projection
 /// may omit private operation information or normalize display fields.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RetainedFirstWitness {
     store: [u8; 32],
     goal: Uuid,
@@ -98,7 +103,131 @@ pub struct RetainedFirstWitness {
     commit: Option<FirstCommit>,
 }
 
+/// A native, single-use review of the exact first result that was displayed.
+pub struct RetainedForgetReview {
+    witness: RetainedFirstWitness,
+    operation: Uuid,
+}
+
+impl RetainedForgetReview {
+    pub fn operation(&self) -> Uuid {
+        self.operation
+    }
+    pub fn goal(&self) -> Uuid {
+        self.witness.goal
+    }
+    pub fn collection(&self) -> Uuid {
+        self.witness.collection
+    }
+    pub fn consent(&self) -> Uuid {
+        self.witness.consent
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetainedForgetStatus {
+    Confirmed,
+    Uncertain,
+}
+
+impl RetainedFirstWitness {
+    fn identity(&self) -> PantaFirstIdentity {
+        PantaFirstIdentity {
+            goal: self.goal,
+            collection: self.collection,
+            brief: self.brief,
+            consent: self.consent,
+            started: self.started,
+            operation: self.operation,
+            origin: self.origin,
+        }
+    }
+}
+
 impl CurrentRetainedGoal<'_> {
+    pub fn review_forget(
+        &self,
+        origin: &RetainedShelfOrigin,
+        witness: &RetainedFirstWitness,
+    ) -> Result<RetainedForgetReview, AccessError> {
+        let history = self.original_forget_history(origin)?;
+        if witness.goal != self.goal || witness.store != history.binding() {
+            return Err(AccessError::NoCurrentReview);
+        }
+        history.read(|rows| {
+            exact_forget_witness(rows, witness)?;
+            Ok(RetainedForgetReview {
+                witness: witness.clone(),
+                operation: Uuid::new_v4(),
+            })
+        })
+    }
+
+    pub fn confirm_forget(
+        &self,
+        origin: &RetainedShelfOrigin,
+        review: RetainedForgetReview,
+    ) -> Result<RetainedForgetStatus, AccessError> {
+        let history = self.original_forget_history(origin)?;
+        if review.goal() != self.goal || review.witness.store != history.binding() {
+            return Err(AccessError::NoCurrentReview);
+        }
+        history.forget_first(&review)?;
+        // Read independently through the original passive owner, including after an
+        // ambiguous writer acknowledgement. Do not retry the mutation.
+        Ok(
+            if history
+                .read(|rows| verify_forgotten(rows, history.binding(), &review))
+                .is_ok()
+            {
+                RetainedForgetStatus::Confirmed
+            } else {
+                RetainedForgetStatus::Uncertain
+            },
+        )
+    }
+
+    pub fn check_forget(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        operation: Uuid,
+    ) -> Result<RetainedForgetStatus, AccessError> {
+        let history = self.original_forget_history(origin)?;
+        if operation.is_nil() {
+            return Err(AccessError::NoCurrentReview);
+        }
+        history.read(|rows| {
+            if !rows.has_removal_index() {
+                return Err(AccessError::NoCurrentReview);
+            }
+            Ok(
+                if removed_link(rows, history.binding(), self.goal, collection, consent)?
+                    .is_some_and(|link| link.operation == operation)
+                {
+                    RetainedForgetStatus::Confirmed
+                } else {
+                    RetainedForgetStatus::Uncertain
+                },
+            )
+        })
+    }
+
+    fn original_forget_history<'b>(
+        &self,
+        origin: &'b RetainedShelfOrigin,
+    ) -> Result<&'b crate::budget::ProtectedBudget, AccessError> {
+        if self.goal != origin.goal {
+            return Err(AccessError::NoCurrentReview);
+        }
+        let ShelfStore::Protected(history) = &origin.original else {
+            return Err(AccessError::NoCurrentReview);
+        };
+        history.verify_profile(&self.searches.profile)?;
+        Ok(history)
+    }
+
     /// Compute from the same pinned store and goal as the shelf. This is purely
     /// local; a final caller may repeat it under the current reply authority.
     pub fn with_original_first_result<T>(
@@ -147,20 +276,9 @@ impl CurrentRetainedGoal<'_> {
                 brief_id: first.brief_id,
                 start_consent: consent,
                 created: first.started,
-                brief: first.brief,
+                brief: first.brief.clone(),
             };
-            let witness = RetainedFirstWitness {
-                store: history.binding(),
-                goal: first.goal,
-                collection: first.collection,
-                consent,
-                brief: first.brief_id,
-                header: first.header,
-                operation: first.operation,
-                origin: first.origin,
-                started: first.started,
-                commit: first.commit,
-            };
+            let witness = first.witness(history.binding(), consent);
             project(header, first.result, witness)
         })
     }
@@ -179,6 +297,23 @@ struct FirstLink {
     provider_hold: i64,
     result: RetainedFirstResult,
     commit: Option<FirstCommit>,
+}
+
+impl FirstLink {
+    fn witness(&self, store: [u8; 32], consent: Uuid) -> RetainedFirstWitness {
+        RetainedFirstWitness {
+            store,
+            goal: self.goal,
+            collection: self.collection,
+            consent,
+            brief: self.brief_id,
+            header: self.header.clone(),
+            operation: self.operation,
+            origin: self.origin,
+            started: self.started,
+            commit: self.commit,
+        }
+    }
 }
 
 const SELECT_FIRST: &str = "SELECT
@@ -209,13 +344,187 @@ fn first_link(
     let (goal, collection) = scope.map_or((None, None), |(goal, collection)| {
         (Some(goal.to_string()), Some(collection.to_string()))
     });
+    let query = if rows.has_removal_index() {
+        format!("{SELECT_FIRST} AND c.removed=0")
+    } else {
+        SELECT_FIRST.to_owned()
+    };
     rows.query_row(
-        SELECT_FIRST,
+        &query,
         params![consent.to_string(), goal, collection],
         |row| Ok(read_link(row, store, consent)),
     )
     .optional()?
     .transpose()
+}
+
+fn exact_forget_witness(
+    rows: &Rows<'_>,
+    witness: &RetainedFirstWitness,
+) -> Result<(), AccessError> {
+    if !rows.has_removal_index() {
+        return Err(AccessError::NoCurrentReview);
+    }
+    let live = first_link(
+        rows,
+        witness.store,
+        witness.consent,
+        Some((witness.goal, witness.collection)),
+    )?
+    .ok_or(AccessError::NoCurrentReview)?;
+    if live.witness(witness.store, witness.consent) != *witness {
+        return Err(AccessError::NoCurrentReview);
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_forget(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    review: &RetainedForgetReview,
+) -> Result<PantaForget, AccessError> {
+    let witness = &review.witness;
+    if witness.store != store {
+        return Err(AccessError::NoCurrentReview);
+    }
+    exact_forget_witness(rows, witness)?;
+    let first = witness.identity();
+    Ok(PantaForget {
+        marker: removal_marker(witness.store, &first, review.operation),
+        first,
+        header: witness.header.clone(),
+        outcome: witness.commit.map(|commit| PantaOutcomeWitness {
+            observed: commit.observed,
+            digest: commit.digest,
+        }),
+    })
+}
+
+const REMOVAL_TAG: [u8; 5] = [0, b'K', b'R', b'F', 1];
+
+fn removal_marker(store: [u8; 32], first: &PantaFirstIdentity, operation: Uuid) -> [u8; 53] {
+    let digest = Sha256::new()
+        .chain_update(b"Panta retained removal v1")
+        .chain_update(store)
+        .chain_update(first.goal.as_bytes())
+        .chain_update(first.collection.as_bytes())
+        .chain_update(first.brief.as_bytes())
+        .chain_update(first.consent.as_bytes())
+        .chain_update([1])
+        .chain_update(first.started.to_be_bytes())
+        .chain_update(first.operation)
+        .chain_update(first.origin)
+        .chain_update(operation.as_bytes())
+        .chain_update([1])
+        .finalize();
+    let mut marker = [0; 53];
+    marker[..5].copy_from_slice(&REMOVAL_TAG);
+    marker[5..21].copy_from_slice(operation.as_bytes());
+    marker[21..].copy_from_slice(&digest);
+    marker
+}
+
+struct RemovedLink {
+    first: PantaFirstIdentity,
+    marker: [u8; 53],
+    operation: Uuid,
+    in_flight: bool,
+    retry_at: i64,
+    last_clock: i64,
+    provider_hold: i64,
+}
+
+fn removed_link(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    goal: Uuid,
+    collection: Uuid,
+    consent: Uuid,
+) -> Result<Option<RemovedLink>, AccessError> {
+    if !rows.has_removal_index() {
+        return Ok(None);
+    }
+    rows.query_row(
+        &format!("{SELECT_FIRST} AND c.removed=1"),
+        params![
+            consent.to_string(),
+            goal.to_string(),
+            collection.to_string()
+        ],
+        |row| Ok(read_removed_link(row, store, consent)),
+    )
+    .optional()?
+    .transpose()
+}
+
+fn read_removed_link(
+    row: &rusqlite::Row<'_>,
+    store: [u8; 32],
+    consent: Uuid,
+) -> Result<RemovedLink, AccessError> {
+    let id = |column| uuid(row.get_ref(column)?.as_str().map_err(|_| UNAVAILABLE)?);
+    let blob = |column| row.get_ref(column)?.as_blob().map_err(|_| UNAVAILABLE);
+    let first = PantaFirstIdentity {
+        goal: id(0usize)?,
+        collection: id(1usize)?,
+        brief: id(2usize)?,
+        consent,
+        started: row.get(9)?,
+        operation: blob(7usize)?.try_into().map_err(|_| UNAVAILABLE)?,
+        origin: blob(8usize)?.try_into().map_err(|_| UNAVAILABLE)?,
+    };
+    let marker: [u8; 53] = blob(6usize)?.try_into().map_err(|_| UNAVAILABLE)?;
+    let operation = Uuid::from_slice(&marker[5..21]).map_err(|_| UNAVAILABLE)?;
+    let last_clock = row.get(14)?;
+    let provider_hold = row.get(15)?;
+    let state: String = row.get(12)?;
+    let retry_at: i64 = row.get(13)?;
+    if first.brief != id(3usize)?
+        || first.started != row.get::<_, i64>(4)?
+        || !row.get::<_, bool>(5)?
+        || first.started < 0
+        || last_clock < first.started
+        || row.get::<_, i64>(10)? != 1
+        || row.get::<_, i64>(11)? != 3
+        || row.get::<_, bool>(16)?
+        || operation.is_nil()
+        || marker != removal_marker(store, &first, operation)
+        || !match state.as_str() {
+            "in_flight" | "finished" => retry_at == 0,
+            "retryable" => retry_at > first.started || retry_at == i64::MAX,
+            _ => false,
+        }
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(RemovedLink {
+        first,
+        marker,
+        operation,
+        in_flight: state == "in_flight",
+        retry_at,
+        last_clock,
+        provider_hold,
+    })
+}
+
+pub(crate) fn verify_forgotten(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    review: &RetainedForgetReview,
+) -> Result<(), AccessError> {
+    let removed = removed_link(
+        rows,
+        store,
+        review.goal(),
+        review.collection(),
+        review.consent(),
+    )?
+    .ok_or(UNAVAILABLE)?;
+    if removed.marker != removal_marker(store, &review.witness.identity(), review.operation) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
 }
 
 fn read_link(
@@ -331,11 +640,21 @@ fn read_link(
 
 /// Check the first-only state layout without reading any outcome payload.
 pub(crate) fn validate_first_structure(rows: &Rows<'_>) -> Result<(), AccessError> {
+    let condition = if rows.has_removal_index() {
+        "(c.removed=0 AND (a.state='in_flight')<>(o.consent IS NULL))
+          OR (c.removed=1 AND (o.consent IS NOT NULL OR length(c.header)<>53
+                              OR substr(c.header,1,5)<>x'004b524601'))"
+    } else {
+        "(a.state='in_flight')<>(o.consent IS NULL)"
+    };
     let invalid: bool = rows.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collection_attempts l
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM collection_attempts l
+         JOIN retained_collections c ON c.collection=l.collection
          JOIN attempts a ON a.consent=l.consent
          LEFT JOIN retained_outcomes o ON o.consent=l.consent
-         WHERE l.ordinal<>1 OR (a.state='in_flight')<>(o.consent IS NULL))",
+         WHERE l.ordinal<>1 OR {condition})"
+        ),
         [],
         |row| row.get(0),
     )?;
@@ -348,6 +667,27 @@ pub(crate) fn validate_first_structure(rows: &Rows<'_>) -> Result<(), AccessErro
 /// Validate every retained link under an ordinary or retained protected access.
 /// The first-only format permits exactly one link per live collection.
 pub(crate) fn validate_links(rows: &Rows<'_>, store: [u8; 32]) -> Result<(), AccessError> {
+    if rows.has_removal_index() {
+        validate_first_structure(rows)?;
+        for offset in 0..=MAX_PROFILE_COLLECTIONS {
+            let next = rows
+                .query_row(
+                    "SELECT CASE WHEN length(CAST(l.consent AS BLOB))=36 THEN l.consent END
+                 FROM retained_collections c INDEXED BY active_collections_by_goal
+                 LEFT JOIN collection_attempts l ON l.collection=c.collection
+                 WHERE c.removed=0 ORDER BY c.goal,c.created,c.collection LIMIT 1 OFFSET ?1",
+                    [offset],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let Some(consent) = next else { return Ok(()) };
+            if offset == MAX_PROFILE_COLLECTIONS {
+                return Err(UNAVAILABLE);
+            }
+            first_link(rows, store, uuid(&consent)?, None)?.ok_or(UNAVAILABLE)?;
+        }
+        return Err(UNAVAILABLE);
+    }
     let mut previous = None;
     for count in 0..=MAX_PROFILE_COLLECTIONS {
         let next = rows.query_row(
@@ -473,6 +813,136 @@ pub(crate) fn verify_first_in_flight(
     Ok(())
 }
 
+fn verify_page_receipt(
+    outcome: &RetainedFirstOutcome,
+    started: i64,
+    observed: i64,
+) -> Result<(), AccessError> {
+    if let RetainedFirstOutcome::Page { page, request_id } = outcome {
+        let receipt_ms = page
+            .received_at
+            .unix_timestamp_nanos()
+            .div_euclid(1_000_000);
+        if !(i128::from(started)..=i128::from(observed)).contains(&receipt_ms)
+            || request_id
+                .as_deref()
+                .is_some_and(|id| !crate::transport::valid_request_id(id))
+        {
+            return Err(UNAVAILABLE);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn has_removed_charge(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+) -> Result<bool, AccessError> {
+    Ok(removed_link(rows, store, charge.goal, charge.collection, charge.consent)?.is_some())
+}
+
+fn exact_removed_charge(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+) -> Result<RemovedLink, AccessError> {
+    let removed = removed_link(rows, store, charge.goal, charge.collection, charge.consent)?
+        .ok_or(UNAVAILABLE)?;
+    let brief = serde_json::to_vec(&Header::from_brief(&charge.brief)).map_err(|_| UNAVAILABLE)?;
+    let checked_origin = start_origin(
+        charge.collection,
+        charge.goal,
+        charge.brief_id,
+        charge.consent,
+        charge.started,
+        &brief,
+    );
+    if removed.first.brief != charge.brief_id
+        || removed.first.started != charge.started
+        || removed.first.operation != operation_key(&charge.brief)
+        || removed.first.origin != checked_origin
+        || charge.operation.first_brief() != Some(&charge.brief)
+        || charge.operation.reviewed_identity() != (charge.brief_id, &charge.brief.first_page_url())
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(removed)
+}
+
+pub(crate) fn prepare_removed_settlement(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+    evidence: FirstSettlement,
+    observed: i64,
+) -> Result<(PantaRemovedSettlement, RemovedSettlementWitness), AccessError> {
+    let removed = exact_removed_charge(rows, store, charge)?;
+    if !removed.in_flight || observed < removed.last_clock {
+        return Err(UNAVAILABLE);
+    }
+    let (outcome, settlement) = settled_outcome(evidence, observed, &charge.operation)?;
+    verify_page_receipt(&outcome, charge.started, observed)?;
+    let (retry_at, hold_until, accounting) = match settlement {
+        Settlement::Finished => (0, 0, PantaRemovedAccounting::Finished { hold_until: 0 }),
+        Settlement::Retry {
+            delay,
+            provider_wide,
+        } => {
+            let retry_at = retry_deadline(delay, observed);
+            let hold_until = if provider_wide { retry_at } else { 0 };
+            (
+                retry_at,
+                hold_until,
+                PantaRemovedAccounting::Retryable {
+                    retry_at,
+                    hold_until,
+                },
+            )
+        }
+    };
+    Ok((
+        PantaRemovedSettlement {
+            first: removed.first,
+            marker: removed.marker,
+            observed,
+            accounting,
+        },
+        RemovedSettlementWitness {
+            marker: removed.marker,
+            observed,
+            retry_at,
+            hold_until: hold_until.max(removed.provider_hold),
+        },
+    ))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RemovedSettlementWitness {
+    marker: [u8; 53],
+    observed: i64,
+    retry_at: i64,
+    hold_until: i64,
+}
+
+pub(crate) fn verify_removed_settlement(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+    expected: RemovedSettlementWitness,
+) -> Result<(), AccessError> {
+    let removed = exact_removed_charge(rows, store, charge)?;
+    if removed.in_flight
+        || removed.marker != expected.marker
+        || removed.last_clock < expected.observed
+        || removed.retry_at != expected.retry_at
+        || removed.provider_hold < expected.hold_until
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}
+
 pub(crate) fn settle_first_rows(
     rows: &Rows<'_>,
     store: [u8; 32],
@@ -501,19 +971,7 @@ pub(crate) fn settle_first_rows(
         format: 1,
     };
     let (outcome, settlement) = settled_outcome(evidence, observed, &charge.operation)?;
-    if let RetainedFirstOutcome::Page { page, request_id } = &outcome {
-        let receipt_ms = page
-            .received_at
-            .unix_timestamp_nanos()
-            .div_euclid(1_000_000);
-        if !(i128::from(first.started)..=i128::from(observed)).contains(&receipt_ms)
-            || request_id
-                .as_deref()
-                .is_some_and(|id| !crate::transport::valid_request_id(id))
-        {
-            return Err(UNAVAILABLE);
-        }
-    }
+    verify_page_receipt(&outcome, first.started, observed)?;
     let encoded = match encode(&binding, &outcome) {
         Err(_) if matches!(outcome, RetainedFirstOutcome::Page { .. }) => {
             let RetainedFirstOutcome::Page { request_id, .. } = outcome else {

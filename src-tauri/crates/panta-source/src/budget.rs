@@ -27,6 +27,14 @@ pub(crate) enum Rows<'a> {
 }
 
 impl Rows<'_> {
+    pub(crate) fn has_removal_index(&self) -> bool {
+        match self {
+            Self::Ordinary(_) => false,
+            #[cfg(target_os = "linux")]
+            Self::Protected(db) => db.panta_has_removal_index(),
+        }
+    }
+
     pub(crate) fn query_row<T>(
         &self,
         sql: &str,
