@@ -1,0 +1,307 @@
+use super::*;
+use crate::{
+    pending_source_store,
+    saved_goal_entries::{RetainedRowKind, RetainedRowReference, RetainedRowStatus},
+    vacancy_store::VacancyStore,
+};
+use panta_source::{RetainedDispatchStatus, RetainedForgetStatus};
+use std::io::{BufRead, BufReader, Write};
+use std::time::Duration;
+use tauri::ipc::{InvokeResponseBody, IpcResponse};
+
+struct FirstPage {
+    owner: Arc<Entries>,
+    entry: Uuid,
+    selection: (Uuid, Uuid),
+    listener: tokio::net::TcpListener,
+}
+
+struct Shown {
+    display: Uuid,
+    saved: RetainedRowReference,
+    pending: RetainedRowReference,
+    when: String,
+}
+
+fn released(owner: &Entries, caller: &Caller, handle: Uuid, selection: (Uuid, Uuid)) -> Shown {
+    let computed = owner
+        .compute_first_result(caller, handle, selection)
+        .unwrap();
+    let (response, display, actions) = owner
+        .release_first_with_actions(caller, handle, selection, computed)
+        .unwrap();
+    let InvokeResponseBody::Json(body) = response.body().unwrap() else {
+        panic!("expected the original page")
+    };
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let result = &value["result"];
+    assert_eq!(result["status"], "page");
+    assert_eq!(actions.len(), 2);
+    let [saved, pending]: [RetainedRowReference; 2] = actions.try_into().unwrap();
+    assert_eq!(saved.kind, RetainedRowKind::SaveMatch);
+    assert_eq!(pending.kind, RetainedRowKind::KeepSource);
+    assert_eq!(saved.listing, "native-original");
+    assert_eq!(pending.listing, "native-unresolved");
+    assert_eq!(
+        saved.listing,
+        result["leads"][0]["listingId"].as_str().unwrap()
+    );
+    assert_eq!(
+        pending.listing,
+        result["unresolvedLeads"][0]["lead"]["listingId"]
+            .as_str()
+            .unwrap()
+    );
+    assert_ne!(saved.operation, pending.operation);
+    for row in [&saved, &pending] {
+        assert_eq!((row.collection, row.consent), selection);
+        assert_eq!(row.operation.get_version_num(), 4);
+        assert!(!body.contains(&row.operation.to_string()));
+    }
+    Shown {
+        display,
+        saved,
+        pending,
+        when: result["receivedAt"].as_str().unwrap().to_owned(),
+    }
+}
+
+async fn first_page(f: &Fixture, agent: bool) -> FirstPage {
+    let caller = &f.caller;
+    fs::remove_dir_all(caller.profile.join("swiss-listing-access")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let owner = Arc::new(Entries::default());
+    let entry = open_first_search(f, &owner, agent);
+    let reviewed = owner
+        .review_retained_first(caller, entry, first_fields("synthetic engineer", true))
+        .unwrap()
+        .unwrap();
+    let selection = (reviewed.collection, reviewed.consent);
+    let waiter = owner
+        .confirm_retained_fixture(
+            caller,
+            entry,
+            reviewed.consent,
+            listener.local_addr().unwrap(),
+        )
+        .unwrap();
+    // Before the first poll, an unresolved debit has no row authority.
+    let waiting = owner
+        .compute_first_result(caller, entry, selection)
+        .unwrap();
+    let (_, _, actions) = owner
+        .release_first_with_actions(caller, entry, selection, waiting)
+        .unwrap();
+    assert!(actions.is_empty());
+    let (client, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let socket = client.into_std().unwrap();
+    let reply = std::thread::spawn(move || {
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n"
+        );
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        let body = r#"{"count":null,"page_count":2,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T10:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch","employment_type":"Internship","job_url":"https://example.invalid/match","source_url":"https://example.invalid/match"},{"id":"native-unresolved","title":"Synthetic lead","source_enabled":true,"location_class":"physical_ch","job_url":"https://example.invalid/unresolved","source_url":"https://example.invalid/unresolved"}]}"#;
+        write!(&socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    assert_eq!(waiter.wait().await, RetainedDispatchStatus::Settled);
+    reply.join().unwrap();
+    FirstPage {
+        owner,
+        entry,
+        selection,
+        listener,
+    }
+}
+
+async fn no_more_reads(page: &FirstPage) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), page.listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn each_deliberate_keep_needs_its_original_released_row_and_survives_forget() {
+    use RetainedRowStatus::*;
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let entry = page.entry;
+        let owner = &page.owner;
+        let original = original_files(&caller.profile);
+        let old = released(owner, caller, entry, page.selection);
+        let view = released(owner, caller, entry, page.selection);
+        assert_eq!(view.saved.goal, f.first);
+        assert_eq!(view.pending.goal, f.first);
+        let apply =
+            |r: &RetainedRowReference| owner.keep_retained_row(caller, entry, view.display, r);
+        let check = |r: &RetainedRowReference| owner.check_retained_row(caller, entry, r);
+        for row in [&view.saved, &view.pending] {
+            assert_eq!(check(row).unwrap(), Missing);
+        }
+        assert!(
+            owner
+                .keep_retained_row(caller, entry, old.display, &old.saved)
+                .is_err()
+        );
+        assert!(apply(&old.pending).is_err());
+        let mut mixed = view.saved.clone();
+        mixed.kind = RetainedRowKind::KeepSource;
+        assert!(apply(&mixed).is_err());
+        let mut other = view.pending.clone();
+        other.listing = view.saved.listing.clone();
+        assert!(apply(&other).is_err());
+        other = view.saved.clone();
+        other.operation = Uuid::new_v4();
+        assert!(apply(&other).is_err());
+        let removal = owner
+            .review_retained_forget(caller, entry, view.display)
+            .unwrap();
+        assert!(apply(&view.saved).is_err());
+        owner
+            .cancel_retained_forget(caller, entry, view.display, removal.reference)
+            .unwrap();
+        assert_eq!(original_files(&caller.profile), original);
+        let provider = caller.profile.join("swiss-listing-access");
+        let debit = original_files(&provider);
+        assert_eq!(apply(&view.saved).unwrap(), Saved);
+        assert!(apply(&view.saved).is_err());
+        assert_eq!(check(&view.pending).unwrap(), Missing);
+        assert_eq!(apply(&view.pending).unwrap(), SourceKept);
+        assert!(apply(&view.pending).is_err());
+        let goal = f.first.to_string();
+        let store = VacancyStore::new(&caller.profile);
+        let saved = store
+            .get(&goal, &VacancyStore::id(&goal, &view.saved.listing))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.observed_at, view.when);
+        assert_eq!(saved.lead.listing_id, view.saved.listing);
+        assert!(
+            store
+                .get(&goal, &VacancyStore::id(&goal, &view.pending.listing))
+                .unwrap()
+                .is_none()
+        );
+        let sources = pending_source_store::list(&caller.profile, &goal).unwrap();
+        assert_eq!(sources.len(), 1);
+        let source = &sources[0];
+        assert_eq!(source.observed_at, view.when);
+        assert_eq!(
+            source.read_id,
+            format!(
+                "panta-retained-first:{}:{}",
+                page.selection.0, page.selection.1
+            )
+        );
+        assert_eq!(source.operation_id, view.pending.operation.to_string());
+        assert_eq!(source.lead.listing_id, view.pending.listing);
+        assert_eq!(source.reasons, ["engagement"]);
+        let next = released(owner, caller, entry, page.selection);
+        assert_eq!(
+            owner
+                .keep_retained_row(caller, entry, next.display, &next.pending)
+                .unwrap(),
+            SourceAlreadyKept
+        );
+        assert_eq!(check(&view.pending).unwrap(), SourceKept);
+        assert_eq!(check(&next.pending).unwrap(), SourceAlreadyKept);
+        assert_eq!(original_files(&provider), debit);
+        let removal = owner
+            .review_retained_forget(caller, entry, next.display)
+            .unwrap();
+        assert_eq!(
+            owner
+                .confirm_retained_forget(caller, entry, next.display, removal.reference)
+                .unwrap(),
+            RetainedForgetStatus::Confirmed
+        );
+        owner.teardown("main");
+        let cold = Entries::default();
+        let handle = open_first_search(&f, &cold, !agent);
+        assert!(cold.list(caller, handle, || ()).unwrap().rows.is_empty());
+        let after = original_files(&caller.profile);
+        let inspect = |row: &RetainedRowReference| cold.check_retained_row(caller, handle, row);
+        for _ in 0..2 {
+            assert_eq!(inspect(&view.saved).unwrap(), Saved);
+            assert_eq!(inspect(&view.pending).unwrap(), SourceKept);
+            assert_eq!(inspect(&next.pending).unwrap(), SourceAlreadyKept);
+            assert_eq!(inspect(&old.pending).unwrap(), Missing);
+        }
+        assert_eq!(original_files(&caller.profile), after);
+        assert!(pending_source_store::remove(&caller.profile, &goal, &source.id).unwrap());
+        assert_eq!(inspect(&view.pending).unwrap(), SourceRemoved);
+        assert_eq!(inspect(&next.pending).unwrap(), SourceAlreadyKept);
+        assert_eq!(inspect(&view.saved).unwrap(), Saved);
+        no_more_reads(&page).await;
+    }
+}
+
+#[tokio::test]
+async fn removal_by_another_owner_or_changed_scope_rejects_both_kinds_of_retained_action() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let owner = &page.owner;
+        let view = released(owner, caller, page.entry, page.selection);
+        let other = Entries::default();
+        let foreign = f.open(&other, f.other);
+        assert!(
+            other
+                .check_retained_row(caller, foreign, &view.saved)
+                .is_err()
+        );
+        let independent = Entries::default();
+        let entry = open_first_search(&f, &independent, !agent);
+        let original = released(&independent, caller, entry, page.selection);
+        let review = independent
+            .review_retained_forget(caller, entry, original.display)
+            .unwrap();
+        assert_eq!(
+            independent
+                .confirm_retained_forget(caller, entry, original.display, review.reference)
+                .unwrap(),
+            RetainedForgetStatus::Confirmed
+        );
+        let bytes = original_files(&caller.profile);
+        for row in [&view.saved, &view.pending] {
+            assert!(
+                owner
+                    .keep_retained_row(caller, page.entry, view.display, row)
+                    .is_err()
+            );
+            assert_eq!(
+                owner.check_retained_row(caller, page.entry, row).unwrap(),
+                RetainedRowStatus::Missing
+            );
+        }
+        assert_eq!(original_files(&caller.profile), bytes);
+        owner.teardown("main");
+        assert!(
+            owner
+                .check_retained_row(caller, page.entry, &view.pending)
+                .is_err()
+        );
+        no_more_reads(&page).await;
+    }
+}

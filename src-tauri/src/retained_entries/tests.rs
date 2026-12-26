@@ -1,4 +1,5 @@
 mod forget;
+mod row_actions;
 
 use super::*;
 use crate::{goal_store::GoalStore, goals::CreateGoalInput};
