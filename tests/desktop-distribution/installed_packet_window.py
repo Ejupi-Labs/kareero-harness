@@ -414,74 +414,115 @@ MANUAL_LISTING_FIELDS = (
 )
 
 
-def manual_article_values(rows, expected):
-    matching = {row["id"]: row for row in rows if text_values(row) == {expected}}
-    parents = {row["id"]: row["parent"] for row in rows}
+MANUAL_LISTING_TERMS = {
+    "employer": "Employer", "address": "Original posting", "excerpt": "Excerpt",
+    "source-status": "Source status", "entry-method": "Entry method",
+}
+MANUAL_TEXT_CHILDREN = {"paragraph", "text", "static", "label", "section-text"}
 
-    def outer(row):
-        parent = row["parent"]
-        while parent in parents:
-            if parent in matching:
-                return False
-            parent = parents[parent]
-        return True
 
-    return [row for row in matching.values() if outer(row)]
+def manual_text_row(row, children):
+    """Use the actual text child when the native container exposes one."""
+    nested = children.get(row["id"], ())
+    if not nested:
+        return row
+    if len(nested) == 1 and nested[0]["role"] in MANUAL_TEXT_CHILDREN and not children.get(nested[0]["id"]):
+        child = nested[0]
+        if not text_values(row) or text_values(row) == text_values(child):
+            return child
+    return None
+
+
+def manual_pair(rows, label, children):
+    terms = [(i, text) for i, row in enumerate(rows) if row["role"] == "description term"
+             and (text := manual_text_row(row, children)) is not None and text_values(text) == {label}]
+    if len(terms) != 1:
+        return None, len(terms) > 1
+    i, text = terms[0]
+    if ("VISIBLE" not in (rows[i]["states"] & text["states"])
+            or i + 1 == len(rows) or rows[i + 1]["role"] == "description term"):
+        return None, False
+    return rows[i + 1], False
 
 
 def manual_article_sample(rows, reference):
-    """Match one exact action and the sibling article's independent listing ID."""
+    """Return a bound article, None for unavailable evidence or False for a disagreement."""
     index = tree_index(rows)
     children = {}
     for row in rows:
         children.setdefault(row["parent"], []).append(row)
 
-    label = f"Assess for this goal for {TITLE}, entered manually, listing {reference}"
-    actions = [row for row in rows if row["role"] in BUTTONS and row["name"] == label]
-    if len(actions) != 1 or "VISIBLE" not in actions[0]["states"]:
+    base = f"Assess for this goal for {TITLE}, entered manually, listing "
+    label = base + reference
+    named_actions = [row for row in rows if row["role"] in BUTTONS and row["name"] == label]
+    if len(named_actions) > 1:
+        return False
+    if not named_actions:
+        # A foreign card alone proves nothing. An alternate action on the
+        # article whose own ID still matches is a positive disagreement.
+        named_actions = [row for row in rows if row["role"] in BUTTONS and row["name"].startswith(base)
+                         and re.fullmatch(LISTING_ID, row["name"][len(base):])]
+    if len(named_actions) != 1 or "VISIBLE" not in named_actions[0]["states"]:
         return None
-    action = actions[0]
+    action = named_actions[0]
     parent = index.get(action["parent"])
-    if parent is None:
+    if parent is None or "VISIBLE" not in parent["states"]:
         return None
-    articles = []
-    for owner in (parent["id"], parent["parent"]):
-        if owner is None:
-            continue
-        for article in children.get(owner, ()):
-            if article["role"] not in ("article", "section", "panel") or "VISIBLE" not in article["states"]:
-                continue
-            headings = [row for row in children.get(article["id"], ())
-                        if row["role"] == "heading" and "VISIBLE" in row["states"]
-                        and text_values(row) == {TITLE}]
-            if headings:
-                articles.append((article, headings))
-    if len(articles) != 1 or len(articles[0][1]) != 1:
-        return None
-    article, (heading,) = articles[0]
+    if (parent["role"] == "article" or any(row["role"] in ("heading", "description list")
+                                          for row in children.get(parent["id"], ()))):
+        return False if action["name"] == label else None
 
-    contents = []
-    pending = list(children.get(article["id"], ()))
-    while pending:
-        row = pending.pop()
-        contents.append(row)
-        pending.extend(children.get(row["id"], ()))
-    if action["id"] in {row["id"] for row in contents}:
+    articles = []
+    # WebKit may flatten the action wrapper into the row. Otherwise only
+    # the wrapper's direct siblings can be the article that owns the action.
+    for owner in (parent, index.get(parent["parent"])):
+        if owner is None or "VISIBLE" not in owner["states"]:
+            continue
+        for article in children.get(owner["id"], ()):
+            if (article["id"] == parent["id"] or article["role"] not in ("article", "section", "panel")
+                    or "VISIBLE" not in article["states"]):
+                continue
+            body = children.get(article["id"], ())
+            headings = [row for row in body if row["role"] == "heading"]
+            lists = [row for row in body if row["role"] == "description list"]
+            if headings or lists:
+                articles.append((headings, lists))
+    if len(articles) > 1:
+        return False if action["name"] == label else None
+    if not articles:
         return None
-    identifiers = manual_article_values(contents, "Listing ID")
-    if len(identifiers) != 1 or identifiers[0]["role"] != "description term":
+    headings, lists = articles[0]
+    if len(headings) > 1 or len(lists) > 1:
+        return False if action["name"] == label else None
+    if not headings or not lists or "VISIBLE" not in lists[0]["states"]:
         return None
-    term = identifiers[0]
-    siblings = children[term["parent"]]
-    position = siblings.index(term) + 1
-    if position == len(siblings):
+
+    heading = headings[0]
+    displayed_heading = manual_text_row(heading, children)
+    if displayed_heading is None or not text_values(displayed_heading):
         return None
-    value = siblings[position]
-    if (value["role"] != "description value" or manual_article_values(contents, reference) != [value]
-            or any(row["id"] != value["id"] and row["role"] == "description value" and
-                   text_values(row) == {reference} for row in rows)):
+    listing_facts = children.get(lists[0]["id"], ())
+    identifier, duplicate = manual_pair(listing_facts, "Listing ID", children)
+    if duplicate:
+        return False if action["name"] == label else None
+    if identifier is None or identifier["role"] != "description value":
         return None
-    return heading, action, contents
+    displayed_id = manual_text_row(identifier, children)
+    if displayed_id is None or not text_values(displayed_id):
+        return None
+    if action["name"] != label:
+        return False if text_values(displayed_id) == {reference} else None
+    if text_values(displayed_heading) != {TITLE} or text_values(displayed_id) != {reference}:
+        return False
+    if "VISIBLE" not in (heading["states"] & displayed_heading["states"]
+                         & identifier["states"] & displayed_id["states"]):
+        return None
+    for row in rows:
+        if row["id"] != identifier["id"] and row["role"] == "description value":
+            displayed = manual_text_row(row, children)
+            if displayed is not None and text_values(displayed) == {reference}:
+                return False
+    return heading, displayed_heading, action, listing_facts, children
 
 
 def diagnostic_bounds(row):
@@ -510,36 +551,62 @@ def manual_field_geometry(row, viewport):
     return "clipped" if intersects else "outside"
 
 
-class ManualListingDiagnostic:
+class ManualListingEvidence:
     def __init__(self, reference):
         self.reference = reference
+        self.seen = set()
         self.causes = {field: set() for field, _ in MANUAL_LISTING_FIELDS}
         self.conflicts = set()
         self.bound = False
         self.unbound = False
+        self.identity_conflict = False
         self.incomplete = False
         self.previous = None
         self.stationary = False
+        self.anchors = None
 
-    def sample(self, rows, viewport, downward):
-        previous, self.previous = self.previous, None
+    def collect(self, rows, viewport):
+        self.anchors = None
         try:
             article = manual_article_sample(rows, self.reference)
         except (TypeError, ValueError):
             self.incomplete = True
             return
-        if article is None:
+        if article is False:
+            self.identity_conflict = True
+            self.seen.clear()
+        if article is None or self.identity_conflict:
             self.unbound = True
             return
         self.bound = True
-        heading, action, contents = article
+        heading, title, action, facts, children = article
+        self.anchors = heading, action
         for field, expected in MANUAL_LISTING_FIELDS:
-            matches = [heading] if field == "title" else manual_article_values(contents, expected)
-            if len(matches) > 1:
-                self.conflicts.add(field)
-            elif matches and (cause := manual_field_geometry(matches[0], viewport)):
+            if field == "title":
+                row, displayed, expected_role = heading, title, "heading"
+            else:
+                row, duplicate = manual_pair(facts, MANUAL_LISTING_TERMS[field], children)
+                if duplicate:
+                    self.conflicts.add(field)
+                if row is None:
+                    continue
+                displayed, expected_role = manual_text_row(row, children), "description value"
+            if (displayed is None or "VISIBLE" not in row["states"]
+                    or text_values(displayed) != {expected}):
+                continue
+            if row["role"] == expected_role and diagnostic_bounds(displayed) and in_view(displayed, viewport):
+                self.seen.add(expected)
+            elif cause := manual_field_geometry(displayed, viewport):
                 self.causes[field].add(cause)
 
+    def sample(self, rows, viewport, downward):
+        previous, self.previous = self.previous, None
+        if not rows:
+            self.incomplete = True
+            return
+        if self.anchors is None:
+            return
+        heading, action = self.anchors
         # A retained rectangle cannot vouch for a step once either anchor stops showing.
         if not {"VISIBLE", "SHOWING"} <= (heading["states"] & action["states"]):
             return
@@ -554,11 +621,20 @@ class ManualListingDiagnostic:
         if downward and below and previous == self.previous:
             self.stationary = True
 
-    def reason(self, seen):
+    def public_reason(self, diagnostic):
+        if not self.bound or self.identity_conflict:
+            return "listing-evidence-binding"
+        for field, expected in MANUAL_LISTING_FIELDS:
+            if expected not in self.seen:
+                suffix = "-" + diagnostic[1] if diagnostic and diagnostic[0] == field else ""
+                return f"listing-evidence-{field}{suffix}"
+        return "listing-evidence"
+
+    def reason(self):
         if not self.bound or self.unbound:
             return None
         for field, expected in MANUAL_LISTING_FIELDS:
-            if expected in seen:
+            if expected in self.seen:
                 continue
             reasons = self.causes[field]
             if field in self.conflicts:
@@ -936,7 +1012,7 @@ class Window:
                     time.sleep(0.13)
         raise CheckFailure(incomplete_reason() if incomplete_reason else reason)
 
-    def observe(self, *values, reason, missing_reasons=(), manual_listing=None):
+    def observe(self, *values, reason, missing_reasons=()):
         seen = set()
 
         def collect(tree, viewport):
@@ -949,18 +1025,7 @@ class Window:
         def done():
             return len(seen) == len(set(values))
 
-        failure = incomplete_reason if missing_reasons else None
-        if manual_listing is None:
-            self.scan(collect, done, reason, failure)
-            return
-        try:
-            self.scan(collect, done, reason, failure, sample=manual_listing.sample)
-        except CheckFailure as failed:
-            if failed.reason == "listing-evidence":
-                diagnostic = manual_listing.reason(seen)
-                if diagnostic is not None:
-                    failed.manual_listing_diagnostic = diagnostic
-            raise
+        self.scan(collect, done, reason, incomplete_reason if missing_reasons else None)
 
     def read_timestamp(self, kind, reason):
         found = set()
@@ -1043,14 +1108,24 @@ class Window:
             return
         missing = tuple((value, missing_reason) for value in values)
         reference = getattr(self, "listing_ref", None)
-        if missing_reason != "listing-evidence" or not isinstance(reference, str) or not re.fullmatch(LISTING_ID, reference):
+        if missing_reason != "listing-evidence":
             self.observe(*values, reason=reason, missing_reasons=missing)
             return
+        require(isinstance(reference, str) and re.fullmatch(LISTING_ID, reference), missing_reason)
         previous = getattr(self, "_manual_listing_observation", False)
         self._manual_listing_observation = True
         try:
-            self.observe(*values, reason=reason, missing_reasons=missing,
-                         manual_listing=ManualListingDiagnostic(reference))
+            evidence = ManualListingEvidence(reference)
+            try:
+                self.scan(evidence.collect, lambda: len(evidence.seen) == len(values), reason,
+                          lambda: missing_reason, sample=evidence.sample)
+            except CheckFailure as failed:
+                if failed.reason == missing_reason:
+                    diagnostic = evidence.reason()
+                    if diagnostic is not None:
+                        failed.manual_listing_diagnostic = diagnostic
+                    failed.manual_listing_public_reason = evidence.public_reason(diagnostic)
+                raise
         finally:
             self._manual_listing_observation = previous
 
