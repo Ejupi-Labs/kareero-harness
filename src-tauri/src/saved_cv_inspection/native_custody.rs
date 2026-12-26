@@ -32,6 +32,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod bound_reservation_actor;
+
 const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
 const PROVISION: &str = "saved-cv-inspection-provision.json";
 const APPLICATION: i64 = 0x4b434943;

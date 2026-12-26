@@ -21,6 +21,10 @@ fn pause(point: &str, binding: Option<&Value>) {
             sha256(&serde_json::to_vec(&binding).unwrap())
         })
         .unwrap_or_else(|| "-".to_owned());
+    pause_digest(point, &digest);
+}
+
+fn pause_digest(point: &str, digest: &str) {
     let mut output = io::stdout().lock();
     writeln!(output, "INSPECTION {point} {digest}").unwrap();
     output.flush().unwrap();
@@ -315,11 +319,80 @@ fn exercise_passages(root: &Path, goal: &str, receipts: &[Value], cold: bool) {
     entries.teardown("main");
 }
 
+thread_local! {
+    static MATERIALS_TERMINAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn watch_materials(
+    point: &str,
+    pause_label: &str,
+    reservation: Option<&crate::saved_cv_inspection::contract::AdmissionReservation>,
+) {
+    assert!(reservation.is_none());
+    match point {
+        "BEGIN" => {
+            assert!(MATERIALS_TERMINAL.get().is_none());
+            pause(pause_label, None);
+        }
+        "HELD" | "REFUSED" => assert!(MATERIALS_TERMINAL.replace(Some(point == "HELD")).is_none()),
+        _ => panic!("unexpected Materials boundary"),
+    }
+}
+
+fn trace_bound_reservation(
+    point: &str,
+    reservation: &crate::saved_cv_inspection::contract::AdmissionReservation,
+) {
+    let digest = sha256(&serde_json::to_vec(reservation).unwrap());
+    println!("RESERVATION PAYLOAD {point} {digest}");
+    std::io::stdout().flush().unwrap();
+    pause(
+        point,
+        Some(&serde_json::to_value(&reservation.request.binding).unwrap()),
+    );
+}
+
+fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str) -> Value {
+    let entries = Arc::new(Entries::default());
+    let offers = Arc::new(Offers::default());
+    let caller = Caller {
+        window: "main".into(),
+        profile: root.to_path_buf(),
+    };
+    let open = || {
+        entries
+            .accept_goal(
+                &caller,
+                entries.begin_open().unwrap(),
+                Uuid::parse_str(goal).unwrap(),
+            )
+            .unwrap();
+    };
+    open();
+    let result = request(
+        root,
+        &entries,
+        &offers,
+        false,
+        json!({"kind":"history", "goalId":goal,
+               "operation":receipt["revision"], "document":receipt["document"]}),
+        expected,
+    );
+    entries.teardown("main");
+    open();
+    verify_history_receipt(goal, receipt, &result, |input| {
+        request(root, &entries, &offers, false, input, expected)
+    });
+    entries.teardown("main");
+    result
+}
+
 fn exercise_bound_reservation(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
     peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
     mode: &str,
+    ordinary: Option<(&str, &Value)>,
 ) {
     use super::{
         Unconfirmed,
@@ -327,7 +400,7 @@ fn exercise_bound_reservation(
     };
     use crate::saved_cv_inspection::{
         contract::{AdmissionIntent, AdmissionRequest},
-        native_custody::PassagePositions,
+        native_custody::{PassagePositions, bound_reservation_actor::observing},
     };
 
     struct LiveConsent {
@@ -353,9 +426,35 @@ fn exercise_bound_reservation(
     }
 
     let live = LiveConsent { withhold: false };
-    let operation = "first-confirmed-passages-inspection";
-    let attempt = "first-confirmed-passages-attempt";
+    let journey = ordinary.map(|_| {
+        let journey = std::env::var("KAREERO_BOUND_JOURNEY").unwrap();
+        assert!(matches!(journey.as_str(), "campaign" | "panta"));
+        journey
+    });
+    let other = mode == "bound-contender";
+    let (operation, attempt) = match (journey.as_deref(), other) {
+        (Some("campaign"), false) => ("campaign-confirmed-first", "campaign-confirmed-attempt"),
+        (Some("panta"), false) => ("panta-confirmed-first", "panta-confirmed-attempt"),
+        (Some("campaign"), true) => ("campaign-other-first", "campaign-other-attempt"),
+        (Some("panta"), true) => ("panta-other-first", "panta-other-attempt"),
+        (None, false) => (
+            "first-confirmed-passages-inspection",
+            "first-confirmed-passages-attempt",
+        ),
+        _ => unreachable!("unsupported bound reservation actor"),
+    };
     let configuration = sha256(b"confirmed passages reservation configuration");
+    let pause_current = |intent: &passages::FirstPassageReservation| {
+        assert!(matches!(&intent.request.intent, AdmissionIntent::Start {}));
+        let payload = (
+            "bound-current-request-v1",
+            &intent.request.operation_id,
+            &intent.attempt_id,
+            &intent.requested_configuration,
+            &intent.request.binding,
+        );
+        pause_digest("current", &sha256(&serde_json::to_vec(&payload).unwrap()));
+    };
     let inspect = |lookup| check(root, lookup, &|| true);
     let read = |lookup| passages::read(root, lookup, None, &|| true).ok().unwrap();
     let ledger = root.join("saved-cv-inspection/saved-cv-inspection-custody.sqlite3");
@@ -397,12 +496,82 @@ fn exercise_bound_reservation(
         let mut crossed = exact.clone();
         crossed.requested_configuration = sha256(b"another configuration");
         assert!(check_bound_reservation(root, original, &crossed, &|| true).is_err());
-        crossed = exact;
+        crossed = exact.clone();
         crossed.request.operation_id = "another-operation".into();
         assert!(check_bound_reservation(root, original, &crossed, &|| true).is_err());
+        if journey.is_some() {
+            crossed = exact;
+            crossed.attempt_id = "another-attempt".into();
+            assert!(check_bound_reservation(root, original, &crossed, &|| true).is_err());
+        }
         assert_eq!(before, bytes());
         retained
     };
+    if let Some((goal, receipt)) = ordinary {
+        if matches!(mode, "bound-cold-empty" | "bound-cold-reserved") {
+            let before = bytes();
+            let empty = mode == "bound-cold-empty";
+            let public = bound_ordinary_check(
+                root,
+                goal,
+                receipt,
+                if empty { "uninspected" } else { "reserved" },
+            );
+            let rows = confirmations();
+            assert_eq!(rows.len(), 3);
+            if empty {
+                let current = read(original);
+                assert!(
+                    current.inspection.is_some()
+                        && current.record.unpublished_reservation().is_none()
+                );
+                assert_eq!(
+                    public["binding"],
+                    serde_json::to_value(&current.record.binding).unwrap()
+                );
+                assert_eq!(before, bytes());
+                assert_eq!(rows, confirmations());
+                pause("cold-uninspected", Some(&public["binding"]));
+            } else {
+                let retained = recover();
+                assert_eq!(
+                    public["binding"],
+                    serde_json::to_value(&retained.request.binding).unwrap()
+                );
+                assert_eq!(before, bytes());
+                assert_eq!(rows, confirmations());
+                trace_bound_reservation("cold-reserved", &retained);
+            }
+            return;
+        }
+    }
+
+    if other {
+        let current = read(original);
+        assert!(current.inspection.is_some());
+        let intent = passages::FirstPassageReservation {
+            request: AdmissionRequest {
+                operation_id: operation.into(),
+                binding: current.record.binding.clone(),
+                intent: AdmissionIntent::Start {},
+            },
+            attempt_id: attempt.into(),
+            requested_configuration: configuration.clone(),
+        };
+        pause_current(&intent);
+        assert_eq!(
+            observing(
+                |point, reservation| {
+                    assert!(matches!(point, "BEGIN" | "HELD" | "REFUSED") && reservation.is_none());
+                },
+                || passages::reserve_confirmed(root, original, &current, intent, &live)
+            ),
+            ReservationResult::Refused,
+        );
+        pause("competing-refused", None);
+        return;
+    }
+
     if mode == "bound-cold" {
         let retained = recover();
         pause(
@@ -454,6 +623,23 @@ fn exercise_bound_reservation(
     );
     assert_eq!(current.confirmation, second.confirmation);
     assert_eq!(read(peer).confirmation, selected_peer.confirmation);
+    if journey.is_some() {
+        let sibling = selected_peer.confirmation.as_ref().unwrap();
+        let original_first = first.confirmation.as_ref().unwrap();
+        let original_latest = second.confirmation.as_ref().unwrap();
+        assert_eq!(
+            (
+                sibling.revision,
+                original_first.revision,
+                original_latest.revision
+            ),
+            (1, 1, 2)
+        );
+        assert_eq!(original_latest.predecessor, Some(original_first.operation));
+        assert_ne!(sibling.operation, original_first.operation);
+        assert_ne!(sibling.operation, original_latest.operation);
+        assert_eq!(stale.confirmation, first.confirmation);
+    }
 
     let intent = || passages::FirstPassageReservation {
         request: AdmissionRequest {
@@ -467,15 +653,72 @@ fn exercise_bound_reservation(
     let before = bytes();
     let ordered = confirmations();
     assert_eq!(ordered.len(), 3);
-    assert_eq!(
-        passages::reserve_confirmed(root, original, &stale, intent(), &live),
-        ReservationResult::Refused
-    );
+    if journey.is_some() {
+        let result = observing(
+            |point, reservation| watch_materials(point, "stale-materials-begin", reservation),
+            || passages::reserve_confirmed(root, original, &stale, intent(), &live),
+        );
+        assert_eq!(result, ReservationResult::Refused);
+        assert_eq!(MATERIALS_TERMINAL.replace(None), Some(true));
+        assert_eq!(before, bytes());
+        pause("stale-refused", None);
+    } else {
+        assert_eq!(
+            passages::reserve_confirmed(root, original, &stale, intent(), &live),
+            ReservationResult::Refused
+        );
+    }
     assert_eq!(
         passages::reserve_confirmed(root, peer, &current, intent(), &live),
         ReservationResult::Refused
     );
     assert_eq!(before, bytes());
+    if let Some(journey) = journey.as_deref() {
+        pause("sibling-refused", None);
+        let intent = intent();
+        pause_current(&intent);
+        let reserve = || passages::reserve_confirmed(root, original, &current, intent, &live);
+        if mode == "bound-writer-first" {
+            let result = observing(
+                |point, reservation| watch_materials(point, "materials-begin", reservation),
+                reserve,
+            );
+            assert_eq!(result, ReservationResult::Refused);
+            assert_eq!(MATERIALS_TERMINAL.replace(None), Some(false));
+            assert_eq!(before, bytes());
+            assert_eq!(ordered, confirmations());
+            pause("materials-refused", None);
+            return;
+        }
+        assert_eq!(mode, "bound-inspection-first");
+        let winner = observing(
+            |point, reservation| match point {
+                "BEGIN" | "HELD" => assert!(reservation.is_none()),
+                "before-commit" | "after-commit" | "before-reply" => {
+                    trace_bound_reservation(point, reservation.unwrap());
+                    if point == "before-reply" {
+                        assert_eq!(
+                            std::env::var("KAREERO_BOUND_JOURNEY").unwrap(),
+                            "campaign",
+                            "Panta producer must be interrupted before reply"
+                        );
+                    }
+                }
+                _ => panic!("unexpected winner boundary"),
+            },
+            reserve,
+        );
+        assert_eq!(journey, "campaign");
+        assert_eq!(winner, ReservationResult::Confirmed);
+        let retained = recover();
+        assert_eq!(retained.passage_commitment, Some(exact));
+        assert_eq!(ordered, confirmations());
+        pause(
+            "answered",
+            Some(&serde_json::to_value(&retained.request.binding).unwrap()),
+        );
+        return;
+    }
     pause(
         "bound-reservation-prepared",
         Some(&serde_json::to_value(&current.record.binding).unwrap()),
@@ -685,13 +928,22 @@ fn first_reservation_actor() {
     };
     if matches!(
         mode.as_str(),
+        "bound-writer-first"
+            | "bound-inspection-first"
+            | "bound-contender"
+            | "bound-cold-empty"
+            | "bound-cold-reserved"
+    ) {
+        exercise_bound_reservation(&root, &selected, &peer, &mode, Some((goal, &receipts[0])));
+    } else if matches!(
+        mode.as_str(),
         "bound-reserve"
             | "bound-lost-reply"
             | "bound-materials-busy"
             | "bound-cold"
             | "bound-cold-refused"
     ) {
-        exercise_bound_reservation(&root, &selected, &peer, &mode);
+        exercise_bound_reservation(&root, &selected, &peer, &mode, None);
     } else if matches!(
         mode.as_str(),
         "cold" | "empty" | "lock-without-proof" | "unresolved"

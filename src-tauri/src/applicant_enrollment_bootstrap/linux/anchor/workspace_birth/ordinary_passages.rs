@@ -346,7 +346,17 @@ pub(crate) fn reserve_confirmed(
     if outcome != Confirmed {
         return outcome;
     }
-    let Some(proof) = proposal.and_then(|reservation| reservation.continuation().ok()) else {
+    let Some(reservation) = proposal else {
+        return Uncertain;
+    };
+    #[cfg(test)]
+    if released.is_ok() {
+        crate::saved_cv_inspection::native_custody::bound_reservation_actor::observe(
+            "before-reply",
+            Some(&reservation),
+        );
+    }
+    let Ok(proof) = reservation.continuation() else {
         return Uncertain;
     };
     match check_bound_reservation(root, lookup, &proof, &|| consent.current()) {
