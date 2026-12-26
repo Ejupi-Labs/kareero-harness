@@ -10,7 +10,7 @@ import { createManualListings } from './local-manual-listings';
 import { createGoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
-const { mountApplicationPacket } = applicationPacket;
+const { mountApplicationPacket, mountEnteredApplication } = applicationPacket;
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 const goalId = '123e4567-e89b-42d3-a456-426614174001';
@@ -677,15 +677,19 @@ describe('manual application workspace from the saved Agent listing', () => {
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
     const returns: Array<() => void> = [];
-    const mounting = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((...args) => {
+    const mounting = vi.spyOn(applicationPacket, 'mountEnteredApplication').mockImplementation((...args) => {
       returns.push(args[2]);
-      return mountApplicationPacket(...args);
+      return mountEnteredApplication(...args);
     });
     try {
       const { opportunities, prepare } = await view.openListing();
       const complete = view.delayPacket();
       prepare.click();
       const older = editor(view.host);
+      expect(mounting).toHaveBeenNthCalledWith(1, older.parentElement, scope, expect.any(Function),
+        { listing, goalTitle: goal.title }, expect.objectContaining({
+          factVisitState: expect.any(Function), openFact: expect.any(Function),
+        }));
       button(older, 'Back to listing').click();
       expect(document.activeElement).toBe(prepare);
       prepare.click(); await settle();
