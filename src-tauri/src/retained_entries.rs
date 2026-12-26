@@ -6,6 +6,8 @@ mod recovery_requests;
 #[cfg(target_os = "linux")]
 mod requests;
 
+#[cfg(all(test, target_os = "linux"))]
+mod command_bridge;
 #[cfg(target_os = "linux")]
 mod display_requests;
 
