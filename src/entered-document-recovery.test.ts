@@ -58,9 +58,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture({ acknowledgement, contextReady, saveReply, versionReply, versionReady, beforeCommit, fromEmptyProfile = false }: {
 function fixture({ acknowledgement, checkReady, contextReady, saveReply, versionReply, versionReady,
-  searchAdapter, additionalDraft, initialFacts = [fact], firstWrite }: {
+  beforeCommit, fromEmptyProfile = false, searchAdapter, additionalDraft, initialFacts = [fact], firstWrite }: {
   acknowledgement?: Promise<void>;
   checkReady?: Promise<void>;
   contextReady?: Promise<void>;
