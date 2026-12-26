@@ -219,9 +219,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       "duplicate form", "outside actions", "replaced privacy", "hidden label"),
             "recheck": ("exact", "empty authoritative relation", "changed route", "replaced form",
                         "replaced label", "wrong description", "wrong form name"),
-            "readback": ("changed route", "replaced form", "replaced label", "outside actions"),
+            "readback": ("changed route", "replaced form", "replaced label", "outside actions",
+                         "rebound privacy anchor"),
+            "edit": ("rebound privacy anchor",),
             "save": ("changed route", "replaced form", "replaced label", "wrong description",
-                     "wrong form name", "outside actions", "empty authoritative relation"),
+                     "wrong form name", "outside actions", "empty authoritative relation", "rebound privacy anchor"),
         }
         for stage, faults in cases.items():
             for fault in faults:
@@ -269,17 +271,19 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     foreign_label = native("label", "", "Your private note", owner=8)
                     field = native("entry", "Your private note")
                     save, cancel = native("push button", "Save note"), native("push button", "Cancel")
-                    add, empty = native("push button", "Add note"), native("paragraph", "No private note saved.")
+                    edit = stage == "edit"
+                    add = native("push button", "Edit note" if edit else "Add note")
+                    empty = native("paragraph", driver.NOTE if edit else "No private note saved.")
                     children(root, title, note)
                     children(note, heading, employer, privacy, empty, add)
                     display.getChildAtIndex.side_effect = lambda _: root
                     keys = []
                     app.key.side_effect = keys.append
-                    text = ""
+                    text = driver.NOTE if edit else ""
                     focused = add
                     hidden = None
                     number = 0
-                    stage_number = {"first": 1, "recheck": 2, "readback": 3, "save": 4}[stage]
+                    stage_number = {"first": 1, "recheck": 2, "readback": 3, "save": 4, "edit": 3}[stage]
 
                     def describe(item, **_):
                         projected = row((), *roles[item], showing=item is not hidden)
@@ -303,8 +307,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         nonlocal number, focused, hidden
                         if keys:
                             number += 1
-                            damage = "" if number < stage_number else fault
-                            focused = field if number <= 3 else save
+                            damage = fault if ("ctrl+a" in keys if edit else number >= stage_number) else ""
+                            focused = field if edit or number <= 3 else save
                             field.queryText.return_value.characterCount = len(text)
                             field.description = "Wrong description" if damage == "wrong description" else context
                             form.name = "Wrong form name" if damage == "wrong form name" else context
@@ -313,8 +317,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                                 roles[label] = ("label", "", "Introduction")
                             hidden = label if damage == "hidden label" else None
                             active_form = other_form if damage == "replaced form" else form
+                            shown_privacy = other_privacy if damage == "rebound privacy anchor" else privacy
                             targets = (privacy, employer) if damage == "reversed form targets" else (
-                                employer, other_privacy if damage == "replaced privacy" else privacy)
+                                employer, other_privacy if damage == "replaced privacy" else shown_privacy)
                             active_form.getRelationSet.return_value = [] if damage == "missing form relation" else [
                                 link(78, *targets)]
                             field.getRelationSet.return_value = [link(78, foreign_label if damage == "foreign label"
@@ -325,11 +330,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                                 field.getRelationSet.return_value.insert(0, link(77, employer, privacy))
                             if damage == "outside actions":
                                 children(active_form, active_label, field)
-                                children(note, heading, employer, privacy, active_form, save, cancel)
+                                children(note, heading, employer, shown_privacy, active_form, save, cancel)
                             else:
                                 children(active_form, active_label, field, save, cancel)
                                 extra = (other_form,) if damage == "duplicate form" else ()
-                                children(note, heading, employer, privacy, active_form, *extra)
+                                children(note, heading, employer, shown_privacy, active_form, *extra)
                         return stock_snapshot(*args, **kwargs)
 
                     def type_note(_, value):
@@ -348,9 +353,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
                             write.assert_called_once()
                             saved.assert_called_once()
                         else:
-                            with self.assertRaises(CheckFailure):
-                                driver.private_save(app, company)
-                            self.assertEqual(keys, ["Return"])
+                            expected = {"readback": "private-note-readback-control", "save": "private-note-save-control",
+                                        "edit": "note"}.get(stage) if fault == "rebound privacy anchor" else None
+                            with self.assertRaises(CheckFailure) as refused:
+                                action = driver.discard_private_edit if edit else driver.private_save
+                                action(app, company)
+                            if expected is not None:
+                                self.assertEqual(str(refused.exception), "company-draft-" + expected)
+                            self.assertEqual(keys, ["Return", "ctrl+a"] if edit else ["Return"])
                             self.assertGreaterEqual(number, stage_number)
                             self.assertEqual(write.call_count, int(stage in ("readback", "save")))
                             saved.assert_not_called()
