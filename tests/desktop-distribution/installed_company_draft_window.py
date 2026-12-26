@@ -1229,11 +1229,14 @@ def await_note_save(app, panel, binding, deadline, text):
         raise _UnscopedTreeFailure('inventory')
 
 
-def opened_note_evidence(app, panel, stage, *words):
+def opened_note_evidence(app, panel, stage, *words, anchors=None):
     deadline = time.monotonic() + 15
     anchor = await_destination(app, panel, visit=None, surface='private-note', deadline=deadline)
     with exact_inventory(app):
-        branch = scope(snapshot(app), panel, stage)
+        tree = snapshot(app)
+        branch = scope(tree, panel, stage)
+        if anchors is not None:
+            verified_note_view(tree, panel, anchors, reading=True)
     region = named_region(branch, NOTE_REGION, stage)
     need(time.monotonic() < deadline and (region.get('identity'), region['path']) == anchor
          and 'BUSY' not in region['states'] and all(present(branch, word) for word in words), stage)
@@ -1427,19 +1430,26 @@ def private_save(app, company):
     note_step('save-result', lambda: await_note_save(app, panel, binding, deadline, NOTE))
 
 
+def verified_note_view(tree, panel, anchors, *, reading):
+    note, branch, bound = later_note_editor_anchors(tree, panel, anchors, reason='note')
+    prompt = NOTE if reading else 'Discard your unsaved note changes?'
+    buttons = ('Edit note', 'Remove note', 'Close private note') if reading else ('Keep editing', 'Discard changes')
+    need('BUSY' not in note['states'] and present(branch, prompt)
+         and not any('EDITABLE' in item['states'] or item['name'] == 'Your private note' for item in branch)
+         and tuple(item['name'] for item in branch if item['role'] in BUTTONS) == buttons, 'note')
+    for label in buttons:
+        scoped_control(tree, panel, label)
+    return branch, bound
+
+
 def resume_note_editor(app, panel, action, expected, anchors=None):
     """Press once. Only the exact prior view may be observed while it is replaced."""
     editing = action == 'Edit note'
     need(editing or action == 'Keep editing', 'control')
-    prompt = NOTE if editing else 'Discard your unsaved note changes?'
-    buttons = (action, 'Remove note', 'Close private note') if editing else (action, 'Discard changes')
 
     with exact_inventory(app):
         trigger, tree = focus(app, panel, action)
-        note, before, bound = later_note_editor_anchors(tree, panel, anchors, reason='note')
-        need('BUSY' not in note['states'] and present(before, prompt)
-             and not any('EDITABLE' in item['states'] or item['name'] == 'Your private note' for item in before)
-             and tuple(item['name'] for item in before if item['role'] in BUTTONS) == buttons, 'note')
+        before, bound = verified_note_view(tree, panel, anchors, reading=editing)
         require_bound_note_focus(tree, trigger)
         deadline = time.monotonic() + 15
         app.key('Return')
@@ -1517,8 +1527,16 @@ def discard_private_edit(app, company):
     private_edit_step('leave', lambda: request_decision(company, 'Prepare an open application'))
     field = private_edit_step('keep', lambda: resume_note_editor(app, panel, 'Keep editing', UNSAVED, anchors))
     private_edit_step('cancel', lambda: request_decision(panel, 'Cancel'))
-    private_edit_step('discard', lambda: press(app, panel, 'Discard changes'))
-    private_edit_step('original', lambda: opened_note_evidence(app, panel, 'note', NOTE))
+
+    def discard():
+        with exact_inventory(app):
+            action, tree = focus(app, panel, 'Discard changes')
+            verified_note_view(tree, panel, anchors, reading=False)
+            require_bound_note_focus(tree, action)
+            app.key('Return')
+
+    private_edit_step('discard', discard)
+    private_edit_step('original', lambda: opened_note_evidence(app, panel, 'note', NOTE, anchors=anchors))
 
 
 def cv_options(tree, heading, documents, expected):
