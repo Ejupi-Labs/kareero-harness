@@ -3900,6 +3900,20 @@ it.each([railCompany, hotelCompany])('keeps the selected employer and $officialD
   expect(document.activeElement).toBe(field);
   expect(field.getAttribute('aria-describedby')?.split(/\s+/)
     .map(reference => document.getElementById(reference))).toEqual([employer, privacy]);
+  const form = field.closest('form')!;
+  expect(form).not.toBeNull();
+  expect(form.getAttribute('aria-labelledby')?.split(/\s+/)
+    .map(reference => document.getElementById(reference))).toEqual([employer, privacy]);
+  expect(companyButton('Save note').closest('form')).toBe(form);
+  expect(companyButton('Cancel').closest('form')).toBe(form);
+  pressPrivateNote('Cancel');
+  pressPrivateNote('Add note');
+  const reopened = note.querySelector('textarea')!;
+  expect(reopened).not.toBe(field);
+  expect(document.activeElement).toBe(reopened);
+  expect(reopened.closest('form')?.getAttribute('aria-labelledby')?.split(/\s+/)
+    .map(reference => document.getElementById(reference))).toEqual([employer, privacy]);
+  expectOriginalPane();
   const evidence = company === railCompany ? beforeOfficialCheck.evidence : hotelDetail.evidence;
   expect(call.mock.calls.filter(([command]) => command === 'visit_company_note')).toEqual([
     ['visit_company_note', { input: { entry: id(3), action: 'open-company', evidence } }],
@@ -4060,6 +4074,11 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(privateText));
   pressPrivateNote('Edit note');
   const originalField = companyField<HTMLTextAreaElement>('Your private note', edit);
+  const originalForm = originalField.closest('form')!;
+  const references = (element: Element, attribute: string) => element.getAttribute(attribute)?.split(/\s+/)
+    .map(reference => document.getElementById(reference));
+  const originals = references(originalField, 'aria-describedby');
+  expect(references(originalForm, 'aria-labelledby')).toEqual(originals);
   originalField.focus();
   originalField.setSelectionRange(3, 15, 'backward');
   originalField.scrollTop = 42;
@@ -4075,6 +4094,10 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const noteField = root.querySelector<HTMLTextAreaElement>('.private-experience textarea');
   expect(noteField?.value).toBe(edit);
   expect(document.activeElement).toBe(noteField);
+  const reopenedForm = noteField!.closest('form')!;
+  expect(reopenedForm).not.toBe(originalForm);
+  expect(references(reopenedForm, 'aria-labelledby')).toEqual(originals);
+  expect(references(noteField!, 'aria-describedby')).toEqual(originals);
   expect(noteField?.labels?.[0].htmlFor).toBe(noteField?.id);
   expect(noteField?.getAttribute('aria-describedby')?.split(/\s+/)
     .map(id => document.getElementById(id)?.textContent)).toEqual([

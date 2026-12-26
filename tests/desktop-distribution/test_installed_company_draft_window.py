@@ -209,6 +209,152 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     self.assertEqual(read_number, attempted)
                     self.assertEqual(field.getRelationSet.call_count, attempted)
 
+    def test_named_private_form_is_verified_natively_through_save(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        privacy_text = driver.NOTE_PRIVACY
+        context = company + " " + privacy_text
+        cases = {
+            "first": ("exact", "empty authoritative relation", "wrong description", "wrong form name",
+                      "reversed form targets", "missing form relation", "wrong label", "foreign label",
+                      "duplicate form", "outside actions", "replaced privacy", "hidden label"),
+            "recheck": ("exact", "empty authoritative relation", "changed route", "replaced form",
+                        "replaced label", "wrong description", "wrong form name"),
+            "readback": ("changed route", "replaced form", "replaced label", "outside actions"),
+            "save": ("changed route", "replaced form", "replaced label", "wrong description",
+                     "wrong form name", "outside actions", "empty authoritative relation"),
+        }
+        for stage, faults in cases.items():
+            for fault in faults:
+                with self.subTest(stage=stage, fault=fault):
+                    app, desktop, display, _, _, node = self.native_tree()
+                    desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                    desktop.pyatspi.RELATION_LABELLED_BY = 78
+                    desktop.pyatspi.STATE_BUSY = 88
+                    desktop.input_command = Mock(return_value="41")
+                    desktop.normalize = lambda text: " ".join(text.split())
+                    app.window = "0x29"
+                    app._word_draft_note_result = None
+                    app._word_draft_exact_inventory = False
+                    roles = {}
+
+                    def native(role, name="", text="", owner=7):
+                        item = node(owner=owner)
+                        item.name = name
+                        item.description = ""
+                        item.getRoleName.return_value = role
+                        item.getState.return_value.contains.return_value = False
+                        item.getRelationSet.return_value = []
+                        roles[item] = (role, name, text)
+                        return item
+
+                    def children(parent, *items):
+                        parent.childCount = len(items)
+                        parent.getChildAtIndex.side_effect = items.__getitem__
+
+                    def link(kind, *targets):
+                        rel = Mock()
+                        rel.getRelationType.return_value = kind
+                        rel.getNTargets.return_value = len(targets)
+                        rel.getTarget.side_effect = targets.__getitem__
+                        return rel
+
+                    root, note = native("landmark", driver.COMPANY_REGION), native("landmark", driver.NOTE_REGION)
+                    title, heading = native("heading", company), native("heading", driver.NOTE_REGION)
+                    employer = native("paragraph", company, company)
+                    privacy = native("paragraph", privacy_text, privacy_text)
+                    other_privacy = native("paragraph", privacy_text, privacy_text)
+                    form, other_form = native("form", context), native("form", context)
+                    label = native("label", "", "Your private note")
+                    other_label = native("label", "", "Your private note")
+                    foreign_label = native("label", "", "Your private note", owner=8)
+                    field = native("entry", "Your private note")
+                    save, cancel = native("push button", "Save note"), native("push button", "Cancel")
+                    add, empty = native("push button", "Add note"), native("paragraph", "No private note saved.")
+                    children(root, title, note)
+                    children(note, heading, employer, privacy, empty, add)
+                    display.getChildAtIndex.side_effect = lambda _: root
+                    keys = []
+                    app.key.side_effect = keys.append
+                    text = ""
+                    focused = add
+                    hidden = None
+                    number = 0
+                    stage_number = {"first": 1, "recheck": 2, "readback": 3, "save": 4}[stage]
+
+                    def describe(item, **_):
+                        projected = row((), *roles[item], showing=item is not hidden)
+                        if item is hidden:
+                            projected["states"].discard("VISIBLE")
+                        if item is focused:
+                            projected["states"].update({"FOCUSED", "FOCUSABLE"})
+                        if item is field:
+                            projected["states"].add("EDITABLE")
+                            projected["description"] = item.description
+                        if item in (form, other_form):
+                            projected["name"] = item.name
+                        return projected
+
+                    desktop.describe.side_effect = describe
+                    desktop.get_text = lambda item, **_: roles[item][2] or roles[item][1]
+                    desktop._writing_value = lambda _: text
+                    stock_snapshot = driver.snapshot
+
+                    def snapshot(*args, **kwargs):
+                        nonlocal number, focused, hidden
+                        if keys:
+                            number += 1
+                            damage = "" if number < stage_number else fault
+                            focused = field if number <= 3 else save
+                            field.queryText.return_value.characterCount = len(text)
+                            field.description = "Wrong description" if damage == "wrong description" else context
+                            form.name = "Wrong form name" if damage == "wrong form name" else context
+                            active_label = other_label if damage == "replaced label" else label
+                            if damage == "wrong label":
+                                roles[label] = ("label", "", "Introduction")
+                            hidden = label if damage == "hidden label" else None
+                            active_form = other_form if damage == "replaced form" else form
+                            targets = (privacy, employer) if damage == "reversed form targets" else (
+                                employer, other_privacy if damage == "replaced privacy" else privacy)
+                            active_form.getRelationSet.return_value = [] if damage == "missing form relation" else [
+                                link(78, *targets)]
+                            field.getRelationSet.return_value = [link(78, foreign_label if damage == "foreign label"
+                                                                       else active_label)]
+                            if damage == "empty authoritative relation":
+                                field.getRelationSet.return_value.insert(0, link(77))
+                            if damage == "changed route":
+                                field.getRelationSet.return_value.insert(0, link(77, employer, privacy))
+                            if damage == "outside actions":
+                                children(active_form, active_label, field)
+                                children(note, heading, employer, privacy, active_form, save, cancel)
+                            else:
+                                children(active_form, active_label, field, save, cancel)
+                                extra = (other_form,) if damage == "duplicate form" else ()
+                                children(note, heading, employer, privacy, active_form, *extra)
+                        return stock_snapshot(*args, **kwargs)
+
+                    def type_note(_, value):
+                        nonlocal text
+                        text = value
+
+                    with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                          patch.object(driver, "snapshot", side_effect=snapshot),
+                          patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                          patch.object(driver, "write_note_text", side_effect=type_note) as write,
+                          patch.object(driver, "await_note_save") as saved,
+                          patch.object(driver.time, "monotonic", return_value=100)):
+                        if fault == "exact":
+                            driver.private_save(app, company)
+                            self.assertEqual(keys, ["Return", "Return"])
+                            write.assert_called_once()
+                            saved.assert_called_once()
+                        else:
+                            with self.assertRaises(CheckFailure):
+                                driver.private_save(app, company)
+                            self.assertEqual(keys, ["Return"])
+                            self.assertGreaterEqual(number, stage_number)
+                            self.assertEqual(write.call_count, int(stage in ("readback", "save")))
+                            saved.assert_not_called()
+
     def test_editor_description_defensively_classifies_captured_local_mismatch_and_unavailable_evidence(self):
         employer, privacy = object(), object()
         expected = ("Verified employer", "Existing privacy notice")
