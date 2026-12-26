@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RetainedSearchEntry, type RetainedHeader } from './retained-search-entry';
-import type { RetainedFirst, RetainedResult, RetainedSearchRequests } from './retained-search-requests';
+import { createRetainedSearchRequests, type RetainedFirst, type RetainedResult, type RetainedSearchRequests } from './retained-search-requests';
 import { briefFields, createVacancyAdapter, type VacancyBrief } from './vacancy-reads';
 import { mountVacancySearch } from './vacancy-search';
 
@@ -16,14 +16,21 @@ const header: RetainedHeader = {
 const grant = { consent, collection, brief, fields: briefFields(brief) };
 const receivedAt = '2026-09-24T10:01:00Z';
 const observedMs = String(Date.parse(receivedAt));
+const source = { postingId: 'original', sourceId: null, sourceName: 'River Works', sourceKind: null,
+  sourceUrl: 'https://river.example/jobs/32', linkStatus: 'https' as const, availability: 'unknown' as const,
+  freshness: null, observedOpenAt: null, verifiedOpenAt: null, lastSeenAt: null, publishedAt: null,
+  active: null, sourceEnabled: true };
 const lead = { listingId: 'original-32', title: 'Water engineer', employer: 'River Works',
-  locationClass: 'physical_ch', locationText: 'Zürich', employmentType: 'internship', sources: [],
-  matchedLocation: null, jobUrl: 'https://river.example/jobs/32' };
+  locationClass: 'physical_ch', locationText: 'Zürich', employmentType: 'internship', sources: [source],
+  matchedLocation: { canton: 'ZH', basis: 'observation', sourceId: 'original', sourceJobId: 'original-32',
+    sourceUrl: source.sourceUrl, locationText: null }, jobUrl: 'https://river.example/jobs/32' };
 const page: RetainedResult = {
   status: 'page', observedMs, receivedAt, snapshotAt: null, interpretedTerms: ['water', 'engineer'],
   echoedQuery: brief.terms, queryTruncated: false, interpretationChanged: false,
   disposition: 'partial', loaded: 5, matched: 1, unresolved: 2, excluded: 1, duplicates: 1, hasMore: true,
-  leads: [lead], unresolvedLeads: [{ lead: { ...lead, listingId: 'other-33', employer: 'Hill Works' }, reasons: ['workplace'] }],
+  leads: [lead], unresolvedLeads: [{ lead: { ...lead, listingId: 'other-33', employer: 'Hill Works',
+    sources: [{ ...source, sourceName: 'Hill Works', sourceUrl: 'https://hill.example/jobs/33' }],
+    jobUrl: null, locationClass: 'unknown', matchedLocation: null }, reasons: ['workplace', 'region'] }],
 };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const areas = ['Direct', 'Agent'] as const;
@@ -174,8 +181,8 @@ describe.each(areas)('Keep this search in %s', area => {
   it.each<[RetainedResult, RegExp]>([
     [{ status: 'unresolvedDebit' }, /whether it was sent is unknown/i],
     [{ status: 'withdrawn', observedMs }, /withdrawn before sending/i],
-    [{ status: 'transportFailure', reason: 'timeout', observedMs, wait: { kind: 'indefinite' } }, /handed off for sending/i],
-    [{ status: 'responseFailure', reason: 'rateLimited', observedMs, wait: { kind: 'until', deadlineMs: '1800000000000' } },
+    [{ status: 'transportFailure', reason: 'timeout', observedMs, wait: { kind: 'until', deadlineMs: String(Number(observedMs) + 10_001) } }, /handed off for sending/i],
+    [{ status: 'responseFailure', reason: 'rateLimited', observedMs, wait: { kind: 'until', deadlineMs: String(Number(observedMs) + 60_001) } },
       /rate limit/i],
   ])('keeps charged read outcomes separate and performs local Check only', async (result, words) => {
     const v = mounted(area, { open: async () => ({ header, result }) });
@@ -200,6 +207,94 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(v.mainText()).not.toContain('River Works');
     expect(v.buttons('Search with Panta')).toHaveLength(0);
     expect(v.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins the native field and result decoder to the mounted consent', async () => {
+    const native = vi.fn(async (command: string) => {
+      if (command === 'probe_retained_panta_history') return 'protected';
+      if (command === 'review_retained_panta_first') return { ...grant, brief: header.brief };
+      if (command === 'confirm_retained_panta_first') return 'uncertain';
+      if (command === 'open_retained_panta_first') return { header, result: page };
+      throw new Error('unexpected command');
+    });
+    const entry = new RetainedSearchEntry(native, id(1), Promise.resolve(id(77)));
+    const v = mounted(area, createRetainedSearchRequests(entry, native));
+    await v.preview();
+    expect(v.mainText()).toContain('GET request to https://withpanta.com/api/v1/jobs');
+    v.press('Search with Panta');
+    await flush();
+    await flush();
+    expect(v.mainText()).toContain('River Works');
+    expect(v.mainText()).toContain('Snapshot time unknown');
+    expect(v.mainText()).toContain('Hill Works');
+    expect(v.mainText()).toMatch(/1 unresolved without enough detail/);
+    expect(native.mock.calls.map(([command]) => command)).toEqual([
+      'probe_retained_panta_history', 'review_retained_panta_first', 'confirm_retained_panta_first', 'open_retained_panta_first',
+    ]);
+  });
+
+  it('keeps a late review off the restored form and retires only that choice', async () => {
+    let finish!: (value: typeof grant) => void;
+    const pending = new Promise<typeof grant>(resolve => { finish = resolve; });
+    const v = mounted(area, { review: () => pending });
+    await v.preview();
+    v.press('Back to search');
+    const terms = v.host.querySelector<HTMLInputElement>('[name=terms]')!;
+    terms.value = 'architect';
+    terms.focus();
+    terms.setSelectionRange(2, 5);
+    finish(grant);
+    await flush();
+    expect(document.activeElement).toBe(terms);
+    expect([terms.value, terms.selectionStart, terms.selectionEnd]).toEqual(['architect', 2, 5]);
+    expect(v.buttons('Search with Panta')).toHaveLength(0);
+    expect(v.dismiss).toHaveBeenCalledExactlyOnceWith(consent);
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
+  it('refuses to confirm a review whose local filter changed', async () => {
+    const v = mounted(area, { review: async () => ({ ...grant, brief: { ...brief, location: null } }) });
+    await v.preview();
+    expect(v.buttons('Search with Panta')).toHaveLength(0);
+    expect(v.dismiss).toHaveBeenCalledExactlyOnceWith(consent);
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
+  it('checks a missing acknowledgement once more and reports a verified empty page', async () => {
+    const first = { header, result: { status: 'unresolvedDebit' } as const };
+    const empty = { ...page, disposition: 'empty' as const, loaded: 0, matched: 0, unresolved: 0, excluded: 0,
+      duplicates: 0, leads: [], unresolvedLeads: [], hasMore: false };
+    let reads = 0;
+    const v = mounted(area, { confirm: async () => 'uncertain',
+      open: async () => ++reads === 1 ? first : { header, result: empty } });
+    await v.preview();
+    v.press('Search with Panta');
+    await flush();
+    expect(v.mainText()).toMatch(/whether it was sent is unknown/i);
+    const check = v.press('Check page 1 result');
+    check.click();
+    await flush();
+    expect(v.mainText()).toMatch(/returned no listings on page 1/i);
+    expect(v.open.mock.calls).toEqual([[selection], [selection]]);
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+    expect(v.buttons('Check page 1 result')).toHaveLength(0);
+  });
+
+  it('keeps a pending send bound to the departed view', async () => {
+    let finish!: (value: 'settled') => void;
+    const pending = new Promise<'settled'>(resolve => { finish = resolve; });
+    const v = mounted(area, { confirm: () => pending });
+    await v.preview();
+    const send = v.press('Search with Panta');
+    send.click();
+    v.press('Back to search');
+    finish('settled');
+    await flush();
+    expect(v.confirm).toHaveBeenCalledExactlyOnceWith(consent);
+    expect(v.open).not.toHaveBeenCalled();
+    expect(v.dismiss).not.toHaveBeenCalled();
+    expect(v.mainText()).toBe('');
+    expect(v.opt()?.checked).toBe(false);
   });
 
   it('drops a later result after Back without stealing the new focus', async () => {
