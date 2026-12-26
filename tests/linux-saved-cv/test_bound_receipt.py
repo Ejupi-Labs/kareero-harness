@@ -114,7 +114,7 @@ class BoundReceiptControls(unittest.TestCase):
                 self.assertEqual(self.verify(trace=steps, cleanup=cleanup, raw=encode(payload), refusal=refusal),
                                  payload)
 
-        for change in (dict(schema="linux-confirmed-passages-v2"), dict(schema="linux-saved-cv-v9"),
+        for change in (dict(schema="linux-confirmed-passages-v1"), dict(schema="linux-saved-cv-v9"),
                        dict(refusal="bound-actor-deadline-producer"), dict(counts=COUNTS),
                        dict(lastStep="none"), dict(cleanup=True)):
             with self.subTest(fields=tuple(change)), self.assertRaises(observe.Refusal):

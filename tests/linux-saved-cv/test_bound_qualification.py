@@ -270,6 +270,49 @@ class BoundQualificationTests(unittest.TestCase):
             status = bound.main()
         return dict(status=status, raw=output.getvalue().encode(), trace=trace.getvalue().encode())
 
+    def test_inside_stale_and_recorded_writer_cutoffs_leave_only_the_coarse_refusal(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+        import visit_progress as progress
+
+        for preceding, route, actor_name in (
+            (3, "campaign", "inside-stale"), (4, "panta", "inside-stale"),
+            (5, "campaign", "draft-writer"), (6, "panta", "draft-writer"),
+        ):
+            with self.subTest(preceding=preceding, route=route, actor=actor_name):
+                def run(args, observed, mark, deadline, renew=None, sample=None):
+                    for step in STEPS[:3]:
+                        mark(step)
+                    renew()
+                    for step in STEPS[3:preceding]:
+                        mark(step)
+                    case = SimpleNamespace(root=args.home)
+                    native = SimpleNamespace(args=args)
+                    if actor_name == "inside-stale":
+                        args.inspection_failure = bound.InspectionFirstFailure(route)
+                        args.inspection_failure.stage("confirmed-readings", protocol=True)
+                        actor = bound.actor_type()(native, case, route, "bound-inspection-first")
+                        actor.deadline_phase = "inside-stale-comparison"
+                    else:
+                        args.inspection_failure = None
+                        actor = bound.writer_actor_type()(native, case, "baseline")
+                        actor.environment["KAREERO_INSPECTION_WRITER_CASE"] = "draft-save"
+                    actor.launched_at = -110
+                    actor.deadline = 10
+                    actor.buffer = bytearray(b"buffered message\n")
+                    actor.line()
+
+                with (patch.object(progress.time, "monotonic", return_value=10),
+                      patch.object(progress.signal, "setitimer")):
+                    result = self.run_observer(run)
+                prefix = b"".join(TRACE.splitlines(keepends=True)[:preceding])
+                self.assertEqual(result["status"], 1)
+                self.assertEqual(result["trace"], prefix)
+                self.assertEqual(json.loads(result["raw"]), self.result(**result))
+                self.assertEqual(self.incomplete(**result), STEPS[preceding - 1])
+
     def test_isolated_observer_reports_only_an_actual_bound_read_deadline(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch

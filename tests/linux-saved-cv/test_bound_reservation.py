@@ -601,6 +601,69 @@ class BoundProcessDeadlineControls(unittest.TestCase):
             actor.accept("unexpected actor message")
         self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)
 
+    def test_recorded_draft_writers_enforce_the_original_allowance_at_all_io_boundaries(self):
+        import ast
+        import inspect
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        # Use the constructor at the actual recorded-case call site without
+        # bypassing that selection or scripting a successful publication.
+        function = ast.parse(inspect.getsource(bound.run_recorded_case)).body[0]
+        assignment, = [
+            node for node in ast.walk(function) if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "writer" for target in node.targets)
+        ]
+        constructor = compile(ast.Expression(assignment.value), "<recorded draft writer>", "eval")
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic")))
+        for route in ("campaign", "panta"):
+            for revision in ("same-content", "different-content"):
+                for boundary in ("command-after-poll", "buffered-read", "retirement"):
+                    with self.subTest(route=route, revision=revision, boundary=boundary):
+                        case = SimpleNamespace(root=run.args.home / route)
+                        writer = eval(constructor, {
+                            "first": first_reservation, "writer_actor_type": bound.writer_actor_type,
+                            "run": run, "case": case,
+                        })
+                        writer.environment["KAREERO_INSPECTION_WRITER_CASE"] = "draft-save"
+                        writer.launched_at, writer.deadline = 10, 130
+                        writer.process = MagicMock(pid=41)
+                        writer.process.returncode = 0
+                        writer.buffer = bytearray(b"WRITER PREPARED\n")
+                        now = 130 if boundary == "buffered-read" else 129
+
+                        def poll():
+                            nonlocal now
+                            now = 130
+                            return None
+
+                        def wait(*, timeout):
+                            nonlocal now
+                            self.assertEqual(timeout, 1)
+                            now = 130
+                            return 0
+
+                        writer.process.poll.side_effect = poll
+                        writer.process.wait.side_effect = wait
+                        action, cutoff = {
+                            "command-after-poll": (writer.reply, "command"),
+                            "buffered-read": (writer.line, "read"),
+                            "retirement": (writer.retire, "wait"),
+                        }[boundary]
+                        with (patch.object(publication.time, "monotonic", side_effect=lambda: now),
+                              patch.object(publication.observe, "exited", return_value=True) as exited,
+                              self.assertRaises(bound.BoundActorDeadline) as failure):
+                            action()
+                        self.assertEqual((failure.exception.role, failure.exception.cutoff), ("writer", cutoff))
+                        self.assertEqual(writer.deadline, writer.launched_at + 120)
+                        writer.process.stdin.write.assert_not_called()
+                        self.assertEqual(writer.buffer, b"WRITER PREPARED\n")
+                        exited.assert_not_called()
+
     def bound_producer(self, route="campaign"):
         from pathlib import Path
         from types import SimpleNamespace
