@@ -353,7 +353,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         inspectionStatus.textContent = 'Uninspected. No inspection record has been used for this saved Word file.';
       } else if (result.state === 'reserved') {
         inspectionStatus.textContent = 'Inspection reserved for this version. No saved pages were confirmed.';
-      } else if (result.state === 'unconfirmed') unconfirmed();
+      } else if (result.state === 'recorded') {
+        inspectionStatus.textContent = 'Inspection request recorded for this version. No saved pages were confirmed.';
+      } else unconfirmed();
     }).catch(() => { if (finish(request)) unconfirmed(); });
   }
   function startSources(action: HTMLButtonElement) {
