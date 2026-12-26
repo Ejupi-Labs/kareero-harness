@@ -342,6 +342,14 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(invoke.mock.calls).toContainEqual(['list_assessment_postings', {input: scope}]);
   expect(host.textContent).toContain(listing.url);
   expect(host.textContent).toContain('Source unverified');
+  const evidence = host.querySelector<HTMLElement>('.vacancy-assessment > section.manual-listing-evidence');
+  expect(evidence).not.toBeNull();
+  const heading = evidence!.querySelector(':scope > h3');
+  expect(heading?.textContent).toBe(listing.title);
+  expect(heading?.id).toBeTruthy();
+  expect(evidence!.getAttribute('aria-labelledby')).toBe(heading?.id);
+  expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading?.id)).toEqual([heading]);
+  expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(listing.excerpt);
   expect(host.querySelector('option[value=advertised]')).toBeNull();
   button(host, 'Back to vacancy').click();
   expect(document.activeElement).toBe(origin);
