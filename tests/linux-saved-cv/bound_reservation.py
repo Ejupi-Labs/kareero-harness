@@ -1,6 +1,7 @@
 """Independent proofs for the original Word file's first bound reservation."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -233,13 +234,27 @@ def actor_identity(actor):
     return actor.identity[0], int(actor.identity[1])
 
 
+def original_parents():
+    import ordinary_publication as publication
+
+    # resolve_locations appends the bundle name only to the XDG configuration base.
+    return publication.CONFIG, publication.DATA
+
+
+def require_parent_locks(case, inventory, actor):
+    import first_reservation as first
+
+    for leaf in original_parents():
+        first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+
+
 def require_parent_release(case, inventory, producer):
     import ordinary_publication as publication
 
     producer.attest()
     process = Path("/proc") / str(producer.process.pid)
     originals = set()
-    for leaf in ("configuration", publication.DATA):
+    for leaf in original_parents():
         before = inventory[leaf]
         require(publication.native_identity(case.root / leaf) == (before.device, before.inode, *before.handle))
         originals.add((before.device, before.inode))
@@ -249,11 +264,106 @@ def require_parent_release(case, inventory, producer):
             require(not any(line.startswith("lock:") for line in
                             (process / "fdinfo" / descriptor.name).read_text().splitlines()))
 
+class BoundActorDeadline(observe.Refusal):
+    def __init__(self, role):
+        self.role = role
+        super().__init__("BOUND_ACTOR_READ_DEADLINE")
+
+
+class InspectionFirstFailure:
+    def __init__(self, route):
+        require(route in ("campaign", "panta"))
+        self.route = route
+        self.category = None
+        self.failed = False
+        self.checkpoint = None
+
+    def stage(self, stage, *, protocol=False):
+        from bound_receipt import INSPECTION_FIRST_STAGES
+        require(stage in INSPECTION_FIRST_STAGES)
+        self.checkpoint = stage, protocol
+
+    def capture(self, error):
+        if self.failed or self.checkpoint is None or error is None:
+            return
+        self.failed = True
+        if not isinstance(error, observe.Refusal) or isinstance(error, BoundActorDeadline):
+            return
+        stage, protocol = self.checkpoint
+        if error.args == ("RESERVATION_SEQUENCE",) or (protocol and error.args in (
+                ("BOUND_PROTOCOL_EOF",), ("BOUND_PROTOCOL_HARNESS",), ("RESERVATION_ACTOR",),
+        )):
+            kind = "protocol"
+        elif error.args in (
+                ("BOUND_RESERVATION",), ("ORDINARY_MOVE",), ("RESERVATION_RECORDS",),
+                ("RESERVATION_LOCK",), ("ORDINARY_RETIREMENT",), ("INSPECTION_RECORDS",),
+                ("ORDINARY_INSPECTION",), ("ORDINARY_ACTOR",), ("ORDINARY_STATE",), ("DISK",), ("COUNTS",),
+        ):
+            kind = "check"
+        else:
+            return
+        from bound_receipt import INSPECTION_FIRST_STAGES
+        if kind in INSPECTION_FIRST_STAGES[stage]:
+            self.category = f"inspection-first-{self.route}-{stage}-{kind}"
+
+    @contextmanager
+    def at(self, stage, *, protocol=False):
+        previous = self.checkpoint
+        self.stage(stage, protocol=protocol)
+        try:
+            yield
+        except Exception as error:
+            self.capture(error)
+            raise
+        finally:
+            self.checkpoint = previous
+
+
+class BoundReadDeadline:
+    def cleanup(self):
+        # Even Actor.__enter__ cleans up before propagating a failed launch.
+        failure = getattr(self.run.args, "inspection_failure", None)
+        if failure is not None:
+            failure.capture(sys.exception())
+        super().cleanup()
+
+    def __exit__(self, exc_type, error, traceback):
+        failure = getattr(self.run.args, "inspection_failure", None)
+        if failure is not None:
+            failure.capture(error)
+        super().__exit__(exc_type, error, traceback)
+
+    def _process_refusal(self, failure):
+        if failure == "DEADLINE" and self.bound_role is not None:
+            return "BOUND_ACTOR_READ_DEADLINE"
+        if (self.bound_role is not None and getattr(self.run.args, "inspection_failure", None) is not None
+                and failure in ("EOF", "HARNESS")):
+            return "BOUND_PROTOCOL_" + failure
+        return super()._process_refusal(failure)
+
+    def read_more(self):
+        try:
+            return super().read_more()
+        except observe.Refusal as error:
+            if error.args == ("BOUND_ACTOR_READ_DEADLINE",):
+                raise BoundActorDeadline(self.bound_role) from None
+            raise
+
+
+def writer_actor_type():
+    import first_reservation as first
+
+    class BoundWriter(BoundReadDeadline, first.WriterActor):
+        bound_role = "writer"
+
+    return BoundWriter
+
+
 def actor_type():
     import first_reservation as first
     import ordinary_publication as publication
 
-    class BoundActor(first.ReservationActor):
+    class BoundActor(BoundReadDeadline, first.ReservationActor):
         actor_counter = "boundActors"
 
         def __init__(self, run, case, route, mode):
@@ -264,6 +374,12 @@ def actor_type():
             ))
             publication.Actor.__init__(self, run, case, mode, ())
             self.mode = mode
+            self.inspection_failure = getattr(run.args, "inspection_failure", None)
+            self.bound_role = {
+                "bound-writer-first": "producer", "bound-inspection-first": "producer",
+                "bound-contender": "competitor", "bound-cold-empty": "cold-reader",
+                "bound-cold-reserved": "cold-reader",
+            }.get(mode)
             self.point = None
             self.activity = self
             self.command = ("--ignored", "--exact", first.RESERVATION_SELECTOR,
@@ -293,23 +409,26 @@ def confirmations_ready(producer):
 
 def prior_choices_refused(producer, latest, unchanged, *, inside=None):
     """The two early refusals cannot start another Materials transaction."""
+    failure = getattr(producer, "inspection_failure", None)
+    if not isinstance(failure, InspectionFirstFailure):
+        failure = None
     for stage in ("stale-refused", "sibling-refused"):
-        producer.reply()
-        producer.paused(stage, None)
+        with failure.at("confirmed-readings", protocol=True) if failure is not None else nullcontext():
+            producer.reply()
+            producer.paused(stage, None)
         unchanged()
     if inside is not None:
         inside()
-    producer.reply()
-    producer.paused("current", latest)
+    with failure.at("confirmed-readings", protocol=True) if failure is not None else nullcontext():
+        producer.reply()
+        producer.paused("current", latest)
     unchanged()
 
 
 def verify_parent_and_file_locks(case, inventory, actor):
     import first_reservation as first
-    import ordinary_publication as publication
 
-    for leaf in ("configuration", publication.DATA):
-        first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+    require_parent_locks(case, inventory, actor)
     first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
     first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
 
@@ -371,7 +490,15 @@ def run_case(run, case, route, order, journey, deadline):
     import ordinary_publication as publication
 
     Actor = actor_type()
+    failure = getattr(run.args, "inspection_failure", None)
+
+    def stage(name, *, protocol=False):
+        if failure is not None:
+            failure.stage(name, protocol=protocol)
+
+    stage("prepare-original")
     initial, material, binding, generation = first.prepared_original(run, case, route, journey)
+    stage("confirmed-readings")
     bindings = publication.inspection_bindings(case, initial, journey, route)
     sibling = bindings[2]
     binding_digest = digest(binding)
@@ -400,7 +527,7 @@ def run_case(run, case, route, order, journey, deadline):
     if order == "writer-first":
         with publication.Movement(case.root / publication.DATA) as movement:
             movement.watch_passive(case.root, initial)
-            with first.WriterActor(run, case, "baseline") as writer:
+            with writer_actor_type()(run, case, "baseline") as writer:
                 writer.prepared()
                 case.unchanged(initial)
                 movement.quiet()
@@ -418,11 +545,16 @@ def run_case(run, case, route, order, journey, deadline):
         movement.watch_passive(case.root, initial)
         peer = None
         if order == "inspection-first" and route == "panta":
+            stage("competitor-ready", protocol=True)
             peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
+        stage("producer-ready", protocol=True)
         producer = stack.enter_context(Actor(run, case, route, "bound-" + order))
         if order == "inspection-first" and peer is None:
+            stage("competitor-ready", protocol=True)
             peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
+        stage("producer-ready", protocol=True)
         confirmations_ready(producer)
+        stage("confirmed-readings")
         confirmed = case.snapshot()
         first.unchanged_files(initial, confirmed, changed=(first.LEDGER,), added=(first.LOCK,))
         require(first.materials_rows(case) == material)
@@ -458,15 +590,18 @@ def run_case(run, case, route, order, journey, deadline):
                 verify_stale_release(case, producer, confirmed)
                 unchanged_confirmations()
 
-            observe_stale_refusal(producer, binding_digest, request, before[3], earlier, latest,
-                                  verify_held=held, verify_released=released)
+            with failure.at("confirmed-readings", protocol=True) if failure is not None else nullcontext():
+                observe_stale_refusal(producer, binding_digest, request, before[3], earlier, latest,
+                                      verify_held=held, verify_released=released)
 
+        stage("confirmed-readings")
         prior_choices_refused(producer, producer_current, unchanged_confirmations,
                               inside=stale_comparison if peer is not None else None)
         if peer is not None:
             observed["insideStaleRefusals"] += 1
         event("current", producer, requestDigest=producer_current)
         if peer is not None:
+            stage("competitor-ready", protocol=True)
             peer.reply()
             peer.paused("current", contender_current)
             event("current", peer, requestDigest=contender_current)
@@ -474,7 +609,8 @@ def run_case(run, case, route, order, journey, deadline):
             require(snapshot(confirmed, passages) == before)
             movement.quiet()
 
-        writer = stack.enter_context(first.WriterActor(run, case, "writer-first" if peer is None else "guard-first"))
+        stage("writer-ready", protocol=True)
+        writer = stack.enter_context(writer_actor_type()(run, case, "writer-first" if peer is None else "guard-first"))
         writer.prepared()
         case.unchanged(confirmed)
         movement.quiet()
@@ -510,19 +646,26 @@ def run_case(run, case, route, order, journey, deadline):
             proof = None
             writer.reply()
         else:
+            stage("materials-hold", protocol=True)
             producer.reply()
             producer.materials("HELD")
+            stage("proposal-payload", protocol=True)
             proof = producer.payload("before-commit", binding_digest)
+            stage("held-inventory")
             held = case.snapshot()
             first.unchanged_files(confirmed, held, added=(first.JOURNAL,))
+            stage("held-locks")
             verify_held(held, producer)
+            stage("held-comparison")
             require(snapshot(held, passages) == before and first.materials_rows(case) == material)
             owner = actor_identity(producer)
             event("before-commit", producer, parents=(owner, owner), child=owner, materials=owner,
                   custody=owner, nonce=nonce, journal=True)
+            stage("held-events")
             first.observe_events(movement, case, {
                 first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE, first.JOURNAL: first.SIDECAR,
             })
+            stage("competitor-refusal", protocol=True)
             peer.reply()
             peer.paused("competing-refused")
             verify_held(held, producer)
@@ -531,6 +674,7 @@ def run_case(run, case, route, order, journey, deadline):
             peer.finish()
             movement.quiet()
             observed["competingRefusals"] += 1
+            stage("writer-blocked", protocol=True)
             writer.begin("WRITER BLOCKED")
             case.unchanged(held)
             verify_held(held, producer)
@@ -539,6 +683,7 @@ def run_case(run, case, route, order, journey, deadline):
             first.observe_events(movement, case, {
                 first.ORIGINAL: first.CLOSE, **first.writer_source_closes(route, "whole"),
             })
+            stage("commit", protocol=True)
             producer.reply()
             after_proof = producer.payload("after-commit", binding_digest, proof)
             committed = case.snapshot()
@@ -551,6 +696,7 @@ def run_case(run, case, route, order, journey, deadline):
             event("after-commit", producer, parents=(owner, owner), child=owner, materials=owner,
                   custody=None, nonce=nonce, journal=False)
             first.observe_events(movement, case, {first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR})
+            stage("release", protocol=True)
             producer.reply()
             release_proof = producer.payload("before-reply", binding_digest, proof)
             interrupted.verify_released(case, committed)
@@ -562,6 +708,7 @@ def run_case(run, case, route, order, journey, deadline):
                            (proof, after_proof, release_proof))
             event("before-reply", producer, child=None, materials=None, custody=None, journal=False)
             observed["durableWinners"] += 1
+            stage("response", protocol=True)
             pause = {"step": "before-reply", "process": owner, "released": True, "bindingDigest": binding_digest}
             answer = None
             group = os.getpgid(producer.process.pid)
@@ -581,8 +728,10 @@ def run_case(run, case, route, order, journey, deadline):
             })
             only_processes(writer)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
+            stage("writer-resumed", protocol=True)
             writer.begin("WRITER HELD store-begin")
 
+        stage("writer-resumed", protocol=True)
         writer.finish()
         final, final_material = first.verify_writer_result(case, committed, material)
         event("writer-appended", writer, additions=1)
@@ -596,7 +745,8 @@ def run_case(run, case, route, order, journey, deadline):
             observed["blockedWritersCompleted"] += 1
 
     run.no_actors()
-    for _ in range(2):
+    for cold_stage in ("cold-first", "cold-second"):
+        stage(cold_stage, protocol=True)
         interrupted.verify_released(case, final)
         with publication.Movement(case.root / publication.DATA) as movement:
             movement.watch_passive(case.root, final)
@@ -724,10 +874,7 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         return rows
 
     def still_held(actor, inventory, stage):
-        for leaf in ("configuration", publication.DATA):
-            first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
-        first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
-        first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
+        verify_parent_and_file_locks(case, inventory, actor)
         require_publication_ledger(actor, case, inventory, stage)
 
     def complete(inventory):
@@ -948,11 +1095,21 @@ def run(args, observed, mark, deadline):
     mark("account-ready")
     recorded_cases = []
     for route, order in cases:
-        case, journey = native.prepare_inspection(route, journeys)
-        candidate = run_case(native, case, route, order, journey, deadline)
-        if candidate is not None:
-            require(order == "inspection-first")
-            recorded_cases.append((case, route, journey, candidate))
+        failure = InspectionFirstFailure(route) if order == "inspection-first" else None
+        args.inspection_failure = failure
+        try:
+            preparation = failure.at("prepare-original") if failure is not None else nullcontext()
+            with preparation:
+                case, journey = native.prepare_inspection(route, journeys)
+            candidate = run_case(native, case, route, order, journey, deadline)
+            if candidate is not None:
+                require(order == "inspection-first")
+                recorded_cases.append((case, route, journey, candidate))
+        except observe.Refusal as error:
+            if failure is not None:
+                failure.capture(error)
+            raise
+        args.inspection_failure = None
         mark(route + "-" + order)
     verify_retained_roots()
     require((observed["publishedSaveActors"] + observed["inspectionActors"],
@@ -1000,25 +1157,37 @@ def main():
         receipt["lastStep"] = step
 
     status = 1
+    refusal = None
     try:
         # Use the original interruptible limit only. This observer never enters
         # any of the legacy visit phases that would move that deadline.
         with timer:
-            run(args, observed, mark, int(timer.deadline * 1_000_000_000))
-            timer._time()
-            receipt.update(outcome="PASS", cleanup=True,
-                           counts={key: observed[key] for key in bound_receipt.COUNTS})
-            status = 0
+            try:
+                run(args, observed, mark, int(timer.deadline * 1_000_000_000))
+            except BoundActorDeadline as error:
+                timer._time()
+                refusal = bound_receipt.deadline_refusal(error.role, steps)
+            else:
+                timer._time()
+                receipt.update(outcome="PASS", cleanup=True,
+                               counts={key: observed[key] for key in bound_receipt.COUNTS})
+                status = 0
     except VisitTimeout:
         status = 124
     except Exception:
-        # No raw diagnostics, institution-specific identities or private paths.
-        pass
+        # Only a checkpoint already observed can survive a failed unwind.
+        failure = getattr(args, "inspection_failure", None)
+        if failure is not None and failure.category in bound_receipt.eligible_refusals(steps):
+            refusal = failure.category
     if timer.timed_out:
         status = 124
     if status != 0:
         receipt.update(outcome="INCOMPLETE", cleanup=False)
         receipt.pop("counts", None)
+    if status == 1 and refusal is not None:
+        receipt["refusal"] = refusal
+        sys.stderr.write(bound_receipt.deadline_trace(args.digest, refusal).decode("ascii"))
+        sys.stderr.flush()
     print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
     return status
 

@@ -113,3 +113,153 @@ class BoundQualificationTests(unittest.TestCase):
             self.assertIn(literal, runner)
         for forbidden in ("reorder_", "writer-images", "earlier-writer", "current-writer", "later_word_save.py"):
             self.assertNotIn(forbidden, runner)
+
+    def inputs(self, preceding, role):
+        category = "bound-actor-deadline-" + role
+        prefix = b"".join(TRACE.splitlines(keepends=True)[:preceding])
+        trace = prefix + f"BOUND-VISIT-2 {IMAGE} refusal {category}\n".encode()
+        receipt = {key: value for key, value in PASS.items() if key != "counts"}
+        receipt.update(outcome="INCOMPLETE", cleanup=False, refusal=category,
+                       lastStep=STEPS[preceding - 1] if preceding else "none")
+        return dict(trace=trace, status=1, raw=encode(receipt)), receipt
+
+    def test_exact_actor_failure_requires_its_preceding_case_and_eligible_role(self):
+        for preceding in range(1, 5):
+            for role in ("producer", "writer", "cold-reader", "competitor"):
+                with self.subTest(preceding=preceding, role=role):
+                    inputs, receipt = self.inputs(preceding, role)
+                    if preceding < 3 and role == "competitor":
+                        self.incomplete(**inputs)
+                    else:
+                        self.assertEqual(self.result(**inputs), receipt)
+
+    def test_malformed_ambiguous_moved_or_unretired_deadlines_withhold_the_category(self):
+        inputs, receipt = self.inputs(3, "competitor")
+        trace, raw = inputs["trace"], inputs["raw"]
+        lines = trace.splitlines(keepends=True)
+        for changes in (
+            dict(status=0), dict(status=124), dict(status=137), dict(status=True),
+            dict(cleanup="unconfirmed"), dict(raw=b""), dict(raw=raw.rstrip()),
+            dict(raw=b" " + raw), dict(raw=raw + b"{}"), dict(raw=raw + b"\n"),
+            dict(raw=encode(PASS)), dict(raw=encode({**receipt, "cleanup": True})),
+            dict(raw=encode({**receipt, "counts": COUNTS})),
+            dict(raw=encode({**receipt, "lastStep": STEPS[1]})),
+            dict(raw=encode({**receipt, "revision": "d" * 40})),
+            dict(raw=encode({**receipt, "tree": "d" * 40})),
+            dict(raw=encode({**receipt, "executableSha256": "d" * 64})),
+            dict(trace=trace.rstrip()), dict(trace=trace + b"secret\n"),
+            dict(trace=b"".join(lines[:-1]) + lines[-1].replace(b"BOUND-VISIT-2", b"BOUND-VISIT-1")),
+            dict(trace=trace + lines[-1]), dict(trace=trace.replace(b"competitor", b"producer")),
+            dict(trace=b"".join([lines[1], lines[0], *lines[2:]])),
+            dict(trace=b"".join([*lines[:-1], lines[-1].replace(IMAGE.encode(), b"d" * 64)])),
+            dict(trace=b"".join(lines[:-1])), dict(trace=TRACE + lines[-1]),
+        ):
+            with self.subTest(fields=tuple(changes)):
+                self.incomplete(**{**inputs, **changes})
+        for preceding, role in ((0, "producer"), (5, "producer"), (6, "producer"), (3, "ordinary")):
+            with self.subTest(preceding=preceding, role=role):
+                refused, _ = self.inputs(preceding, role)
+                self.incomplete(**refused)
+        self.incomplete(trace=TRACE + lines[-1])
+
+    def test_final_entry_passes_through_the_actual_process_status(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import sys
+
+        import finish_bound_visit as finish
+
+        inputs, receipt = self.inputs(4, "cold-reader")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "observer.json").write_bytes(inputs["raw"])
+            (root / "scope.log").write_bytes(inputs["trace"])
+            for status, expected in (("1", 1), ("124", 124), ("137", 137)):
+                with self.subTest(status=status), redirect_stdout(StringIO()) as output:
+                    with (patch.object(sys, "argv", ["finish_bound_visit", directory, HEAD, TREE, IMAGE,
+                                                      status, "confirmed"]),
+                          patch.object(finish, "evaluate", wraps=finish.evaluate) as evaluate):
+                        self.assertEqual(finish.main(), 1)
+                    self.assertEqual(evaluate.call_args.kwargs["status"], expected)
+                    result = json.loads(output.getvalue())
+                    if expected == 1:
+                        self.assertEqual(result, receipt)
+                    else:
+                        self.assertEqual(result["outcome"], "INCOMPLETE")
+                        self.assertNotIn("refusal", result)
+                        self.assertNotIn("counts", result)
+                        self.assertFalse(result["cleanup"])
+
+    def test_isolated_observer_reports_only_an_actual_bound_read_deadline(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import BytesIO, StringIO
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import sys
+
+        import bound_reservation as bound
+
+        source = f"revision {HEAD}\ntree {TREE}\n".encode()
+        argv = ["bound_reservation", "--executable", "/synthetic/image", "--home", "/synthetic",
+                "--gate", "/synthetic/gate", "--uid", "61001", "--gid", "61001", "--digest", IMAGE]
+        for failure, expected, status in (
+            ("deadline", True, 1), ("protocol", False, 1), ("group and deadline", False, 124),
+        ):
+            with self.subTest(failure=failure), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                timer = MagicMock(deadline=100, timed_out=False)
+
+                def run(args, observed, mark, deadline):
+                    for step in STEPS[:3]:
+                        mark(step)
+                    actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
+                                               "campaign", "bound-cold-empty")
+                    actor.deadline = 0
+                    actor.eof = failure == "protocol"
+                    timer.timed_out = failure == "group and deadline"
+                    actor.read_more()
+
+                with (patch.object(sys, "argv", argv), patch.object(Path, "open", return_value=BytesIO(source)),
+                      patch("visit_progress.VisitProgress", return_value=timer), patch.object(bound, "run", run)):
+                    self.assertEqual(bound.main(), status)
+                inputs, receipt = self.inputs(3, "cold-reader")
+                if not expected:
+                    del receipt["refusal"]
+                self.assertEqual(out.getvalue().encode(), encode(receipt))
+                trace = inputs["trace"] if expected else b"".join(TRACE.splitlines(keepends=True)[:3])
+                self.assertEqual(err.getvalue().encode(), trace)
+
+    def test_guard_first_failure_requires_matching_route_stage_and_both_retired_streams(self):
+        lines = TRACE.splitlines(keepends=True)
+        for preceding, route in ((3, "campaign"), (4, "panta")):
+            for stage, kind in (("prepare-original", "check"), ("materials-hold", "protocol"),
+                                ("proposal-payload", "protocol"), ("held-locks", "check"),
+                                ("cold-first", "check"), ("cold-second", "check")):
+                with self.subTest(route=route, stage=stage):
+                    category = f"inspection-first-{route}-{stage}-{kind}"
+                    prefix = b"".join(lines[:preceding])
+                    suffix = f"BOUND-VISIT-2 {IMAGE} refusal {category}\n".encode()
+                    receipt = {key: value for key, value in PASS.items() if key != "counts"}
+                    receipt.update(outcome="INCOMPLETE", cleanup=False, refusal=category,
+                                   lastStep=STEPS[preceding - 1])
+                    inputs = dict(trace=prefix + suffix, status=1, raw=encode(receipt))
+                    self.assertEqual(self.result(**inputs), receipt)
+                    for changes in (
+                        dict(status=0), dict(status=124), dict(status=137), dict(cleanup="unconfirmed"),
+                        dict(raw=b""), dict(raw=inputs["raw"].rstrip()), dict(raw=encode(PASS)),
+                        dict(raw=encode({**receipt, "counts": COUNTS})),
+                        dict(raw=encode({**receipt, "cleanup": True})),
+                        dict(raw=encode({**receipt, "tree": "d" * 40})),
+                        dict(trace=prefix), dict(trace=prefix + suffix * 2),
+                        dict(trace=prefix + suffix.replace(b"BOUND-VISIT-2", b"BOUND-VISIT-1")),
+                        dict(trace=prefix + suffix.replace(IMAGE.encode(), b"d" * 64)),
+                        dict(trace=b"".join(lines[:2]) + suffix),
+                        dict(trace=b"".join(lines[:7 - preceding]) + suffix),
+                        dict(trace=TRACE + suffix),
+                    ):
+                        self.incomplete(**{**inputs, **changes})
+                    invalid = category.replace(stage, "unknown-stage")
+                    self.incomplete(**{**inputs, "trace": prefix + suffix.replace(category.encode(), invalid.encode()),
+                                       "raw": encode({**receipt, "refusal": invalid})})
+        self.assertEqual(self.result(), PASS)

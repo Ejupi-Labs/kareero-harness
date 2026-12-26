@@ -46,6 +46,16 @@
 - [ ] **T004** Run the focused renderer suites, full checks and applicable native regressions on the assembled candidate. Compare the exact native scope, persisted records and file evidence (FR-001 through FR-004).
 - [ ] **T005** Verify both entry routes in the normal desktop and retain the separate isolated timing and access evidence. Submit exact candidate evidence and any open limitations for independent acceptance (FR-001 through FR-004).
 
+## Resume the captured listing documents
+
+- [ ] Obtain independent review of the [captured application requirements](spec.md#return-to-the-cv-and-letter-for-a-captured-listing), command contract and acceptance sequence before implementation.
+- [ ] Add failing Browser packet adapter and view checks in `src/application-packet.test.ts` and focused adapter tests. Cover exact source and selection, unique history, saved row and receipt, title-only historical read, missing and contradictory replies, unresolved save, stale fact and intentional new version. Exercise the existing native packet and session checks with disposable records.
+- [ ] Add failing mounted Direct and Agent journey checks through `src/browser-inbox.test.ts` and `src/agent-session.test.ts` or a shared focused journey test. Preserve the existing Inspect and Use distinction, earlier selected packet, same-title Campaign, retained Panta and manual results, and another goal. Count every local packet and session command.
+- [ ] Make the selected Browser document action and resume-first packet view work using the existing adapter and editor. Validate returned versions, keep historical evidence readable, require current review for new wording and keep pending Check separate. Preserve the deliberate use, export and delivery paths.
+- [ ] Cover delayed context, version, preview, save and Check results, later editing and reading, Back and fresh reopening before changing ownership handling. Retain the exact pending operation after interruption and bound each presentation to the active visit and capture.
+- [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
+- [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
+
 ## Identify the selected vacancy before reviewing its documents
 
 - [ ] Obtain independent specification approval for the [selected vacancy caption](contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) before editing the picker.

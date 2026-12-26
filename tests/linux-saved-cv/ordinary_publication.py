@@ -675,7 +675,8 @@ class Actor:
         self.process = subprocess.Popen((str(executable), *self.command), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True,
                                         start_new_session=True, cwd=observe.SCOPE_ROOT, env=self.environment)
-        self.deadline = time.monotonic() + 120
+        self.launched_at = time.monotonic()
+        self.deadline = self.launched_at + 120
         os.set_blocking(self.process.stdout.fileno(), False)
         try:
             require(self.nonempty() == "running 1 test", self._process_refusal("HARNESS"))
@@ -779,8 +780,12 @@ class Actor:
         require(self.activity.expected[self.activity.position - 1] == PAUSED + point, "ORDINARY_SEQUENCE")
         self.attest()
 
+    def _retirement_timeout(self):
+        return 5
+
     def retire(self):
-        require(self.process.wait(timeout=5) in (0, -signal.SIGKILL), "ORDINARY_RETIREMENT")
+        require(self.process.wait(timeout=self._retirement_timeout()) in (0, -signal.SIGKILL),
+                "ORDINARY_RETIREMENT")
         require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
         return True
 
@@ -1450,6 +1455,8 @@ class Run:
             self.progress.mark("inspection", ordinal)
             self.inspection(case, route, journey)
         import first_reservation
+        require(all(self.report[key] == count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
+        self.no_actors()
         require(all(self.report[key] == 0 for key in first_reservation.COUNTS), "RESERVATION_COUNTS")
         self.report["case"] = "FIRST_RESERVATION"
         for ordinal, (route, writer_first, case, journey) in enumerate(journeys, 1):
@@ -1457,6 +1464,8 @@ class Run:
             qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
             qualify(self, case, route, journey)
         import later_word_save
+        require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
+        self.no_actors()
         require(all(self.report[key] == 0 for key in later_word_save.COUNTS), "RESERVATION_COUNTS")
         earlier_journeys = [journey for _, _, _, journey in journeys]
         for route in ("campaign", "panta"):
