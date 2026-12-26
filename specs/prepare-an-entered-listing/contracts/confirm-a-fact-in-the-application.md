@@ -130,3 +130,9 @@ and re-entry in the original application visit, prove the newly returned
 fact unchecked, and compare the actual two Word files and exact saved
 records after the ordinary closes. The inverse active entry combinations
 and controlled failure cases remain separately verified.
+
+## Read the exact capture time when returning from Career profile
+
+In a Browser application, people can have two captures of jobs with the same title. Keep the original job recognizable when they open the application and return with the first confirmed fact. Expose the word “Captured” and the complete unmodified observation timestamp as one readable phrase in the listing header, including any fractional seconds and time zone. Keep the matching machine-readable time. Preserve a supplied employer without making its text part of the timestamp. Keep the current goal, Browser source, job title, independent receipt and exact original link. A disclosure that was already open stays open. Do not duplicate or hide the time, change the receipt, invent an employer or issue another request.
+
+Verify this in the existing Browser editor and shared listing header, including the no-employer capture, two different original links under a shared title, a supplied employer and return after confirmation. The correct answer fields, approval, focus on the sole unchecked contribution and the earlier deliberate disclosure must survive intact. Retain the original return path, exact visible evidence, all keyboard and negative checks and both Word files. A controlled WebKit view can localize a reading failure. It cannot certify the installed application. Keep the original installed observer and receipt rules unchanged.
