@@ -2,16 +2,16 @@ use super::*;
 use crate::pending_source_store::{self, Existing};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 
-const GOAL: &str = "original-goal";
+pub(super) const GOAL: &str = "original-goal";
 const OTHER: &str = "another-goal";
-const LISTING: &str = "original-listing";
+pub(super) const LISTING: &str = "original-listing";
 const READ: &str = "retained-first:original-collection:original-consent";
-const FIRST: &str = "10000000-0000-4000-8000-000000000001";
+pub(super) const FIRST: &str = "10000000-0000-4000-8000-000000000001";
 const SECOND: &str = "10000000-0000-4000-8000-000000000002";
-const VACANCIES: &str = "goal-vacancies.sqlite3";
-const SOURCES: &str = "pending-panta-sources-v2.sqlite3";
+pub(super) const VACANCIES: &str = "goal-vacancies.sqlite3";
+pub(super) const SOURCES: &str = "pending-panta-sources-v2.sqlite3";
 
-fn lead(title: &str) -> Lead {
+pub(super) fn lead(title: &str) -> Lead {
     Lead {
         listing_id: LISTING.into(),
         title: title.into(),
@@ -57,11 +57,11 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-fn check(dir: &Path, operation: &str) -> Result<Existing, VacancyError> {
+pub(super) fn check(dir: &Path, operation: &str) -> Result<Existing, VacancyError> {
     pending_source_store::check_retained_source(dir, GOAL, READ, LISTING, operation)
 }
 
-fn keep(dir: &Path, operation: &str) -> Result<(), VacancyError> {
+pub(super) fn keep(dir: &Path, operation: &str) -> Result<(), VacancyError> {
     pending_source_store::keep_retained_source(
         dir,
         GOAL,

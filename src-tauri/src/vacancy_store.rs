@@ -15,6 +15,8 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[cfg(all(test, target_os = "linux"))]
+mod creation_tests;
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
 #[cfg(target_os = "linux")]
 pub(crate) mod retained_destination;
@@ -104,7 +106,16 @@ pub(crate) fn open_private_database(
                     options.mode(0o600);
                 }
                 match options.open(path) {
-                    Ok(file) => drop(file),
+                    Ok(file) => {
+                        #[cfg(all(test, target_os = "linux"))]
+                        if let Some((root, leaf)) = path
+                            .parent()
+                            .zip(path.file_name().and_then(|name| name.to_str()))
+                        {
+                            creation_tests::visible(root, leaf);
+                        }
+                        drop(file);
+                    }
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
                     Err(_) => return Err(VacancyError::store()),
                 }

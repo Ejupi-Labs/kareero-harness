@@ -112,6 +112,8 @@ pub(crate) fn write<T, U>(
                 .open(root.join(leaf))
             {
                 Ok(file) => {
+                    #[cfg(test)]
+                    super::creation_tests::visible(root, leaf);
                     let binding =
                         StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
                     if !binding
