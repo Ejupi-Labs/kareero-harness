@@ -2088,7 +2088,78 @@ def close_notification_inventory(rows, tree, reason):
     return notifications
 
 
-def quit_notice_evidence(rows, chrome, tree, notice, owner):
+QUIT_PERMISSION_PRESENTATIONS = frozenset({
+    QuitNoticeEvidence.PERMISSION_CHOICE_SHOWN, QuitNoticeEvidence.PERMISSION_PRESENTED,
+    QuitNoticeEvidence.PERMISSION_HIDDEN_RETIRED, QuitNoticeEvidence.PERMISSION_HIDDEN_UNBOUND,
+    QuitNoticeEvidence.PERMISSION_AMBIGUOUS,
+})
+
+
+def quit_notice_retired_descendants(branch, prior, departure):
+    # A new wrapper can carry the original children. Prove only the exact
+    # connection to the recorded departure, never the wrapper's own history.
+    if not departure or len(departure) != 2 or departure[0] != departure[1] or departure[0][0] != prior:
+        return False
+    expected = {(identity, role, name, frozenset(marks or ()))
+                for identity, role, name, _states, _bounds, _text, _description, marks, *_ in prior.evidence
+                if identity != prior.notification}
+    observed = {(native_identity(row), row["role"], row["name"], frozenset(row.get("permission_marks", ())))
+                for row in branch}
+    if not expected or observed != expected:
+        return False
+    addresses = {identity[1:] for identity, *_ in observed}
+    return all(not addresses.intersection(identity[:2] for _, identity, _ in tree.nodes)
+               for _, tree, _ in departure)
+
+
+def quit_permission_presentation(branch, notice, chrome, viewport, prior, departure):
+    ambiguous = QuitNoticeEvidence.PERMISSION_AMBIGUOUS
+    if any(row.get("permission_marks_complete") is False
+           or row.get("permission_attributes") in ("unreadable", "malformed", "duplicate")
+           for row in branch):
+        return ambiguous
+    presentation_states = VISIBLE | PERMISSION_ACTIVE_STATES | PERMISSION_INTERACTIVE_STATES
+    if all(not presentation_states.intersection(row["states"]) for row in branch):
+        descendants = [row for row in branch if row is not notice]
+        if quit_notice_retired_descendants(descendants, prior, departure):
+            return QuitNoticeEvidence.PERMISSION_HIDDEN_RETIRED
+        return QuitNoticeEvidence.PERMISSION_HIDDEN_UNBOUND
+    if not all(VISIBLE <= row["states"] for row in branch) or not quit_contains(notice, {"rect": viewport}):
+        return ambiguous
+
+    choices = []
+    labels = set()
+    for row in branch:
+        values = caption_values(row) | {row["description"].strip()}
+        words = values.intersection(PERMISSION_ACTIONS)
+        if not words:
+            continue
+        if row["role"] not in BUTTONS or len(words) != 1 or any(value and value not in words for value in values):
+            return ambiguous
+        label = next(iter(words))
+        if (label in labels or not quit_contains(row, notice) or not quit_contains(row, {"rect": viewport})
+                or has_permission_mark(row, "allow" if label == "Deny" else "deny")):
+            return ambiguous
+        labels.add(label)
+        choices.append(row)
+    other_notices = [row for row in chrome if row is not notice and row["role"] == "notification"
+                     and VISIBLE <= row["states"] and typed_bounds(row["rect"], positive=True)]
+    other_controls = [row for row in branch if row is not notice and row not in choices
+                      and row["role"] in PERMISSION_INTERACTIVE_ROLES]
+    if (any(permission_rectangles_overlap(notice, other) for other in other_notices)
+            or any(not typed_bounds(row["rect"], positive=True) for row in other_controls)
+            or any(permission_rectangles_overlap(row, other) for row in choices for other in other_controls)
+            or any(permission_rectangles_overlap(row, other)
+                   for index, row in enumerate(choices) for other in choices[index + 1:])):
+        return ambiguous
+    # Selection affordances are exhausted earlier. This read observes the
+    # shown control, with no current native action or authority to use it.
+    if any(ENABLED <= row["states"] for row in choices):
+        return QuitNoticeEvidence.PERMISSION_CHOICE_SHOWN
+    return QuitNoticeEvidence.PERMISSION_PRESENTED
+
+
+def quit_notice_evidence(rows, chrome, tree, notice, owner, viewport, prior, departure):
     # The complete inventory is already held. A row absent from either
     # representation cannot describe an inactive notification.
     branch = [row for row in chrome if row is notice or descends(row, notice)]
@@ -2109,7 +2180,7 @@ def quit_notice_evidence(rows, chrome, tree, notice, owner):
     wording = set().union(*(caption_values(row) | {row["description"]} for row in branch))
     if marks or wording.intersection((*PERMISSION_LABELS, *PERMISSION_ITEMS, *PERMISSION_ACTIONS,
                                      PERMISSION_CAPTION, PERMISSION_CAPTION_SUFFIX)):
-        return QuitNoticeEvidence.PERMISSION
+        return quit_permission_presentation(branch, notice, chrome, viewport, prior, departure)
 
     interactive = any(permission_interactive(row) or "ACTIVE" in row["states"] for row in branch)
     if (not interactive and len(branch) == 1 and notice.get("empty_native") is True
@@ -5105,8 +5176,14 @@ class FirefoxSession:
         unknown = [notice for notice in notices if native_identity(notice)[1:] not in known]
         if unknown:
             scope = QuitNoticeScope.SOLE if len(notices) == 1 else QuitNoticeScope.ADDITIONAL
-            evidence = {quit_notice_evidence(rows, chrome, tree, notice, self.process.pid) for notice in unknown}
-            category = next(iter(evidence)) if len(evidence) == 1 else QuitNoticeEvidence.AMBIGUOUS
+            evidence = {quit_notice_evidence(rows, chrome, tree, notice, self.process.pid, viewport,
+                                             prior, self.permission_departure) for notice in unknown}
+            if len(evidence) == 1:
+                category = next(iter(evidence))
+            elif evidence.intersection(QUIT_PERMISSION_PRESENTATIONS):
+                category = QuitNoticeEvidence.PERMISSION_AMBIGUOUS
+            else:
+                category = QuitNoticeEvidence.AMBIGUOUS
             raise CheckFailure(firefox_quit_notice_refusal(stage, scope, category))
         if not notices:
             clear_fragments(chrome)

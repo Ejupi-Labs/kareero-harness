@@ -376,6 +376,11 @@ class QuitNoticeScope(Enum):
 class QuitNoticeEvidence(Enum):
     ACTIVE = "active"
     PERMISSION = "permission"
+    PERMISSION_CHOICE_SHOWN = "permission-choice-shown"
+    PERMISSION_PRESENTED = "permission-presented"
+    PERMISSION_HIDDEN_RETIRED = "permission-hidden-retired"
+    PERMISSION_HIDDEN_UNBOUND = "permission-hidden-unbound"
+    PERMISSION_AMBIGUOUS = "permission-ambiguous"
     RETAINED = "retained"
     INACTIVE_EMPTY = "inactive-empty"
     AMBIGUOUS = "ambiguous"
