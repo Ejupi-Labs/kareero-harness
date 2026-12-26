@@ -767,27 +767,57 @@ fn exercise_bound_reservation(
     let ordered = confirmations();
     assert_eq!(ordered.len(), 3);
     if journey.is_some() {
-        let result = observing(
-            |point, reservation| watch_materials(point, "stale-materials-begin", reservation),
-            || passages::reserve_confirmed(root, original, &stale, intent(), &live),
+        assert_eq!(stale.record.binding, current.record.binding);
+        assert_ne!(
+            peer_initial.record.binding.file_version_id,
+            current.record.binding.file_version_id
         );
-        assert_eq!(result, ReservationResult::Refused);
-        assert_eq!(MATERIALS_TERMINAL.replace(None), Some(true));
-        assert_eq!(before, bytes());
+        assert_eq!(
+            peer_initial.record.binding.content_digest,
+            current.record.binding.content_digest
+        );
+        assert_eq!(
+            peer_initial.record.binding.byte_length,
+            current.record.binding.byte_length
+        );
+        assert!(!stale.record.seal.current());
+        let unchanged = || {
+            assert!(current.record.seal.current());
+            assert_eq!(before, bytes());
+            assert_eq!(ordered, confirmations());
+        };
+        use crate::saved_cv_inspection::native_custody::bound_reservation_actor::Observer;
+        let no_boundary: Observer =
+            |_, _| panic!("unexpected boundary during early reservation refusal");
+        unchanged();
+        pause("confirmations-ready", None);
+        unchanged();
+        let stale_result = observing(no_boundary, || {
+            passages::reserve_confirmed(root, original, &stale, intent(), &live)
+        });
+        assert_eq!(stale_result, ReservationResult::Refused);
+        unchanged();
         pause("stale-refused", None);
+        unchanged();
+        let sibling_result = observing(no_boundary, || {
+            passages::reserve_confirmed(root, peer, &current, intent(), &live)
+        });
+        assert_eq!(sibling_result, ReservationResult::Refused);
+        unchanged();
+        pause("sibling-refused", None);
+        unchanged();
     } else {
         assert_eq!(
             passages::reserve_confirmed(root, original, &stale, intent(), &live),
             ReservationResult::Refused
         );
+        assert_eq!(
+            passages::reserve_confirmed(root, peer, &current, intent(), &live),
+            ReservationResult::Refused
+        );
+        assert_eq!(before, bytes());
     }
-    assert_eq!(
-        passages::reserve_confirmed(root, peer, &current, intent(), &live),
-        ReservationResult::Refused
-    );
-    assert_eq!(before, bytes());
     if let Some(journey) = journey.as_deref() {
-        pause("sibling-refused", None);
         let intent = intent();
         pause_current(&intent);
         let reserve = || passages::reserve_confirmed(root, original, &current, intent, &live);

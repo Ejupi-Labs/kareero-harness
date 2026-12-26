@@ -117,6 +117,12 @@ class ReservationActor(publication.Actor):
                          'lock-without-proof', 'unresolved', 'force-loss'), "RESERVATION_SEQUENCE")
         super().__init__(run, case, mode, ())
         self.mode = mode
+        self._reservation_process_role = {
+            "choose-passages": "CHOICE",
+            "reserve-recorded": "WINNER",
+            "refuse": "COMPETITOR", "race-lose": "COMPETITOR",
+            "cold": "COLD", "empty": "COLD", "lock-without-proof": "COLD",
+        }.get(mode)
         self.point = None
         self.command = ('--ignored', '--exact', RESERVATION_SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
         self.test_prefix = f'test {RESERVATION_SELECTOR} ... '
@@ -135,6 +141,7 @@ class ReservationActor(publication.Actor):
         self.marker(f'INSPECTION {point} {digest or "-"}')
         self.attest()
         self.point = point
+        self._process_boundary = "CHECKPOINT"
 
     def materials(self, outcome):
         require(outcome in ('HELD', 'REFUSED'), 'RESERVATION_SEQUENCE')
@@ -168,6 +175,7 @@ class WriterActor(publication.Actor):
     def __init__(self, run, case, order):
         require(order in ('baseline', 'writer-first', 'guard-first'), 'RESERVATION_SEQUENCE')
         super().__init__(run, case, order, ())
+        self._reservation_process_role = "WRITER"
         self.command = ('--ignored', '--exact', WRITER_SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
         self.test_prefix = f'test {WRITER_SELECTOR} ... '
         self.activity = self
@@ -186,6 +194,7 @@ class WriterActor(publication.Actor):
         self.reply()
         self.marker('WRITER PREPARED')
         self.attest()
+        self._process_boundary = "CHECKPOINT"
 
     def begin(self, outcome):
         self.reply()

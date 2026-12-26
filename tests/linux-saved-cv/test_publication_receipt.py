@@ -126,6 +126,50 @@ class PublicationReceiptTests(unittest.TestCase):
             result = receipt.main()
         return result, json.loads(output.getvalue())
 
+    def test_reservation_process_refusals_require_current_matching_supervised_progress(self):
+        prefix = wire(STEPS[:TRANSITION])
+        refusal = "RESERVATION_PROCESS_WINNER_CHECKPOINT_EOF"
+        failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=refusal)
+        for cleanup in ("confirmed", "unconfirmed"):
+            status, result = self.publish_supervised(failure, prefix, status=1, cleanup=cleanup)
+            self.assertEqual((status, result["outcome"], result["refusal"], result["cleanup"]),
+                             (1, "INCOMPLETE", refusal, cleanup))
+            self.assertEqual(result["progress"], {"phase": "first-reservation", "ordinal": 4})
+            self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        for progress, status in (
+                (b"", 1), (b"/fixture/child detail\n", 1), (wire(STEPS[:TRANSITION], EARLIER), 1),
+                (wire(STEPS[:STEPS.index(("first-reservation", 1))]), 1),
+                (wire(STEPS[:TRANSITION + 1]), 1), (prefix, 0)):
+            with self.subTest(progress=progress[-100:], status=status):
+                code, result = self.publish_supervised(failure, progress, status=status)
+                self.assertEqual((code, result["refusal"]), (1, "REPORT"))
+                self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        code, result = self.publish_supervised(failure, prefix, phase="LIMIT", status=124, cleanup="unconfirmed")
+        self.assertEqual((code, result["refusal"], result["cleanup"]), (1, "LIMIT", "unconfirmed"))
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+
+    def test_reservation_process_refusals_reject_other_phases_historical_schemas_and_unknown_values(self):
+        prefix = wire(STEPS[:TRANSITION])
+        refusal = "RESERVATION_PROCESS_WRITER_COMPLETION_HARNESS"
+        failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=refusal)
+        invalid = (
+            dict(failure, case="LATER_WORD_SAVE"),
+            dict(failure, case="INTERRUPTED_RESERVATION"),
+            dict(failure, outcome="PASS"),
+            dict(failure, refusal="RESERVATION_PROCESS_OTHER_READY_EOF"),
+            dict(failure, refusal="RESERVATION_PROCESS_WRITER_OPEN_EOF"),
+            dict(failure, refusal="RESERVATION_PROCESS_WRITER_READY_UNRECOGNIZED"),
+            dict(failure, refusal=refusal + "/private/detail"),
+            dict(self.reservation, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=refusal),
+            dict(self.reordered, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=refusal),
+        )
+        for changed in invalid:
+            status, result = self.publish_supervised(changed, prefix, status=1)
+            self.assertEqual((status, result["refusal"]), (1, "REPORT"))
+            self.assertNotIn("/private/detail", str(result))
+        status, success = self.publish(self.complete)
+        self.assertEqual((status, success["outcome"], success["refusal"]), (0, "PASS", "NONE"))
+
     def test_timeout_and_earlier_refusal_survive_independent_cleanup_failure_without_credit(self):
         for cleanup in ("confirmed", "unconfirmed"):
             for step in (STEPS[2], STEPS[TRANSITION], STEPS[REORDER], STEPS[INTERRUPTED], STEPS[-1]):

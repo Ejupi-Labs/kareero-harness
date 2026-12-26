@@ -90,6 +90,12 @@ INTERRUPTED_EXPECTED = {
 }
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
                         "RESERVATION_COUNTS", "RESERVATION_LOCK"}
+RESERVATION_PROCESS_REFUSALS = frozenset(
+    f"RESERVATION_PROCESS_{role}_{boundary}_{failure}"
+    for role in ("CHOICE", "WINNER", "COMPETITOR", "WRITER", "COLD")
+    for boundary in ("STARTUP", "READY", "CHECKPOINT", "COMPLETION")
+    for failure in ("DEADLINE", "EOF", "OUTPUT", "IDENTITY", "HARNESS")
+)
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
 PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
                            "PUBLISHED_SAVE_COUNTS"}
@@ -195,6 +201,8 @@ def observed(path: Path, executable):
     identity = IDENTITY
     if current:
         cases = cases | {"INTERRUPTED_RESERVATION"}
+        if result["case"] == "FIRST_RESERVATION" and result["outcome"] == "INCOMPLETE":
+            refusals = refusals | RESERVATION_PROCESS_REFUSALS
     if reorder:
         cases = cases | {"REORDER"}
         identity = identity | set(WRITER_FIELDS)
@@ -258,6 +266,8 @@ def primary_result(raw, executable, phase, status, writers, instrumentation):
             reported = tuple(result[key] for key in WRITER_FIELDS)
             if reported != ("", "") and reported != writers:
                 raise ValueError("reorder writer images do not match the supervised build")
+            if result["refusal"] in RESERVATION_PROCESS_REFUSALS and status != "1":
+                raise ValueError("reservation process refusal has no matching observer exit")
             if result["outcome"] == "PASS":
                 if not instrumentation:
                     raise ValueError("reorder instrumentation is unavailable")
@@ -273,6 +283,9 @@ def supervised_result(result, executable, phase, trace, cleanup):
     # exist only once the observer could have started in the private scope.
     last = last_progress(Path(trace), executable) if trace is not None and phase in (
         "OBSERVATION", "LIMIT", "REPORT", "OBSERVER_EXEC", "PRIVILEGE_DROP") else None
+    if result["refusal"] in RESERVATION_PROCESS_REFUSALS and (
+            last is None or last[0] != "first-reservation"):
+        result = fallback("REPORT", executable)
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
     if result["outcome"] == "PASS":

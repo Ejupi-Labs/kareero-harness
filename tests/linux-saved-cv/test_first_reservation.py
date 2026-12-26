@@ -1,15 +1,101 @@
 """Refusal controls for the independent native first-reservation observer."""
 
 from contextlib import closing
+from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
+
+
+class ReservationProcessDiagnostics(unittest.TestCase):
+    def actor(self, mode, *, case_name="FIRST_RESERVATION", schema="linux-saved-cv-v9"):
+        from first_reservation import ReservationActor, WriterActor
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/fixture"), executable=Path("/fixture/image"),
+                              uid=61001, gid=61001), image="fixture-image", principal=Mock(),
+                              report={"case": case_name, "schema": schema})
+        case = SimpleNamespace(root=Path("/fixture/case"), locations_current=Mock())
+        actor = WriterActor(run, case, "baseline") if mode == "writer" else ReservationActor(run, case, mode)
+        actor.process = Mock(pid=101, returncode=0)
+        actor.process.stdout.fileno.return_value = 10
+        actor.process.poll.return_value = None
+        actor.deadline = 20
+        return actor
+
+    def refuses(self, function, reason):
+        with self.assertRaises(observe.Refusal) as failure:
+            function()
+        self.assertEqual(failure.exception.args, (reason,))
+
+    def test_existing_actor_output_boundary_distinguishes_deadline_eof_and_invalid_output(self):
+        for mode, role in (("choose-passages", "CHOICE"), ("reserve-recorded", "WINNER"),
+                           ("refuse", "COMPETITOR"), ("race-lose", "COMPETITOR"),
+                           ("writer", "WRITER"), ("cold", "COLD"), ("empty", "COLD"),
+                           ("lock-without-proof", "COLD")):
+            with self.subTest(role=role, mode=mode):
+                actor = self.actor(mode)
+                with patch.object(publication.time, "monotonic", return_value=20):
+                    self.refuses(actor.read_more, f"RESERVATION_PROCESS_{role}_STARTUP_DEADLINE")
+                actor.eof = True
+                self.refuses(actor.nonempty, f"RESERVATION_PROCESS_{role}_STARTUP_EOF")
+                for raw in (b"partial private token", b"\xff/private token\n", b"a" * 1025 + b"\n"):
+                    actor.buffer[:] = raw
+                    self.refuses(actor.nonempty, f"RESERVATION_PROCESS_{role}_STARTUP_OUTPUT")
+
+    def test_output_budget_uses_existing_read_limit_and_does_not_repeat_the_read(self):
+        actor = self.actor("reserve-recorded")
+        actor.total = 32 * 1024
+        selector = Mock()
+        selector.__enter__ = Mock(return_value=selector)
+        selector.__exit__ = Mock(return_value=False)
+        selector.select.return_value = [object()]
+        with patch.object(publication.selectors, "DefaultSelector", return_value=selector), \
+                patch.object(publication.time, "monotonic", return_value=10), \
+                patch.object(publication.os, "read", return_value=b"x") as read:
+            self.refuses(actor.read_more, "RESERVATION_PROCESS_WINNER_STARTUP_OUTPUT")
+        read.assert_called_once_with(10, 4096)
+
+    def test_boundary_changes_only_after_the_original_marker_and_attestation(self):
+        actor = self.actor("choose-passages")
+        actor.buffer[:] = b"running 1 test\nINSPECTION ready -\n"
+        with patch.object(publication.subprocess, "Popen", return_value=actor.process), \
+                patch.object(publication.os, "set_blocking"), patch.object(actor, "attest") as attest:
+            self.assertIs(actor.__enter__(), actor)
+        attest.assert_called_once_with(fresh=True)
+        actor.eof = True
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_READY_EOF")
+
+        actor.buffer[:] = b"INSPECTION unexpected-marker -\n"
+        self.refuses(lambda: actor.paused("passages-confirmed"), "RESERVATION_SEQUENCE")
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_READY_EOF")
+        actor.buffer[:] = b"INSPECTION passages-confirmed -\n"
+        actor.process.poll.return_value = 1
+        self.refuses(lambda: actor.paused("passages-confirmed"), "RESERVATION_PROCESS_CHOICE_READY_IDENTITY")
+
+        actor.buffer[:] = b"INSPECTION passages-confirmed -\n"
+        with patch.object(actor, "attest") as attest:
+            actor.paused("passages-confirmed")
+        attest.assert_called_once_with()
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_CHECKPOINT_EOF")
+
+    def test_completion_requires_the_actual_harness_and_legacy_context_keeps_generic_refusal(self):
+        actor = self.actor("cold")
+        actor.buffer[:] = b"FIRST RESERVATION COMPLETE\nprivate-invalid-harness\n"
+        actor.eof = True
+        self.refuses(actor.finish, "RESERVATION_PROCESS_COLD_COMPLETION_HARNESS")
+        for options in ({"case_name": "LATER_WORD_SAVE"}, {"case_name": "INTERRUPTED_RESERVATION"},
+                        {"schema": "linux-confirmed-passages-v1"}, {"schema": "linux-saved-cv-v8"}):
+            with self.subTest(options=options):
+                actor = self.actor("writer", **options)
+                actor.eof = True
+                self.refuses(actor.nonempty, "ORDINARY_ACTOR")
 
 
 class FirstReservationControls(unittest.TestCase):

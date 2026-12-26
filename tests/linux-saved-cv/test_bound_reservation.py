@@ -184,6 +184,51 @@ class BoundLedgerControls(unittest.TestCase):
             first_reservation.verify_row(legacy_row(crossed_legacy), GENERATION, ORIGINAL,
                                          LOCK["file"], LOCK["nonce"], digest(crossed_legacy))
 
+    def test_only_three_confirmations_enter_materials_before_the_two_earlier_choices_refuse(self):
+        from bound_reservation import confirmations_ready, prior_choices_refused
+
+        latest = digest(ORIGINAL)
+        begin = "RESERVATION MATERIALS BEGIN"
+        held = "RESERVATION MATERIALS HELD"
+        saves = [begin, held] * 3
+        checkpoints = ["INSPECTION confirmations-ready -", "INSPECTION stale-refused -",
+                       "INSPECTION sibling-refused -", "INSPECTION current " + latest]
+
+        def play(tokens):
+            # Exercise the same marker decoder as the live actor. No filesystem,
+            # transaction, or actor credit is produced by a script of strings.
+            stream = iter(tokens)
+            actor = first_reservation.ReservationActor.__new__(first_reservation.ReservationActor)
+            actor.point = "ready"
+            audit = []
+            actor.nonempty = lambda: next(stream, "")
+            actor.attest = lambda: audit.append("attest")
+            actor.reply = lambda: audit.append("release " + actor.point)
+            confirmations_ready(actor)
+            audit.append("snapshot " + actor.point)
+            prior_choices_refused(actor, latest, lambda: audit.append("verify " + actor.point))
+            self.assertIsNone(next(stream, None))
+            return audit
+
+        self.assertEqual(play(saves + checkpoints), [
+            "release ready", "attest", "snapshot confirmations-ready",
+            "release confirmations-ready", "attest", "verify stale-refused",
+            "release stale-refused", "attest", "verify sibling-refused",
+            "release sibling-refused", "attest", "verify current",
+        ])
+        for bad in (saves[:-2] + checkpoints, saves + [begin, held] + checkpoints,
+                    saves + ["RESERVATION MATERIALS REFUSED"] + checkpoints,
+                    saves + checkpoints[1:], saves + checkpoints[:-1],
+                    saves + checkpoints[:1] + checkpoints[2:3] + checkpoints[1:2] + checkpoints[3:],
+                    saves + checkpoints[:2] + checkpoints[1:],
+                    saves + checkpoints[:-1] + ["INSPECTION current " + digest(SIBLING)]):
+            with self.subTest(sequence=bad), self.assertRaises(observe.Refusal):
+                play(bad)
+        for offset in (1, 2, 3):
+            for unexpected in (begin, held, "RESERVATION MATERIALS REFUSED"):
+                with self.subTest(offset=offset, unexpected=unexpected), self.assertRaises(observe.Refusal):
+                    play(saves + checkpoints[:offset] + [unexpected] + checkpoints[offset:])
+
     def test_writer_and_inspection_first_require_real_exclusion_and_ordered_release(self):
         from bound_reservation import verify_contention
 
