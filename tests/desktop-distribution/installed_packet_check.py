@@ -42,6 +42,10 @@ REOPEN = ("goal-reopened", "saved-search-complete", "manual-listing-inspected", 
 STEPS = (("ordinary-account", "installed-package", "empty-workspace", "first-window") + PREPARE
          + ("first-window-closed", "review-verified", "second-window") + REOPEN
          + ("second-window-closed", "original-records-unchanged", "both-exports-match", "scope-retired"))
+MANUAL_SHELF_FAILURES = {
+    "listing-shelf-focus", "listing-shelf-geometry", "listing-shelf-activation",
+    "listing-row-exposure", "listing-assessment-control", "listing-evidence",
+}
 FAILURES = {
     "account-preflight", "package-verification", "occupied-workspace", "unexpected-failure",
     "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
@@ -79,6 +83,7 @@ COLD_HISTORY_READER_FAILURES = frozenset(
 )
 FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"} | COLD_HISTORY_READER_FAILURES)
 FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
+FAILURES.update(MANUAL_SHELF_FAILURES)
 FAILURES.update(prefix + "-" + detail
     for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
     for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
@@ -238,6 +243,9 @@ def checked_result(data, pins, status):
         return data if steps == list(STEPS) and data["reason"] == "complete" else None
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in FAILURES and len(steps) < len(STEPS)):
+        if (data["reason"] in MANUAL_SHELF_FAILURES
+                and len(steps) != STEPS.index("manual-listing-opened")):
+            return None
         if (data["reason"] in COLD_HISTORY_READER_FAILURES
                 and len(steps) != STEPS.index("original-packet-reopened")):
             return None

@@ -601,7 +601,8 @@ class Window:
     def visible(self, node, reason="control-unavailable"):
         require(in_view(node, self.client()), reason)
 
-    def focus(self, name, roles=BUTTONS, reason="control-unavailable", *, witness=None):
+    def focus(self, name, roles=BUTTONS, reason="control-unavailable", *, witness=None,
+              geometry_reason=None, input_reason=None):
         form = field_reason(reason)
         if form:
             if name == QUESTION and roles == ENTRIES:
@@ -621,9 +622,9 @@ class Window:
                 selected = [current]
             require(len(selected) <= 1, reason)
             if selected and "FOCUSED" in selected[0]["states"]:
-                self.visible(selected[0], reason)
+                self.visible(selected[0], geometry_reason or reason)
                 return selected[0]
-            self.key("Tab", reason)
+            self.key("Tab", input_reason or reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
 
@@ -687,10 +688,14 @@ class Window:
             self.key("space", reason)
         self.wait(lambda rows: any("CHECKED" in node["states"] for node in controls(rows, name, CHECKBOXES)), reason)
 
-    def disclose(self, name, reason):
-        node = self.focus(name, DISCLOSURES, reason)
+    def disclose(self, name, reason, *, geometry_reason=None, input_reason=None, activation_reason=None):
+        if geometry_reason is None and input_reason is None:
+            node = self.focus(name, DISCLOSURES, reason)
+        else:
+            node = self.focus(name, DISCLOSURES, reason,
+                              geometry_reason=geometry_reason, input_reason=input_reason)
         if "EXPANDED" not in node["states"]:
-            self.key("Return", reason)
+            self.key("Return", activation_reason or reason)
 
     def select_first(self, name, expected, reason):
         node = self.focus(name, SELECTS, reason)
@@ -802,18 +807,44 @@ class Window:
         require(stage not in self.observations, "native-state")
         self.observations.append(stage)
 
-    def manual_action(self, action, reason):
+    def manual_action(self, action, reason, *, exposure_reason=None):
         base = f"{action} for {TITLE}, entered manually, listing "
-        node = self.expect(re.compile(re.escape(base) + LISTING_ID), reason=reason)
+        expected = re.compile(re.escape(base) + LISTING_ID)
+        if exposure_reason is None:
+            node = self.expect(expected, reason=reason)
+        else:
+            # Use the same polling window as expect. The companion action can
+            # establish row exposure while the exact assessment action is absent.
+            companion = re.compile(re.escape(f"Prepare application packet for {TITLE}, entered manually, listing ")
+                                   + LISTING_ID)
+            exposed = False
+
+            def assessment_available(rows):
+                nonlocal exposed
+                if controls(rows, expected, BUTTONS):
+                    return True
+                exposed = exposed or bool(controls(rows, companion, BUTTONS))
+                return False
+
+            try:
+                rows = self.wait(assessment_available, exposure_reason)
+            except CheckFailure as failed:
+                if failed.reason != exposure_reason or not exposed:
+                    raise
+                raise CheckFailure(reason) from None
+            node = unique_control(rows, expected, BUTTONS, reason)
         reference = node["name"][len(base):]
         if self.listing_ref is None:
             self.listing_ref = reference
         require(reference == self.listing_ref, reason)
         return node["name"]
 
-    def listing_details(self, reason):
-        self.observe(TITLE, EMPLOYER, ADDRESS, EXCERPT, "Source unverified", "Entered manually",
-                     reason=reason)
+    def listing_details(self, reason, *, missing_reason=None):
+        values = (TITLE, EMPLOYER, ADDRESS, EXCERPT, "Source unverified", "Entered manually")
+        if missing_reason is None:
+            self.observe(*values, reason=reason)
+        else:
+            self.observe(*values, reason=reason, missing_reasons=tuple((value, missing_reason) for value in values))
 
     def read_assessment(self, heading, reason):
         self.observe(heading, "Placement type · Match", "Your interpretation matches the requested placement type.",
@@ -892,9 +923,11 @@ class Window:
         self.expect("Entered manually, 1 linked", DISCLOSURES, "listing-link")
         self.mark("listing-linked")
 
-        self.disclose("Entered manually, 1 linked", "listing-link")
-        assess = self.manual_action("Assess for this goal", "listing-link")
-        self.listing_details("listing-link")
+        self.disclose("Entered manually, 1 linked", "listing-shelf-focus", geometry_reason="listing-shelf-geometry",
+                      input_reason="listing-link", activation_reason="listing-shelf-activation")
+        assess = self.manual_action("Assess for this goal", "listing-assessment-control",
+                                    exposure_reason="listing-row-exposure")
+        self.listing_details("listing-link", missing_reason="listing-evidence")
         self.mark("manual-listing-opened")
 
         self.click(assess, "assessment-review")
