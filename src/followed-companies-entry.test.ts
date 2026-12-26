@@ -3458,7 +3458,7 @@ it.each(['original submitter', 'canceled click and different submitter'] as cons
     await Promise.resolve();
     expect(actions).toEqual(['open-company']);
     form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }));
-    expect(actions).toEqual(['open-company', 'save']);
+    await vi.waitFor(() => expect(actions).toEqual(['open-company', 'save']));
     expect(field.readOnly).toBe(true);
     saveReply.resolve({ status: 'invalid' });
     await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent)
@@ -3509,7 +3509,7 @@ it.each([
   saveReply.resolve({ status: outcome });
   const read = await vi.waitFor(() => companyButton('Read current note'));
   activateCompanyControlWithReturn(read);
-  expect(actions).toEqual(['open-company', 'save', 'open-company']);
+  await vi.waitFor(() => expect(actions).toEqual(['open-company', 'save', 'open-company']));
   const outside = companyButton('Go back to the list');
   if (ownership === 'released') expect(companyReturn(read, {}, 'keyup')).toBe(true);
   if (ownership === 'interrupted') outside.focus();
