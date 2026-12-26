@@ -438,6 +438,7 @@ impl OperationCustody {
 }
 
 /// Retained budget mutations require the qualified platform custody.
+#[cfg(any(not(windows), test))]
 pub(crate) fn require_retention_custody() -> Result<(), AccessError> {
     if cfg!(target_os = "linux") {
         Ok(())
