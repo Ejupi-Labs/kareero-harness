@@ -220,7 +220,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(card.textContent).toContain('Packet version ' + packet.operation.packetVersionId);
     expect(card.textContent).toContain('Opportunity: Synthetic opportunity');
     expect(card.textContent).toContain('Verified source: greenhouse · synthetic · Posting reference: 42');
-    expect([...card.querySelectorAll('ul > li')].map(item => item.textContent)).toEqual([
+    expect([...card.querySelectorAll(':scope > div[role="list"] > div[role="listitem"] > p')].map(item => item.textContent)).toEqual([
       `${second.filename} · CV · Version ${second.fileVersionId} · ${second.contentDigest}`,
     ]);
     expect(card.contains(button('save'))).toBe(true);
@@ -242,18 +242,22 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
 
         const heading = button('review');
         const card = heading.closest('section')!;
-        const list = card.querySelector(':scope > ul')!;
+        const list = card.querySelector(':scope > div[role="list"]')!;
         const captions = members.map(({ filename, role, fileVersionId, contentDigest }) =>
           `${filename} · ${role === 'cv' ? 'CV' : 'Cover letter'} · Version ${fileVersionId} · ${contentDigest}`);
         expect([...card.querySelectorAll('ul, ol, [role="list"]')]).toEqual([list]);
-        expect([null, 'list']).toContain(list.getAttribute('role'));
         const items = [...list.children];
-        expect(items.map(item => item.tagName)).toEqual(members.map(() => 'LI'));
+        expect(items).toHaveLength(members.length);
+        expect([...card.querySelectorAll('li, [role="listitem"]')]).toEqual(items);
+        expect(list.textContent).toBe(captions.join(''));
+        expect(list.matches('[aria-label], [aria-labelledby]')).toBe(false);
         for (const [index, item] of items.entries()) {
-          expect([null, 'listitem']).toContain(item.getAttribute('role'));
+          expect(item.matches('div[role="listitem"]')).toBe(true);
+          expect(item.matches('[aria-label], [aria-labelledby]')).toBe(false);
           expect(item.children).toHaveLength(1);
           const caption = item.firstElementChild!;
-          expect(caption.matches('p, div')).toBe(true);
+          expect(caption.matches('p')).toBe(true);
+          expect(caption.matches('[aria-label], [aria-labelledby]')).toBe(false);
           expect(caption.textContent).toBe(captions[index]);
           expect(caption.getAttribute('aria-hidden')).not.toBe('true');
           expect(item.textContent).toBe(captions[index]);
