@@ -507,43 +507,43 @@ fn exercise_bound_reservation(
         assert_eq!(before, bytes());
         retained
     };
-    if let Some((goal, receipt)) = ordinary {
-        if matches!(mode, "bound-cold-empty" | "bound-cold-reserved") {
-            let before = bytes();
-            let empty = mode == "bound-cold-empty";
-            let public = bound_ordinary_check(
-                root,
-                goal,
-                receipt,
-                if empty { "uninspected" } else { "reserved" },
+    if let Some((goal, receipt)) = ordinary
+        && matches!(mode, "bound-cold-empty" | "bound-cold-reserved")
+    {
+        let before = bytes();
+        let empty = mode == "bound-cold-empty";
+        let public = bound_ordinary_check(
+            root,
+            goal,
+            receipt,
+            if empty { "uninspected" } else { "reserved" },
+        );
+        let rows = confirmations();
+        assert_eq!(rows.len(), 3);
+        if empty {
+            let current = read(original);
+            assert!(
+                current.inspection.is_some()
+                    && current.record.unpublished_reservation().is_none()
             );
-            let rows = confirmations();
-            assert_eq!(rows.len(), 3);
-            if empty {
-                let current = read(original);
-                assert!(
-                    current.inspection.is_some()
-                        && current.record.unpublished_reservation().is_none()
-                );
-                assert_eq!(
-                    public["binding"],
-                    serde_json::to_value(&current.record.binding).unwrap()
-                );
-                assert_eq!(before, bytes());
-                assert_eq!(rows, confirmations());
-                pause("cold-uninspected", Some(&public["binding"]));
-            } else {
-                let retained = recover();
-                assert_eq!(
-                    public["binding"],
-                    serde_json::to_value(&retained.request.binding).unwrap()
-                );
-                assert_eq!(before, bytes());
-                assert_eq!(rows, confirmations());
-                trace_bound_reservation("cold-reserved", &retained);
-            }
-            return;
+            assert_eq!(
+                public["binding"],
+                serde_json::to_value(&current.record.binding).unwrap()
+            );
+            assert_eq!(before, bytes());
+            assert_eq!(rows, confirmations());
+            pause("cold-uninspected", Some(&public["binding"]));
+        } else {
+            let retained = recover();
+            assert_eq!(
+                public["binding"],
+                serde_json::to_value(&retained.request.binding).unwrap()
+            );
+            assert_eq!(before, bytes());
+            assert_eq!(rows, confirmations());
+            trace_bound_reservation("cold-reserved", &retained);
         }
+        return;
     }
 
     if other {
