@@ -261,15 +261,15 @@ fn valid_query(value: &str) -> bool {
     value.len() <= 200 && !value.chars().any(char::is_control)
 }
 
-fn valid_page(brief: &ReviewedBrief, page: &SearchPage) -> Result<(), AccessError> {
+fn valid_page(brief: &ReviewedBrief, page: &SearchPage, offset: u16) -> Result<(), AccessError> {
     let matched = page.leads.len();
     let unresolved = page.unresolved_leads.len();
     require(
         page.brief == *brief
-            && page.offset == 0
+            && page.offset == offset
             && page
                 .next_offset
-                .is_none_or(|value| (1..=MAX_OFFSET).contains(&value))
+                .is_none_or(|value| value > offset && value <= MAX_OFFSET)
             && page.loaded <= PAGE_SIZE
             && matched <= PAGE_SIZE
             && unresolved <= PAGE_SIZE
@@ -278,7 +278,7 @@ fn valid_page(brief: &ReviewedBrief, page: &SearchPage) -> Result<(), AccessErro
             && page.duplicates <= PAGE_SIZE
             && page.loaded == matched + page.excluded + page.unresolved + page.duplicates
             && unresolved <= page.unresolved
-            && (page.duplicates == 0 || matched + unresolved != 0)
+            && (offset != 0 || page.duplicates == 0 || matched + unresolved != 0)
             && valid_query(&page.echoed_query)
             && page.interpreted_terms.len() <= MAX_TERMS
             && page.interpreted_terms.iter().all(|term| valid_query(term))
@@ -328,6 +328,7 @@ fn write_frames(
     unresolved: usize,
     metadata: &[u8],
     rows: &[&[u8]],
+    limit: usize,
 ) -> Result<Vec<u8>, AccessError> {
     require(
         matches!(tag, PAGE | FAILURE)
@@ -341,7 +342,7 @@ fn write_frames(
         require((1..=ROW_BYTES).contains(&row.len()))?;
         total += 2 + row.len();
     }
-    require(total <= PAGE_BYTES)?;
+    require(total <= limit)?;
     let mut bytes = Vec::with_capacity(total);
     bytes.extend([tag, matched as u8, unresolved as u8]);
     for part in std::iter::once(metadata).chain(rows.iter().copied()) {
@@ -358,7 +359,7 @@ pub(super) fn digest_test(binding: &Binding<'_>, bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 pub(super) fn frame_test(tag: u8, metadata: &[u8], rows: &[&[u8]]) -> Result<Vec<u8>, AccessError> {
-    write_frames(tag, rows.len(), 0, metadata, rows)
+    write_frames(tag, rows.len(), 0, metadata, rows, PAGE_BYTES)
 }
 
 struct Frames<'a> {
@@ -404,16 +405,20 @@ fn split_frames(mut bytes: &[u8]) -> Result<Frames<'_>, AccessError> {
     })
 }
 
-pub(super) fn encode(binding: &Binding<'_>, outcome: &Outcome) -> Result<Encoded, AccessError> {
-    binding.validate()?;
-    let bytes = match outcome {
+fn encode_body(
+    binding: &Binding<'_>,
+    outcome: &Outcome,
+    offset: u16,
+    limit: usize,
+) -> Result<Vec<u8>, AccessError> {
+    match outcome {
         Outcome::Page { page, request_id } => {
             require(
                 request_id
                     .as_deref()
                     .is_none_or(crate::transport::valid_request_id),
             )?;
-            valid_page(binding.brief, page)?;
+            valid_page(binding.brief, page, offset)?;
             let received_ns = page.received_at.unix_timestamp_nanos();
             require(
                 (i128::from(binding.started)..=i128::from(binding.observed))
@@ -449,7 +454,8 @@ pub(super) fn encode(binding: &Binding<'_>, outcome: &Outcome) -> Result<Encoded
                 page.unresolved_leads.len(),
                 &json(&metadata)?,
                 &borrowed,
-            )?
+                limit,
+            )
         }
         Outcome::Failure {
             failure,
@@ -465,9 +471,14 @@ pub(super) fn encode(binding: &Binding<'_>, outcome: &Outcome) -> Result<Encoded
                 failure: *failure,
                 request_id: request_id.clone(),
             };
-            write_frames(FAILURE, 0, 0, &json(&metadata)?, &[])?
+            write_frames(FAILURE, 0, 0, &json(&metadata)?, &[], limit)
         }
-    };
+    }
+}
+
+pub(super) fn encode(binding: &Binding<'_>, outcome: &Outcome) -> Result<Encoded, AccessError> {
+    binding.validate()?;
+    let bytes = encode_body(binding, outcome, 0, PAGE_BYTES)?;
     Ok(Encoded {
         digest: binding.digest(&bytes),
         bytes,
@@ -482,7 +493,17 @@ pub(super) fn decode(
     let frames = split_frames(bytes)?;
     binding.validate()?;
     require(binding.digest(bytes) == *digest)?;
-    let outcome = if frames.tag == PAGE {
+    let outcome = decode_body(binding, frames, 0)?;
+    require(encode(binding, &outcome)?.bytes == bytes)?;
+    Ok(outcome)
+}
+
+fn decode_body(
+    binding: &Binding<'_>,
+    frames: Frames<'_>,
+    offset: u16,
+) -> Result<Outcome, AccessError> {
+    if frames.tag == PAGE {
         let metadata: PageMetadata = read_json(frames.metadata)?;
         let mut leads = Vec::with_capacity(frames.matched);
         let mut unresolved_leads = Vec::with_capacity(frames.unresolved);
@@ -502,7 +523,7 @@ pub(super) fn decode(
         }
         let page = SearchPage {
             brief: binding.brief.clone(),
-            offset: 0,
+            offset,
             next_offset: metadata.next_offset,
             snapshot_at: metadata.snapshot_at,
             received_at: OffsetDateTime::from_unix_timestamp_nanos(metadata.received_ns)
@@ -517,20 +538,22 @@ pub(super) fn decode(
             unresolved: metadata.unresolved,
             duplicates: metadata.duplicates,
         };
-        Outcome::Page {
+        Ok(Outcome::Page {
             page: Box::new(page),
             request_id: metadata.request_id,
-        }
+        })
     } else {
         let metadata: FailureMetadata = read_json(frames.metadata)?;
-        Outcome::Failure {
+        Ok(Outcome::Failure {
             failure: metadata.failure,
             request_id: metadata.request_id,
-        }
-    };
-    require(encode(binding, &outcome)?.bytes == bytes)?;
-    Ok(outcome)
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "retained_page_payload.rs"]
+pub(super) mod followup;
 
 #[cfg(test)]
 #[path = "retained_page_payload_tests.rs"]
