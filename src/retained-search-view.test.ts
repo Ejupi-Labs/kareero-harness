@@ -479,6 +479,51 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(document.activeElement?.textContent).toBe('Retained Panta searches');
   });
 
+  it('settles the first removal if focus moves to another receipt while the check is pending', async () => {
+    const peer = { ...header, collection: id(8), originalRead: id(9), created: header.created + 1 };
+    const { v, rowActions, displayed, operation, openOriginal } = withActions({ confirmForget: async () => 'uncertain' },
+      [header, peer]);
+    let finish!: (value: 'confirmed') => void;
+    const pending = new Promise<'confirmed'>(resolve => { finish = resolve; });
+    rowActions.checkForget.mockImplementationOnce(() => pending);
+    await openOriginal();
+    async function remove() {
+      v.press('Forget retained search');
+      await flush();
+      v.press('Confirm removal');
+      await flush();
+      v.press('Back to retained searches');
+    }
+    await remove();
+    rowActions.display.mockResolvedValueOnce({ ...displayed, display: id(61), header: peer });
+    rowActions.reviewForget.mockResolvedValueOnce({ operation: id(62), goalTitle: 'A new role by the river',
+      brief: peer.brief, scope: { collection: peer.collection, originalRead: peer.originalRead, pages: 1 } });
+    v.press('Open search');
+    await flush();
+    await remove();
+    const [first, second] = v.buttons('Check removal');
+    first!.focus();
+    first!.click();
+    second!.focus();
+    second!.click();
+    expect(second!.getAttribute('aria-disabled')).toBe('true');
+    expect(second!.textContent).toMatch(/unavailable/i);
+    expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
+    finish('confirmed');
+    await flush();
+    expect(first!.isConnected).toBe(false);
+    expect(document.activeElement).toBe(second);
+    expect(v.buttons('Check removal')).toEqual([second]);
+    expect(second!.hasAttribute('aria-disabled')).toBe(false);
+    second!.click();
+    await flush();
+    expect(rowActions.checkForget).toHaveBeenLastCalledWith({
+      collection: peer.collection, originalRead: peer.originalRead, operation: id(62),
+    });
+    expect(v.mainText()).toMatch(/No searches kept/i);
+    expect(document.activeElement?.textContent).toBe('Retained Panta searches');
+  });
+
   it('keeps a later deliberate focus while removing the only open row', async () => {
     let finish!: (value: 'confirmed') => void;
     const pending = new Promise<'confirmed'>(resolve => { finish = resolve; });
