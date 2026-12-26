@@ -102,3 +102,45 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## A complete spoken answer across lines
 
 - [ ] Cover the [wrapped failure and empty state](quickstart.md#hear-a-wrapped-failure-and-an-empty-answer) before updating the visible heading and previous-message treatment. Include marked earlier selected text, transition and first Tab checks. Compare real sound, outlines and no duplicate on both installed sizes.
+
+## A stable destination after browser review
+
+- [ ] Write mounted cases in `src/main.test.ts` or a focused adjacent route test. Prove the old reading order first. Cover first use, saved and uncertain work, late results, earlier-goal navigation, deliberate inbox entry and return, repeated keys and absence of a passive pending read.
+- [ ] Recompose Today in `src/goal-entry.ts` and Today-scoped `src/styles.css`. Keep the initial action, local reading and checked return intact. Verify keyboard and structural order, one stable button, description, no duplicates, and no added call.
+- [ ] Run the [paired comparison](quickstart.md#find-browser-inbox-from-today) with independent design and functional review of the exact candidate. Keep no-send and deliberate transfer evidence separate. Report remaining platform limitations.
+
+## Check the key that leaves Browser inbox
+
+- [ ] Reproduce the unwanted fresh read on the mounted route after Review later and Back. Cover both Return keys, repeat and both Shift edges before release. Check the original caller, call counts and the deliberate next visit.
+- [ ] Preserve the exact activation across that return only. Add controls for a different Return, pointer, cancelled and composing input, focus departure, hidden or blurred documents, actual release and disposal. Recheck the existing goal, manual and restricted routes. Keep all eligibility and Link rules intact.
+- [ ] Compare the [installed exit](quickstart.md#hold-the-key-that-leaves-browser-inbox) and repeat the handoff on the integrated candidate.
+
+## Keep the arrow operable at different text sizes
+
+- [ ] Reproduce a click intercepted by the explanation and a split short title or button at enlarged text. Keep the exact original screenshots, physical actions and read counts.
+- [ ] Separate the help and arrow hit areas, reflow according to text space and repeat the [pointer and text comparison](quickstart.md#compare-the-arrow-selection-and-text-scale). Preserve earlier status, focus, interruption, held-exit and recovery cases. Obtain an independent review of the revised appearance and behavior.
+
+## Keep the first goal prompt and inbox explanation readable
+
+- [ ] Compare the passive empty view and short saved goal before any focus movement. Implement the [compact decision layout](contracts/desktop-interaction.md#empty-compact-view-before-interaction) and repeat [the first-window checks](quickstart.md#inspect-the-blank-start-before-moving-focus). Verify both themes, enlarged layouts, title-only creation, the original help and the independent installed handoff.
+
+## Reach the session or document history directly
+
+- [ ] Independently review the [goal heading contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) and agree on the first-action order before changing the view.
+- [ ] Reproduce the distant actions, missing direct search and lost expanded groups in mounted goal journeys. Cover both Enter keys, composition, read delays, held input and returning from each route.
+- [ ] Adapt the ready goal layout, route and one-time session focus. Preserve the ordinary agent entry, local search authority and state on exit. Verify native invocation counts and current guard behavior.
+- [ ] Compare the [running workspace](quickstart.md#continue-without-scrolling-past-every-listing) independently, including visual and installed checks. Keep incomplete sensory and integration checks open.
+
+## Carry the saved listing through preparation and return
+
+- [ ] T028 Independently approve the combined [contract](contracts/carry-a-saved-listing-to-preparation.md). Reconcile both existing route deltas and the current application candidate before code integration. FR-012, SC-008.
+- [ ] T029 Establish failing mounted controls using the existing Today, Agent search/inspection, Browser capture, manual preparation and History fixtures. Reproduce the missing Browser local preparation action, exact same-title scope, held early input, passive inspection and same-goal History return. Verify that only explicit operations change the controlled native ledger. FR-007–FR-012.
+- [ ] T030 Integrate the existing Today and saved-search entry behavior. Complete the scoped Browser inspection preparation and return, preserving existing Direct and Agent paths and packet recovery. Use the same History reader and fresh goal entry. FR-012.
+- [ ] T031 Run the [joined synthetic and installed journey](quickstart.md#carry-the-browser-listing-through-preparation) on the exact assembled tree. Obtain independent functional, layout and speech evidence. Compare all intended writes and absence of unauthorized operations with the existing isolated Browser and application qualification. SC-008.
+
+## Continue from the searched listing to the reviewed application
+
+- [ ] T032 Obtain independent approval of the [joined continuation](contracts/carry-a-saved-listing-to-preparation.md#continue-from-the-searched-browser-listing-to-its-reviewed-application) and the existing attachment authority extension.
+- [ ] T033 Add failing mounted controls using the actual search, captured packet and local session adapters. Prove the missing continuation and the exact search/packet restoration, current-entry and held-action refusals, preserved session choice and other work, and running-turn Stop.
+- [ ] T034 Connect the personal Browser packet to the existing reviewed attachment decision within the current visit. Retain the source and return context, guards and exact current reads. Keep direct, selected-Agent and manual entries independently covered.
+- [ ] T035 Run the [physical and mounted round trip](quickstart.md#continue-from-the-searched-listing-to-the-reviewed-application) and the attachment acceptance on the exact candidate. Obtain independent functional, source-effect, layout and speech evidence before qualification.

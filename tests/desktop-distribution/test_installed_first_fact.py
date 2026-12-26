@@ -5,13 +5,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import installed_first_fact as fact
-from test_installed_capture_window import FIRST, SECOND as CAPTURED_SECOND, CheckFailure as CaptureFailure, capture
+from test_installed_capture_window import FIRST, SECOND, CheckFailure as CaptureFailure, capture
 from test_installed_packet_window import (
     CROSSED_LISTING, LISTING, VIEW, CheckFailure as EnteredFailure, record, window as entered,
 )
 
 
-SECOND = SimpleNamespace(**vars(CAPTURED_SECOND), observed_at="2026-04-20T08:31:45.123456Z")
 BACK = "Back to application"
 KEYS = ["shift+Tab"] * 4 + ["Tab"] * 4
 STOPS = [fact.APPROVAL, fact.MOTIVATION_QUESTION, fact.CONTACT_QUESTION, fact.NAME_QUESTION,

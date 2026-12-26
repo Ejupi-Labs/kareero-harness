@@ -15,7 +15,7 @@ import installed_inbox_check as check
 
 class InstalledInboxReceiptTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux service budget')
-    def test_only_the_full_attachment_handback_gets_the_longer_installed_visit(self):
+    def test_only_the_extended_visits_get_their_own_longer_budget(self):
         # Exercise the actual argument check before any archive or account access.
         source = Path(__file__).with_name('run_installed_inbox.sh').read_text(encoding='utf-8')
         selection, start, _ = source.partition('archive=$(realpath "$1")')
@@ -26,6 +26,7 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         for extra, seconds in [
             ([], '480s'), (['documents'], '480s'), (['attachments'], '480s'),
             (['first-fact-attachments'], '480s'), (['first-fact-attachment-handback'], '720s'),
+            (['saved-search'], '960s'), (['saved-search-extra'], ''), (['saved-search', 'documents'], ''),
             (['first-fact-attachment-handback-extra'], ''), (['first-fact-attachment-handback', 'documents'], ''),
         ]:
             with self.subTest(arguments=extra):
@@ -129,6 +130,97 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             self.assertEqual(check.checked_result(failed, self.pins, 0, **options), failed)
             self.assertFalse(check.accepted(failed))
             self.assertIsNone(check.checked_result({**failed, 'observations': list(steps[:at+5])}, self.pins, 0, **options))
+
+    def test_only_explicit_saved_search_visits_the_fourth_window(self):
+        workflow = (Path(__file__).resolve().parent.parent.parent /
+                    '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        self.assertIn('workflow_dispatch:\n    inputs:\n      saved_search:', workflow)
+        settings = workflow.split('      saved_search:', 1)[1].split('permissions:', 1)[0]
+        self.assertIn('type: boolean', settings)
+        self.assertIn('default: false', settings)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.saved_search == true", workflow)
+        self.assertEqual(workflow.count('run_installed_inbox.sh'), 2)
+        section = workflow.split('case "$entered" in 0|42) ;; *) exit "$entered" ;; esac', 1)[1]
+        decision, launch, suffix = section.partition('bash tests/desktop-distribution/run_installed_inbox.sh')
+        self.assertTrue(launch)
+        self.assertTrue(suffix.strip().splitlines()[0].endswith('"$tree" "$route"'))
+        for value, expected in [('true', 'saved-search'), ('false', 'first-fact-attachment-handback'),
+                                ('', 'first-fact-attachment-handback'), ('anything', 'first-fact-attachment-handback')]:
+            run = subprocess.run(
+                ['bash', '--noprofile', '--norc', '-c', decision + 'echo "$route"'],
+                env={'SAVED_SEARCH': value, 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
+
+    def test_saved_search_requires_the_same_three_visits_followed_by_the_other_and_original_results(self):
+        options = dict(saved_search=True)
+        route = check.new_receipt(self.pins, **options)
+        _, steps, failures = check.contract(False, False, **options)
+        self.assertEqual(route['schema'], 'installed-browser-saved-search-return-v2')
+        original = check.FIRST_FACT_HANDBACK_STEPS[:-1]
+        at = original.index('second-capture-linked') + 1
+        addition = ('linked-prepare-focused', 'linked-original-editor-opened', 'linked-listing-returned')
+        prefix = (*original[:at], *addition, *original[at:])
+        self.assertEqual(steps[:len(prefix)], prefix)
+        self.assertEqual(steps[len(prefix):], (
+            'fourth-window', 'saved-search-goal-reopened', 'saved-search-query-completed',
+            'saved-search-other-result-matched', 'saved-search-other-returned',
+            'saved-search-original-result-matched', 'saved-search-original-packet-reopened',
+            'saved-search-word-pair-matched', 'saved-search-version-returned',
+            'saved-search-listing-returned', 'saved-search-results-returned', 'saved-search-goal-returned',
+            'saved-search-agent-selection-preserved', 'fourth-window-closed',
+            'saved-search-records-and-files-verified', 'scope-retired'))
+        viewport = {'width': 960, 'height': 700}
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[viewport] * 4, recordsSha256='b' * 64)
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, first_fact_attachment_handback=True))
+        for views in ([viewport] * 3, [viewport] * 5, [viewport] * 3 + [{'width': 959, 'height': 700}]):
+            self.assertIsNone(check.checked_result({**route, 'viewports': views}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'schema': 'installed-browser-saved-search-return-v1'}, self.pins, 0, **options))
+        for index in range(at, at + len(addition)):
+            for broken in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:],
+                           steps[:index] + ('manual-navigation',) + steps[index+1:]):
+                self.assertIsNone(check.checked_result({**route, 'observations': list(broken)}, self.pins, 0, **options))
+        crossed = list(steps)
+        crossed[at:at+2] = reversed(crossed[at:at+2])
+        self.assertIsNone(check.checked_result({**route, 'observations': crossed}, self.pins, 0, **options))
+        for index in range(len(prefix), len(steps)):
+            for broken in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:]):
+                self.assertIsNone(check.checked_result({**route, 'observations': list(broken)}, self.pins, 0, **options))
+        crossed = list(steps)
+        a, b = crossed.index('saved-search-other-result-matched'), crossed.index('saved-search-original-result-matched')
+        crossed[a], crossed[b] = crossed[b], crossed[a]
+        self.assertIsNone(check.checked_result({**route, 'observations': crossed}, self.pins, 0, **options))
+
+        def stopped(stage, reason):
+            partial = list(steps[:steps.index(stage) + 1])
+            item = {**route, 'outcome': 'FAIL', 'reason': reason, 'observations': partial,
+                    'viewports': [viewport] * sum(stage in partial for stage in ('first-window', 'second-window', 'third-window', 'fourth-window'))}
+            if 'first-records-verified' not in partial:
+                item['recordsSha256'] = None
+            self.assertFalse(check.accepted(item))
+            return check.checked_result(item, self.pins, 0, **options)
+
+        for reason in ('saved-search-query', 'saved-search-result', 'saved-search-source', 'saved-search-packet',
+                       'saved-search-files', 'saved-search-return', 'saved-search-focus', 'saved-search-selection'):
+            self.assertIn(reason, failures)
+            self.assertNotIn(reason, check.contract(False, False, first_fact_attachment_handback=True)[2])
+            self.assertIsNone(stopped('original-selection-and-files-verified', reason))
+            self.assertIsNone(stopped('saved-search-records-and-files-verified', reason))
+        for reason, stage in (('linked-prepare-focus', 'second-capture-linked'),
+                              ('linked-original-editor', 'linked-prepare-focused'),
+                              ('linked-listing-return', 'linked-original-editor-opened')):
+            self.assertIn(reason, failures)
+            self.assertNotIn(reason, check.contract(False, False, first_fact_attachment_handback=True)[2])
+            self.assertIsNotNone(stopped(stage, reason))
+            self.assertIsNone(stopped('linked-listing-returned', reason))
+        self.assertIsNotNone(stopped('saved-search-goal-reopened', 'saved-search-query'))
+        self.assertIsNotNone(stopped('saved-search-word-pair-matched', 'saved-search-focus'))
+        for reason in check.CLOSE_FAILURES:
+            self.assertIsNotNone(stopped('saved-search-agent-selection-preserved', reason))
+            self.assertIsNone(stopped('saved-search-goal-returned', reason))
+            self.assertIsNone(stopped('fourth-window-closed', reason))
 
     def test_first_fact_reader_failures_require_the_exact_unconfirmed_draft_prefix(self):
         from installed_form_reader import FIRST_FACT_READER_FAILURES

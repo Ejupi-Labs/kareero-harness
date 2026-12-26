@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 import unittest
 
+import installed_capture_records as capture_records
 from installed_capture_records import (CONTRIBUTION, MOTIVATION, SOURCE, confirm_export, confirm_selection,
                                        export_receipts, snapshot, verified_exports)
 from installed_inbox_receipts import SEARCH, VerificationError, decode, encoded, sha
@@ -15,6 +16,7 @@ from test_installed_packet_records import Fixture as WordFixture, database, iden
 
 FACT, PACKET, SEARCH_ID, CHOICE_ID, SEARCH_EVENT, CHOICE_EVENT = map(identifier, range(1, 7))
 PACKET_CHOICE, PACKET_EVENT = map(identifier, range(9, 11))
+LATER_SEARCH, LATER_EVENT = map(identifier, range(20, 22))
 
 
 class CaptureControls(unittest.TestCase):
@@ -109,9 +111,7 @@ class CaptureControls(unittest.TestCase):
             WordFixture.word(parent / filename, self.documents[selected])
         return parent
 
-    def test_first_fact_capture_binds_original_agent_requests_and_new_documents_across_cold_returns(self):
-        with self.assertRaises(VerificationError):
-            snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+    def first_fact_original(self):
         reviewed = self.packet['reviewed']
         reviewed['draft'].update(name='Synthetic Applicant', contact='Practice contact')
         self.documents['cv'][:1] = [{'style': 'title', 'text': 'Synthetic Applicant'},
@@ -120,7 +120,12 @@ class CaptureControls(unittest.TestCase):
         self.packet['operation']['digest'] = sha(encoded(reviewed))
         self.change('application-packets.sqlite3', 'UPDATE packet_versions SET record=?', (encoded(self.packet).decode(),))
         self.agent()
-        original = snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+        return snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+
+    def test_first_fact_capture_binds_original_agent_requests_and_new_documents_across_cold_returns(self):
+        with self.assertRaises(VerificationError):
+            snapshot(self.root, FIRST, SECOND, checks=(CHECK,), first_fact=True)
+        original = self.first_fact_original()
         self.assertEqual(original.cv[:2], (('title', 'Synthetic Applicant'), ('body', 'Practice contact')))
         self.assertEqual(original.letter[-2:], (('body', 'Synthetic Applicant'), ('body', 'Practice contact')))
         self.exports()
@@ -136,6 +141,84 @@ class CaptureControls(unittest.TestCase):
                     (replacement, bytes.fromhex(sha(encoded(['update', request]))), SEARCH_ID))
         with self.assertRaises(VerificationError):
             confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,), first_fact=True)
+
+    def search_after_selection(self, *, terms='laboratoire', revision=3):
+        with closing(sqlite3.connect(self.root / 'goal-agent.sqlite3')) as db, db:
+            state = decode(db.execute('SELECT state FROM sessions').fetchone()[0])
+            state['revision'] = 4
+            state['events'].append({'id': LATER_EVENT, 'kind': 'vacancies_searched',
+                                    'detail': 'The search covered saved vacancies for this goal.', 'createdAt': TIME})
+            db.execute('UPDATE sessions SET revision=4,state=?', (encoded(state).decode(),))
+            value = {'goalId': GOAL_ID, 'requestId': LATER_SEARCH, 'expectedRevision': revision,
+                     'action': {'kind': 'search_saved_vacancies', 'terms': terms}}
+            db.execute('INSERT INTO requests VALUES(?,?,?)', (LATER_SEARCH, GOAL_ID, bytes.fromhex(sha(encoded(['update', value])))))
+
+    def search_fixture(self):
+        original = self.first_fact_original()
+        self.exports()
+        confirm_export(self.root, FIRST, SECOND, original, checks=(CHECK,), first_fact=True)
+        receipts, identity = verified_exports(self.root, original)
+        self.select_packet()
+        before = confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,),
+                                   export_identity=identity, first_fact=True)
+        return original, receipts, identity, before
+
+    def test_new_search_requires_exact_prior_three_events_and_only_one_distinct_query(self):
+        original, receipts, identity, before = self.search_fixture()
+        def verify(**kwargs):
+            capture_records.confirm_after_search(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,),
+                                 export_identity=identity, before_search=before, **kwargs)
+        with self.assertRaises(VerificationError):
+            verify()
+        agent = self.root / 'goal-agent.sqlite3'
+        three = agent.read_bytes()
+        for options in ({'terms': SEARCH}, {'terms': 'unrelated'}, {'revision': 2}):
+            self.search_after_selection(**options)
+            with self.assertRaises(VerificationError):
+                verify()
+            agent.write_bytes(three)
+        self.search_after_selection()
+        four = agent.read_bytes()
+        all_files = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        verify()
+        self.assertEqual(all_files, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+        with self.assertRaises(VerificationError):
+            confirm_selection(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,), first_fact=True)
+        with self.assertRaises(VerificationError):
+            capture_records.confirm_after_search(self.root, FIRST, SECOND, original, receipts, checks=(CHECK,), export_identity=identity)
+
+        # A substitute prior event or request may look individually genuine.
+        # The closed three-event witness must still identify the originals.
+        with closing(sqlite3.connect(agent)) as db, db:
+            state = decode(db.execute('SELECT state FROM sessions').fetchone()[0])
+            state['events'][2]['id'] = identifier(33)
+            db.execute('UPDATE sessions SET state=?', (encoded(state).decode(),))
+        with self.assertRaises(VerificationError):
+            verify()
+        agent.write_bytes(four)
+        replacement = identifier(34)
+        value = {'goalId': GOAL_ID, 'requestId': replacement, 'expectedRevision': 2,
+                 'action': {'kind': 'use_reviewed_packet', 'vacancyId': SECOND.vacancy_id, 'packetOperationId': PACKET}}
+        self.change('goal-agent.sqlite3', 'UPDATE requests SET id=?,digest=? WHERE id=?',
+                    (replacement, bytes.fromhex(sha(encoded(['update', value]))), PACKET_CHOICE))
+        with self.assertRaises(VerificationError):
+            verify()
+        agent.write_bytes(four)
+        self.change('goal-agent.sqlite3', 'INSERT INTO requests VALUES(?,?,?)', (identifier(35), GOAL_ID, bytes(32)))
+        with self.assertRaises(VerificationError):
+            verify()
+        agent.write_bytes(four)
+        with closing(sqlite3.connect(agent)) as db, db:
+            state = decode(db.execute('SELECT state FROM sessions').fetchone()[0])
+            state['context']['selectedVacancyId'] = FIRST.vacancy_id
+            db.execute('UPDATE sessions SET state=?', (encoded(state).decode(),))
+        with self.assertRaises(VerificationError):
+            verify()
+        agent.write_bytes(four)
+        with next(self.root.glob('application-exports/*/Version 1/CV.docx')).open('ab') as stream:
+            stream.write(b'changed original')
+        with self.assertRaises(VerificationError):
+            verify()
 
     def test_exact_capture_and_restarted_word_pair(self):
         before = {p.name: p.read_bytes() for p in self.root.iterdir()}
