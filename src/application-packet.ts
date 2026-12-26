@@ -56,6 +56,9 @@ export function mountApplicationPacket(
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
   let verifiedManualHistory: PacketContext['history'] | undefined;
+  let manualSavedHeading: HTMLHeadingElement | undefined;
+  // An operation already read in this visit must always return the same frozen copy.
+  const observedManualVersions = new Map<string, Saved>();
   let preview: Preview | null = null, saved: Saved | null = null;
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
@@ -708,7 +711,10 @@ export function mountApplicationPacket(
     panel.querySelector('[role=status]')?.after(refresh);
   }
   function loadContext() {
-    if (manual) verifiedManualHistory = undefined;
+    if (manual) {
+      verifiedManualHistory = undefined;
+      updateManualSavedHeading();
+    }
     return api.context(scope).then(current => {
       if (captured) validateCapturedContext(scope, current, entry, context);
       return current;
@@ -733,6 +739,8 @@ export function mountApplicationPacket(
     });
   }
   function showVersion(value: Saved, message = '', focusReceipt = false) {
+    if (manual && !observedManualVersions.has(value.operation.operationId))
+      observedManualVersions.set(value.operation.operationId, structuredClone(value));
     freshReviewReason = null;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
@@ -754,7 +762,7 @@ export function mountApplicationPacket(
     if (manual) {
       const exactReview = !preview?.operation || (exactEvidence(preview.operation, operation) &&
         exactEvidence(value.reviewed, preview.reviewed) && value.version === preview.reviewed.draft.baseVersion + 1);
-      if (!exactEvidence(value.operation, operation) || !exactReview || contradictsManualHistory(value))
+      if (!exactEvidence(value.operation, operation) || !exactReview || contradictsKnownManualVersion(value))
         throw new Error('packet_response_unavailable');
     }
     if (!remember(null)) {
@@ -1009,7 +1017,7 @@ export function mountApplicationPacket(
             return;
           }
           if (captured) validateCapturedVersion(context, value, { row: item });
-          if (manual && (!matchesSavedRow(value, item) || contradictsManualHistory(value))) {
+          if (manual && (!matchesSavedRow(value, item) || contradictsKnownManualVersion(value))) {
             announce('Kareero could not verify this version. Your work is still here. Load the packet again or go back.');
             offerManualHistoryLoad();
             return;
@@ -1092,7 +1100,9 @@ export function mountApplicationPacket(
     const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
     const label = !context ? 'Recovered copy' : value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
-    const heading = el('h3', localListing ? 'CV and letter · ' + version + ' · ' + (manual ? manualSavedLabel(value) : label) : version);
+    const heading = el('h3', manual ? manualSavedPrefix(value) + manualSavedLabel(value)
+      : captured ? 'CV and letter · ' + version + ' · ' + label : version);
+    if (manual) manualSavedHeading = heading;
     const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
     panel.append(heading, time);
     if (captured && !context) {
@@ -1127,6 +1137,9 @@ export function mountApplicationPacket(
     if (!captured) panel.append(reviseButton);
     return { heading, time };
   }
+  function manualSavedPrefix(value: Saved) {
+    return 'CV and letter · Version ' + value.version + ' · ';
+  }
   function manualSavedLabel(value: Saved) {
     const history = verifiedManualHistory;
     if (!history?.length || new Set(history.map(row => row.operationId)).size !== history.length ||
@@ -1136,9 +1149,19 @@ export function mountApplicationPacket(
     // A row inserted from a Save or Check receipt is not a current history read.
     return history === context?.history ? 'Latest saved' : 'Saved copy';
   }
-  function contradictsManualHistory(value: Saved) {
+  function contradictsKnownManualVersion(value: Saved) {
+    const observed = observedManualVersions.get(value.operation.operationId);
+    if (observed && !exactEvidence(observed, value)) return true;
     return context?.history.some(row => (row.version === value.version || row.operationId === value.operation.operationId) &&
-      !matchesSavedRow(value, row));
+      !matchesSavedRow(value, row)) ?? false;
+  }
+  function updateManualSavedHeading() {
+    if (!saved || !manualSavedHeading || !visibleManualPacket(manualSavedHeading)) return;
+    const text = manualSavedHeading.firstChild;
+    const prefix = manualSavedPrefix(saved);
+    const label = manualSavedLabel(saved);
+    if (text instanceof Text && text.data.startsWith(prefix) && text.data !== prefix + label)
+      text.replaceData(prefix.length, text.length - prefix.length, label);
   }
   function draw(focus: boolean | 'saved receipt' = false) {
     if (!alive) return;
@@ -1146,6 +1169,7 @@ export function mountApplicationPacket(
     confirmation = null;
     departureFrom = null;
     enteredTitleHeading = undefined;
+    manualSavedHeading = undefined;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
@@ -1260,6 +1284,8 @@ export function mountApplicationPacket(
     return false;
   }
   function offerManualHistoryLoad() {
+    verifiedManualHistory = undefined;
+    updateManualSavedHeading();
     const panel = host.querySelector<HTMLElement>('.packet-editor');
     const back = panel?.querySelector('[data-packet-back]');
     if (!back || panel?.querySelector('.manual-history-load')) return;
@@ -1362,6 +1388,7 @@ export function mountApplicationPacket(
       // context. A passive history refresh only advances the version catalogue.
       context = initial ? current : { ...context, history: current.history };
       verifiedManualHistory = current.history;
+      updateManualSavedHeading();
       if (initial) {
         draft = blank(current);
         const content = doc.createDocumentFragment();
@@ -1408,6 +1435,7 @@ export function mountApplicationPacket(
     requestBack,
     dispose() {
       alive = false;
+      observedManualVersions.clear();
       confirmation?.remove();
       confirmation = departureFrom = null;
       activationLifetime.abort();
