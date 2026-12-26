@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { createManualListings, type ManualListing } from './local-manual-listings';
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
-import type { Operation, PacketDraft, Reviewed, Saved } from './local-packets';
+import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
 import type { ConfirmationIntent, Fact } from './local-profile-facts';
 
 const native = vi.hoisted(() => vi.fn());
@@ -61,6 +61,9 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
   let unavailable = false;
+  let versionUnavailable = false;
+  let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
+  let contextGate = opening;
   let nextRequest = 20;
   let confirmedFact: Fact | null = fromEmptyProfile ? null : fact;
   const agentMutations: unknown[] = [];
@@ -98,9 +101,11 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
         return structuredClone(next);
       }
       case 'get_packet_context': {
-        if (opening) await opening;
+        if (contextGate) await contextGate;
         const item = itemFor(input);
         if (unavailable && item === original) throw { code: 'store_unavailable' };
+        if (replacementContext && item === original)
+          return { postings: [choiceFor(item)], ...structuredClone(replacementContext) };
         return { postings: [choiceFor(item)], facts: confirmedFact ? [confirmedFact] : [], history: committed && item === original
           ? [{ version: committed.version, operationId: committed.operation.operationId, savedAt: committed.savedAt }] : [] };
       }
@@ -155,7 +160,7 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
       case 'get_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
-        return committed && structuredClone(committed);
+        return !versionUnavailable && committed ? structuredClone(committed) : null;
       case 'export_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
@@ -188,7 +193,16 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
     get confirmedFact() { return confirmedFact && structuredClone(confirmedFact); },
-    loseCurrentFacts() { unavailable = true; } };
+    loseCurrentFacts() { unavailable = true; },
+    restoreCurrentFacts() { unavailable = false; },
+    loseSavedVersion() { versionUnavailable = true; },
+    replaceContext(replacement: Pick<PacketContext, 'facts' | 'history'>) { replacementContext = replacement; },
+    delayContext() {
+      let finish!: () => void;
+      contextGate = new Promise<void>(resolve => { finish = resolve; });
+      return finish;
+    },
+  };
 }
 
 type View = ReturnType<ReturnType<typeof fixture>['mount']>;
@@ -218,7 +232,7 @@ function packet(view: View) {
 function input(root: HTMLElement, label: string) {
   const match = [...root.querySelectorAll('label')].find(item => item.textContent === label);
   expect(match).toBeDefined();
-  const field = match!.control as HTMLInputElement | HTMLTextAreaElement;
+  const field = match!.control as HTMLInputElement | HTMLTextAreaElement | null;
   expect(field).not.toBeNull();
   return field!;
 }
@@ -267,7 +281,14 @@ async function enter(view: View, entry: Surface, item: Entered) {
     control.getAttribute('aria-label') === name && !control.closest('[hidden]'))!;
   expect(origin).toBeDefined();
   await activate(origin);
-  assertLocalOnly(packet(view));
+  const editor = packet(view);
+  const mount = editor.parentElement!;
+  expect(mount.matches('div.vacancy-search')).toBe(true);
+  expect(mount.matches('[role], [aria-label], [aria-labelledby], [tabindex]')).toBe(false);
+  expect(mount.querySelectorAll(':scope > section.packet-editor')).toHaveLength(1);
+  expect(editor.querySelector(':scope > h2')?.textContent).toBe('Application packet');
+  expect(editor.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+  assertLocalOnly(editor);
   return async () => {
     await activate(button(packet(view), 'Back to listing'));
     expect(document.activeElement).toBe(origin);
@@ -469,8 +490,9 @@ it.each(['opening', 'later scroll', 'return to application'] as const)(
       await flush();
       if (mode === 'later scroll') {
         expect(page.scrollTop).toBe(418);
-        expect(button(packet(view), 'Load packet')).toBeTruthy();
-        expect(packet(view).textContent).toContain('Your place was kept.');
+        expect(button(packet(view), 'Add a career fact')).toBeTruthy();
+        expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+        expect(calls('get_packet_context')).toHaveLength(1);
         return;
       }
       expect(button(packet(view), 'Add a career fact')).toBeTruthy();
@@ -520,10 +542,9 @@ it.each(surface)('keeps a later keyboard move while opening an entered packet fr
   loaded();
   await flush();
   expect(document.activeElement).toBe(back);
-  expect(packet(view).querySelector('[role=status]')?.textContent).toContain('Your place was kept.');
-  await activate(button(packet(view), 'Load packet'));
-  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
-  expect(calls('get_packet_context')).toHaveLength(2);
+  const review = button(packet(view), 'Review CV and cover letter');
+  expect(back.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls('get_packet_context')).toHaveLength(1);
   expect(calls('save_application_packet')).toHaveLength(0);
   expect(f.unexpectedEffects).toEqual([]);
 });
@@ -751,4 +772,315 @@ it.each(surface)('opens the exact late winner during Close from %s without rerea
   } }]]);
   assertLocalOnly(packet(current));
   await back();
+});
+
+it.each(surface)('opens the %s editor before waiting and leaves later navigation alone', async entry => {
+  let resume!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+  const view = f.mount();
+  await enter(view, entry, original);
+  expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+  expect(packet(view).textContent).toMatch(/loading/i);
+  const elsewhere = view.host.appendChild(document.createElement('button'));
+  elsewhere.focus();
+  resume();
+  await flush();
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(document.activeElement).toBe(elsewhere);
+  expect(calls('get_packet_context')).toHaveLength(1);
+});
+
+it.each(surface)('retiring the %s editor during a failed read leaves the next view untouched', async entry => {
+  let resume!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+  f.loseCurrentFacts();
+  const view = f.mount();
+  await enter(view, entry, original);
+  const former = packet(view);
+  view.retire();
+  const next = document.body.appendChild(document.createElement('button'));
+  next.focus();
+  const before = view.host.innerHTML;
+  resume();
+  await flush();
+  expect(document.activeElement).toBe(next);
+  expect(view.host.innerHTML).toBe(before);
+  expect(former.isConnected).toBe(false);
+  expect(former.getAttribute('aria-busy')).not.toBe('true');
+  expect(former.querySelector('textarea, .packet-history')).toBeNull();
+});
+
+for (const failed of [false, true]) {
+  it.each(surface)('keeps focus on the %s heading when the person waits for a ' +
+    (failed ? 'failed' : 'successful') + ' first read', async entry => {
+    let resume!: () => void;
+    const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
+    if (failed) f.loseCurrentFacts();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const heading = panel.firstElementChild!;
+    expect(heading.matches('h2')).toBe(true);
+    expect(heading.textContent).toBe('Application packet');
+    expect(heading.id).not.toBe('');
+    expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading.id)).toEqual([heading]);
+    expect(panel.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(panel.parentElement?.hasAttribute('aria-busy')).toBe(false);
+    expect(panel.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(heading);
+    resume();
+    await flush();
+    expect(packet(view)).toBe(panel);
+    expect(panel.firstElementChild).toBe(heading);
+    expect(button(panel, failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
+    expect(document.activeElement).toBe(heading);
+    expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
+  });
+}
+
+describe.each(surface)('passive saved history from %s', entry => {
+  const historyLabel = 'Open version 1 · ' + savedAt;
+
+  async function saveBeforeReopening() {
+    const f = fixture(Promise.resolve());
+    const first = f.mount();
+    await enter(first, entry, original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    expect(button(packet(first), 'Export Word documents')).toBeTruthy();
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    first.retire();
+    return f;
+  }
+
+  it('puts the original saved version before new questions on an immediate cold opening', async () => {
+    const f = await saveBeforeReopening();
+    const namesake = f.mount();
+    const returnToNamesake = await enter(namesake, entry, neighbor);
+    expect(packet(namesake).textContent).toContain(neighbor.listingId);
+    expect(packet(namesake).querySelector('.packet-history')).toBeNull();
+    await returnToNamesake();
+    namesake.retire();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const version = button(panel, historyLabel);
+    const history = version.closest('.packet-history')!;
+    const evidence = panel.querySelector(':scope > .manual-listing-evidence');
+    expect(history.nextElementSibling).toBe(evidence);
+    expect(evidence?.textContent).toContain(original.listingId);
+    const question = input(panel, 'Why are you applying?');
+    expect(version.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(question.value).toBe('');
+    expect(document.activeElement).toBe(panel.firstElementChild);
+    expect(calls('get_application_packet')).toHaveLength(0);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    await activate(version);
+    expect(calls('get_application_packet')).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+    expect(packet(view).textContent).toContain(cvText);
+    expect(packet(view).textContent).toContain(letterText);
+  });
+
+  it.each(['layout scroll', 'deliberate reading', 'selected heading'] as const)('shows the exact saved version after %s with no jump', async movement => {
+    const f = await saveBeforeReopening();
+    const settle = f.delayContext();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const heading = panel.querySelector('h2')!;
+    const back = button(panel, 'Back to listing');
+    const before = new Set(panel.children);
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver(records => mutations.push(...records));
+    observer.observe(panel, { childList: true });
+    expect(document.activeElement).toBe(heading);
+    const page = document.scrollingElement ?? document.documentElement;
+    const previous = page.scrollTop;
+    const user = movement === 'deliberate reading' ? button(packet(view), 'Back to listing') : heading;
+    const selection = document.getSelection()!;
+    try {
+      page.scrollTop = 73;
+      page.dispatchEvent(new Event('scroll', { bubbles: true }));
+      if (user !== heading) {
+        user.focus();
+        selection.setBaseAndExtent(user.firstChild!, 0, user.firstChild!, 4);
+      } else if (movement === 'selected heading') {
+        selection.setBaseAndExtent(heading.firstChild!, 0, heading.firstChild!, 11);
+      }
+      settle();
+      await flush();
+      const history = button(panel, historyLabel).closest('.packet-history')!;
+      const question = input(panel, 'Why are you applying?');
+      const published = [...panel.children].filter(node => !before.has(node));
+      const evidence = panel.querySelector(':scope > .manual-listing-evidence');
+      expect(evidence?.textContent).toContain(original.listingId);
+      expect(published[0]).toBe(history);
+      expect(published[1]).toBe(evidence);
+      expect(history.parentElement).toBe(panel);
+      expect(published.some(node => node.contains(question))).toBe(true);
+      mutations.push(...observer.takeRecords());
+      const inserted = mutations.filter(record => [...record.addedNodes].some(node => published.includes(node as Element)));
+      expect(inserted.map(record => [...record.addedNodes])).toEqual([published]);
+      expect(mutations.flatMap(record => [...record.removedNodes]).some(node => published.includes(node as Element))).toBe(false);
+      const reading = movement !== 'layout scroll';
+      expect(reading ? back.nextElementSibling : published.at(-1)?.nextElementSibling)
+        .toBe(reading ? history : back);
+      expect(packet(view)).toBe(panel);
+      expect(panel.firstElementChild).toBe(heading);
+      expect(document.activeElement).toBe(user);
+      expect(page.scrollTop).toBe(73);
+      if (user !== heading) {
+        expect(selection.anchorNode).toBe(user.firstChild);
+        expect(selection.toString()).toBe('Back');
+      } else if (movement === 'selected heading') {
+        expect(selection.anchorNode).toBe(heading.firstChild);
+        expect(selection.toString()).toBe('Application');
+      }
+      expect(calls('get_packet_context')).toHaveLength(2);
+      expect(calls('get_application_packet')).toHaveLength(0);
+      expect(calls('preview_application_packet')).toHaveLength(1);
+      expect(calls('save_application_packet')).toHaveLength(1);
+      expect(calls('check_application_packet_save')).toHaveLength(0);
+      expect(calls('export_application_packet')).toHaveLength(0);
+    } finally {
+      observer.disconnect();
+      selection.removeAllRanges();
+      page.scrollTop = previous;
+    }
+  });
+
+  it('lets the person retry an unavailable history and deliberately open the exact version', async () => {
+    const f = await saveBeforeReopening();
+    f.loseCurrentFacts();
+    const view = f.mount();
+    await enter(view, entry, original);
+    assertOriginalVisible(packet(view).textContent);
+    expect(packet(view).textContent).toMatch(/saved versions could not be verified/i);
+    expect(packet(view).textContent).not.toContain(historyLabel);
+    f.restoreCurrentFacts();
+    const load = button(packet(view), 'Load packet');
+    await activate(load);
+    expect(load.isConnected).toBe(true);
+    expect(load.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(load);
+    expect(calls('get_packet_context')).toHaveLength(3);
+    expect(calls('get_application_packet')).toHaveLength(0);
+    const version = button(packet(view), historyLabel);
+    expect(version.closest('.packet-history')?.nextElementSibling)
+      .toBe(packet(view).querySelector(':scope > .manual-listing-evidence'));
+    await activate(version);
+    expect(load.isConnected).toBe(false);
+    expect(calls('get_application_packet')).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+    expect(packet(view).textContent).toContain(cvText);
+    expect(packet(view).textContent).toContain(letterText);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it('keeps the original history and does not reset a later draft during a passive recovery read', async () => {
+    const f = await saveBeforeReopening();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    await activate(button(packet(view), historyLabel));
+    expect(packet(view).textContent).toMatch(/version could not be found|version could not be verified/i);
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    const edited = input(packet(view), 'Why are you applying?');
+    type(edited, 'Keep these newer unsaved words.');
+    await activate(button(packet(view), 'Load packet'));
+    expect(input(packet(view), 'Why are you applying?').value).toBe('Keep these newer unsaved words.');
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    expect(calls('get_application_packet')).toHaveLength(1);
+    expect(calls('get_packet_context')).toHaveLength(3);
+    expect(calls('preview_application_packet')).toHaveLength(1);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it.each(['absent', 'different operation', 'different timestamp', 'duplicate'] as const)(
+    'retains the original mounted history for the %s recovery case', async fault => {
+      const f = await saveBeforeReopening();
+      const view = f.mount();
+      await enter(view, entry, original);
+      f.loseSavedVersion();
+      await activate(button(packet(view), historyLabel));
+      const originalRow = { version: 1, savedAt, operationId: operation.operationId };
+      const old = button(packet(view), historyLabel);
+      const edited = input(packet(view), 'Why are you applying?');
+      type(edited, 'Keep these newer unsaved words.');
+      const history = fault === 'absent' ? [] : fault === 'duplicate' ? [originalRow, originalRow] : [{
+        ...originalRow,
+        ...(fault === 'different operation' ? { operationId: id(95) } : { savedAt: when }),
+      }];
+      f.replaceContext({ history, facts: [] });
+      await activate(button(packet(view), 'Load packet'));
+      expect(button(packet(view), historyLabel)).toBe(old);
+      expect(input(packet(view), 'Why are you applying?')).toBe(edited);
+      expect(edited.value).toBe('Keep these newer unsaved words.');
+      expect(button(packet(view), 'Load packet').getAttribute('aria-disabled')).not.toBe('true');
+      expect(packet(view).querySelector('[role=status]')?.textContent).toMatch(/saved versions.*(?:changed|could not be verified)/i);
+      expect(calls('get_application_packet')).toHaveLength(1);
+      expect(calls('check_application_packet_save')).toHaveLength(0);
+      expect(calls('export_application_packet')).toHaveLength(0);
+    },
+  );
+
+  it('accepts an appended history row without replacing the mounted draft’s fact inventory', async () => {
+    const f = await saveBeforeReopening();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    await activate(button(packet(view), historyLabel));
+    const edited = input(packet(view), 'Why are you applying?');
+    type(edited, 'Keep these newer unsaved words.');
+    const newerSavedAt = '2026-12-01T10:27:00.000Z';
+    f.replaceContext({
+      history: [
+        { version: 2, savedAt: newerSavedAt, operationId: id(96) },
+        { version: 1, savedAt, operationId: operation.operationId },
+      ],
+      facts: [{ ...fact, revision: id(97), contribution: 'A new fact revision for a later draft.' }],
+    });
+    await activate(button(packet(view), 'Load packet'));
+    expect(button(packet(view), 'Open version 2 · ' + newerSavedAt)).toBeTruthy();
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    expect(input(packet(view), 'Why are you applying?')).toBe(edited);
+    expect(edited.value).toBe('Keep these newer unsaved words.');
+    input(packet(view), 'Include ' + fact.contribution).click();
+    const wording = input(packet(view), 'CV wording');
+    expect(wording.value).toBe(fact.contribution);
+    expect(wording.closest('fieldset')?.querySelector('legend')?.textContent).toContain(fact.contribution);
+    expect(calls('get_application_packet')).toHaveLength(1);
+    expect(calls('preview_application_packet')).toHaveLength(1);
+    expect(calls('save_application_packet')).toHaveLength(1);
+  });
+
+  it.each(['hidden editor', 'new pending save'] as const)('does not publish the earlier read over a %s', async mode => {
+    const f = await saveBeforeReopening();
+    const settle = f.delayContext();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const pending = { ...operation, operationId: id(99) };
+    if (mode === 'hidden editor') panel.hidden = true;
+    else localStorage.setItem(storageKey(original), JSON.stringify(pending));
+    settle();
+    await flush();
+    expect(panel.textContent).not.toContain(historyLabel);
+    expect(packet(view).textContent).not.toContain(historyLabel);
+    if (mode === 'hidden editor') expect(packet(view)).toBe(panel);
+    else {
+      expect(localStorage.getItem(storageKey(original))).toBe(JSON.stringify(pending));
+      expect(packet(view).textContent).toMatch(/save.*(status|check)/i);
+    }
+    expect(calls('get_application_packet')).toHaveLength(0);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
 });

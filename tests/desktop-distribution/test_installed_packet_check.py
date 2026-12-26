@@ -239,6 +239,8 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                        viewports=[{"width": 960, "height": 700}])
         self.assertEqual(check.summary_exit(check.checked_result(partial, self.pins, 0)), 42)
         self.assertEqual(check.summary_exit(check.checked_result(self.passed, self.pins, 0)), 0)
+        self.assertFalse(check.accepted(check.checked_result(partial, self.pins, 0)))
+        self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
         for unresolved in (check.checked_result(partial, self.pins, 97),
                            check.checked_result(partial, self.pins | {"tree": "d" * 40}, 0),
                            check.checked_result(partial | {"reason": "scope-retirement"}, self.pins, 0),
@@ -246,6 +248,7 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                            check.checked_result(partial | {"reason": "unexpected-failure"}, self.pins, 0),
                            check.checked_result(partial | {"reason": "unknown"}, self.pins, 0)):
             self.assertEqual(check.summary_exit(unresolved), 1)
+            self.assertFalse(check.accepted(unresolved))
 
     def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
         reasons = (
@@ -276,6 +279,7 @@ class InstalledPacketReceiptTests(unittest.TestCase):
             "packet-evidence-disclosure", "packet-evidence-scan",
             "packet-evidence-contribution", "packet-evidence-source",
             "packet-save-action", "packet-save-ready", "packet-save-timestamp",
+            "reopen-packet-history-unverified", "reopen-packet-history-pending",
             "reopen-packet-control", "reopen-packet-history", "reopen-packet-version",
             "reopen-packet-open", "reopen-packet-ready", "reopen-packet-timestamp",
             "reopen-packet-receipt-mismatch", "packet-export-action", "packet-export-scan",
@@ -293,6 +297,25 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                 self.assertIsNone(check.checked_result(self.passed | {"reason": reason}, self.pins, 0))
         for value in ("packet-cv-wording: private text", "packet-document-scan /private/path"):
             self.assertIsNone(check.checked_result(partial | {"reason": value}, self.pins, 0))
+
+    def test_cold_history_reader_refusals_are_closed_to_the_second_visit_boundary(self):
+        end = check.STEPS.index("original-packet-reopened")
+        for stage in ("discovery", "movement", "final"):
+            reason = "reopen-packet-history-reader-" + stage
+            failed = self.passed | {"outcome": "FAIL", "reason": reason, "observations": list(check.STEPS[:end])}
+            with self.subTest(stage=stage):
+                self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
+                self.assertFalse(check.accepted(failed))
+                self.assertIsNone(check.checked_result(failed | {"reason": reason + "-private-text"}, self.pins, 0))
+                self.assertIsNone(check.checked_result(failed | {"outcome": "PASS"}, self.pins, 0))
+                for wrong in (end - 1, end + 1):
+                    self.assertIsNone(check.checked_result(
+                        failed | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
+                first = check.STEPS.index("assessment-returned") + 1
+                self.assertIsNone(check.checked_result(failed | {
+                    "observations": list(check.STEPS[:first]), "recordsSha256": None,
+                    "viewports": [{"width": 960, "height": 700}],
+                }, self.pins, 0))
 
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
