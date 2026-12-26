@@ -548,11 +548,20 @@ fn independent_process_observes_provider_directory_order_before_opening_a_pair()
             "exclusive" => {
                 assert!(matches!(layout(profile), Err(UNAVAILABLE)));
                 assert!(matches!(cold(profile, false), Err(UNAVAILABLE)));
+                assert!(matches!(
+                    crate::PantaAccess::for_review(profile),
+                    Err(UNAVAILABLE)
+                ));
             }
             "shared" => {
                 assert_eq!(layout(profile), Ok(HistoryLayout::Protected));
                 assert!(cold(profile, false).is_ok());
+                assert!(crate::PantaAccess::for_review(profile).is_ok());
                 assert!(matches!(cold(profile, true), Err(UNAVAILABLE)));
+                assert!(matches!(
+                    crate::PantaAccess::open(profile),
+                    Err(UNAVAILABLE)
+                ));
             }
             _ => panic!("unexpected directory ordering test mode"),
         }
@@ -561,7 +570,21 @@ fn independent_process_observes_provider_directory_order_before_opening_a_pair()
     }
 
     let dir = tempdir().unwrap();
-    let provider = named_pair(dir.path());
+    let profile = dir.path();
+    let mut searches = RetainedSearches::new(profile);
+    searches
+        .with_current_goal(
+            uuid::Uuid::new_v4(),
+            |_, _| Ok(()),
+            |current| {
+                let brief = ReviewedBrief::new("synthetic research", None, None, false).unwrap();
+                let reviewed = current.review_start(brief, true, 100_000)?.unwrap();
+                current.reserve_start(reviewed.consent, 100_000)?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let provider = profile.join(PROVIDER);
     for mode in ["exclusive", "shared"] {
         let original = fs::File::open(&provider).unwrap();
         if mode == "exclusive" {
