@@ -858,10 +858,12 @@ mod linux {
     pub use prepared_pair::*;
     #[cfg(test)]
     pub(crate) use prepared_pair::{
-        PantaFollowupAttempt, PantaFollowupCharge, PantaLiveAttempt, PantaLiveSettlement,
-        charge_panta_followup_fixture, initialize_followup_panta_history_fixture,
-        initialize_prior_panta_history_fixture, read_followup_panta_history_fixture,
-        settle_panta_live_fixture,
+        PantaFollowupAttempt, PantaFollowupCharge, PantaFollowupForget, PantaLateSettlement,
+        PantaLiveAttempt, PantaLiveSettlement, PantaReviewedDisposition, PantaReviewedLink,
+        charge_panta_followup_fixture, forget_panta_followups_fixture,
+        initialize_followup_panta_history_fixture, initialize_prior_panta_history_fixture,
+        read_followup_panta_history_fixture, settle_panta_live_fixture,
+        settle_removed_panta_followup_fixture,
     };
 
     /// Release a read only while the original product authority, directory and

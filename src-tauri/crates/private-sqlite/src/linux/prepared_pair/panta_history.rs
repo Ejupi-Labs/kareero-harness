@@ -17,6 +17,14 @@ pub(crate) use followup::{
     charge_panta_followup_fixture, settle_panta_live_fixture,
 };
 
+#[cfg(test)]
+mod removal;
+#[cfg(test)]
+pub(crate) use removal::{
+    PantaFollowupForget, PantaLateSettlement, PantaReviewedDisposition, PantaReviewedLink,
+    forget_panta_followups_fixture, settle_removed_panta_followup_fixture,
+};
+
 // These are both the complete bootstrap script and the exact definitions
 // accepted on reopen. SQLite records them without a trailing semicolon.
 const TABLES: &[(&str, &str)] = &[

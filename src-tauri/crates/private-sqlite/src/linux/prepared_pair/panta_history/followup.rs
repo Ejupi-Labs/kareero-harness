@@ -20,6 +20,7 @@ pub(crate) struct PantaFollowupCharge {
     pub attempt: PantaFollowupAttempt,
 }
 
+#[derive(Clone)]
 pub(crate) enum PantaLiveAttempt {
     First,
     Followup(PantaFollowupAttempt),
@@ -109,18 +110,18 @@ pub(super) fn exact_first_membership(
     )?)
 }
 
-fn exact_later_in_flight(
+pub(super) fn exact_later_membership(
     db: &Connection,
     first: &PantaFirstIdentity,
     read: &PantaFollowupAttempt,
 ) -> Result<bool, PrivateStoreUnavailable> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collection_attempts l JOIN attempts a ON a.consent=l.consent
+        "SELECT a.state='in_flight' FROM collection_attempts l JOIN attempts a ON a.consent=l.consent
          JOIN retained_followups f ON f.consent=l.consent
-         WHERE l.collection=?1 AND a.brief=?2 AND a.state='in_flight'
+         WHERE l.collection=?1 AND a.brief=?2
            AND l.consent=?3 AND l.ordinal=?4 AND l.origin=?5 AND a.started=?6 AND a.operation=?7
            AND f.predecessor=?8 AND f.predecessor_digest=?9 AND f.page=?10
-           AND f.requested_offset=?11 AND f.retry=?12)",
+           AND f.requested_offset=?11 AND f.retry=?12",
         params![
             first.collection.to_string(),
             first.brief.to_string(),
@@ -281,6 +282,24 @@ pub(crate) fn charge_panta_followup_fixture<T>(
     )
 }
 
+pub(super) fn settlement_fields(
+    observed: i64,
+    accounting: PantaRemovedAccounting,
+) -> Result<(&'static str, i64, i64), PrivateStoreUnavailable> {
+    match accounting {
+        PantaRemovedAccounting::Finished { hold_until: 0 } => Ok(("finished", 0, 0)),
+        PantaRemovedAccounting::Retryable {
+            retry_at,
+            hold_until,
+        } if (retry_at > observed || retry_at == i64::MAX)
+            && (hold_until == 0 || hold_until == retry_at) =>
+        {
+            Ok(("retryable", retry_at, hold_until))
+        }
+        _ => Err(UNAVAILABLE),
+    }
+}
+
 pub(crate) fn settle_panta_live_fixture<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
@@ -308,23 +327,12 @@ pub(crate) fn settle_panta_live_fixture<T>(
             PantaLiveAttempt::First if first_pending && observed >= first.started =>
                 (first.consent, INDEXED_INSERT_OUTCOME),
             PantaLiveAttempt::Followup(read)
-                if !first_pending && observed >= read.started && exact_later_in_flight(db, &first, &read)? =>
+                if !first_pending && observed >= read.started && exact_later_membership(db, &first, &read)? =>
                 (read.consent, "INSERT INTO retained_followup_outcomes(consent,format,observed,outcome,digest)
                                 VALUES (?1,2,?2,?3,?4)"),
             _ => return Err(UNAVAILABLE),
         };
-            let (state, retry_at, hold_until) = match accounting {
-                PantaRemovedAccounting::Finished { hold_until: 0 } => ("finished", 0, 0),
-                PantaRemovedAccounting::Retryable {
-                    retry_at,
-                    hold_until,
-                } if (retry_at > observed || retry_at == i64::MAX)
-                    && (hold_until == 0 || hold_until == retry_at) =>
-                {
-                    ("retryable", retry_at, hold_until)
-                }
-                _ => return Err(UNAVAILABLE),
-            };
+            let (state, retry_at, hold_until) = settlement_fields(observed, accounting)?;
             db.authorizer(Some(insert_followup))?;
             let consent = consent.to_string();
             require(
