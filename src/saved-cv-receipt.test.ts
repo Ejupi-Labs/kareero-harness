@@ -4589,9 +4589,23 @@ it('preserves canonical variants, duplicate occurrences, direction and the final
   const words = [...receipt.panel.querySelectorAll<HTMLElement>('[data-saved-cv-paragraph]')];
   expect(words.map(p => p.textContent)).toEqual(['مستودع', decomposed, composed, 'Narrative extract', 'Last <paragraph>']);
   expect(words.every(p => p.lang === 'ar' && p.dir === 'auto' && p.tabIndex === -1)).toBe(true);
-  expect(words[1].nextElementSibling!.textContent).toContain('Profile fact 1');
-  expect(words[2].nextElementSibling!.textContent).toContain('Profile fact 2');
-  expect(words[3].nextElementSibling!.textContent).toBe('Selected narrative');
+  const attributions = ['Opportunity', 'Profile fact 1 · Equivalent Unicode text',
+    'Profile fact 2', 'Selected narrative', 'Profile fact 2'];
+  const list = receipt.panel.querySelector('.saved-cv-text > ol')!;
+  expect(list.children).toHaveLength(words.length);
+  for (const [index, passage] of words.entries()) {
+    const item = list.children[index];
+    expect(item.tagName).toBe('LI');
+    expect(item.children).toHaveLength(2);
+    expect(item.firstElementChild).toBe(passage);
+    expect(passage.tagName).toBe('P');
+    const source = item.lastElementChild!;
+    expect(source.tagName).toBe('P');
+    expect(source.textContent).toBe(attributions[index]);
+    expect(source.hasAttribute('data-saved-cv-paragraph')).toBe(false);
+    expect(source.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+    expect(source.hasAttribute('tabindex')).toBe(false);
+  }
   expect(words[4].children).toHaveLength(0);
   const text = words[4].firstChild!, selection = document.getSelection()!;
   for (const [anchor, focus] of [[0, 4], [4, 0]]) {
