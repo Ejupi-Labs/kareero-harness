@@ -2124,7 +2124,8 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
         if quit_notice_retired_descendants(descendants, prior, departure):
             return QuitNoticeEvidence.PERMISSION_HIDDEN_RETIRED
         return QuitNoticeEvidence.PERMISSION_HIDDEN_UNBOUND
-    if not all(VISIBLE <= row["states"] for row in branch) or not quit_contains(notice, {"rect": viewport}):
+    client = {"rect": viewport}
+    if not all(row.get("rect") is not None and quit_contains(row, client) for row in branch):
         return ambiguous
 
     choices = []
@@ -2137,7 +2138,7 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
         if row["role"] not in BUTTONS or len(words) != 1 or any(value and value not in words for value in values):
             return ambiguous
         label = next(iter(words))
-        if (label in labels or not quit_contains(row, notice) or not quit_contains(row, {"rect": viewport})
+        if (label in labels or not quit_contains(row, notice)
                 or has_permission_mark(row, "allow" if label == "Deny" else "deny")):
             return ambiguous
         labels.add(label)
@@ -2145,9 +2146,8 @@ def quit_permission_presentation(branch, notice, chrome, viewport, prior, depart
     other_notices = [row for row in chrome if row is not notice and row["role"] == "notification"
                      and VISIBLE <= row["states"] and typed_bounds(row["rect"], positive=True)]
     other_controls = [row for row in branch if row is not notice and row not in choices
-                      and row["role"] in PERMISSION_INTERACTIVE_ROLES]
+                      and permission_interactive(row)]
     if (any(permission_rectangles_overlap(notice, other) for other in other_notices)
-            or any(not typed_bounds(row["rect"], positive=True) for row in other_controls)
             or any(permission_rectangles_overlap(row, other) for row in choices for other in other_controls)
             or any(permission_rectangles_overlap(row, other)
                    for index, row in enumerate(choices) for other in choices[index + 1:])):
