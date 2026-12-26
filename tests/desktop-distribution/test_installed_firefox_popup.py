@@ -6121,9 +6121,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     after = (rows, frame, self.quit_tree(rows, frame))
                     session.closing_surface.side_effect = [early, early, after, after]
                     session.close()
-                    self.assertEqual(session.key.call_args_list, [
-                        call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input"),
-                    ])
+                    session.request_close.assert_called_once()
+                    session.key.assert_called_once_with("Return", "firefox-close-input")
                     self.assertEqual(session.closing_surface.call_count, 4)
                     session.process.wait.assert_called_once()
                     session.require_retired.assert_called_once()
@@ -6182,7 +6181,8 @@ class FirefoxPopupControls(unittest.TestCase):
                         with self.assertRaises(firefox.CheckFailure) as result:
                             session.close()
                         self.assertRegex(result.exception.reason, r"^firefox-close-(question|choice-[a-z-]+)$")
-                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                        session.request_close.assert_called_once()
+                        session.key.assert_not_called()
                         self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
                         session.process.wait.assert_not_called()
                         self.assertNotIn("firefox-closed", session.observations)
@@ -6216,7 +6216,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.closing_surface.side_effect = [early, early, original, later]
                     with self.assertRaises(firefox.CheckFailure):
                         session.close()
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     self.assertEqual(session.closing_surface.call_count, 4)
                     session.process.wait.assert_not_called()
 
@@ -6292,9 +6293,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     genuine = self.acquire_quit_with_extra_content(nested, "text", visible=visible, editable=False)
                     session.closing_surface.side_effect = [early, early, genuine, genuine]
                     session.close()
-                    self.assertEqual(session.key.call_args_list, [
-                        call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input"),
-                    ])
+                    session.request_close.assert_called_once()
+                    session.key.assert_called_once_with("Return", "firefox-close-input")
                     session.require_retired.assert_called_once()
 
     def test_quit_acquisition_and_decision_refuse_visible_or_hidden_editable_descendants(self):
@@ -6313,7 +6313,8 @@ class FirefoxPopupControls(unittest.TestCase):
                             with self.failure(f"firefox-close-choice-{stage}-inventory"):
                                 session.close()
                             self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
-                            session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                            session.request_close.assert_called_once()
+                            session.key.assert_not_called()
                             session.process.wait.assert_not_called()
                             session.require_retired.assert_not_called()
                             self.assertNotIn("firefox-closed", session.observations)
@@ -6358,6 +6359,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session.key = Mock()
         session.close_panel = Mock(return_value=None)
         session.close_grace = Mock(return_value=None)
+        session.request_close = Mock()
         session.require_retired = Mock()
         rows, frame, _, _ = self.quit_rows()
         session.preopen_tree = self.quit_tree(rows, frame)
@@ -6373,12 +6375,14 @@ class FirefoxPopupControls(unittest.TestCase):
                 else:
                     session.process.poll.return_value = 0
                 session.close()
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.require_retired.assert_called_once_with()
                 self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS))
                 with self.failure("firefox-close-browser"):
                     session.close()
-                session.key.assert_called_once()
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
 
     def test_close_process_grace_precedes_any_post_request_accessibility(self):
         for exits in (True, False):
@@ -6387,6 +6391,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.close_grace = types.MethodType(firefox.FirefoxSession.close_grace, session)
                 calls = Mock()
                 calls.attach_mock(session.key, "key")
+                calls.attach_mock(session.request_close, "request_close")
                 calls.attach_mock(session.closing_surface, "surface")
                 calls.attach_mock(session.process.wait, "wait")
                 if not exits:
@@ -6395,7 +6400,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.close()
                 self.assertEqual(calls.mock_calls[:4], [
                     call.surface(verify_tabs=True), call.surface(bind_tabs=True),
-                    call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
+                    call.request_close(120), call.wait(timeout=2)])
                 if exits:
                     self.assertEqual(len(calls.mock_calls), 4)
                 else:
@@ -6404,6 +6409,102 @@ class FirefoxPopupControls(unittest.TestCase):
                         call.surface(after_request=True), call.key("Return", "firefox-close-input"),
                         call.wait(timeout=20)])
                 session.require_retired.assert_called_once_with()
+
+    def test_window_close_dispatch_rechecks_original_client_and_remaining_allowance(self):
+        for fault in ("none", "generation", "owner", "window", "additional", "active", "keyboard",
+                      "expired", "expires during recheck", "command failure", "command timeout"):
+            with self.subTest(fault=fault):
+                session = self.closing_session()
+                session.request_close = types.MethodType(firefox.FirefoxSession.request_close, session)
+                target = int(MAIN, 16)
+                session.owned_windows = Mock(return_value=[MAIN_ROW])
+                session.x_focus = Mock(return_value=(target, target))
+                if fault == "generation":
+                    session.close_generation.side_effect = CheckFailure("firefox-close-before-generation")
+                elif fault == "owner":
+                    session.owned_windows.return_value = [[*MAIN_ROW[:2], str(PID + 1), *MAIN_ROW[3:]]]
+                elif fault == "window":
+                    session.owned_windows.return_value = [[PICKER, *MAIN_ROW[1:]]]
+                elif fault == "additional":
+                    session.owned_windows.return_value = [MAIN_ROW, [PICKER, *MAIN_ROW[1:]]]
+                elif fault == "active":
+                    session.x_focus.return_value = (target + 1, target)
+                elif fault == "keyboard":
+                    session.x_focus.return_value = (target, target + 1)
+
+                now = 120 if fault == "expired" else 118
+
+                def expires():
+                    nonlocal now
+                    now = 120
+                    return target, target
+
+                if fault == "expires during recheck":
+                    session.x_focus.side_effect = lambda _: expires()
+                command_failure = {
+                    "command failure": firefox.subprocess.CalledProcessError(1, ["private-test-command"]),
+                    "command timeout": firefox.subprocess.TimeoutExpired("private-test-command", 2),
+                }.get(fault)
+                with (patch.object(firefox.time, "monotonic", side_effect=lambda: now),
+                      patch.object(firefox.subprocess, "run", side_effect=command_failure,
+                                   return_value=firefox.subprocess.CompletedProcess([], 0)) as request,
+                      patch.object(firefox, "input_command") as fallback):
+                    if fault == "none":
+                        session.request_close(120)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, r"^firefox-close-(?:before-generation|before-window-focus|input|deadline)$"):
+                            session.request_close(120)
+                if fault in ("none", "command failure", "command timeout"):
+                    request.assert_called_once()
+                    self.assertEqual(tuple(request.call_args.args[0]), ("wmctrl", "-ic", MAIN))
+                    self.assertGreater(request.call_args.kwargs["timeout"], 0)
+                    self.assertLessEqual(request.call_args.kwargs["timeout"], 2)
+                    output = request.call_args.kwargs
+                    self.assertTrue(output.get("capture_output") or
+                                    (output.get("stdout") == output.get("stderr") == firefox.subprocess.DEVNULL))
+                    session.close_generation.assert_called()
+                    session.owned_windows.assert_called()
+                    session.x_focus.assert_called()
+                else:
+                    request.assert_not_called()
+                fallback.assert_not_called()
+                session.activate.assert_not_called()
+                session.key.assert_not_called()
+                session.process.wait.assert_not_called()
+
+    def test_close_dispatch_consumes_the_same_exit_allowance(self):
+        session = self.closing_session()
+        session.close_grace = types.MethodType(firefox.FirefoxSession.close_grace, session)
+        now = 100
+
+        def dispatch(deadline):
+            nonlocal now
+            self.assertEqual(deadline, 120)
+            now = 119
+
+        session.request_close.side_effect = dispatch
+        with patch.object(firefox.time, "monotonic", side_effect=lambda: now):
+            session.close()
+        session.process.wait.assert_called_once_with(timeout=1)
+        session.request_close.assert_called_once_with(120)
+        self.assertEqual(session.closing_surface.call_count, 2)
+        session.key.assert_not_called()
+        session.require_retired.assert_called_once()
+
+    def test_failed_close_request_stops_without_another_read_input_or_attempt(self):
+        session = self.closing_session()
+        session.request_close.side_effect = CheckFailure("firefox-close-input")
+        with self.failure("firefox-close-input"):
+            session.close()
+        with self.failure("firefox-close-browser"):
+            session.close()
+        self.assertEqual(session.closing_surface.call_count, 2)
+        session.request_close.assert_called_once()
+        session.activate.assert_called_once()
+        session.close_grace.assert_not_called()
+        session.process.wait.assert_not_called()
+        session.require_retired.assert_not_called()
+        session.key.assert_not_called()
 
     def test_close_process_grace_never_extends_the_exit_deadline(self):
         session = self.closing_session()
@@ -6419,8 +6520,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 rows, frame, _, _ = self.quit_rows(nested)
                 session.closing_surface.return_value = (rows, frame, self.quit_tree(rows, frame))
                 session.close()
-                self.assertEqual(session.key.call_args_list, [
-                    call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input")])
+                session.request_close.assert_called_once()
+                session.key.assert_called_once_with("Return", "firefox-close-input")
                 self.assertEqual(session.closing_surface.call_count, 4)
                 session.process.wait.assert_called_once()
 
@@ -6463,7 +6564,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     with self.failure(f"firefox-close-choice-{stage}-{detail}"):
                         session.close()
                     self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     session.process.wait.assert_not_called()
                     session.require_retired.assert_not_called()
 
@@ -6477,7 +6579,8 @@ class FirefoxPopupControls(unittest.TestCase):
             session.close()
         with self.failure("firefox-close-browser"):
             session.close()
-        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.request_close.assert_called_once()
+        session.key.assert_not_called()
         session.require_retired.assert_not_called()
 
     def test_already_dismissed_requires_two_panel_free_observations(self):
@@ -6507,6 +6610,7 @@ class FirefoxPopupControls(unittest.TestCase):
             session.close()
         session.key.assert_not_called()
         session.closing_surface.assert_called_once()
+        session.request_close.assert_not_called()
 
     def closing_actor(self):
         session = self.closing_session()
@@ -6576,7 +6680,8 @@ class FirefoxPopupControls(unittest.TestCase):
                         with self.failure(expected):
                             session.close()
                     self.assertEqual(session.snapshot.call_count, 3)
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     session.process.wait.assert_called_once()
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
 
@@ -6617,7 +6722,8 @@ class FirefoxPopupControls(unittest.TestCase):
                         with self.failure(reason):
                             session.close()
                     self.assertEqual(session.snapshot.call_count, 3)
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     session.process.wait.assert_called_once()
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
 
@@ -6661,7 +6767,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.key.assert_not_called()
                     self.assertEqual(session.snapshot.call_count, 2)
                 else:
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     self.assertEqual(session.snapshot.call_count, 3)
                 if fault in ("none", "retirement timeout"):
                     session.process.wait.assert_called_once()
@@ -6693,8 +6800,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.snapshot = Mock(side_effect=[before, before, question("first"), question("second")])
                 if fault == "none":
                     session.close()
-                    self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
-                                                                  call("Return", "firefox-close-input")])
+                    session.request_close.assert_called_once()
+                    session.key.assert_called_once_with("Return", "firefox-close-input")
                     session.process.wait.assert_called_once()
                     session.require_retired.assert_called_once_with()
                 else:
@@ -6702,7 +6809,8 @@ class FirefoxPopupControls(unittest.TestCase):
                               "after-tab-reduced-visible-showing" if fault == "first reduced" else "after-tab-visibility")
                     with self.failure("firefox-close-" + reason):
                         session.close()
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     session.process.wait.assert_not_called()
                     session.require_retired.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, 3 if fault.startswith("first") else 4)
@@ -6732,8 +6840,8 @@ class FirefoxPopupControls(unittest.TestCase):
         session.close()
 
         self.assertEqual(session.snapshot.call_count, 4)
-        self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
-                                                      call("Return", "firefox-close-input")])
+        session.request_close.assert_called_once()
+        session.key.assert_called_once_with("Return", "firefox-close-input")
         session.process.wait.assert_called_once()
         session.require_retired.assert_called_once_with()
         self.assertIn("firefox-closed", session.observations)
@@ -6759,7 +6867,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.close()
 
                 self.assertEqual(session.snapshot.call_count, 3)
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.process.wait.assert_not_called()
                 session.require_retired.assert_not_called()
 
@@ -6813,7 +6922,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.close()
 
                 self.assertEqual(session.snapshot.call_count, 4)
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.process.wait.assert_not_called()
                 session.require_retired.assert_not_called()
 
@@ -6847,15 +6957,16 @@ class FirefoxPopupControls(unittest.TestCase):
 
                     if change is None:
                         session.close()
-                        self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
-                                                                      call("Return", "firefox-close-input")])
+                        session.request_close.assert_called_once()
+                        session.key.assert_called_once_with("Return", "firefox-close-input")
                         session.require_retired.assert_called_once_with()
                     else:
                         reason = ("firefox-close-after-tab-visibility" if change == "first"
                                   else "firefox-close-after-tab-second-inventory")
                         with self.failure(reason):
                             session.close()
-                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                        session.request_close.assert_called_once()
+                        session.key.assert_not_called()
                         session.process.wait.assert_not_called()
                         session.require_retired.assert_not_called()
                     self.assertEqual(session.snapshot.call_count, 3 if change == "first" else 4)
@@ -6895,7 +7006,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 if phase == "before":
                     session.key.assert_not_called()
                 else:
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                 session.process.wait.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, len(samples))
 
@@ -6936,7 +7048,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows])
                 with self.failure(f"firefox-close-{reason}"):
                     session.close()
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.process.wait.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, 3)
 
@@ -6984,7 +7097,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 prefix = "firefox-close-" if reason == "question" else "firefox-close-after-"
                 with self.failure(prefix + reason):
                     session.close()
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.process.wait.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, 3)
 
@@ -7011,7 +7125,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.failure("firefox-close-after-tab-selection"):
                     session.close()
                 self.assertEqual(session.snapshot.call_count, 2 + len(samples))
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 session.process.wait.assert_not_called()
 
     def test_close_accepts_rebased_desktop_indices_for_the_original_native_actor(self):
@@ -7051,7 +7166,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     with self.failure("firefox-close-browser"):
                         session.close()
                     if after_request:
-                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                        session.request_close.assert_called_once()
+                        session.key.assert_not_called()
                     else:
                         session.key.assert_not_called()
                     session.process.wait.assert_not_called()
@@ -7086,7 +7202,8 @@ class FirefoxPopupControls(unittest.TestCase):
         session.process.poll.side_effect = [None, 0]
         with self.failure("firefox-close-after-window-focus"):
             session.close()
-        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.request_close.assert_called_once()
+        session.key.assert_not_called()
         session.process.wait.assert_not_called()
 
     def test_incomplete_close_acquisition_only_waits_after_the_request(self):
@@ -7100,7 +7217,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.failure(f"firefox-close-{phase}-tree-acquisition"):
                     session.close()
                 if after_request:
-                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.request_close.assert_called_once()
+                    session.key.assert_not_called()
                     session.process.wait.assert_called_once()
                 else:
                     session.key.assert_not_called()
@@ -7112,7 +7230,8 @@ class FirefoxPopupControls(unittest.TestCase):
         with patch.object(firefox.time, "monotonic", side_effect=[0, 19, 20]):
             with self.failure("firefox-close-deadline"):
                 session.close()
-        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.request_close.assert_called_once()
+        session.key.assert_not_called()
         session.process.wait.assert_not_called()
 
     def test_close_refuses_replaced_hidden_or_selected_tab_identities(self):
@@ -7223,7 +7342,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 rows = {"clean": clean, "blank": empty, "retired": retired}[choice]
                 session.snapshot = Mock(side_effect=[rows, rows])
                 session.close()
-                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.request_close.assert_called_once()
+                session.key.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, 2)
 
     def handoff_pending(self, session):
@@ -7247,7 +7367,8 @@ class FirefoxPopupControls(unittest.TestCase):
 
                 session.snapshot = Mock(side_effect=[clean, clean])
                 session.close()
-                self.assertEqual(session.key.call_args_list, [*keys, call("ctrl+q", "firefox-close-input")])
+                self.assertEqual(session.key.call_args_list, keys)
+                session.request_close.assert_called_once()
                 self.assertEqual(session.snapshot.call_count, 2)
                 session.activate.assert_called_once()
 
@@ -7269,6 +7390,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.failure("firefox-close-browser"):
                     session.close()
                 session.key.assert_not_called()
+                session.request_close.assert_not_called()
                 session.activate.assert_not_called()
 
     def test_handoff_rejects_lost_registration_and_a_reappearing_receipt_without_input(self):
@@ -7447,6 +7569,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.close()
                 session.key.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, earlier + 1)
+                session.request_close.assert_not_called()
                 session.process.wait.assert_not_called()
 
     def test_quit_question_must_fit_the_client_inside_a_decorated_frame(self):

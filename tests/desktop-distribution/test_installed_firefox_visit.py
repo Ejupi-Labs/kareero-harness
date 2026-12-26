@@ -29,7 +29,8 @@ class FirefoxReceiptTests(unittest.TestCase):
         return check.checked_result(receipt, self.pins, 0, firefox_assets=self.browser)
 
     def test_require_every_step_and_full_pair_of_builds(self):
-        self.assertEqual(self.result['schema'], 'installed-firefox-listing-v2')
+        self.assertEqual(self.result['schema'], 'installed-firefox-listing-v3')
+        self.assertIsNone(self.verify(dict(self.result, schema='installed-firefox-listing-v2')))
         self.assertEqual(self.verify(self.result), self.result)
         self.assertIsNone(check.checked_result(self.result, self.pins, 0))
         self.assertIsNone(check.checked_result(self.result, self.pins, 0, documents=True))
