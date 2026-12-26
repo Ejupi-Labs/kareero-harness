@@ -165,6 +165,27 @@ impl Entries {
         })
     }
 
+    pub(crate) fn retained_removal_reference(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        operation: Uuid,
+    ) -> Result<RemovalReference, Unavailable> {
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        eligible(&state, caller, handle)?;
+        let shown = state
+            .retained
+            .visit
+            .as_mut()
+            .ok_or(Unavailable)?
+            .displayed(display)?;
+        let reference = RemovalReference::from(shown.removal.as_ref().ok_or(Unavailable)?);
+        (reference.operation == operation)
+            .then_some(reference)
+            .ok_or(Unavailable)
+    }
+
     pub(crate) fn cancel_retained_forget(
         &self,
         caller: &Caller,

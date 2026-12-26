@@ -2,6 +2,9 @@
 #[cfg(target_os = "linux")]
 mod first_result;
 
+#[cfg(target_os = "linux")]
+mod display_requests;
+
 use crate::saved_goal_entries::{
     Caller, Entries, Entry, EntryInput, Move, Route, Unavailable, handle, transition,
 };

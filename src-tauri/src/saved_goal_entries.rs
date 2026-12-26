@@ -16,10 +16,10 @@ pub(crate) use application_history::tests::{
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;
-#[cfg(target_os = "linux")]
-pub(crate) use retained::RetainedRowReference;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use retained::{RetainedReviewFields, RetainedRowKind, RetainedRowStatus};
+pub(crate) use retained::RetainedReviewFields;
+#[cfg(target_os = "linux")]
+pub(crate) use retained::{RetainedRowKind, RetainedRowReference, RetainedRowStatus};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
