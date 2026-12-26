@@ -2070,7 +2070,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     for (const call of [view.native, view.pending, view.assign]) expect(call).not.toHaveBeenCalled();
   });
 
-  it('opens the exact linked Browser application as a personal action and returns through its original result', async () => {
+  it('returns from the current linked Browser application through its original result', async () => {
     const view = await opened();
     const retire = vi.fn();
     let returnFromPacket!: () => void;
@@ -2102,11 +2102,26 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(origin).toEqual({ origin: 'goal', goalTitle: earlier.title, listing });
       expect(details.closest('[hidden]')).toBeTruthy();
       expect(view.native).not.toHaveBeenCalled();
+      const returnFromRetiredPacket = returnFromPacket;
       returnFromPacket(); await flush();
       expect(retire).toHaveBeenCalledOnce();
       expect(document.activeElement).toBe(prepare);
       expect(view.root.querySelector('.browser-observation')).toBe(details);
       expect(details.closest('[hidden]')).toBeNull();
+
+      prepare.click(); await flush();
+      expect(install).toHaveBeenCalledTimes(2);
+      const answer = view.root.querySelector<HTMLInputElement>('[aria-label="Local application answer"]')!;
+      answer.value = 'Keep the current application answer.';
+      returnFromRetiredPacket(); await flush();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(answer);
+      expect(answer.value).toBe('Keep the current application answer.');
+      expect(details.closest('[hidden]')).toBeTruthy();
+      returnFromPacket(); await flush();
+      expect(retire).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(prepare);
+
       view.button('Back to saved results').click();
       expect(document.activeElement).toBe(result);
       expect(view.root.querySelector('#agent-saved-terms')).toBe(query);
