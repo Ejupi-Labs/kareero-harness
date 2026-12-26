@@ -61,6 +61,18 @@ class ScopeTests(unittest.TestCase):
                 trial.read_result(raw, "agent", 0)
             self.assertNotIn("private", str(error.exception))
 
+    def test_private_network_also_isolates_filesystem_services_before_launch(self):
+        from unittest.mock import patch
+        import installed_trial
+        runner = Path(__file__).with_name("run_account.sh").read_text()
+        self.assertIn("--property=TemporaryFileSystem=/run:ro", runner)
+        with patch.object(installed_trial.os, "listdir", return_value=[]):
+            installed_trial.require_private_services()
+        for names in (["dbus"], ["systemd"], ["user"], ["ordinary-service"]):
+            with patch.object(installed_trial.os, "listdir", return_value=names):
+                with self.assertRaises(installed_trial.TrialFailure):
+                    installed_trial.require_private_services()
+
     def test_rehearsal_is_an_explicit_separate_job_with_no_archive_publication(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/historical-desktop.yml").read_text()
