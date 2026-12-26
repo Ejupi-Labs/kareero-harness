@@ -1,0 +1,80 @@
+"""An ordinary workflow, archive or user session cannot stand in for the trial."""
+
+import json
+from pathlib import Path
+import unittest
+
+import controlled_build as trial
+
+
+class ScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.revision = "a" * 40
+        self.env = {
+            "GITHUB_REPOSITORY": "Ejupi-Labs/kareero-harness", "GITHUB_REF_TYPE": "branch",
+            "GITHUB_REF": "refs/heads/feature/retain-the-first-response-on-the-original-search-budget",
+            "GITHUB_WORKFLOW_REF": "Ejupi-Labs/kareero-harness/.github/workflows/historical-desktop.yml@"
+                                   "refs/heads/feature/retain-the-first-response-on-the-original-search-budget",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": self.revision, "GITHUB_WORKFLOW_SHA": self.revision,
+            "KAREERO_HISTORICAL_CHECK": "installed-retained-search",
+            "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "CHECK_ENVIRONMENT": "github-hosted",
+        }
+        self.counts = dict(windows=4, charges=1, polls=1, arrivals=1, effects=2, references=1)
+        self.success = dict(origin="agent", outcome="PASS", counts=self.counts)
+
+    def test_only_the_first_explicit_manual_job_on_the_original_event_is_eligible(self):
+        self.assertEqual(trial.admit(self.env), self.revision)
+        for key in self.env:
+            with self.subTest(key=key):
+                for replacement in ("", "other", "2", "0" * 40):
+                    with self.assertRaises(trial.TrialFailure):
+                        trial.admit({**self.env, key: replacement})
+                with self.assertRaises(trial.TrialFailure):
+                    trial.admit({k: v for k, v in self.env.items() if k != key})
+
+    def test_same_commit_is_not_enough_for_a_default_job_or_another_branch(self):
+        for change in (dict(GITHUB_REF="refs/heads/main"), dict(GITHUB_EVENT_NAME="pull_request"),
+                       dict(KAREERO_HISTORICAL_CHECK="guided-arm64"), dict(GITHUB_RUN_ATTEMPT="01"),
+                       dict(GITHUB_SHA="a" * 39, GITHUB_WORKFLOW_SHA="a" * 39)):
+            with self.assertRaises(trial.TrialFailure):
+                trial.admit({**self.env, **change})
+
+    def test_original_window_and_complete_exact_counts_are_mandatory(self):
+        raw = json.dumps(self.success).encode()
+        self.assertEqual(trial.read_result(raw, "agent", 0), self.counts)
+        for status in (1, 70, -9):
+            with self.assertRaises(trial.TrialFailure):
+                trial.read_result(raw, "agent", status)
+        for changed in (dict(origin="opportunities"), dict(outcome="INCOMPLETE"), dict(other="payload"),
+                        dict(counts={**self.counts, "unexpected": 1}),
+                        *(dict(counts={**self.counts, key: value}) for key in self.counts
+                          for value in (0, True, 1.0, "1", self.counts[key] + 1))):
+            with self.assertRaises(trial.TrialFailure):
+                trial.read_result(json.dumps({**self.success, **changed}).encode(), "agent", 0)
+
+    def test_malformed_or_consumed_scope_cannot_print_untrusted_data(self):
+        for raw in (b"", b" ", b'{"outcome":"PASS","outcome":"PASS"}', b'{"reason":"private"}',
+                    b" " * 2049 + json.dumps(self.success).encode(), b"\xff", b"[]",
+                    json.dumps(self.success).encode().replace(b'"polls": 1', b'"polls": 0, "polls": 1')):
+            with self.assertRaises(trial.TrialFailure) as error:
+                trial.read_result(raw, "agent", 0)
+            self.assertNotIn("private", str(error.exception))
+
+    def test_rehearsal_is_an_explicit_separate_job_with_no_archive_publication(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/historical-desktop.yml").read_text()
+        header, job = workflow.split("\n  installed-retained-search:\n")
+        self.assertIn("          - installed-retained-search\n", header)
+        self.assertFalse(header.split("options:\n", 1)[1].startswith("          - installed-retained-search\n"))
+        for token in ("github.event_name == 'workflow_dispatch'", "github.run_attempt == 1",
+                      "inputs.check == 'installed-retained-search'", "persist-credentials: false",
+                      "python3 -B tests/retained-search-desktop/controlled_build.py"):
+            self.assertIn(token, job)
+        for token in ("upload-artifact", "actions/cache", "secrets.", "contents: write"):
+            self.assertNotIn(token, job)
+        runner = (root / "tests/retained-search-desktop/run_account.sh").read_text()
+        for guard in ("--uid=", "--gid=", "PrivateNetwork=yes", "PrivateTmp=yes", "ProtectHome=yes",
+                      "KillMode=control-group", "NoNewPrivileges=yes", "ProtectSystem=strict", "MemoryMax=",
+                      "TasksMax=", "RuntimeMaxSec=", "env -i", "-nolisten tcp", "userdel"):
+            self.assertIn(guard, runner)
