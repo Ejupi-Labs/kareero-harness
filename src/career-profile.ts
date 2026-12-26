@@ -3,7 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
@@ -707,7 +707,77 @@ export function createCareerProfile(options: Options) {
     if (action==='check') { void check(); return; }
     if (action==='retry-save' && attempt?.eligible) { void dispatch(true); }
   }
-  function focusIn() { if (!restoring) focusVersion++; }
+  let factTab: KeyboardEvent | undefined;
+  let factReveal: AbortController | undefined;
+
+  function factKeyboard(event: KeyboardEvent) {
+    interruptFactReveal();
+    if (view !== 'editor' || event.defaultPrevented || event.isComposing ||
+        event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    factTab = event;
+    // A Tab that did not move focus must not authorize later programmatic focus.
+    container?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (factTab === event) factTab = undefined;
+    });
+  }
+
+  function interruptFactReveal() {
+    factTab = undefined;
+    factReveal?.abort();
+    factReveal = undefined;
+  }
+
+  function focusIn(event: FocusEvent) {
+    if (!restoring) focusVersion++;
+    const tab = factTab;
+    interruptFactReveal();
+    const target = event.target;
+    if (!tab || tab.defaultPrevented || restoring || view !== 'editor' ||
+        !(target instanceof HTMLElement) || !container?.contains(target) ||
+        !target.matches('#profile-form :is(#profile-kind, #profile-contribution, #profile-source)')) return;
+    const context = target.closest<HTMLElement>('.field');
+    const doc = target.ownerDocument, win = doc.defaultView;
+    if (!win || !context) return;
+    const page = doc.scrollingElement ?? doc.documentElement;
+    const first = target.getBoundingClientRect();
+    const top = page.scrollTop, left = page.scrollLeft;
+    const reveal = new AbortController();
+    factReveal = reveal;
+    const options = { capture: true, signal: reveal.signal };
+    // WebKit can deliver the scroll caused by Tab after focusin. A queued
+    // scroll event alone tells us nothing about the reader's intent.
+    for (const type of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'keydown'])
+      doc.addEventListener(type, interruptFactReveal, options);
+    win.addEventListener('blur', interruptFactReveal, options);
+    // In WebKit the native Tab scroll can start between the first two
+    // animation frames. Check both intervals before placing the outline.
+    const followedFocus = (previous: DOMRect, offset: number, current: DOMRect) => {
+      const shift = page.scrollTop - offset;
+      const min = win.visualViewport?.offsetTop ?? 0;
+      const max = min + (win.visualViewport?.height ?? win.innerHeight);
+      return page.scrollLeft === left && Math.abs(previous.top - current.top - shift) <= 1 &&
+        (shift === 0 || (shift > 0 ? previous.bottom > max && current.bottom > min
+                                   : previous.top < min && current.top < max));
+    };
+    win.requestAnimationFrame(() => {
+      if (reveal.signal.aborted) return;
+      const middle = target.getBoundingClientRect();
+      if (!followedFocus(first, top, middle)) {
+        interruptFactReveal();
+        return;
+      }
+      const offset = page.scrollTop;
+      win.requestAnimationFrame(() => {
+        if (reveal.signal.aborted) return;
+        interruptFactReveal();
+        if (view === 'editor' && container?.contains(target) && doc.activeElement === target &&
+            !doc.hidden && doc.getSelection()?.isCollapsed !== false && target.isConnected &&
+            context.contains(target) && followedFocus(middle, offset, target.getBoundingClientRect())) {
+          revealWorkspaceControl(target, context);
+        }
+      });
+    });
+  }
   return {
     readFact: adapter.get,
     factVisitState(): 'new' | 'resume' | 'review' {
@@ -729,6 +799,8 @@ export function createCareerProfile(options: Options) {
       el.addEventListener('submit', onSubmit);
       el.addEventListener('click', onClick);
       el.addEventListener('keydown', preventRepeatedReturnCheck);
+      el.addEventListener('keydown', factKeyboard);
+      el.addEventListener('pointerdown', interruptFactReveal);
       el.ownerDocument.addEventListener('focusin', focusIn, true);
       el.ownerDocument.addEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.addEventListener('pageshow', resumeReturn);
@@ -761,6 +833,7 @@ export function createCareerProfile(options: Options) {
       if (view === 'applicant-return') container?.querySelector('[aria-labelledby="applicant-return-heading"]')?.remove();
       if (applicantView()) view = 'list';
       retireReturn();
+      interruptFactReveal();
       if (!container) return;
       const el = container;
       el.removeEventListener('input', onInput);
@@ -768,6 +841,8 @@ export function createCareerProfile(options: Options) {
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', preventRepeatedReturnCheck);
+      el.removeEventListener('keydown', factKeyboard);
+      el.removeEventListener('pointerdown', interruptFactReveal);
       el.ownerDocument.removeEventListener('focusin', focusIn, true);
       el.ownerDocument.removeEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);

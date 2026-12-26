@@ -1,8 +1,10 @@
 """Observe an unchanged application and its first career fact through the real keyboard."""
 
+from collections import defaultdict
 import re
+import time
 
-from installed_form_reader import FIRST_FACT_READER_FAILURES, form_observation
+from installed_form_reader import FIRST_FACT_READER_FAILURES, form_observation, tree_index
 from installed_packet_question import field_candidates, field_choices, owns_keyboard
 
 
@@ -48,9 +50,13 @@ def exact_field(rows, label, roles, require, reason="first-fact-values"):
 
 
 def verify_application_values(rows, motivation, require):
+    answers = {}
     for label, value in ((NAME_QUESTION, NAME), (CONTACT_QUESTION, CONTACT), (MOTIVATION_QUESTION, motivation)):
-        require(exact_field(rows, label, ENTRIES, require)['text'] == value, "first-fact-values")
-    require('CHECKED' in exact_field(rows, APPROVAL, CHECKBOXES, require)['states'], "first-fact-values")
+        answers[label] = exact_field(rows, label, ENTRIES, require)
+        require(answers[label]['text'] == value, "first-fact-values")
+    answers[APPROVAL] = exact_field(rows, APPROVAL, CHECKBOXES, require)
+    require('CHECKED' in answers[APPROVAL]['states'], "first-fact-values")
+    return answers
 
 
 def in_view(row, viewport):
@@ -68,14 +74,162 @@ def include_choices(rows):
             any(value.startswith('Include ') for value in (row['name'], row.get('labelled_by', '')))]
 
 
-def require_initial_include(rows, contribution, viewport, require):
+def require_include(rows, contribution, require, *, checked=False):
     target = exact_field(rows, 'Include ' + contribution, CHECKBOXES, require)
     approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
-    checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
-    require(len(checked_controls) == 2 and target in checked_controls and approval in checked_controls
-            and include_choices(rows) == [target] and 'CHECKED' not in target['states'] and
-            owns_keyboard(rows, target) and in_view(target, viewport), 'first-fact-include')
+    visible_choices = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
+    require((checked or len(visible_choices) == 2) and target in visible_choices and approval in visible_choices
+            and include_choices(rows) == [target] and ('CHECKED' in target['states']) == checked,
+            'first-fact-include')
     return target
+
+
+def require_initial_include(rows, contribution, viewport, require):
+    target = require_include(rows, contribution, require)
+    require(owns_keyboard(rows, target) and in_view(target, viewport), 'first-fact-include')
+    return target
+
+
+def observed_text(row):
+    return {value for value in (row['name'], row['text']) if value}
+
+
+def require_return_evidence(packet, values, require, reason="first-fact-identity"):
+    expected = set(values)
+    observed = set()
+    text_roles = {'heading', 'paragraph', 'description value', 'static', 'text', 'section-text'}
+    inline_roles = {'static', 'text', 'section-text'}
+    visible = [row for row in packet if 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']]
+    children = defaultdict(list)
+    for row in visible:
+        children[row['parent']].append(row)
+
+    paragraphs = {}
+    inline_ids = set()
+    for row in visible:
+        parts = children[row['id']]
+        if row['role'] == 'paragraph' and parts and all(
+            part['role'] in inline_roles and observed_text(part) and not children[part['id']] for part in parts
+        ):
+            paragraphs[row['id']] = parts
+            inline_ids.update(part['id'] for part in parts)
+
+    for row in visible:
+        if row['role'] not in text_roles or row['id'] in inline_ids:
+            continue
+        representations = observed_text(row)
+        parts = paragraphs.get(row['id'], ())
+        ambiguous = any(len(observed_text(part)) != 1 for part in parts)
+        if parts:
+            # Join each channel within its own paragraph. A complete parent
+            # representation and any complete child representation must agree.
+            inline = {' '.join(part[channel] or part[other] for part in parts)
+                      for channel, other in (('name', 'text'), ('text', 'name'))}
+            if not ambiguous:
+                full = next(iter(inline))
+                # An embedded object marker can stand for one of the held
+                # inline children when its expansion reproduces the full text.
+                representations = {
+                    full if value.count('\ufffc') == 1 and any(
+                        value.replace('\ufffc', next(iter(observed_text(part)))) == full for part in parts
+                    ) else value for value in representations
+                }
+            representations.update(inline)
+        if expected.intersection(representations):
+            require(len(representations) == 1 and not ambiguous, reason)
+            observed.update(representations)
+    require(expected <= observed, reason)
+
+
+def returned_packet(rows, fields, require):
+    reason = "first-fact-identity"
+    try:
+        index = tree_index(rows)
+    except ValueError:
+        require(False, reason)
+    headings = [row for row in rows if row['role'] == 'heading' and 'VISIBLE' in row['states']
+                and observed_text(row) == {'Application packet'}]
+    require(len(headings) == 1 and headings[0]['parent'] is not None, reason)
+    owner = headings[0]['parent']
+
+    def ancestors(row):
+        while row['parent'] is not None:
+            row = index[row['parent']]
+            yield row['id']
+
+    def nearest_document(row):
+        return next((key for key in (row['id'], *ancestors(row))
+                     if index[key]['role'] == 'document web'), None)
+
+    document = nearest_document(headings[0])
+    require(document is not None, reason)
+    packet = [row for row in rows if owner in ancestors(row) and nearest_document(row) == document]
+    members = {row['id'] for row in packet}
+    require(all(row['id'] in members for row in fields.values()), reason)
+
+    # Each fresh reader assigns new row IDs. Compare the controls' structural
+    # positions under the verified headings, keeping row IDs snapshot-local.
+    sibling_count = defaultdict(int)
+    slots = {}
+    for row in rows:
+        parent = row['parent']
+        slots[row['id']] = (row['role'], sibling_count[parent])
+        sibling_count[parent] += 1
+    positions = tuple(tuple(slots[key] for key in (row['id'], *ancestors(row))) for row in fields.values())
+    return packet, positions
+
+
+def read_confirmed_return(window, identity, contribution, motivation, mark, require):
+    include = 'Include ' + contribution
+    approval = (APPROVAL, 'approval')
+    decisions = (approval, (MOTIVATION_QUESTION, 'motivation'), (CONTACT_QUESTION, 'contact'), (NAME_QUESTION, 'name'))
+
+    def observe(rows, label, suffix, *, initial=False, checked=False):
+        if initial:
+            choice = require_initial_include(rows, contribution, window.client(), require)
+        else:
+            choice = require_include(rows, contribution, require, checked=checked)
+        fields = verify_application_values(rows, motivation, require)
+        fields[include] = choice
+        packet, positions = returned_packet(rows, fields, require)
+        identity(rows, packet)
+        if not initial:
+            target = fields[label]
+            reason = "first-fact-field-" + suffix
+            require(owns_keyboard(rows, target), reason + '-focus')
+            require(in_view(target, window.client()), reason + '-clipped')
+        return positions
+
+    with form_observation(window):
+        # The first snapshot containing a choice must already show its real
+        # focus. No movement or extra native read can repair that observation.
+        rows = window.wait(include_choices, 'first-fact-include')
+        deadline = time.monotonic() + 28
+        original = observe(rows, include, 'include', initial=True)
+
+        def arrive(label, suffix):
+            reason = "first-fact-field-" + suffix
+            require(time.monotonic() < deadline, reason + '-focus')
+            positions = observe(window.snapshot(), label, suffix)
+            require(positions == original, 'first-fact-identity')
+            require(time.monotonic() < deadline, reason + '-focus')
+
+        for key, stops in (('shift+Tab', decisions), ('Tab', (*reversed(decisions[:-1]), (include, 'include')))):
+            for label, suffix in stops:
+                reason = "first-fact-field-" + suffix + '-focus'
+                require(time.monotonic() < deadline, reason)
+                window.key(key, reason)
+                time.sleep(0.15)
+                arrive(label, suffix)
+
+        mark(STAGES[7])
+        arrive(include, 'include')
+        window.key('space', 'first-fact-field-include-key')
+        time.sleep(0.15)
+        # Activating Include publishes additional wording controls. Check the
+        # original choice directly and leave the wording readback to its caller.
+        positions = observe(window.snapshot(), include, 'include', checked=True)
+        require(positions == original, 'first-fact-identity')
 
 
 def empty_application(window, require, *, returned=False, check_answers=False, reason="first-fact-empty"):
@@ -124,7 +278,7 @@ def profile_editor(window, goal, title):
     window.expect('Back to application', reason='first-fact-profile')
 
 
-def first_fact(window, identity, goal, title, contribution, source, motivation, mark, require):
+def first_fact(window, identity, returned_identity, goal, title, contribution, source, motivation, mark, require):
     identity()
     empty_application(window, require)
     mark(STAGES[0])
@@ -170,23 +324,8 @@ def first_fact(window, identity, goal, title, contribution, source, motivation, 
     mark(STAGES[6])
     window.click('Back to application', 'first-fact-return')
 
-    # The first snapshot containing the returned choice must already show its
-    # real keyboard focus and unchecked state. Do not navigate to repair focus.
+    read_confirmed_return(window, returned_identity, contribution, motivation, mark, require)
     with form_observation(window):
-        def returned(rows):
-            if not include_choices(rows):
-                return False
-            require_initial_include(rows, contribution, window.client(), require)
-            verify_application_values(rows, motivation, require)
-            return True
-        window.wait(returned, 'first-fact-include')
-    identity()
-    read_answers(window, motivation, require)
-    mark(STAGES[7])
-    with form_observation(window):
-        require('CHECKED' not in exact_field(window.snapshot(), 'Include ' + contribution, CHECKBOXES, require)['states'],
-                'first-fact-include')
-        window.toggle('Include ' + contribution, 'first-fact-field-include')
         field_value(window, 'CV wording', contribution, 'first-fact-field-cv', require)
         field_value(window, 'Cover letter wording', contribution, 'first-fact-field-letter', require)
     mark(STAGES[8])
