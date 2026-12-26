@@ -59,9 +59,9 @@ class TrialControls(unittest.TestCase):
                 ("preview", "goal-old-aim-" + "private string", False),
             ):
                 with self.subTest(origin=origin, phase=phase, reason=reason):
-                    self.assertEqual(trial.accepts_failure(phase, reason), accepted)
+                    self.assertEqual(trial.accepts_failure(phase, reason, origin=origin), accepted)
                     def fail(*_):
-                        with _step(phase, "driver"):
+                        with _step(phase, "driver", origin=origin):
                             raise JourneyFailure(reason)
                     output = io.StringIO()
                     self.assertEqual(trial.main([origin, *PIN_ARGS[1:]], trial=fail, output=output), 1)
@@ -77,6 +77,44 @@ class TrialControls(unittest.TestCase):
                         "origin": origin, "outcome": "INCOMPLETE", "phase": phase,
                         "reason": reason if accepted else "driver",
                     })
+
+    def test_origin_diagnostics_require_the_entry_that_can_run_the_checkpoint(self):
+        from controlled_build import TrialFailure, read_result
+        from installed_session import _step
+        from journey_protocol import JourneyFailure
+
+        for origin, phase, reason, accepted in (
+            ("opportunities", "preview", "agent-open-no-match", False),
+            ("agent", "preview", "agent-open-no-match", True),
+            ("agent", "kept", "direct-panta-reach", False),
+            ("opportunities", "kept", "direct-panta-reach", True),
+            ("agent", "forgotten", "agent-panta-recheck", False),
+            ("opportunities", "forgotten", "agent-panta-recheck", True),
+            ("opportunities", "acknowledged", "agent-heading-unavailable", True),
+            ("agent", "acknowledged", "agent-heading-unavailable", False),
+            ("agent", "preview", "goal-other-aim-no-match", False),
+            ("agent", "kept", "review-no-canton-ambiguous", False),
+            ("opportunities", "preview", "edit-no-confirm-present", True),
+        ):
+            with self.subTest(origin=origin, phase=phase, reason=reason):
+                raw = (json.dumps({"origin": origin, "outcome": "INCOMPLETE", "phase": phase,
+                                   "reason": reason}) + "\n").encode("ascii")
+                self.assertEqual(trial.accepts_failure(phase, reason, origin=origin), accepted)
+                self.assertFalse(trial.accepts_failure(phase, reason))
+                with self.assertRaises(TrialFailure) as outer:
+                    read_result(raw, origin, 1)
+                self.assertEqual(outer.exception.args, (phase, reason) if accepted else ("unconfirmed",))
+
+                def fail(*_):
+                    with _step(phase, "driver", origin=origin):
+                        raise JourneyFailure(reason)
+
+                output = io.StringIO()
+                self.assertEqual(trial.main([origin, *PIN_ARGS[1:]], trial=fail, output=output), 1)
+                self.assertEqual(json.loads(output.getvalue()), {
+                    "origin": origin, "outcome": "INCOMPLETE", "phase": phase,
+                    "reason": reason if accepted else "driver",
+                })
 
     def test_preserves_only_closed_session_failure_reasons(self):
         class SessionFailure(Exception):
