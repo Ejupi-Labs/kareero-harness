@@ -249,7 +249,7 @@ def checked_result(data, pins, status, *, first_fact=False):
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in failures and len(steps) < len(required)
             and (data["reason"] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ["fact-draft-entered"])):
-        if (data["reason"] in COLD_HISTORY_READER_FAILURES
+        if (data["reason"].startswith("reopen-packet-")
                 and len(steps) != required.index("original-packet-reopened")):
             return None
         return data
