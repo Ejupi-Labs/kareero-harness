@@ -328,6 +328,12 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
+      // A hidden choice must expire even when the shared visibility guard skips its action.
+      if (manual && departureFrom && confirmation?.contains(b) && !visibleManualPacket(b)) {
+        confirmation.remove();
+        confirmation = departureFrom = null;
+        return;
+      }
       if (!closeFact && !b.disabled && here() && host.contains(b) && b.getAttribute('aria-disabled') !== 'true'
         && !b.closest('[hidden], [inert]') && (!busy || duringRead)) run();
     };
