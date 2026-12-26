@@ -6394,7 +6394,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 with patch.object(firefox.time, "monotonic", return_value=100):
                     session.close()
                 self.assertEqual(calls.mock_calls[:4], [
-                    call.surface(), call.surface(bind_tabs=True), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
+                    call.surface(verify_tabs=True), call.surface(bind_tabs=True),
+                    call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
                 if exits:
                     self.assertEqual(len(calls.mock_calls), 4)
                 else:
