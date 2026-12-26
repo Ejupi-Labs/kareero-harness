@@ -47,6 +47,9 @@ PASSIVE_NOTE_READ_PHASES = ('desktop-root', 'retained-route', 'adjacent-status',
 PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot',
                            *(f'read-{phase}' for phase in PASSIVE_NOTE_READ_PHASES))
 PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE_NOTE_INVARIANTS)
+NOTE_DESCRIPTION_READS = ('first', 'recheck')
+NOTE_DESCRIPTION_FAULTS = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
+                           'text-mismatch', 'local-mismatch', 'unclassified')
 NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
@@ -56,7 +59,9 @@ NOTE_REFUSALS = (
                 for step in ('add', 'editing') for fault in (
                     'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-add-focus-identity'}
-    | {'company-draft-private-note-editing-description'}
+    | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
+    | frozenset(f'company-draft-private-note-editing-description-{read}-{fault}'
+                for read in NOTE_DESCRIPTION_READS for fault in NOTE_DESCRIPTION_FAULTS)
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
 )
@@ -159,22 +164,62 @@ def present(tree, value):
     return any(value in values(row) and 'VISIBLE' in row['states'] for row in tree)
 
 
-def scoped_control(tree, heading, label, roles=BUTTONS, *, description_stage='control'):
+def private_note_description_fault(targets, local_values, originals, description, expected_values):
+    if targets is None:
+        return 'unclassified'
+    if len(targets) == 0:
+        return 'absent'
+    if len(targets) == 1:
+        return 'singleton'
+    if len(targets) != 2:
+        return 'unclassified'
+    if targets[0] == targets[1]:
+        return 'duplicate'
+    pair = tuple(targets)
+    if pair == originals[::-1]:
+        return 'reversed'
+    if pair != originals:
+        return 'foreign-or-replaced'
+    if description is None:
+        return 'unclassified'
+    if description != ' '.join(expected_values):
+        return 'text-mismatch'
+    if local_values is not None and local_values != [{text} for text in expected_values]:
+        return 'local-mismatch'
+    return 'unclassified'
+
+
+def note_description_values(branch, targets):
+    return [values(row) for target in targets for row in branch
+            if row['identity'] == target and 'VISIBLE' in row['states']]
+
+
+def refuse_note_description(field, branch, expected_values, context):
+    if context is None:
+        raise CheckFailure('company-draft-control')
+    read, originals = context
+    targets = field.get('note_description_targets')
+    local_values = note_description_values(branch, targets) if targets is not None else None
+    fault = private_note_description_fault(targets, local_values, originals, field.get('description'), expected_values)
+    raise CheckFailure(f'company-draft-description-{read}-{fault}')
+
+
+def scoped_control(tree, heading, label, roles=BUTTONS, *, description_context=None):
     branch = scope(tree, heading, 'control') if heading else tree
     selected = only((row for row in branch if row['role'] in roles and row['name'] == label
                      and 'VISIBLE' in row['states']), 'control')
     need(ENABLED <= selected['states'], 'control')
     if isinstance(heading, tuple) and heading[1] == NOTE_REGION and roles == ENTRIES:
         company, _ = heading
-        description = company + ' ' + NOTE_PRIVACY
+        expected_values = (company, NOTE_PRIVACY)
         need('EDITABLE' in selected['states'], 'control')
-        need(selected.get('description') == description, description_stage)
+        if selected.get('description') != ' '.join(expected_values):
+            refuse_note_description(selected, branch, expected_values, description_context)
         if 'identity' in selected:
             targets = selected.get('note_description_targets', ())
-            local = [row for target in targets for row in branch
-                     if row['identity'] == target and 'VISIBLE' in row['states']]
-            need(len(targets) == len(local) == 2 and
-                 [values(row) for row in local] == [{company}, {NOTE_PRIVACY}], description_stage)
+            local_values = note_description_values(branch, targets)
+            if not (len(targets) == len(local_values) == 2 and local_values == [{company}, {NOTE_PRIVACY}]):
+                refuse_note_description(selected, branch, expected_values, description_context)
     return selected
 
 
@@ -1062,9 +1107,11 @@ def open_empty_note_editor(app, panel):
                 return None
             need('BUSY' not in note['states'], 'control')
             need(not any(row['name'] == 'Add note' for row in branch), 'control')
-            field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_stage='description')
-            need(tuple(field.get('note_description_targets', ())) == tuple(
-                identity for identity, _ in bound[-2:]), 'description')
+            originals = tuple(identity for identity, _ in bound[-2:])
+            context = ('first' if allow_pending else 'recheck', originals)
+            field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_context=context)
+            if tuple(field.get('note_description_targets', ())) != originals:
+                refuse_note_description(field, branch, (panel[0], NOTE_PRIVACY), context)
             need(field.get('raw_note') == '', 'text')
             save = scoped_control(tree, panel, 'Save note')
             cancel = scoped_control(tree, panel, 'Cancel')
