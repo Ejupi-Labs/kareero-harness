@@ -1165,6 +1165,79 @@ class KeyboardEvidence(unittest.TestCase):
             with self.assertRaises(cv.WindowFailure):
                 cv.paragraph_groups(modified, tree[0], expected)
 
+    @staticmethod
+    def numbered_passages():
+        expected = [(f'Saved words {number}', f'Profile fact {number}') for number in range(1, 11)]
+        tree = [dict(row('list', None, 'list'), pid=84, child_count=len(expected))]
+        for number, (words, caption) in enumerate(expected, 1):
+            item = f'item{number}'
+            tree.append(dict(row(item, 'list', 'list item', position=number - 1), pid=84, child_count=3))
+            leaves = [
+                row(f'marker{number}', item, 'text', text=f'{number}. '),
+                row(f'words{number}', item, 'paragraph', text=words, position=1),
+                row(f'caption{number}', item, 'paragraph', text=caption, position=2),
+            ]
+            if number == 10:
+                for leaf in leaves:
+                    leaf['states'] = {'VISIBLE'}
+                    leaf['rect'] = None
+            tree.extend(dict(leaf, pid=84, child_count=0) for leaf in leaves)
+        return tree, expected
+
+    def test_exact_native_list_ordinals_leave_the_original_words_and_sources_separate(self):
+        tree, expected = self.numbered_passages()
+        groups = cv.paragraph_groups(tree, tree[0], expected)
+        self.assertEqual([[node['id'] for node in group] for group in groups],
+                         [[f'words{number}', f'caption{number}'] for number in range(1, 11)])
+
+    def test_native_list_ordinal_requires_three_exact_direct_leaves(self):
+        tree, expected = self.numbered_passages()
+        mutations = [
+            ('wrong ordinal', 'marker10', {'text': '9. '}),
+            ('leading zero', 'marker10', {'text': '010. '}),
+            ('non-ASCII digits', 'marker10', {'text': '１０. '}),
+            ('missing full stop', 'marker10', {'text': '10 '}),
+            ('two spaces', 'marker10', {'text': '10.  '}),
+            ('tab', 'marker10', {'text': '10.\t'}),
+            ('nonbreaking space', 'marker10', {'text': '10.\u00a0'}),
+            ('accessible name', 'marker10', {'name': '10. '}),
+            ('non-text role', 'marker10', {'role': 'static', 'native_role': 'static'}),
+            ('projected role alias', 'marker10', {'native_role': 'list marker'}),
+            ('reordered sibling', 'marker10', {'position': 1}),
+            ('unreported direct leaf', 'item10', {'child_count': 2}),
+            ('extra unobserved child', 'item10', {'child_count': 4}),
+            ('marker with child', 'marker10', {'child_count': 1}),
+            ('caption with child', 'caption10', {'child_count': 1}),
+            ('foreign process', 'words10', {'pid': 42}),
+            ('stale actual owner', 'marker10', {'actual_parent': 'item9'}),
+            ('stale logical owner', 'caption10', {'parent': 'item9'}),
+            ('hidden ordinal', 'marker10', {'states': set()}),
+            ('editable words', 'words10', {'states': {'VISIBLE', 'EDITABLE'}}),
+            ('actionable caption', 'caption10', {'role': 'push button', 'native_role': 'push button'}),
+            ('source substituted', 'caption10', {'text': 'Profile fact 9'}),
+            ('source has competing value', 'caption10', {'name': 'Profile fact 9'}),
+        ]
+        for label, key, change in mutations:
+            with self.subTest(label=label), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+                cv.paragraph_groups([dict(node, **change) if node['id'] == key else node for node in tree],
+                                    tree[0], expected)
+
+        item, marker, words, caption = tree[-4:]
+        extra_rows = [
+            ('intervening text', dict(marker, id='extra', text='Unrelated passage')),
+            ('duplicate marker', dict(marker, id='extra')),
+            ('competing caption', dict(caption, id='extra', text='Profile fact 9')),
+            ('hidden sibling', dict(marker, id='extra', text='', states=set())),
+        ]
+        for label, extra in extra_rows:
+            with self.subTest(label=label), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+                cv.paragraph_groups([*tree[:-4], dict(item, child_count=4), marker,
+                                     dict(extra, position=1), dict(words, position=2), dict(caption, position=3)],
+                                    tree[0], expected)
+        with self.subTest('marker after words'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+            cv.paragraph_groups([*tree[:-3], dict(words, position=0), dict(marker, position=1), caption],
+                                tree[0], expected)
+
     def test_select_and_checkbox_reacquire_replaced_controls_in_the_same_form(self):
         heading = 'Choose what to include'
         form = row('form', None, 'section')
@@ -3073,6 +3146,264 @@ class LiveInspect(unittest.TestCase):
         ArrivalNode('paragraph', 'Continue editing the latest saved draft for this opportunity.', draft)
         ArrivalNode('push button', cv.action_label('Compare with current draft', version), draft, states=cv.AVAILABLE)
 
+    def test_pinned_pending_receipt_can_defer_once_for_its_exact_native_append(self):
+        for expanded in (False, True):
+            with self.subTest(expanded=expanded):
+                self.exercise_inspect_append(expanded=expanded)
+
+    def test_inspect_append_cannot_rescue_missing_proof_or_wrong_child_changes(self):
+        for fault in ('missing pending proof', 'earlier refusal', 'file children', 'shrink',
+                      'prefix replaced', 'prefix reordered', 'foreign suffix',
+                      'extra suffix', 'wrong suffix order', 'duplicate Compare'):
+            with self.subTest(fault=fault):
+                self.exercise_inspect_append(fault=fault)
+
+    def test_confirmed_append_cannot_erase_a_wrong_pending_read(self):
+        for fault in ('transient returned identity', 'transient refusal', 'transient earlier identity',
+                      'unrelated pending child'):
+            with self.subTest(fault=fault):
+                self.exercise_inspect_append(fault=fault)
+
+    def test_confirmed_inspect_cannot_revert_to_pending_during_a_native_append(self):
+        fixture = self.saved()
+        pending_name = f'Checking the saved file… {cv.FILENAME} · Version {self.version}'
+        confirmed_name = cv.file_confirmation(self.version)
+        readiness = cv.LiveInspectArrival.inspect_readiness
+        inspect = cv.LiveInspectArrival.inspect_file
+        get_child = fixture.panel.getChildAtIndex
+        outcome = None
+        observed_phases, full_reads = [], []
+        reading = False
+        appended = False
+        reverted = False
+
+        def key(_):
+            nonlocal outcome
+            self.back(fixture)
+            outcome = self.outcome(fixture, pending_name)
+
+        def observe_readiness(arrival, file):
+            nonlocal reading
+            reading = True
+            try:
+                ready = readiness(arrival, file)
+                observed_phases.append(arrival.readiness_phase)
+                if observed_phases == [2]:
+                    outcome.name = outcome.children[0].name = confirmed_name
+                return ready
+            finally:
+                reading = False
+
+        def get(position):
+            nonlocal appended, reverted
+            if reverted:
+                outcome.name = outcome.children[0].name = confirmed_name
+                reverted = False
+            child = get_child(position)
+            if reading and observed_phases == [2, 3] and position == 1 and not appended:
+                self.confirmed(fixture, pending=outcome)
+                outcome.name = outcome.children[0].name = pending_name
+                appended = reverted = True
+            return child
+
+        def observe_full(arrival, file, title, *, before=False, **kwargs):
+            if not before:
+                full_reads.append(file)
+            return inspect(arrival, file, title, before=before, **kwargs)
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(fixture.panel, 'getChildAtIndex', side_effect=get),
+              patch.object(cv.LiveInspectArrival, 'inspect_readiness', observe_readiness),
+              patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full),
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-')):
+            self.run_live(fixture)
+        self.assertTrue(appended)
+        self.assertEqual(observed_phases, [2, 3])
+        self.assertEqual(full_reads, [])
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.activate.assert_not_called()
+        fixture.journey.mark.assert_not_called()
+
+    def exercise_inspect_append(self, *, expanded=False, fault=None):
+        fixture = self.saved()
+        readiness = cv.LiveInspectArrival.inspect_readiness
+        inspect = cv.LiveInspectArrival.inspect_file
+        parent = fixture.editor if fault == 'file children' else fixture.panel
+        get_child = parent.getChildAtIndex
+        pending = None
+        attempts, full, deadlines = [], [], []
+        complete_pending = False
+        in_readiness = False
+        changes = 0
+        last_child_name = None
+
+        def substitute_at(child, position):
+            substitute = ArrivalNode(child.role, child.name, states=child.states)
+            substitute.parent, substitute.registration = child.parent, child.registration
+            substitute.get_index_in_parent = lambda: position
+            return substitute
+
+        def key(_):
+            nonlocal pending
+            self.back(fixture)
+            cue = 'Checking the saved file… ' if fault != 'earlier refusal' else 'Unconfirmed · '
+            pending = self.outcome(fixture, f'{cue}{cv.FILENAME} · Version {self.version}')
+            if fault == 'unrelated pending child':
+                ArrivalNode('paragraph', 'Unrelated pending child', fixture.panel)
+
+        def observe_readiness(arrival, file):
+            nonlocal in_readiness, complete_pending
+            attempts.append(complete_pending)
+            deadlines.append(arrival.deadline)
+            in_readiness = True
+            try:
+                ready = readiness(arrival, file)
+                if ready is None and not changes:
+                    complete_pending = True
+                return ready
+            finally:
+                in_readiness = False
+
+        def observe_full(arrival, file, title, *, before=False, **kwargs):
+            if not before:
+                full.append(len(attempts))
+                deadlines.append(arrival.deadline)
+            return inspect(arrival, file, title, before=before, **kwargs)
+
+        def get(position):
+            nonlocal changes, last_child_name
+            if last_child_name is not None:
+                # The next acquisition is healthy. Only the returned edge in
+                # the interrupted read exposes this original contradiction.
+                pending.name = last_child_name
+                last_child_name = None
+            child = get_child(position)
+            if not in_readiness or changes or (not complete_pending and fault != 'missing pending proof'):
+                return child
+            if fault == 'transient refusal' and position != 1:
+                return child
+            if fault == 'transient earlier identity' and position == 0:
+                replacement = substitute_at(child, position)
+                replacement.role, replacement.name = 'paragraph', 'Temporary projected evidence'
+                return replacement
+            changes += 1
+            if fault == 'file children':
+                ArrivalNode('paragraph', 'Unrelated file child', fixture.editor)
+                return child
+            if fault == 'shrink':
+                fixture.panel.children.remove(pending)
+                return child
+            _, compare, details = self.confirmed(fixture, pending=pending)
+            if expanded:
+                fixture.panel.children.remove(details)
+                ArrivalNode('push button', cv.action_label('View saved pages', self.version),
+                            fixture.panel, states=cv.AVAILABLE)
+                ArrivalNode('status', parent=fixture.panel)
+                draft = ArrivalNode('section', parent=fixture.panel)
+                ArrivalNode('paragraph', 'Continue editing the latest saved draft for this opportunity. Earlier Word version: '
+                            f'{cv.FILENAME} · Version {self.version}.', draft)
+                ArrivalNode('push button', cv.action_label('Open current CV draft', self.version),
+                            draft, states=cv.AVAILABLE)
+                ArrivalNode('push button', cv.action_label('Compare with current draft', self.version),
+                            draft, states=cv.AVAILABLE)
+                ArrivalNode('paragraph', parent=draft)
+                fixture.panel.children.append(details)
+            if fault == 'prefix replaced':
+                replacement = ArrivalNode(pending.role, pending.name, states={'FOCUSABLE'})
+                replacement.parent, replacement.registration = fixture.panel, pending.registration
+                fixture.panel.children[fixture.panel.children.index(pending)] = replacement
+            elif fault == 'prefix reordered':
+                fixture.panel.children[:2] = reversed(fixture.panel.children[:2])
+            elif fault == 'foreign suffix':
+                compare.pid = 86
+            elif fault == 'extra suffix':
+                ArrivalNode('push button', 'Unrelated action', fixture.panel, states=cv.AVAILABLE)
+            elif fault == 'wrong suffix order':
+                fixture.panel.children[-2:] = [details, compare]
+            elif fault == 'duplicate Compare':
+                ArrivalNode(compare.role, compare.name, fixture.panel, states=cv.AVAILABLE)
+            elif fault == 'transient returned identity':
+                return substitute_at(child, position)
+            elif fault == 'transient refusal':
+                last_child_name = pending.name
+                pending.name = f'Unconfirmed · {cv.FILENAME} · Version {self.version}'
+            return child
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(parent, 'getChildAtIndex', side_effect=get),
+              patch.object(cv.LiveInspectArrival, 'inspect_readiness', observe_readiness),
+              patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full)):
+            if fault is None:
+                self.run_live(fixture)
+            else:
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-'):
+                    self.run_live(fixture)
+
+        fixture.journey.key.assert_called_once_with('Return')
+        self.assertEqual(len(set(deadlines)), 1)
+        if fault in ('unrelated pending child', 'transient earlier identity'):
+            # A strict prefix read can stop before the native append.
+            self.assertLessEqual(changes, 1)
+        else:
+            self.assertEqual(changes, int(fault != 'earlier refusal'))
+        if fault is None:
+            self.assertEqual(attempts, [False, True, True])
+            self.assertEqual(full, [3, 3])
+            self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
+                             ['live-file-confirmed', 'live-original-text-compared'])
+        else:
+            if fault == 'unrelated pending child':
+                self.assertIn(len(attempts), (1, 2))
+            else:
+                self.assertEqual(len(attempts), 1 if fault in ('missing pending proof', 'earlier refusal') else 2)
+            self.assertEqual(full, [])
+            fixture.journey.activate.assert_not_called()
+            fixture.journey.mark.assert_not_called()
+
+    def test_completed_inspect_reads_never_defer_a_direct_receipt_count_change(self):
+        for changed_read in (1, 2):
+            with self.subTest(changed_read=changed_read):
+                fixture = self.saved()
+                inspect = cv.LiveInspectArrival.inspect_file
+                get_child = fixture.panel.getChildAtIndex
+                full = 0
+                mutated = False
+                in_full = False
+
+                def key(_):
+                    self.back(fixture)
+                    self.confirmed(fixture)
+
+                def observe_full(arrival, file, title, *, before=False, **kwargs):
+                    nonlocal full, in_full
+                    if not before:
+                        full += 1
+                        in_full = True
+                    try:
+                        return inspect(arrival, file, title, before=before, **kwargs)
+                    finally:
+                        in_full = False
+
+                def get(position):
+                    nonlocal mutated
+                    child = get_child(position)
+                    if in_full and full == changed_read and not mutated:
+                        mutated = True
+                        ArrivalNode('paragraph', 'A new direct child during the full read', fixture.panel)
+                    return child
+
+                fixture.journey.key.side_effect = key
+                stage = 'first' if changed_read == 1 else 'second'
+                with (self.clock(), patch.object(fixture.panel, 'getChildAtIndex', side_effect=get),
+                      patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full),
+                      self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-inspect-arrival-{stage}-section$')):
+                    self.run_live(fixture)
+                self.assertTrue(mutated)
+                self.assertEqual(full, changed_read)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+
     def test_inspect_reads_a_full_section_only_after_the_expanded_receipt_confirms(self):
         for staged in (False, True):
             with self.subTest(staged=staged):
@@ -3417,13 +3748,82 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.mark.assert_called_once_with('live-file-confirmed')
 
+    def test_first_inspect_positions_from_current_receipt_and_requires_progress(self):
+        for case in ('already visible', 'below', 'above', 'no progress', 'changed pair', 'expired before movement'):
+            with self.subTest(case=case):
+                fixture = self.saved()
+                leaves = []
+                movement = []
+
+                def key(_):
+                    self.back(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    leaves.extend(self.native_pairs(details, wrapped=True))
+
+                def snapshot():
+                    rows = fixture.projection()
+                    if leaves:
+                        pair = leaves[-2:]
+                        value = next(row for row in rows if row['id'] is pair[-1])
+                        term = next(row for row in rows if row['id'] is pair[0])
+                        if case != 'already visible' and (not movement or case == 'no progress'):
+                            # Keep the term in the viewport. The entire pair
+                            # only qualifies after the original value comes in.
+                            term['rect'] = (10, 70, 25, 16) if case != 'above' else (10, 10, 25, 16)
+                            value['rect'] = (40, 92, 40, 16) if case != 'above' else (40, -8, 40, 16)
+                        if movement and case == 'changed pair':
+                            value['name'] += ' changed'
+                    return rows, (0, 0, 100, 100)
+
+                def scroll(*args, **_):
+                    self.assertEqual(args[:2], ('xdotool', 'mousemove'))
+                    self.assertEqual(args[-1], '4' if case == 'above' else '5')
+                    self.assertLess(int(args[-2]), 36)
+                    movement.append(args[-1])
+                    self.assertLessEqual(len(movement), 2)
+
+                fixture.journey.key.side_effect = key
+                fixture.journey.snapshot.side_effect = snapshot
+                with self.clock() as tick, patch.object(cv, 'command', side_effect=scroll) as command:
+                    fixture.journey.owned_keyboard = Mock(
+                        side_effect=lambda: tick.__setitem__(0, 15) if case == 'expired before movement' else None)
+                    if case in ('already visible', 'below', 'above'):
+                        self.run_live(fixture)
+                        self.assertEqual(movement, [] if case == 'already visible' else ['4' if case == 'above' else '5'])
+                        self.assertEqual(fixture.journey.activate.call_count, 2)
+                    else:
+                        reason = ('campaign-draft-original-inspect-arrival-position-timeout'
+                                  if case == 'expired before movement' else 'campaign-draft-original-inspect-position')
+                        with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                            self.run_live(fixture)
+                        fixture.journey.activate.assert_not_called()
+                        fixture.journey.mark.assert_not_called()
+                        if case == 'expired before movement':
+                            command.assert_not_called()
+                fixture.journey.key.assert_called_once_with('Return')
+
+    def test_ordinary_scan_keeps_its_original_initial_movement(self):
+        fixture = self.saved()
+        fixture.journey.after_draft = 'save'
+        fixture.journey.owned_keyboard = Mock()
+        item = fixture.projection()[-1]
+        first = ([dict(item, rect=(5, 110, 30, 20))], (0, 0, 100, 100))
+        fixture.journey.snapshot.side_effect = [([dict(item, rect=(5, 20, 30, 20))], first[1])]
+        with self.clock(), patch.object(cv, 'command') as command:
+            fixture.journey.scan(lambda rows: [rows], 'campaign-file', first=first, arrival=15)
+        self.assertEqual(command.call_args.args[-2:], ('36', '4'))
+        fixture.journey.key.assert_not_called()
+
     def test_broken_read_and_interrupted_scan_are_terminal_with_recovery_queued(self):
         for stage, failure_read in (('read', 3), ('position', 4)):
             with self.subTest(stage=stage):
                 fixture = self.saved()
+                clipped_pair = []
+
                 def key(_):
                     self.back(fixture)
-                    self.confirmed(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    clipped_pair.extend(details.children[-2:])
 
                 def snapshot():
                     rows = fixture.projection()
@@ -3431,16 +3831,23 @@ class LiveInspect(unittest.TestCase):
                     if call == failure_read:
                         raise cv.WindowFailure('campaign-draft-tree-recheck-content')
                     if stage == 'position' and call == 3:
-                        rows[-1]['rect'] = (0, 160, 25, 20)
+                        term, value = clipped_pair
+                        next(row for row in rows if row['id'] is term)['rect'] = (5, 95, 25, 20)
+                        next(row for row in rows if row['id'] is value)['rect'] = (35, 95, 40, 20)
                     return rows, (0, 0, 100, 100)
 
                 fixture.journey.key.side_effect = key
                 fixture.journey.snapshot.side_effect = snapshot
                 fixture.journey.owned_keyboard = Mock()
-                with (self.clock(), patch.object(cv, 'command'),
+                with (self.clock(), patch.object(cv, 'command') as command,
                       self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-inspect-{stage}$')):
                     self.run_live(fixture)
                 self.assertEqual(fixture.journey.snapshot.call_count, failure_read)
+                if stage == 'position':
+                    command.assert_called_once_with('xdotool', 'mousemove', '8', '50', 'click', '--repeat', '1', '5',
+                                                    reason='campaign-input')
+                else:
+                    command.assert_not_called()
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.activate.assert_not_called()
                 fixture.journey.mark.assert_not_called()
