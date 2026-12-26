@@ -609,8 +609,9 @@ async fn older_protected_first_page_grants_no_forget_affordance() {
     // Preserve the main inode, first-page bytes and every other table.
     let ledger = caller
         .profile
-        .join("swiss-listing-access/request-budget.sqlite3");
-    let db = Connection::open(ledger).unwrap();
+        .join("swiss-listing-access/request-budget-v3.sqlite3");
+    let db =
+        Connection::open_with_flags(ledger, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
     db.execute_batch(
         "PRAGMA foreign_keys=OFF;
          PRAGMA legacy_alter_table=ON;
@@ -629,6 +630,7 @@ async fn older_protected_first_page_grants_no_forget_affordance() {
          INSERT INTO retained_collections SELECT collection,goal,brief,provider,header,created
              FROM indexed_collections;
          DROP TABLE indexed_collections;
+         CREATE INDEX collections_by_goal ON retained_collections(goal,created,collection);
          COMMIT;",
     )
     .unwrap();
