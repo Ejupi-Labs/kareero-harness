@@ -29,9 +29,6 @@ pub(crate) struct RetainedReview {
 #[derive(Default)]
 pub(super) struct RetainedEntry {
     pending: Option<Pending>,
-    // Reservation consumes the choice. This marker only keeps the admitted
-    // worker's stamp live until the native owner changes.
-    live: Option<Uuid>,
 }
 
 struct Pending {
@@ -111,7 +108,7 @@ impl Entries {
     ) -> Result<Option<RetainedReview>, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        state.clear_retained();
+        state.retained.pending = None;
         if !fields.retain {
             return Ok(None);
         }
@@ -198,11 +195,12 @@ impl Entries {
             let now = clock().map_err(|_| AccessError::ClockChanged)?;
             current.reserve_start_for_entry(consent, now, &stamp)
         })?;
-        state.retained.live = Some(consent);
+        // The admitted charge and its worker share the original stamp.
+        // Changes to the next review have no authority over this worker.
         let owner = Arc::clone(self);
         let caller = caller.clone();
         let authorize = move |send: &mut FirstSend<'_>| {
-            owner.authorize_retained_send(&caller, handle, consent, &stamp, send)
+            owner.authorize_retained_send(&caller, handle, &stamp, send)
         };
         match dispatch {
             Dispatch::Provider => charge.launch_first(authorize),
@@ -216,7 +214,6 @@ impl Entries {
         &self,
         caller: &Caller,
         handle: Uuid,
-        consent: Uuid,
         stamp: &RetainedEntryStamp,
         send: &mut FirstSend<'_>,
     ) -> HandoffDecision {
@@ -233,9 +230,6 @@ impl Entries {
         let Ok(entry) = eligible(&state, caller, handle) else {
             return HandoffDecision::Unknown;
         };
-        if state.retained.live != Some(consent) {
-            return HandoffDecision::Withdrawn;
-        }
         let mut searches = RetainedSearches::new(&entry.caller.profile);
         if with_original(&entry, &mut searches, |current| {
             clock().map_err(|_| AccessError::ClockChanged)?;
