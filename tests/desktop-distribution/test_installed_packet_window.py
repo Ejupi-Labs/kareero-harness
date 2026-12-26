@@ -608,6 +608,11 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
             ("alternate", "alternate-adjacent"),
             ("child", "child-adjacent"),
             ("wrapped", "nested-grouped"),
+            ("wrapped-child", "child-grouped"),
+            ("competing-captions", "disputed"),
+            ("value-echo", "alternate-adjacent"),
+            ("competing-values", "disputed"),
+            ("conflicting-values", "disputed"),
             ("split", "split-adjacent"),
             ("decorated", "decorated-adjacent"),
             ("decorated-child", "decorated-adjacent"),
@@ -629,10 +634,22 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
         def leaf(key, parent, depth, text, role="static"):
             return dict(record(text, role), id=key, parent=parent, depth=depth)
 
-        if fault == "wrapped":
+        if fault in ("wrapped", "wrapped-child"):
             rows.insert(rows.index(term), leaf(23, 6, 6, "", "group"))
             term.update(parent=23, depth=7)
             value.update(parent=23, depth=7)
+            if fault == "wrapped-child":
+                term["name"] = ""
+                rows.append(leaf(24, 19, 8, "Listing ID"))
+        elif fault == "competing-captions":
+            term.update(name="", role="section")
+            rows.extend((leaf(23, 19, 7, "Listing ID"), leaf(24, 19, 7, "Listing ID")))
+        elif fault in ("value-echo", "competing-values", "conflicting-values"):
+            term["role"] = "static"
+            rows.append(leaf(23, 20, 7, LISTING))
+            if fault != "value-echo":
+                second = CROSSED_LISTING if fault == "conflicting-values" else LISTING
+                rows.append(leaf(24, 20, 7, second))
         elif fault in ("child", "split", "disagreement"):
             term["name"] = "Outdated caption" if fault == "disagreement" else ""
             if fault == "child":
