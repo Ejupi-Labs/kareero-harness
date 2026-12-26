@@ -1,0 +1,615 @@
+"""Independent proofs for the original Word file's first bound reservation."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import observe
+from ordinary_publication_records import canonical
+
+
+def require(condition):
+    observe.require(condition, "BOUND_RESERVATION")
+
+
+def decode(raw, limit):
+    require(type(raw) is str and 0 < len(raw.encode("utf-8")) <= limit)
+    try:
+        value = observe.closed_json(raw)
+    except (ValueError, UnicodeError, observe.Refusal):
+        raise observe.Refusal("BOUND_RESERVATION") from None
+    require(type(value) is dict)
+    return value
+
+
+def digest(value):
+    return observe.digest(canonical(value))
+
+
+def valid_digest(value):
+    return isinstance(value, str) and observe.DIGEST.fullmatch(value) is not None
+
+
+def verify_passages(head, rows, generation, binding, claims, lock, positions, *, prior=()):
+    require(observe.canonical_uuid(generation) and len(rows) == 3 and len(claims) == 2
+            and len(prior) <= len(rows) and tuple(rows[:len(prior)]) == tuple(prior))
+    original, sibling = claims
+    require(original["fileVersionId"] == binding["fileVersionId"]
+            and sibling["fileVersionId"] != original["fileVersionId"]
+            and original["ownerDigest"] == sibling["ownerDigest"]
+            and original["bindingDigest"] == digest(["required-passages-binding-v1", binding]))
+    require(set(positions) == {"name", "contact", "essential"})
+    for choices in ([positions["name"]], positions["contact"], positions["essential"]):
+        require(type(choices) is list and bool(choices)
+                and all(type(position) is int and 2 <= position <= 64 for position in choices)
+                and choices == sorted(set(choices)))
+    previous = None
+    seen = []
+    for ordinal, (row, claim, revision) in enumerate(zip(rows, (sibling, original, original), (1, 1, 2)), 1):
+        require(len(row) == 5)
+        index, operation, version, raw, hash_value = row
+        require(type(index) is int and index == ordinal and observe.canonical_uuid(operation)
+                and operation not in seen and version == claim["fileVersionId"])
+        value = decode(raw, 4096)
+        confirmation = value.get("confirmation")
+        require(type(confirmation) is dict)
+        milliseconds = confirmation.get("confirmedAtMs")
+        require(type(milliseconds) is int and 0 < milliseconds <= 253402300799999)
+        expected = {"generation": generation, "ordinal": ordinal, "previousDigest": previous,
+                    "lock": lock, "claim": claim, "confirmation": {"operation": operation,
+                        "predecessor": seen[1] if revision == 2 else None,
+                        "revision": revision, "positions": positions, "confirmedAtMs": milliseconds}}
+        require(canonical(expected).decode("utf-8") == raw and observe.digest(raw.encode()) == hash_value)
+        previous = hash_value
+        seen.append(operation)
+    require(len(head) == 1 and len(head[0]) == 4 and type(head[0][0]) is int and type(head[0][2]) is int
+            and tuple(head[0]) == (1, generation, 3, previous))
+    instant = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=milliseconds)
+    refined_time = instant.isoformat(timespec="seconds").removesuffix("+00:00")
+    fraction = f"{milliseconds % 1000:03d}".rstrip("0")
+    native_time = refined_time + ("." + fraction if fraction else "") + "Z"
+    roles = [("ApprovedName", positions["name"])]
+    roles.extend(("ApprovedContact", ordinal) for ordinal in positions["contact"])
+    roles.extend(({"EssentialSection": f"saved-passage-{ordinal}"}, ordinal) for ordinal in positions["essential"])
+    evidence = {"claim": original, "page_binding_digest": digest(binding), "generation": generation,
+                "operation": seen[-1], "revision": 2, "confirmed_at_ms": milliseconds,
+                "roles": {"review": binding["review"], "authority": {"ExplicitConfirmation": {
+                    "name": original["ownerDigest"], "time": native_time}},
+                    "roles": [{"role": role, "span": {"Occurrences": {"start": ordinal - 1, "end": ordinal}}}
+                              for role, ordinal in roles]}}
+    return {"operation": seen[-1], "revision": 2,
+            "evidence_digest": digest(["inspection-passage-commitment-v1", evidence])}
+
+
+def verify_winner(head, rows, *, generation, binding, lock, operation, attempt, configuration,
+                  commitment, proofs):
+    require(len(head) == 1 and len(head[0]) == 4 and type(head[0][0]) is int and type(head[0][2]) is int
+            and tuple(head[0]) == (1, generation, 1, operation) and len(rows) == 1)
+    row, = rows
+    require(len(row) == 7 and type(row[0]) is int and type(row[6]) is int
+            and tuple(row[:4]) == (1, operation, binding["fileVersionId"], attempt) and row[6] == 0)
+    payload = decode(row[4], 8192)
+    require(set(payload) == {"generation", "reservation", "legacy"} and payload["legacy"] is None
+            and payload["generation"] == generation and observe.canonical_uuid(generation))
+    reservation = payload["reservation"]
+    require(type(reservation) is dict)
+    store = reservation.get("store_witness")
+    require(observe.canonical_uuid(store) and store not in (lock["nonce"], generation, commitment["operation"])
+            and valid_digest(configuration))
+    expected = {"request": {"operationId": operation, "binding": binding, "intent": {"action": "start"}},
+                "attempt_id": attempt, "requested_configuration": configuration, "store_witness": store,
+                "first_snapshot": True, "lock": lock, "passage_commitment": commitment}
+    wanted = {"generation": generation, "reservation": expected, "legacy": None}
+    require(row[4] == canonical(wanted).decode("utf-8") and row[5] == digest(wanted)
+            and tuple(proofs) == (digest(expected),) * 3)
+    return expected
+
+
+def process_identity(value):
+    return type(value) is tuple and len(value) == 2 and all(type(part) is int and part > 0 for part in value)
+
+
+def current_request_digest(route, side, configuration, binding):
+    require(route in ("campaign", "panta") and side in ("confirmed", "other") and valid_digest(configuration))
+    return digest(["bound-current-request-v1", f"{route}-{side}-first", f"{route}-{side}-attempt",
+                   configuration, binding])
+
+
+def verify_contention(order, actors, events, *, route, binding, configuration, lock_nonce, deadline_ns):
+    require(order in ("writer-first", "inspection-first") and observe.canonical_uuid(lock_nonce))
+    roles = {"producer", "writer"} if order == "writer-first" else {"producer", "contender", "writer"}
+    require(set(actors) == roles and all(process_identity(value) for value in actors.values())
+            and len({value[0] for value in actors.values()}) == len(roles))
+    producer, writer = actors["producer"], actors["writer"]
+    current = {"step": "current", "process": producer,
+               "requestDigest": current_request_digest(route, "confirmed", configuration, binding)}
+    if order == "writer-first":
+        expected = (
+            current,
+            {"step": "writer-held", "process": writer, "materials": writer},
+            {"step": "materials-begin", "process": producer},
+            {"step": "materials-refused", "process": producer, "materials": writer, "reservations": 0},
+            {"step": "writer-appended", "process": writer, "additions": 1},
+        )
+    else:
+        contender = actors["contender"]
+        held = {"parents": (producer, producer), "child": producer, "materials": producer,
+                "custody": producer, "nonce": lock_nonce, "journal": True}
+        expected = (
+            current,
+            {"step": "current", "process": contender,
+             "requestDigest": current_request_digest(route, "other", configuration, binding)},
+            {"step": "before-commit", "process": producer, **held},
+            {"step": "competing-refused", "process": contender},
+            {"step": "writer-blocked", "process": writer, "holder": producer},
+            {"step": "after-commit", "process": producer, **held, "custody": None, "journal": False},
+            {"step": "before-reply", "process": producer, "child": None, "materials": None,
+             "custody": None, "journal": False},
+            {"step": "writer-appended", "process": writer, "additions": 1},
+        )
+    require(len(events) == len(expected))
+    previous = -1
+    for event, exact in zip(events, expected):
+        observed = event.get("observed_ns")
+        require(type(observed) is int and previous < observed < deadline_ns
+                and canonical({key: value for key, value in event.items() if key != "observed_ns"}) == canonical(exact))
+        previous = observed
+
+
+def verify_producer_exit(route, producer, pause, outcome):
+    binding = pause.get("bindingDigest")
+    require(route in ("campaign", "panta") and process_identity(producer) and valid_digest(binding)
+            and canonical(pause) == canonical({"step": "before-reply", "process": producer,
+                                              "released": True, "bindingDigest": binding}))
+    campaign = route == "campaign"
+    answer = {"step": "answered", "process": producer, "bindingDigest": binding} if campaign else None
+    expected = {"process": producer, "group": producer[0], "status": 0 if campaign else -9,
+                "retired": True, "answer": answer, "producerRecovery": campaign}
+    require(canonical(outcome) == canonical(expected))
+
+
+def ledger(case, inventory, generation, binding, claims, positions, *, prior=()):
+    """Open only the attested rollback-mode ledger and decode its committed view."""
+    import first_reservation as first
+    import ordinary_publication as publication
+
+    publication.verify_inspection_provision(case, inventory, generation)
+    child, lock_file = inventory[publication.INSPECTION_CHILD], inventory[first.LOCK]
+    lock = {"file": [[child.device, child.inode], [lock_file.device, lock_file.inode]],
+            "nonce": first.require_valid_nonce(case)}
+    require(0 < inventory[first.LEDGER].size <= publication.INSPECTION_LEDGER_LIMIT)
+    with observe.reader(case.root / first.LEDGER, 0x4b434943) as db:
+        publication.verify_inspection_schema(db)
+        passages = tuple(observe.rows(db, "SELECT * FROM inspection_passages ORDER BY ordinal", 3))
+        head = observe.rows(db, "SELECT * FROM inspection_passage_head", 1)
+        commitment = verify_passages(head, passages, generation, binding, claims, lock, positions, prior=prior)
+        singleton = observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1)
+        reservations = tuple(observe.rows(db, "SELECT * FROM inspection_reservations ORDER BY ordinal", 1))
+    require(publication.native_identity(case.root / first.LEDGER) ==
+            (inventory[first.LEDGER].device, inventory[first.LEDGER].inode, *inventory[first.LEDGER].handle))
+    return singleton, reservations, passages, lock, commitment
+
+
+def unused(snapshot, generation):
+    require(snapshot[0] == [(1, generation, 0, None)] and snapshot[1] == ())
+
+
+def inspected_head(case, inventory, generation, binding, claims, positions, prior, route, proofs):
+    head, rows, passages, lock, commitment = ledger(
+        case, inventory, generation, binding, claims, positions, prior=prior,
+    )
+    winner = verify_winner(
+        head, rows, generation=generation, binding=binding, lock=lock,
+        operation=route + "-confirmed-first", attempt=route + "-confirmed-attempt",
+        configuration=observe.digest(b"confirmed passages reservation configuration"),
+        commitment=commitment, proofs=proofs,
+    )
+    return winner, passages
+
+
+def only_processes(*actors):
+    for actor in actors:
+        actor.attest()
+    require({int(entry.name) for entry in Path("/proc").iterdir() if entry.name.isdecimal()}
+            == {os.getpid(), *(actor.process.pid for actor in actors)})
+
+
+def actor_identity(actor):
+    return actor.identity[0], int(actor.identity[1])
+
+
+def require_parent_release(case, inventory, producer):
+    import ordinary_publication as publication
+
+    producer.attest()
+    process = Path("/proc") / str(producer.process.pid)
+    originals = set()
+    for leaf in ("configuration", publication.DATA):
+        before = inventory[leaf]
+        require(publication.native_identity(case.root / leaf) == (before.device, before.inode, *before.handle))
+        originals.add((before.device, before.inode))
+    for descriptor in (process / "fd").iterdir():
+        metadata = descriptor.stat()
+        if (metadata.st_dev, metadata.st_ino) in originals:
+            require(not any(line.startswith("lock:") for line in
+                            (process / "fdinfo" / descriptor.name).read_text().splitlines()))
+
+def actor_type():
+    import first_reservation as first
+    import ordinary_publication as publication
+
+    class BoundActor(first.ReservationActor):
+        actor_counter = "boundActors"
+
+        def __init__(self, run, case, route, mode):
+            require(route in ("campaign", "panta") and mode in (
+                "bound-writer-first", "bound-inspection-first", "bound-contender",
+                "bound-cold-empty", "bound-cold-reserved",
+            ))
+            publication.Actor.__init__(self, run, case, mode, ())
+            self.mode = mode
+            self.point = None
+            self.activity = self
+            self.command = ("--ignored", "--exact", first.RESERVATION_SELECTOR,
+                            "--nocapture", "--test-threads=1", "--format", "pretty")
+            self.test_prefix = f"test {first.RESERVATION_SELECTOR} ... "
+            del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_TEST"]
+            del self.environment["KAREERO_ORDINARY_CV_PUBLICATION_PAUSE"]
+            self.environment["KAREERO_INSPECTION_RESERVATION_CASE"] = mode
+            self.environment["KAREERO_BOUND_JOURNEY"] = route
+
+        def finish_interrupted(self, retired):
+            require(retired and self.mode == "bound-inspection-first" and self.point == "before-reply")
+            self.point = None
+
+    return BoundActor
+
+
+def run_case(run, case, route, order, journey, deadline):
+    from contextlib import ExitStack
+
+    import first_reservation as first
+    import interrupted_reservation as interrupted
+    import ordinary_publication as publication
+
+    Actor = actor_type()
+    initial, material, binding, generation = first.prepared_original(run, case, route, journey)
+    bindings = publication.inspection_bindings(case, initial, journey, route)
+    sibling = bindings[2]
+    binding_digest = digest(binding)
+    configuration = observe.digest(b"confirmed passages reservation configuration")
+    producer_current = current_request_digest(route, "confirmed", configuration, binding)
+    contender_current = current_request_digest(route, "other", configuration, binding)
+    claims = tuple(first.expected_passages(case, initial, candidate, generation, material)[0]
+                   for candidate in (binding, sibling))
+    positions = first.expected_passages(case, initial, binding, generation, material)[1][0]
+    require(positions == first.expected_passages(case, initial, sibling, generation, material)[1][0])
+    events = []
+    observed = run.report
+
+    def event(step, actor, **proof):
+        events.append({"step": step, "process": actor_identity(actor), **proof,
+                       "observed_ns": time.monotonic_ns()})
+
+    def snapshot(inventory, prior=()):
+        return ledger(case, inventory, generation, binding, claims, positions, prior=prior)
+
+    def verify_held(inventory, actor):
+        require(first.JOURNAL in inventory and inventory[first.JOURNAL].size > 0)
+        first.require_actor_inode(actor, case, first.LEDGER, inventory[first.LEDGER])
+        verify_parent_and_file_locks(inventory, actor)
+
+    def verify_parent_and_file_locks(inventory, actor):
+        for leaf in ("configuration", publication.DATA):
+            first.require_actor_inode(actor, case, leaf, inventory[leaf], flock=True, access="READ")
+        first.require_actor_inode(actor, case, first.LOCK, inventory[first.LOCK], flock=True)
+        first.require_actor_inode(actor, case, first.ORIGINAL, inventory[first.ORIGINAL])
+
+    if order == "writer-first":
+        with publication.Movement(case.root / publication.DATA) as movement:
+            movement.watch_passive(case.root, initial)
+            with first.WriterActor(run, case, "baseline") as writer:
+                writer.prepared()
+                case.unchanged(initial)
+                movement.quiet()
+                writer.begin("WRITER HELD store-begin")
+                writer.finish()
+            initial, material = first.verify_writer_result(case, initial, material)
+            first.observe_events(movement, case, {
+                first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
+                **first.writer_source_closes(route, "whole"),
+            })
+        require(first.ledger(case, initial, generation) is None)
+        run.no_actors()
+
+    with publication.Movement(case.root / publication.DATA) as movement, ExitStack() as stack:
+        movement.watch_passive(case.root, initial)
+        peer = None
+        if order == "inspection-first" and route == "panta":
+            peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
+        producer = stack.enter_context(Actor(run, case, route, "bound-" + order))
+        if order == "inspection-first" and peer is None:
+            peer = stack.enter_context(Actor(run, case, route, "bound-contender"))
+        producer.reply()
+        for _ in range(3):
+            producer.materials("HELD")
+        producer.marker("RESERVATION MATERIALS BEGIN")
+        producer.paused("stale-materials-begin")
+        confirmed = case.snapshot()
+        first.unchanged_files(initial, confirmed, changed=(first.LEDGER,), added=(first.LOCK,))
+        require(first.materials_rows(case) == material)
+        before = snapshot(confirmed)
+        unused(before, generation)
+        passages = before[2]
+        nonce = before[3]["nonce"]
+        observed["confirmations"] += len(passages)
+        first.observe_events(movement, case, {
+            first.ORIGINAL: first.CLOSE, first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR,
+            first.LOCK: first.LOCK_CREATION,
+        })
+        producer.reply()
+        producer.marker("RESERVATION MATERIALS HELD")
+        for stage in ("stale-refused", "sibling-refused", "current"):
+            producer.paused(stage, producer_current if stage == "current" else None)
+            case.unchanged(confirmed)
+            require(snapshot(confirmed, passages) == before and first.materials_rows(case) == material)
+            first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
+            if stage != "current":
+                producer.reply()
+        event("current", producer, requestDigest=producer_current)
+        if peer is not None:
+            peer.reply()
+            peer.paused("current", contender_current)
+            event("current", peer, requestDigest=contender_current)
+            case.unchanged(confirmed)
+            require(snapshot(confirmed, passages) == before)
+            movement.quiet()
+
+        writer = stack.enter_context(first.WriterActor(run, case, "writer-first" if peer is None else "guard-first"))
+        writer.prepared()
+        case.unchanged(confirmed)
+        movement.quiet()
+        participants = {"producer": actor_identity(producer), "writer": actor_identity(writer)}
+        if peer is not None:
+            participants["contender"] = actor_identity(peer)
+            only_processes(producer, peer, writer)
+        else:
+            only_processes(producer, writer)
+
+        if peer is None:
+            writer.begin("WRITER HELD store-begin")
+            first.require_actor_inode(writer, case, first.ORIGINAL, confirmed[first.ORIGINAL])
+            case.unchanged(confirmed)
+            first.observe_events(movement, case, first.writer_source_closes(route, "before-held"))
+            event("writer-held", writer, materials=actor_identity(writer))
+            producer.reply()
+            producer.marker("RESERVATION MATERIALS BEGIN")
+            producer.paused("materials-begin")
+            first.require_actor_inode(writer, case, first.ORIGINAL, confirmed[first.ORIGINAL])
+            event("materials-begin", producer)
+            producer.reply()
+            producer.marker("RESERVATION MATERIALS REFUSED")
+            producer.paused("materials-refused")
+            first.require_actor_inode(writer, case, first.ORIGINAL, confirmed[first.ORIGINAL])
+            case.unchanged(confirmed)
+            require(snapshot(confirmed, passages) == before and first.materials_rows(case) == material)
+            event("materials-refused", producer, materials=actor_identity(writer), reservations=0)
+            producer.finish()
+            first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE})
+            observed["busyRefusals"] += 1
+            committed = confirmed
+            proof = None
+            writer.reply()
+        else:
+            producer.reply()
+            producer.materials("HELD")
+            proof = producer.payload("before-commit", binding_digest)
+            held = case.snapshot()
+            first.unchanged_files(confirmed, held, added=(first.JOURNAL,))
+            verify_held(held, producer)
+            require(snapshot(held, passages) == before and first.materials_rows(case) == material)
+            owner = actor_identity(producer)
+            event("before-commit", producer, parents=(owner, owner), child=owner, materials=owner,
+                  custody=owner, nonce=nonce, journal=True)
+            first.observe_events(movement, case, {
+                first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE, first.JOURNAL: first.SIDECAR,
+            })
+            peer.reply()
+            peer.paused("competing-refused")
+            verify_held(held, producer)
+            case.unchanged(held)
+            event("competing-refused", peer)
+            peer.finish()
+            movement.quiet()
+            observed["competingRefusals"] += 1
+            writer.begin("WRITER BLOCKED")
+            case.unchanged(held)
+            verify_held(held, producer)
+            require(snapshot(held, passages) == before and first.materials_rows(case) == material)
+            event("writer-blocked", writer, holder=owner)
+            first.observe_events(movement, case, {
+                first.ORIGINAL: first.CLOSE, **first.writer_source_closes(route, "whole"),
+            })
+            producer.reply()
+            after_proof = producer.payload("after-commit", binding_digest, proof)
+            committed = case.snapshot()
+            first.unchanged_files(confirmed, committed, changed=(first.LEDGER,))
+            require(committed[first.LEDGER] != confirmed[first.LEDGER])
+            verify_parent_and_file_locks(committed, producer)
+            require(first.reserved_owner(case.root / first.LEDGER, committed[first.LEDGER]) is None)
+            after = snapshot(committed, passages)
+            require(len(after[1]) == 1 and after[1][0][6] == 0 and first.materials_rows(case) == material)
+            event("after-commit", producer, parents=(owner, owner), child=owner, materials=owner,
+                  custody=None, nonce=nonce, journal=False)
+            first.observe_events(movement, case, {first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR})
+            producer.reply()
+            release_proof = producer.payload("before-reply", binding_digest, proof)
+            interrupted.verify_released(case, committed)
+            require_parent_release(case, committed, producer)
+            publication.require_retired_descriptors(producer, case, "before-reply")
+            case.unchanged(committed)
+            require(snapshot(committed, passages) == after)
+            inspected_head(case, committed, generation, binding, claims, positions, passages, route,
+                           (proof, after_proof, release_proof))
+            event("before-reply", producer, child=None, materials=None, custody=None, journal=False)
+            observed["durableWinners"] += 1
+            pause = {"step": "before-reply", "process": owner, "released": True, "bindingDigest": binding_digest}
+            answer = None
+            group = os.getpgid(producer.process.pid)
+            require(group == producer.process.pid)
+            if route == "panta":
+                only_processes(producer, writer)
+                producer.interrupt()
+                observed["plannedInterruptions"] += 1
+            else:
+                producer.reply()
+                producer.paused("answered", binding_digest)
+                answer = {"step": "answered", "process": actor_identity(producer), "bindingDigest": binding_digest}
+                producer.finish()
+            verify_producer_exit(route, owner, pause, {
+                "process": owner, "group": group, "status": producer.process.returncode,
+                "retired": observe.exited(owner[0]), "answer": answer, "producerRecovery": answer is not None,
+            })
+            only_processes(writer)
+            first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
+            writer.begin("WRITER HELD store-begin")
+
+        writer.finish()
+        final, final_material = first.verify_writer_result(case, committed, material)
+        event("writer-appended", writer, additions=1)
+        first.observe_events(movement, case, {
+            first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
+            **first.writer_source_closes(route, "after-held" if peer is None else "whole"),
+        })
+        verify_contention(order, participants, events, route=route, binding=binding,
+                          configuration=configuration, lock_nonce=nonce, deadline_ns=deadline)
+        if peer is not None:
+            observed["blockedWritersCompleted"] += 1
+
+    run.no_actors()
+    for _ in range(2):
+        interrupted.verify_released(case, final)
+        with publication.Movement(case.root / publication.DATA) as movement:
+            movement.watch_passive(case.root, final)
+            mode = "bound-cold-empty" if proof is None else "bound-cold-reserved"
+            with Actor(run, case, route, mode) as reader:
+                reader.reply()
+                if proof is None:
+                    reader.paused("cold-uninspected", binding_digest)
+                else:
+                    reader.payload("cold-reserved", binding_digest, proof)
+                only_processes(reader)
+                case.unchanged(final)
+                movement.quiet()
+                reader.finish()
+                movement.quiet()
+        run.no_actors()
+        case.unchanged(final)
+        require(first.materials_rows(case) == final_material)
+        if proof is None:
+            unused(snapshot(final, passages), generation)
+            observed["uninspectedReads"] += 1
+        else:
+            require(snapshot(final, passages) == after)
+            observed["reservedReads"] += 1
+    case.last = final
+    run.retained[case.root.name] = final
+
+
+def run(args, observed, mark, deadline):
+    from types import SimpleNamespace
+
+    import bound_receipt
+    import ordinary_publication as publication
+
+    namespaces = observe.isolation(args.executable, args.home, args.gate, args.uid, args.gid)
+    image = observe.installed_image(args.executable, args.digest)
+    native = publication.Run(args, image, namespaces, observed, SimpleNamespace(later_started=True))
+    native.inspection_generations = set()
+    journeys = []
+    cases = (("campaign", "writer-first"), ("panta", "writer-first"),
+             ("campaign", "inspection-first"), ("panta", "inspection-first"))
+    mark("account-ready")
+    for route, order in cases:
+        case, journey = native.prepare_inspection(route, journeys)
+        run_case(native, case, route, order, journey, deadline)
+        mark(route + "-" + order)
+    native.principal()
+    native.no_actors()
+    observe.verify_retained(args.home, args.uid, {}, set(native.retained), specimen_count=4)
+    for name, inventory in native.retained.items():
+        observe.unchanged(inventory, observe.snapshot(args.home / name, args.uid, physical=True))
+    require(observe.installed_image(args.executable, args.digest) == image)
+    for counts in (publication.PUBLISHED_SAVE_COUNTS, publication.INSPECTION_COUNTS):
+        require(all(observed[key] == count for key, count in counts.items()))
+    observed["actors"] = len(native.identities)
+    require(observed["actors"] == observed["publishedSaveActors"] + observed["inspectionActors"]
+            + observed["boundActors"] + observed["reservationWriterActors"])
+    require((observed["publishedSaveActors"] + observed["inspectionActors"],
+             observed["boundActors"], observed["reservationWriterActors"]) == (24, 14, 6))
+    observed["normalExits"] = observed["actors"] - observed["plannedInterruptions"]
+    require(all(observed[key] == count for key, count in bound_receipt.COUNTS.items()))
+    mark("final-verification")
+
+
+def main():
+    import bound_receipt
+    from visit_progress import VisitProgress, VisitTimeout
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("executable", "home", "gate"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--uid", type=int, required=True)
+    parser.add_argument("--gid", type=int, required=True)
+    parser.add_argument("--digest", required=True)
+    args = parser.parse_args()
+    require(valid_digest(args.digest))
+    with Path(__file__).with_name("bound-source").open("rb") as source:
+        identity = re.fullmatch(rb"revision ([0-9a-f]{40})\ntree ([0-9a-f]{40})\n", source.read(97))
+    require(identity is not None)
+    revision, tree = (field.decode("ascii") for field in identity.groups())
+    observed = dict.fromkeys((*observe.PUBLICATION_COUNTS, *bound_receipt.COUNTS, "boundActors"), 0)
+    steps = []
+    timer = VisitProgress(args.digest, sys.stderr)
+    receipt = {"schema": "linux-confirmed-passages-v1", "revision": revision, "tree": tree,
+               "executableSha256": args.digest, "outcome": "INCOMPLETE", "lastStep": "none", "cleanup": False}
+
+    def mark(step):
+        timer._time()
+        require(step == bound_receipt.STEPS[len(steps)])
+        sys.stderr.write(f"BOUND-VISIT-1 {args.digest} {step}\n")
+        sys.stderr.flush()
+        steps.append(step)
+        receipt["lastStep"] = step
+
+    status = 1
+    try:
+        # Use the original interruptible limit only. This observer never enters
+        # any of the legacy visit phases that would move that deadline.
+        with timer:
+            run(args, observed, mark, int(timer.deadline * 1_000_000_000))
+            timer._time()
+            receipt.update(outcome="PASS", cleanup=True,
+                           counts={key: observed[key] for key in bound_receipt.COUNTS})
+            status = 0
+    except VisitTimeout:
+        status = 124
+    except Exception:
+        # No raw diagnostics, institution-specific identities or private paths.
+        pass
+    if timer.timed_out:
+        status = 124
+    if status != 0:
+        receipt.update(outcome="INCOMPLETE", cleanup=False)
+        receipt.pop("counts", None)
+    print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

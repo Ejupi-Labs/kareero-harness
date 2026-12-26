@@ -191,6 +191,13 @@ class BoundLedgerControls(unittest.TestCase):
         proven = ("campaign-confirmed-first", "campaign-confirmed-attempt")
         competing = ("campaign-other-first", "campaign-other-attempt")
         actors = {"producer": producer, "contender": contender, "writer": writer}
+        configuration = "a" * 64
+
+        def current(intent, binding=ORIGINAL, config=configuration):
+            return digest(["bound-current-request-v1", *intent, config, binding])
+
+        producer_digest = current(proven)
+        contender_digest = current(competing)
 
         def event(step, process, **proof):
             return {"step": step, "process": process, **proof}
@@ -199,8 +206,8 @@ class BoundLedgerControls(unittest.TestCase):
                     "materials": producer, "custody": producer, "nonce": LOCK["nonce"], "journal": True}
         committed = {**retained, "custody": None, "journal": False}
         first = (
-            event("current", producer, intent=proven),
-            event("current", contender, intent=competing),
+            event("current", producer, requestDigest=producer_digest),
+            event("current", contender, requestDigest=contender_digest),
             event("before-commit", producer, **retained),
             event("competing-refused", contender),
             event("writer-blocked", writer, holder=producer),
@@ -209,6 +216,7 @@ class BoundLedgerControls(unittest.TestCase):
             event("writer-appended", writer, additions=1),
         )
         busy = (
+            event("current", producer, requestDigest=producer_digest),
             event("writer-held", writer, materials=writer),
             event("materials-begin", producer),
             event("materials-refused", producer, materials=writer, reservations=0),
@@ -218,12 +226,19 @@ class BoundLedgerControls(unittest.TestCase):
         def verify(order, events, *, inventory=actors):
             return verify_contention(order, inventory, tuple(
                 {**value, "observed_ns": index + 10} for index, value in enumerate(events)
-            ), lock_nonce=LOCK["nonce"], deadline_ns=30)
+            ), route="campaign", binding=ORIGINAL, configuration=configuration,
+                                     lock_nonce=LOCK["nonce"], deadline_ns=30)
 
         self.assertIsNone(verify("inspection-first", first))
         self.assertIsNone(verify("writer-first", busy, inventory={"producer": producer, "writer": writer}))
         for index, changes in (
-                (1, {"intent": proven}), (1, {"process": producer}),
+                (0, {"requestDigest": contender_digest}),
+                (0, {"requestDigest": current(proven, SIBLING)}),
+                (0, {"requestDigest": current(proven, config="b" * 64)}),
+                (1, {"requestDigest": producer_digest}),
+                (1, {"requestDigest": current((competing[0], proven[1]))}),
+                (1, {"requestDigest": current((proven[0], competing[1]))}),
+                (1, {"process": producer}),
                 (2, {"child": contender}), (2, {"materials": writer}), (2, {"custody": None}),
                 (2, {"parents": (producer, contender)}), (2, {"journal": False}),
                 (2, {"nonce": identity(99)}), (3, {"process": (603, 6600)}),
@@ -242,26 +257,36 @@ class BoundLedgerControls(unittest.TestCase):
         with self.assertRaises(observe.Refusal):
             verify_contention("inspection-first", actors, tuple(
                 {**value, "observed_ns": index + 24} for index, value in enumerate(first)
-            ), lock_nonce=LOCK["nonce"], deadline_ns=30)
-        for changed in ({**busy[2], "materials": producer}, {**busy[2], "reservations": 1},
-                        {**busy[2], "step": "after-commit"}):
+            ), route="campaign", binding=ORIGINAL, configuration=configuration,
+                                     lock_nonce=LOCK["nonce"], deadline_ns=30)
+        for changed in ({**busy[3], "materials": producer}, {**busy[3], "reservations": 1},
+                        {**busy[3], "step": "after-commit"}):
             with self.assertRaises(observe.Refusal):
-                verify("writer-first", busy[:2] + (changed,) + busy[3:],
+                verify("writer-first", busy[:3] + (changed,) + busy[4:],
                        inventory={"producer": producer, "writer": writer})
+        with self.assertRaises(observe.Refusal):
+            verify("writer-first", ({**busy[0], "requestDigest": contender_digest}, *busy[1:]),
+                   inventory={"producer": producer, "writer": writer})
 
     def test_interruption_requires_the_attested_panta_group_at_the_checked_pre_reply_pause(self):
         from bound_reservation import verify_producer_exit
 
         producer = (622, 6151)
-        pause = {"step": "before-reply", "process": producer, "released": True}
+        pause = {"step": "before-reply", "process": producer, "released": True, "bindingDigest": digest(ORIGINAL)}
         exit_observation = {"process": producer, "group": producer[0], "status": -9,
-                            "retired": True, "replied": False, "producerRecovery": False}
+                            "retired": True, "answer": None, "producerRecovery": False}
         self.assertIsNone(verify_producer_exit("panta", producer, pause, exit_observation))
-        campaign = {**exit_observation, "status": 0, "replied": True}
+        answer = {"step": "answered", "process": producer, "bindingDigest": digest(ORIGINAL)}
+        campaign = {**exit_observation, "status": 0, "answer": answer, "producerRecovery": True}
         self.assertIsNone(verify_producer_exit("campaign", producer, pause, campaign))
         for changed in (
+                {"answer": None}, {"answer": {**answer, "process": (622, 6111)}},
+                {"answer": {**answer, "bindingDigest": digest(SIBLING)}}, {"producerRecovery": False}):
+            with self.assertRaises(observe.Refusal):
+                verify_producer_exit("campaign", producer, pause, {**campaign, **changed})
+        for changed in (
                 {"process": (622, 6211)}, {"group": 623}, {"status": 0}, {"status": -15},
-                {"retired": False}, {"replied": True}, {"producerRecovery": True}):
+                {"retired": False}, {"answer": answer}, {"producerRecovery": True}):
             with self.assertRaises(observe.Refusal):
                 verify_producer_exit("panta", producer, pause, {**exit_observation, **changed})
         for changed in ({"step": "after-commit"}, {"released": False}, {"process": (625, 6151)}):
