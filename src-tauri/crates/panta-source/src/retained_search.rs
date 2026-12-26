@@ -733,15 +733,21 @@ impl CurrentRetainedGoal<'_> {
         now: i64,
         entry: &RetainedEntryStamp,
     ) -> Result<ChargedSearchStart, AccessError> {
-        if self.searches.pending.as_ref().is_none_or(|pending| {
-            pending.preview.consent != consent
-                || pending.preview.goal != self.goal
-                || pending
-                    .entry
-                    .as_ref()
-                    .is_none_or(|reviewed| !reviewed.same(entry))
-        }) {
-            self.searches.pending = None;
+        let pending = self
+            .searches
+            .pending
+            .as_ref()
+            .ok_or(AccessError::NoCurrentReview)?;
+        if pending.preview.consent != consent {
+            return Err(AccessError::NoCurrentReview);
+        }
+        if pending.preview.goal != self.goal
+            || pending
+                .entry
+                .as_ref()
+                .is_none_or(|reviewed| !reviewed.same(entry))
+        {
+            self.searches.dismiss(consent);
             return Err(AccessError::NoCurrentReview);
         }
         self.searches.reserve_start(consent, now, |goal| {
@@ -767,22 +773,23 @@ impl CurrentRetainedGoal<'_> {
         consent: Uuid,
         now: i64,
     ) -> Result<ChargedSearchStart, AccessError> {
-        self.searches
-            .reserve_start(consent, now, |goal| {
-                if goal == self.goal {
-                    Ok(())
-                } else {
-                    Err(AccessError::NoCurrentReview)
-                }
-            })
-            .map(|charge| {
-                #[cfg(target_os = "linux")]
-                let charge = ChargedSearchStart {
-                    entry: None,
-                    ..charge
-                };
-                charge
-            })
+        #[cfg(target_os = "linux")]
+        if self
+            .searches
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.preview.consent == consent && pending.entry.is_some())
+        {
+            self.searches.dismiss(consent);
+            return Err(AccessError::NoCurrentReview);
+        }
+        self.searches.reserve_start(consent, now, |goal| {
+            if goal == self.goal {
+                Ok(())
+            } else {
+                Err(AccessError::NoCurrentReview)
+            }
+        })
     }
 }
 
