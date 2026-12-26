@@ -503,10 +503,12 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                     original = last[5] if conflict == "duplicate heading" else last[-1]
                     last.append(dict(original, id=23))
                 self.assertIsNone(self.refused(self.driver([early] * 23 + [last])))
-                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+                detail = {"different identifier": "identity", "duplicate heading": "article-structure",
+                          "duplicate action": "action-ambiguous"}[conflict]
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
 
     def test_extra_value_in_pair_refuses_even_when_the_first_value_matches(self):
-        for label, wrong, detail in (("Listing ID", CROSSED_LISTING, "binding"),
+        for label, wrong, detail in (("Listing ID", CROSSED_LISTING, "binding-reference-pair"),
                                      ("Excerpt", "A different excerpt.", "excerpt")):
             with self.subTest(label=label):
                 rows = self.article()
@@ -550,11 +552,40 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 ancestor = next(row for row in rows if row["id"] == node)
                 ancestor["states"].add("COLLAPSED")
                 self.assertIsNone(self.refused(self.driver([rows] * 24)))
-                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+                detail = "node-state" if node in (2, 3, 21) else "article-state"
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
 
     def test_absent_article_never_supplies_evidence(self):
         rows = [dict(record(window.EXCERPT), id=0, parent=None, depth=0)]
         self.assertIsNone(self.refused(self.driver([rows] * 24)))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+
+    def test_binding_boundaries_come_from_one_snapshot(self):
+        for node, change, detail in (
+            (22, {"role": "label"}, "action-absent"),
+            (22, {"parent": None, "depth": 0}, "owner-missing"),
+            (22, {"parent": None}, "ancestry"),
+            (4, {"role": "group"}, "article-alternate"),
+            (5, {"role": "label"}, "heading-missing"),
+            (6, {"role": "group"}, "description-alternate"),
+            (19, {"name": "Other term"}, "reference-term"),
+            (20, {"role": "label"}, "reference-pair"),
+            (20, {"name": ""}, "displayed-text"),
+        ):
+            with self.subTest(detail=detail):
+                rows = self.article()
+                next(row for row in rows if row["id"] == node).update(change)
+                self.refused(self.driver([[], rows] + [[]] * 22))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
+    def test_binding_keeps_first_conflict_after_a_later_healthy_sample(self):
+        first = self.article(reference=CROSSED_LISTING)
+        later = self.article()
+        later.append(dict(later[-1], id=23))
+        self.refused(self.driver([first, later] + [self.article()] * 22))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-identity")
+        foreign = self.article(reference=CROSSED_LISTING, action_reference=CROSSED_LISTING)
+        self.refused(self.driver([foreign] * 24))
         self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
 
     def test_first_missing_field_has_one_bounded_role_or_geometry_cause(self):

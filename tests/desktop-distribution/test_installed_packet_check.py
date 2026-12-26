@@ -216,6 +216,26 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                 self.assertIsNone(check.checked_result(receipt | {"reason": "listing-evidence-" + detail},
                                                        self.pins, 0))
 
+    def test_binding_diagnostics_are_closed_at_the_exact_failed_linked_prefix(self):
+        prefix = list(check.MANUAL_SHELF_PREFIX)
+        receipt = check.new_receipt(self.pins)
+        receipt.update(observations=prefix, viewports=[{"width": 960, "height": 700}])
+        for detail in ("ancestry", "action-absent", "action-ambiguous", "owner-missing", "owner-flattened",
+                       "article-missing", "article-alternate", "article-ambiguous", "article-structure", "heading-missing",
+                       "description-missing", "description-alternate", "article-state", "reference-term",
+                       "reference-pair", "displayed-text", "identity", "node-state"):
+            with self.subTest(detail=detail):
+                reason = "listing-evidence-binding-" + detail
+                failure = receipt | {"reason": reason}
+                self.assertEqual(check.checked_result(failure, self.pins, 0), failure)
+                for invalid in (
+                    failure | {"observations": prefix[:-1]},
+                    failure | {"observations": prefix + ["manual-listing-opened"]},
+                    failure | {"outcome": "PASS"},
+                    failure | {"reason": reason + "-private"},
+                ):
+                    self.assertIsNone(check.checked_result(invalid, self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)
