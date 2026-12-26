@@ -11,7 +11,9 @@ from unittest.mock import Mock, call, patch
 
 
 class CheckFailure(Exception):
-    pass
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def require(condition, reason):
