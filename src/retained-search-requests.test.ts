@@ -41,6 +41,20 @@ describe('local retained search request boundary', () => {
     ]);
   });
 
+  it('round-trips the native multiple-country workplace selection', async () => {
+    const multiple = { ...brief, location: 'multi_country_ch' } as const;
+    const nativeMultiple = { ...nativeBrief, location: 'multi_country' };
+    const nav = vi.fn(async () => [{ ...selection, briefId, brief: nativeMultiple, created: 123 }]);
+    const entry = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
+    const native = vi.fn(async (command: string) => command === 'review_retained_panta_first'
+      ? { collection, consent, brief: nativeMultiple, fields: briefFields(multiple) }
+      : { ...unresolved, header: { ...header, brief: nativeMultiple } });
+    const requests = createRetainedSearchRequests(entry, native);
+    expect((await requests.list())[0]?.brief).toEqual(nativeMultiple);
+    expect((await requests.review(multiple)).brief).toEqual(multiple);
+    expect((await requests.open(selection)).header.brief).toEqual(nativeMultiple);
+  });
+
   it('rejects duplicate review fields and does not permit a consent from a malformed review', async () => {
     const native = vi.fn(async () => ({
       collection, consent, brief: nativeBrief, fields: briefFields(brief).map(() => ({ name: 'q', value: brief.terms })),
@@ -64,9 +78,10 @@ describe('local retained search request boundary', () => {
   it('reads a partial page with an inert source and distinguishes non-page outcomes and waits', async () => {
     const source = { postingId: 'original', sourceId: null, sourceName: 'Fixture', sourceKind: null,
       sourceUrl: 'https://work.example/job', linkStatus: 'https', availability: 'unknown', freshness: null,
-      observedOpenAt: null, verifiedOpenAt: null, lastSeenAt: null, publishedAt: null, active: null, sourceEnabled: null };
+      observedOpenAt: null, verifiedOpenAt: null, lastSeenAt: null, publishedAt: null, active: null, sourceEnabled: true };
     const lead = { listingId: 'job-1', title: 'Water engineer', employer: null, locationClass: 'physical_ch',
-      locationText: null, employmentType: null, jobUrl: null, sources: [source], matchedLocation: null };
+      locationText: null, employmentType: null, jobUrl: null, sources: [source], matchedLocation: { canton: 'ZH', basis: 'observation',
+        sourceId: 'original', sourceJobId: 'job-1', sourceUrl: source.sourceUrl, locationText: null } };
     const page = { status: 'page', observedMs: '125', receivedAt: '1970-01-01T00:00:00.124Z', snapshotAt: null,
       echoedQuery: brief.terms, interpretedTerms: ['water', 'engineer'], queryTruncated: false, interpretationChanged: false,
       hasMore: false, disposition: 'partial', loaded: 2, matched: 1, excluded: 0, unresolved: 1, duplicates: 0,
@@ -76,7 +91,7 @@ describe('local retained search request boundary', () => {
     expect((await requests.open(selection)).result).toEqual(page);
     const outcomes = [
       { status: 'withdrawn', observedMs: '125' },
-      { status: 'transportFailure', observedMs: '125', reason: 'timeout', wait: { kind: 'until', deadlineMs: '200' } },
+      { status: 'transportFailure', observedMs: '125', reason: 'timeout', wait: { kind: 'until', deadlineMs: '10126' } },
       { status: 'responseFailure', observedMs: '125', reason: 'rateLimited', wait: { kind: 'indefinite' } },
     ];
     for (const result of outcomes) {
@@ -90,11 +105,59 @@ describe('local retained search request boundary', () => {
       { ...page, leads: [{ ...lead, sources: [{ ...source, openKey: 'executable' }] }] },
       { ...page, loaded: 3 },
       { ...page, interpretationChanged: true },
+      { ...page, receivedAt: '1970-01-01T00:00:00.122999Z' },
+      { ...page, receivedAt: '1970-01-01T00:00:00.126Z' },
+      { ...page, leads: [{ ...lead, sources: [{ ...source, sourceEnabled: null }] }] },
+      { ...page, leads: [], matched: 0, duplicates: 1 },
+      { status: 'transportFailure', observedMs: '125', reason: 'timeout', wait: { kind: 'until', deadlineMs: '200' } },
+      { status: 'transportFailure', observedMs: '125', reason: 'invalidRequest', wait: { kind: 'none' } },
+      { status: 'responseFailure', observedMs: '125', reason: 'invalidResponse', wait: { kind: 'indefinite' } },
+      { status: 'responseFailure', observedMs: '125', reason: 'rateLimited', wait: { kind: 'none' } },
+      { status: 'responseFailure', observedMs: '125', reason: 'providerUnavailable', wait: { kind: 'until', deadlineMs: '9126' } },
     ]) {
       const candidate = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)),
         async () => ({ header, result }));
       await expect(candidate.open(selection)).rejects.toThrow();
     }
+  });
+
+  it('retains the original consent for Check and never rearms it from a replayed review', async () => {
+    const reply = { collection, consent, brief: nativeBrief, fields: briefFields(brief) };
+    const native = vi.fn(async (command: string) => {
+      if (command === 'review_retained_panta_first') return reply;
+      if (command === 'confirm_retained_panta_first') return 'uncertain';
+      if (command === 'open_retained_panta_first') return unresolved;
+      throw new Error('unexpected command');
+    });
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    await requests.review(brief);
+    expect(await requests.confirm(consent)).toBe('uncertain');
+    await expect(requests.review(brief)).rejects.toThrow();
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    expect((await requests.open(selection)).header.originalRead).toBe(consent);
+    expect(native.mock.calls.filter(([command]) => command === 'confirm_retained_panta_first')).toHaveLength(1);
+  });
+
+  it('discards an earlier review that returns after a replacement without consuming the replacement', async () => {
+    const earlier = { collection, consent, brief: nativeBrief, fields: briefFields(brief) };
+    const replacementBrief = { ...brief, terms: 'civil engineer' };
+    const replacement = { collection: id(7), consent: id(8), brief: { ...nativeBrief, terms: 'civil engineer' },
+      fields: briefFields(replacementBrief) };
+    let complete!: (value: unknown) => void;
+    let started!: () => void;
+    const began = new Promise<void>(resolve => { started = resolve; });
+    const native = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>();
+    native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; started(); }))
+      .mockResolvedValueOnce(replacement).mockResolvedValueOnce(null);
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    const late = requests.review(brief);
+    await began;
+    expect((await requests.review(replacementBrief)).consent).toBe(replacement.consent);
+    complete(earlier);
+    await expect(late).rejects.toThrow();
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    await expect(requests.dismiss(replacement.consent)).resolves.toBeUndefined();
+    expect(native).toHaveBeenLastCalledWith('dismiss_retained_panta_first', { input: { entry: direct, consent: replacement.consent } });
   });
 
   it('discards late Direct and Agent replies and sends the child generation only', async () => {
