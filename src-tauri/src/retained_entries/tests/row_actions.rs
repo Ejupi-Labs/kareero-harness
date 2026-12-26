@@ -1,6 +1,7 @@
 mod competing_removal;
 mod lost_reply;
 mod original_profile;
+mod recovery_process;
 
 use super::*;
 use crate::{
