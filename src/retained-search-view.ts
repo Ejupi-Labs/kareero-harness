@@ -187,6 +187,12 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
   let shelfTitle: HTMLElement | undefined;
   let checksPanel: { dispose(): void } | undefined;
   let libraryStatusOwner = 0;
+  function claimLibraryStatus() {
+    const owner = ++libraryStatusOwner;
+    return (text: string) => {
+      if (owner === libraryStatusOwner) status.textContent = text;
+    };
+  }
   const destinations = tag('div', '', 'retained-destinations');
   function closeChecks() {
     checksPanel?.dispose();
@@ -197,7 +203,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     const visit = generation;
     checksPanel = mountRetainedDestinationChecks(destinations, {
       api: destinationChecks, goalTitle, status, active: () => active(visit) && !library.hidden,
-      onActivity: () => { ++libraryStatusOwner; },
+      claimStatus: claimLibraryStatus,
     });
   }
   const rows = tag('div', '', 'retained-list');
@@ -226,15 +232,16 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       const check = button('Check removal', source => { void checkReceipt(source); });
       check.setAttribute('aria-label', 'Check removal · ' + reference.operation);
       checks.set(check, reference.operation);
-      area.append(tag('p', 'Removal unconfirmed · Local reference ' + reference.operation), check);
+      const outcome = tag('p', 'Removal unconfirmed · Local reference ' + reference.operation);
+      area.append(outcome, check);
       receipts.append(area);
 
       async function checkReceipt(source: HTMLButtonElement) {
         const visit = generation;
         const read = reading.begin(source);
         reserve(source);
-        ++libraryStatusOwner;
-        status.textContent = 'Checking removal on this device…';
+        const publish = claimLibraryStatus();
+        publish('Checking removal on this device…');
         let confirmed = false;
         try { confirmed = await api.checkForget({ ...reference }) === 'confirmed'; }
         catch { /* Leave the same receipt available. */ }
@@ -243,11 +250,14 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
           if (confirmed) {
             pendingRemovals.delete(reference.operation);
             checks.delete(source);
-            area.remove();
+            source.remove();
+            outcome.textContent = `Local reference ${reference.operation} · Retained search removed.`;
             showEmpty();
-            status.textContent = 'Retained search removed.';
+            publish('Retained search removed.');
           } else {
-            status.textContent = 'Removal could not be confirmed. You can check again on this device.';
+            const message = 'Removal could not be confirmed. You can check again on this device.';
+            outcome.textContent = `Local reference ${reference.operation} · ${message}`;
+            publish(message);
           }
           reserve();
         });
@@ -259,10 +269,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
 
   async function list(source: HTMLButtonElement) {
     const visit = begin(source);
-    const statusOwner = ++libraryStatusOwner;
-    const publish = (text: string) => {
-      if (statusOwner === libraryStatusOwner) status.textContent = text;
-    };
+    const publish = claimLibraryStatus();
     loaded = false;
     library.hidden = false;
     detail.hidden = true;
