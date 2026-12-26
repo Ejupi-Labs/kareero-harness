@@ -50,6 +50,7 @@ import type { SearchAdapter } from './local-search';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
 import type { RetainedSearchRequests } from './retained-search-requests';
+import type { RetainedSearchActions } from './retained-search-actions';
 import { mountVacancySearch } from './vacancy-search';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
@@ -86,6 +87,7 @@ type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
   retainedSearch?: (entry: RetainedSearchEntry) => RetainedSearchRequests;
+  retainedSearchActions?: (entry: RetainedSearchEntry) => RetainedSearchActions;
   profileAdapter?: ProfileAdapter;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
@@ -579,7 +581,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined,
         place('.panta-shelf'), mountedEntry, mountedEntry && options.retainedSearch
-          ? { goalTitle: searchGoal.title, requests: options.retainedSearch(mountedEntry) } : undefined);
+          ? { goalTitle: searchGoal.title, requests: options.retainedSearch(mountedEntry),
+              rowActions: options.retainedSearchActions?.(mountedEntry) } : undefined);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
@@ -861,7 +864,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
     }, undefined, page.entry, page.entry && options.retainedSearch
-      ? { goalTitle: from.goal.title, requests: options.retainedSearch(page.entry) } : undefined);
+      ? { goalTitle: from.goal.title, requests: options.retainedSearch(page.entry),
+          rowActions: options.retainedSearchActions?.(page.entry) } : undefined);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {

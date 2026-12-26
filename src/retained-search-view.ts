@@ -1,12 +1,19 @@
 import type { RetainedHeader } from './retained-search-entry';
 import type { RetainedReview, RetainedSearchRequests, RetainedSelection } from './retained-search-requests';
+import type { RetainedDisplay, RetainedRemovalReference, RetainedSearchActions } from './retained-search-actions';
+import { retainedListingActions } from './retained-listing-actions';
+import { mountRetainedRemoval } from './retained-search-removal';
 import { retainedEvidence } from './retained-search-evidence';
 import { briefFields, sameFields, type VacancyBrief } from './vacancy-reads';
 import { focusWorkspaceControl, measureWorkspaceFocus } from './workspace-focus';
 import { savedSourceReads } from './saved-opportunities';
 import './retained-search.css';
 
-export type RetainedSearchMount = { goalTitle: string; requests: RetainedSearchRequests };
+export type RetainedSearchMount = {
+  goalTitle: string;
+  requests: RetainedSearchRequests;
+  rowActions?: RetainedSearchActions;
+};
 
 type History = Awaited<ReturnType<RetainedSearchRequests['history']>>;
 type Origin = RetainedSelection & { brief: RetainedHeader['brief']; created?: number; briefId?: string };
@@ -21,7 +28,8 @@ function sameOriginal(expected: Origin, actual: RetainedHeader) {
 
 /** One visit owns the review. The underlying brief and its selection stay mounted. */
 export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status: HTMLElement,
-  { requests, goalTitle }: RetainedSearchMount, labels: Parameters<typeof retainedEvidence>[1], references?: HTMLElement) {
+  { requests, goalTitle, rowActions }: RetainedSearchMount, labels: Parameters<typeof retainedEvidence>[1],
+  references?: HTMLElement, refresh?: () => void) {
   const doc = host.ownerDocument;
   const { tag, parameters, identity, review, outcome } = retainedEvidence(doc, labels);
   const surface = tag('div', '', 'retained-search-view');
@@ -66,6 +74,12 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     content.append(tag('p', goalTitle + ' · Panta', 'supporting'), text);
     return text;
   }
+  let leaveDisplay: (() => void) | undefined;
+  function retireDisplay() {
+    const leave = leaveDisplay;
+    leaveDisplay = undefined;
+    leave?.();
+  }
   function retireReview() {
     const current = consent;
     consent = undefined;
@@ -84,6 +98,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     ++generation;
     reading.dispose();
     retireReview();
+    retireDisplay();
     if (surface.contains(status)) host.append(status);
     library.replaceChildren();
     detail.replaceChildren();
@@ -93,13 +108,13 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     referencesWereVisible = false;
     origin = undefined;
   }
-  function backToSearch(edit = false) {
+  function backToSearch(edit = false, restore = true) {
     const trigger = origin;
     const dismissed = !!consent;
     reset();
     if (!edit && trigger?.type === 'submit') restoreChoice?.();
     status.textContent = dismissed && !edit ? 'Review dismissed. No request was sent.' : '';
-    if (trigger?.isConnected && !trigger.closest('[hidden]')) focusWorkspaceControl(trigger);
+    if (restore && trigger?.isConnected && !trigger.closest('[hidden]')) focusWorkspaceControl(trigger);
   }
   function back() {
     return button('Back to search', () => backToSearch());
@@ -161,23 +176,74 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     parent.append(area);
   }
 
+  // A local receipt can outlive the displayed page. Never reconstruct a removed
+  // card from a late list, including while its original removal is unresolved.
+  const suppressed = new Map<string, string>();
+  const pendingRemovals = new Map<string, RetainedRemovalReference>();
+  let shelfTitle: HTMLElement | undefined;
+  const rows = tag('div', '', 'retained-list');
+  const receipts = tag('div', '', 'retained-receipts');
+  const empty = tag('p', 'No searches kept for this goal yet.');
+  let loaded = false;
+  function showEmpty() {
+    if (loaded && !pendingRemovals.size && !rows.childElementCount) rows.append(empty);
+  }
+  function showReceipts() {
+    receipts.replaceChildren();
+    if (!rowActions) return;
+    const api = rowActions;
+    for (const reference of pendingRemovals.values()) {
+      const area = tag('div');
+      const check = button('Check removal', source => { void checkReceipt(source); });
+      check.setAttribute('aria-label', 'Check removal · ' + reference.operation);
+      area.append(tag('p', 'Removal unconfirmed · Local reference ' + reference.operation), check);
+      receipts.append(area);
+
+      async function checkReceipt(source: HTMLButtonElement) {
+        const visit = generation;
+        const read = reading.begin(source);
+        source.setAttribute('aria-disabled', 'true');
+        status.textContent = 'Checking removal on this device…';
+        let confirmed = false;
+        try { confirmed = await api.checkForget({ ...reference }) === 'confirmed'; }
+        catch { /* Leave the same receipt available. */ }
+        if (!active(visit) || !receipts.contains(source) || library.hidden) return;
+        read.update(() => {
+          if (confirmed) {
+            pendingRemovals.delete(reference.operation);
+            area.remove();
+            showEmpty();
+            status.textContent = 'Retained search removed.';
+          } else {
+            source.removeAttribute('aria-disabled');
+            status.textContent = 'Removal could not be confirmed. You can check again on this device.';
+          }
+        });
+        read.finish(confirmed ? shelfTitle : source);
+      }
+    }
+    showEmpty();
+  }
+
   async function list(source: HTMLButtonElement) {
     const visit = begin(source);
+    loaded = false;
     library.hidden = false;
     detail.hidden = true;
     const title = heading('Retained Panta searches', library);
-    const rows = tag('div', '', 'retained-list');
-    const loading = tag('p', 'Checking this goal on your device…');
-    rows.append(loading);
-    library.append(actions(back()), rows);
+    shelfTitle = title;
+    rows.replaceChildren(tag('p', 'Checking this goal on your device…'));
+    showReceipts();
+    library.append(actions(back()), receipts, rows);
     focusWorkspaceControl(title);
     try {
       const records = await requests.list();
       if (!active(visit)) return;
       const preserve = measureWorkspaceFocus(rows);
+      loaded = true;
       rows.replaceChildren();
-      if (records.length === 0) rows.append(tag('p', 'No searches kept for this goal yet.'));
-      for (const record of records) {
+      const available = records.filter(record => suppressed.get(record.collection) !== record.originalRead);
+      for (const record of available) {
         const card = tag('article', '', 'retained-summary');
         const open = button('Open search', owner => inspect(record, owner));
         open.setAttribute('aria-label', 'Open search for ' + record.brief.terms + ' · ' + record.collection);
@@ -186,8 +252,9 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         card.append(info, open);
         rows.append(card);
       }
+      showEmpty();
       preserve?.();
-      status.textContent = records.length === 1 ? 'One retained search.' : records.length + ' retained searches.';
+      status.textContent = available.length === 1 ? 'One retained search.' : available.length + ' retained searches.';
     } catch {
       if (!active(visit)) return;
       rows.replaceChildren(tag('p', 'Kareero could not check the retained searches for this goal.'));
@@ -244,50 +311,142 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     detail.hidden = false;
     detail.replaceChildren();
     const title = heading(expected.brief.terms, detail);
+    const filters = tag('p', parameters(expected.brief));
     const provenance = tag('div');
     const result = tag('section');
     const controls = tag('div', '', 'actions');
-    const exit = owner ? button('Back to retained searches', () => {
-      if (!active(visit) || !library.contains(owner)) return;
+    const removal = tag('div', '', 'retained-removal');
+    let destination: HTMLElement | undefined = owner;
+    let consumed = false;
+
+    function returnToShelf(restore: boolean, message = '') {
+      if (!active(visit)) return;
+      if (!owner) {
+        backToSearch(false, restore);
+        status.textContent = message;
+        return;
+      }
       ++generation;
       reading.dispose();
+      retireDisplay();
       detail.hidden = true;
       host.append(status);
       detail.replaceChildren();
       library.hidden = false;
-      status.textContent = '';
-      focusWorkspaceControl(owner);
-    }) : back();
+      showReceipts();
+      status.textContent = message;
+      if (restore) {
+        const target = destination?.isConnected ? destination : shelfTitle;
+        if (target?.isConnected) focusWorkspaceControl(target);
+      }
+    }
+    const exit = owner ? button('Back to retained searches', () => returnToShelf(true)) : back();
     const section = tag('h3', 'Page 1 result');
     section.tabIndex = -1;
-    detail.append(tag('p', parameters(expected.brief)), provenance, actions(exit), section, status, result, controls);
+    detail.append(filters, provenance, actions(exit), section, status, result, controls, removal);
     focusWorkspaceControl(title);
 
-    // Check stays on this selection. No acknowledgement, including "settled", is a page.
+    function purge(reference: RetainedRemovalReference) {
+      consumed = true;
+      suppressed.set(reference.collection, reference.originalRead);
+      pendingRemovals.set(reference.operation, reference);
+      const card = owner?.closest('.retained-summary');
+      destination = card?.nextElementSibling?.querySelector('button') ?? shelfTitle;
+      card?.remove();
+      title.textContent = 'Retained search';
+      section.hidden = true;
+      filters.remove();
+      provenance.replaceChildren();
+      result.replaceChildren();
+      controls.replaceChildren();
+    }
+
+    // Only deliberate Open may issue row operations. Checking the first request
+    // after consent is always passive, even if Confirm lost its reply.
     let pending = false;
-    async function check(source?: HTMLButtonElement) {
-      if (!active(visit) || pending) return;
+    let held = false;
+    let writing = false;
+    async function check(source?: HTMLButtonElement, deliberate = false) {
+      if (!active(visit) || pending || held || writing || consumed) return;
       pending = true;
-      source?.setAttribute('aria-disabled', 'true');
+      retireDisplay();
+      for (const control of controls.querySelectorAll('button')) control.setAttribute('aria-disabled', 'true');
       const read = reading.begin(source);
-      status.textContent = 'Checking page 1 on this device…';
+      status.textContent = deliberate ? 'Opening this retained search…' : 'Checking page 1 on this device…';
       const next = tag('div');
       let summary: string;
       let stamp: HTMLElement | undefined;
       let complete = false;
+      let verified = false;
+      let page: RetainedDisplay | undefined;
+      let install: (() => void) | undefined;
+      const selection = { collection: expected.collection, originalRead: expected.originalRead };
       try {
-        const { header, result: reply } = await requests.open({
-          collection: expected.collection, originalRead: expected.originalRead,
-        });
-        if (!active(visit)) return;
-        if (!sameOriginal(expected, header)) throw new Error('Different retained search');
-        stamp = identity(header);
-        summary = outcome(next, reply);
-        complete = reply.status === 'page';
+        const api = deliberate ? rowActions : undefined;
+        if (api) page = await api.display(selection);
+        const first = page ?? await requests.open(selection);
+        if (!active(visit)) {
+          if (api && page) void api.dismiss(page.display).catch(() => {});
+          return;
+        }
+        if (!sameOriginal(expected, first.header)) throw new Error('Different retained search');
+        stamp = identity(first.header);
+        complete = first.result.status === 'page';
+        if (api && page) {
+          const opened = page;
+          let decision: { dispose(): void } | undefined;
+          leaveDisplay = () => {
+            decision?.dispose();
+            if (!consumed) void api.dismiss(opened.display).catch(() => {});
+          };
+          function disableChecks(value: boolean) {
+            for (const control of controls.querySelectorAll('button')) {
+              if (value) control.setAttribute('aria-disabled', 'true');
+              else control.removeAttribute('aria-disabled');
+            }
+          }
+          const choices = retainedListingActions({
+            api, page: opened, button, status, refresh, active: () => active(visit) && !consumed,
+            busy(value) {
+              writing = value;
+              disableChecks(value);
+              const trigger = removal.querySelector('button');
+              if (value) trigger?.setAttribute('aria-disabled', 'true');
+              else trigger?.removeAttribute('aria-disabled');
+            },
+          });
+          if (opened.actions.length) next.append(tag('p',
+            'Check saved items on this device to see the result of a save, even after you forget the search.', 'supporting'));
+          summary = outcome(next, first.result, choices.add);
+          install = () => {
+            decision = mountRetainedRemoval(removal, {
+              api, page: opened, status, goalTitle, filters: parameters(expected.brief),
+              active: () => active(visit), purge,
+              hold(value) {
+                held = value;
+                choices.hold(value);
+                disableChecks(value);
+              },
+              removed(reference, _initiator, restore) {
+                pendingRemovals.delete(reference.operation);
+                returnToShelf(restore, 'Retained search removed.');
+              },
+            });
+          };
+        } else {
+          summary = outcome(next, first.result);
+        }
+        verified = true;
       } catch {
         if (!active(visit)) return;
+        if (page && rowActions) {
+          if (leaveDisplay) retireDisplay();
+          else void rowActions.dismiss(page.display).catch(() => {});
+        }
         summary = 'Kareero could not verify the page 1 result.';
-        next.append(tag('p', 'Check this original search again on this device. Checking does not contact Panta.'));
+        next.replaceChildren(tag('p', deliberate
+          ? 'Go back to review the retained searches for this goal.'
+          : 'Check this original search again on this device. Checking does not contact Panta.'));
       }
       pending = false;
       function show() {
@@ -295,7 +454,11 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         if (stamp && !provenance.childElementCount) provenance.append(stamp);
         result.replaceChildren(next);
         controls.replaceChildren();
-        if (!complete) controls.append(button('Check page 1 result', action => void check(action)));
+        if (!complete && (!deliberate || verified))
+          controls.append(button('Check page 1 result', action => void check(action)));
+        if (verified && !deliberate && rowActions)
+          controls.append(button('Open retained search', action => void check(action, true)));
+        if (verified) install?.();
         status.textContent = expected.brief.terms + ' · Search ' + expected.collection + ' · ' + summary;
       }
       const selected = doc.getSelection();
@@ -325,7 +488,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       if (active(visit)) await check();
     }
     if (sendConsent) void confirmAndCheck(sendConsent);
-    else void check();
+    else void check(undefined, !!owner && !!rowActions);
   }
 
   return {

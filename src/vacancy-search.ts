@@ -112,7 +112,7 @@ export function mountVacancySearch(
   const body = el('div');
   host.replaceChildren(body, status);
   const retained = entry && retention
-    ? mountRetainedSearch(host, body, status, retention, { cantons, geography, unresolved: unresolvedReasons }, references)
+    ? mountRetainedSearch(host, body, status, retention, { cantons, geography, unresolved: unresolvedReasons }, references, () => { void refreshShelf(); })
     : undefined;
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));

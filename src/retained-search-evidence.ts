@@ -1,4 +1,5 @@
 import type { RetainedHeader } from './retained-search-entry';
+import type { RetainedRowAction } from './retained-search-actions';
 import type { RetainedLead, RetainedResult, RetainedReview } from './retained-search-requests';
 import type { UnresolvedReason } from './vacancy-reads';
 
@@ -55,7 +56,8 @@ export function retainedEvidence(doc: Document, labels: Labels) {
       tag('p', 'Save the terms, filters and results with this goal. Opening the saved search does not contact Panta.'));
   }
 
-  function listing(lead: RetainedLead, reasons?: UnresolvedReason[]) {
+  type Offer = (article: HTMLElement, lead: RetainedLead, kind: RetainedRowAction['kind']) => void;
+  function listing(lead: RetainedLead, offer?: Offer, reasons?: UnresolvedReason[]) {
     const article = tag('article', '', 'retained-listing');
     article.append(tag('h4', lead.title), tag('p', [lead.employer ?? 'Employer unknown',
       lead.locationText, lead.employmentType].filter(Boolean).join(' · ')));
@@ -74,10 +76,11 @@ export function retainedEvidence(doc: Document, labels: Labels) {
       evidence.append(record);
     }
     article.append(evidence);
+    offer?.(article, lead, reasons ? 'keepSource' : 'saveMatch');
     return article;
   }
 
-  function outcome(parent: HTMLElement, result: RetainedResult) {
+  function outcome(parent: HTMLElement, result: RetainedResult, offer?: Offer) {
     if (result.status === 'unresolvedDebit') return 'Page 1 attempt recorded. Whether it was sent is unknown.';
     const observed = tag('p', 'Recorded on this device · ', 'supporting');
     observed.append(time(result.observedMs));
@@ -108,10 +111,10 @@ export function retainedEvidence(doc: Document, labels: Labels) {
         facts([['Returned query', result.echoedQuery], ['Interpreted terms', result.interpretedTerms.join(', ') || 'Not reported']]));
     }
     if (result.hasMore) parent.append(tag('p', 'Panta reported another page. Only page 1 was requested.'));
-    if (result.leads.length) parent.append(tag('h3', 'Matches'), ...result.leads.map(item => listing(item)));
+    if (result.leads.length) parent.append(tag('h3', 'Matches'), ...result.leads.map(item => listing(item, offer)));
     if (result.unresolved) {
       parent.append(tag('h3', 'Needs verification'),
-        ...result.unresolvedLeads.map(item => listing(item.lead, item.reasons)));
+        ...result.unresolvedLeads.map(item => listing(item.lead, offer, item.reasons)));
       const missing = result.unresolved - result.unresolvedLeads.length;
       if (missing > 0) parent.append(tag('p', String(missing) + ' unresolved without enough detail to identify a listing.'));
     }

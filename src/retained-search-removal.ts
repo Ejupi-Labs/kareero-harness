@@ -176,13 +176,15 @@ export function mountRetainedRemoval(area: HTMLElement, options: RemovalOptions)
     const progress = title('Removing retained search');
     panel.replaceChildren(progress);
     focusIf(focus, progress);
-    const returnFocus = focusOwner(progress);
     try { purge({ ...exact }); }
     catch {
-      if (owns()) block('The retained view could not be prepared for removal.', returnFocus());
+      if (owns()) block('The retained view could not be prepared for removal.', focus && doc.activeElement === progress);
       return;
     }
     if (!owns()) return;
+    // Removing the result can shorten the page and clamp its previous scroll position.
+    // Capture the return position only once this deliberate update is complete.
+    const returnFocus = focusOwner(progress);
     let result: RetainedForgetStatus = 'uncertain';
     try { result = await api.confirmForget(page.display, exact.operation); }
     catch { /* The same operation may have committed. Only Check can resolve it. */ }
