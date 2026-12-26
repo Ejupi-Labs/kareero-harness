@@ -343,6 +343,35 @@ fn first_charge(db: &Connection, first: &Uuid) -> Result<(), PrivateStoreUnavail
     require(coherent)
 }
 
+// BEGIN EXCLUSIVE can make the pager consume the original empty-file
+// witness before it hands control to the schema writer. Keep that admission
+// for this connection only. A second call must prove its own fresh pair.
+struct InitialHistory<'a, G> {
+    owner: &'a G,
+    started: std::cell::Cell<bool>,
+}
+
+impl<G: PreparedPairCustody> PreparedPairCustody for InitialHistory<'_, G> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.owner.originals_current(at)
+    }
+
+    fn owns_empty_panta_history(&self) -> bool {
+        self.started.get() || self.owner.owns_empty_panta_history()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        if self.started.get()
+            || !self.owner.owns_empty_panta_history()
+            || !self.owner.admit_content_writes()
+        {
+            return false;
+        }
+        self.started.set(true);
+        true
+    }
+}
+
 fn apply<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
@@ -395,7 +424,11 @@ pub fn initialize_panta_history<T>(
     {
         return PreparedPairResult::CheckOriginal;
     }
-    apply(pair, guard, binding, Some(first), change)
+    let initial = InitialHistory {
+        owner: guard,
+        started: std::cell::Cell::new(false),
+    };
+    apply(pair, &initial, binding, Some(first), change)
 }
 
 /// Reserve or settle against a recognized original. No fallback or migration.
