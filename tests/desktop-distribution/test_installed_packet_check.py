@@ -179,6 +179,25 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                     "viewports": [{"width": 960, "height": 700}],
                 }, self.pins, 0))
 
+    def test_manual_shelf_refusals_apply_only_after_link_and_before_listing_open(self):
+        end = check.STEPS.index("manual-listing-opened")
+        reasons = (
+            "listing-shelf-focus", "listing-shelf-geometry", "listing-shelf-activation",
+            "listing-row-exposure", "listing-assessment-control", "listing-evidence",
+        )
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                receipt = check.new_receipt(self.pins)
+                receipt.update(outcome="FAIL", reason=reason, observations=list(check.STEPS[:end]),
+                               viewports=[{"width": 960, "height": 700}])
+                self.assertEqual(check.checked_result(receipt, self.pins, 0), receipt)
+                self.assertFalse(check.accepted(receipt))
+                self.assertIsNone(check.checked_result(receipt | {"reason": reason + "-private"}, self.pins, 0))
+                self.assertIsNone(check.checked_result(receipt | {"coordinates": [10, 10]}, self.pins, 0))
+                for wrong in (end - 1, end + 1):
+                    self.assertIsNone(check.checked_result(
+                        receipt | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)

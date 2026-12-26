@@ -184,12 +184,14 @@ def assignment_projection(result, viewport, *, fault=None):
     return rows
 
 
-def assignment_visit(viewport, *, rejected=None, fault=None):
+def assignment_visit(viewport, *, rejected=None, fault=None, shelf=None):
     driver = window.Window.__new__(window.Window)
     driver.client = Mock(return_value=viewport)
     driver.type = Mock()
     driver.active = Mock()
-    driver.disclose = Mock(side_effect=CheckFailure("reached assessment"))
+    if shelf is None:
+        driver.disclose = Mock(side_effect=CheckFailure("reached assessment"))
+    driver.listing_ref = None
     driver.mark = Mock()
     events = []
     phase = None
@@ -197,6 +199,8 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
     samples = count()
 
     def snapshot():
+        if phase == "manual shelf":
+            return shelf.snapshot()
         assert phase in (SAVE_RESULT, LINK_RESULT)
         strict = getattr(driver, "_form_observation", False)
         events.append((phase, "owned snapshot" if strict else "ordinary snapshot"))
@@ -224,6 +228,9 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
 
     def click(name, reason="control-unavailable", roles=window.BUTTONS):
         nonlocal phase, scrolled
+        if phase == "manual shelf":
+            events.append((phase, name))
+            raise CheckFailure("reached assessment")
         if phase is not None:
             return window.Window.click(driver, name, reason, roles)
         if name == "Save listing":
@@ -235,10 +242,12 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
 
     def key(name, reason):
         nonlocal phase
+        if phase == "manual shelf":
+            return shelf.key(name, reason)
         assert phase in (SAVE_RESULT, LINK_RESULT) and reason == "listing-link"
         events.append((phase, name))
         if name == "Return":
-            phase = None
+            phase = "manual shelf" if phase == LINK_RESULT and shelf is not None else None
 
     def wheel(*_):
         nonlocal scrolled
@@ -252,6 +261,112 @@ def assignment_visit(viewport, *, rejected=None, fault=None):
     driver.key = key
     driver.wheel = wheel
     return driver, events
+
+
+class ManualShelf:
+    def __init__(self, fault):
+        self.fault = fault
+        self.keys = []
+        self.focused = False
+        self.expanded = fault in ("expanded without rows", "expanded with hidden rows")
+        self.action = f"Assess for this goal for {window.TITLE}, entered manually, listing {LISTING}"
+        self.prepare = f"Prepare application packet for {window.TITLE}, entered manually, listing {LISTING}"
+
+    def key(self, key, reason):
+        self.keys.append(key)
+        if key == "Tab":
+            if self.fault == "input lost during traversal":
+                raise CheckFailure("window-input")
+            self.focused = self.fault != "unreachable"
+        elif key == "Return":
+            if self.fault == "activation refused":
+                raise CheckFailure(reason)
+            self.expanded = True
+        else:
+            raise AssertionError(f"Unexpected shelf key {key}")
+
+    def snapshot(self):
+        if self.focused and self.fault == "window lost":
+            raise CheckFailure("window-identity")
+        states = ENABLED | {"FOCUSABLE"}
+        if self.focused:
+            states |= {"FOCUSED"}
+        if self.expanded:
+            states |= {"EXPANDED"}
+        rect = (10, 680, 500, 35) if self.fault == "clipped" else (10, 10, 500, 35)
+        name = "Entered manually, 1 linked"
+        if self.focused and self.fault == "changed":
+            name = "Entered manually, 2 linked"
+        rows = [record(name, "push button", rect=rect, states=states)]
+        if not self.expanded or self.fault == "expanded without rows":
+            return rows
+
+        row_states = ENABLED - {"VISIBLE", "SHOWING"} if self.fault == "expanded with hidden rows" else ENABLED
+        action = self.action if self.fault != "wrong action" else self.action.removesuffix(LISTING) + "unverified"
+        rows += [record(action, "push button", states=row_states),
+                 record(self.prepare, "push button", states=row_states)]
+        if self.fault == "duplicate action":
+            rows.append(record(action, "push button", states=row_states))
+        values = (window.TITLE, window.EMPLOYER, window.ADDRESS, window.EXCERPT, "Source unverified", "Entered manually")
+        rows += [record(value, states=row_states) for value in values if value != self.fault]
+        return rows
+
+
+class LinkedManualShelfControls(unittest.TestCase):
+    def exercise(self, fault, expected):
+        shelf = ManualShelf(fault)
+        driver, events = assignment_visit((0, 0, 960, 700), shelf=shelf)
+        ticks = count()
+        with (patch.object(window.time, "sleep"),
+              patch.object(window.time, "monotonic", side_effect=lambda: next(ticks) / 10),
+              self.assertRaises(CheckFailure) as refused):
+            driver.prepare()
+        self.assertEqual(str(refused.exception), expected)
+        driver.mark.assert_any_call("listing-linked")
+        if expected != "reached assessment":
+            self.assertNotIn(call("manual-listing-opened"), driver.mark.call_args_list)
+            self.assertNotIn(("manual shelf", shelf.action), events)
+        self.assertLessEqual(shelf.keys.count("Return"), 1)
+        return shelf, driver, events
+
+    def test_listing_shelf_focus_and_geometry_fail_before_return(self):
+        for fault, reason in (("unreachable", "listing-shelf-focus"), ("changed", "listing-shelf-focus"),
+                              ("clipped", "listing-shelf-geometry")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertIn("Tab", shelf.keys)
+                self.assertNotIn("Return", shelf.keys)
+
+    def test_listing_shelf_preserves_input_and_identity_refusals(self):
+        for fault, reason in (("input lost during traversal", "window-input"), ("window lost", "window-identity")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertNotIn("Return", shelf.keys)
+
+    def test_listing_shelf_activation_and_row_exposure_are_distinct(self):
+        for fault, reason, returns in (
+            ("activation refused", "listing-shelf-activation", 1),
+            ("expanded without rows", "listing-row-exposure", 0),
+            ("expanded with hidden rows", "listing-row-exposure", 0),
+        ):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertEqual(shelf.keys.count("Return"), returns)
+
+    def test_listing_shelf_checks_exact_assessment_control_and_ordinary_evidence(self):
+        for fault, reason in (("wrong action", "listing-assessment-control"),
+                              ("duplicate action", "listing-assessment-control"),
+                              (window.EXCERPT, "listing-evidence")):
+            with self.subTest(fault=fault):
+                shelf, _, _ = self.exercise(fault, reason)
+                self.assertEqual(shelf.keys.count("Return"), 1)
+
+    def test_listing_shelf_ordinary_visit_opens_once_and_preserves_listing_identity(self):
+        shelf, driver, events = self.exercise(None, "reached assessment")
+        self.assertEqual(shelf.keys, ["Tab", "Return"])
+        self.assertEqual(driver.listing_ref, LISTING)
+        self.assertEqual(events[-1], ("manual shelf", shelf.action))
+        driver.mark.assert_any_call("manual-listing-opened")
 
 
 class Observations(unittest.TestCase):
