@@ -62,6 +62,68 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                                     cwd=stage, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_staged_readers_keep_reviewed_folder_imports_inside_the_browser_route(self):
+        driver = Path(__file__).parent
+        browser_runner = (driver / "run_installed_inbox.sh").read_text(encoding="utf-8")
+        manual_runner = (driver / "run_installed_packet.sh").read_text(encoding="utf-8")
+        common = re.search(r'for source in (.*?)"\$\{extra_sources\[@\]\}"', browser_runner, re.S)
+        documents = re.search(r'extra_sources=\(([^)]+)\)', browser_runner)
+        manual = re.search(r'for source in ([^;\n]+); do', manual_runner)
+        self.assertIsNotNone(common)
+        self.assertIsNotNone(documents)
+        self.assertIsNotNone(manual)
+        probe = """
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+
+stage = Path(sys.argv[1])
+route = sys.argv[2]
+sys.path.insert(0, str(stage))
+gi = ModuleType("gi")
+gi.repository = ModuleType("gi.repository")
+gi.repository.GLib = SimpleNamespace(Error=type("SyntheticGLibError", (Exception,), {}))
+sys.modules.update({"gi": gi, "gi.repository": gi.repository, "pyatspi": ModuleType("pyatspi")})
+import installed_form_reader as reader
+
+assert Path(reader.__file__).parent == stage
+assert "installed_capture_window" not in sys.modules
+sys.argv = ["installed_form_reader.py", "42", "42"]
+if route == "browser":
+    class FolderRequest:
+        def read(self, limit):
+            assert limit == reader.MAX_REPLY + 1
+            capture = sys.modules["installed_capture_window"]
+            assert Path(capture.__file__).parent == stage
+            assert callable(capture.reviewed_folder_receipt_projection)
+            assert Path(sys.modules["installed_desktop_window"].__file__).parent == stage
+            raise ValueError("reviewed-word-folder-field")
+
+    sys.stdin = SimpleNamespace(buffer=FolderRequest())
+    sys.argv.extend(["reviewed-folder", "0", "0", "850", "690"])
+else:
+    def refuse_owner(pid, generation):
+        assert (pid, generation) == (42, "42")
+        assert "installed_capture_window" not in sys.modules
+        raise ValueError("reader-owner")
+
+    reader.original_process = refuse_owner
+    assert reader.main() == 1
+    sys.argv.append("--manual-history")
+raise SystemExit(reader.main())
+"""
+        for route, leaves, expected in (
+                ("browser", (common[1] + " " + documents[1]).split(), "reviewed-word-folder-field"),
+                ("manual", manual[1].split(), "reader-fault:owner")):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as stage:
+                for leaf in leaves:
+                    self.assertRegex(leaf, r"^[a-z_]+\.py$")
+                    shutil.copyfile(driver / leaf, Path(stage) / leaf)
+                result = subprocess.run([sys.executable, "-ISB", "-c", probe, stage, route],
+                                        cwd=stage, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, expected), result.stderr)
+                self.assertEqual(result.stderr, "")
+
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
