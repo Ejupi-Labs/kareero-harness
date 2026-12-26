@@ -1537,13 +1537,14 @@ def leave_private_editor(app, company, panel, original):
                 raise
             if error.reason == 'company-draft-tree':
                 refuse('tree')
-            if stage == 'traversal' and error.reason in NOTE_FORM_REASONS and error.reason.endswith('-visibility'):
+            if error.reason in NOTE_FORM_REASONS and error.reason.endswith('-visibility'):
                 refuse('visibility')
             refuse(fault)
 
     def application(tree, before=None):
         anchors = checked('identity', lambda: application_anchors(tree, company, 'control'))
-        parent = anchors[2]['path']
+        application, heading = anchors[-2:]
+        parent = application['path']
         controls = [row for row in tree if row['role'] in BUTTONS and row['name'] == prepare_label]
         if len(controls) != 1:
             if not controls and before is None:
@@ -1553,21 +1554,43 @@ def leave_private_editor(app, company, panel, original):
         if not inside(action, parent):
             refuse('identity')
         expected = checked('identity', lambda: anchor_bindings((*anchors, action), 'control'))
-        if (before is not None and before != expected
-                or len({identity for identity, _ in expected}) != len(expected)
+        fault = 'control' if stage == 'traversal' else 'ownership'
+        status, words = checked(fault, lambda: application_status(tree, application, heading, 'control'))
+        observed = expected, status
+        original_slots = (*expected, *((status,) if status is not None else ()))
+        if (before is not None and before != observed
+                or len({identity for identity, _ in original_slots}) != len(original_slots)
                 or any(sum(row.get('identity') == identity for row in tree) != 1
-                       or sum(row['path'] == path for row in tree) != 1 for identity, path in expected)):
+                       or sum(row['path'] == path for row in tree) != 1 for identity, path in original_slots)):
             refuse('identity')
-        if stage == 'traversal' and not ENABLED <= action['states']:
-            refuse('visibility' if 'VISIBLE' not in action['states'] else 'control')
-        return action, expected
+        stages = (INTRODUCTION_HEADING, 'Review your draft', 'Draft result', 'Saved drafts', 'Leave this draft?')
+        if (words or 'BUSY' in application['states']
+                or any(inside(row, parent) and 'VISIBLE' in row['states']
+                       and row['role'] in (*NAMED_REGIONS, 'heading')
+                       and any(label in values(row) for label in stages) for row in tree)):
+            refuse(fault)
+        if not ENABLED <= action['states']:
+            refuse('visibility' if 'VISIBLE' not in action['states'] else fault)
+        return action, observed
 
     def editor(tree):
         note, branch, anchors = checked('identity', lambda: later_note_editor_anchors(tree, panel, note_anchors))
         if ('BUSY' in note['states'] or any('VISIBLE' not in row['states'] for row in branch
                                           if row['name'] in ('Your private note', 'Save note', 'Cancel'))):
             refuse('visibility')
-        field = checked('control' if stage == 'traversal' else 'ownership', lambda: scoped_control(tree, panel, 'Your private note', ENTRIES))
+        original_form = proof[2]
+        if original_form is not None and original_form.route == 'structural':
+            slots = set((*original_form.controls, *original_form.form_path, *original_form.anchors))
+            bound_rows = [row for row in branch if (row.get('identity'), row['path']) in slots]
+            if (len(bound_rows) == len(slots)
+                    and all(sum(candidate.get('identity') == row['identity'] for candidate in tree) == 1
+                            and sum(candidate['path'] == row['path'] for candidate in tree) == 1
+                            for row in bound_rows)
+                    and any('VISIBLE' in row['states'] and 'SHOWING' not in row['states'] for row in bound_rows)):
+                refuse('visibility')
+        context = ('recheck', tuple(identity for identity, _ in note_anchors[-2:]))
+        field = checked('control' if stage == 'traversal' else 'ownership',
+                        lambda: scoped_control(tree, panel, 'Your private note', ENTRIES, description_context=context))
         current = checked('identity', lambda: editor_proof(tree, panel, field, anchors))
         if current != proof:
             refuse('identity')
@@ -1596,7 +1619,7 @@ def leave_private_editor(app, company, panel, original):
                 checked('focus', lambda: keyboard(app))
                 break
             owners = [row for row in inventory if 'FOCUSED' in row['states'] and row['role'] not in NOTE_FOCUS_CONTAINERS]
-            company_path = binding[0][1]
+            company_path = binding[0][0][1]
             if len(owners) != 1 or not inside(owners[0], company_path):
                 refuse('focus')
             checked('focus', lambda: require_bound_note_focus(inventory, owners[0]))
