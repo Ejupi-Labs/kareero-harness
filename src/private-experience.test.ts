@@ -95,6 +95,67 @@ test('requires a current owner before releasing a late reply', async () => {
   expect(root.querySelector('textarea,b')).toBeNull();
 });
 
+test.each([
+  { name: 'Add note', saved: null, height: 480, top: 222, fieldHeight: 144 },
+  { name: 'Edit note', saved: 'My first visit', height: 480, top: -30, fieldHeight: 144 },
+  { name: 'Edit note', saved: 'Long note', height: 260, top: -70, fieldHeight: 340 },
+])('reveals $name once with its original company and writing controls at $height px', async ({
+  name, saved, height, top, fieldHeight,
+}) => {
+  const { root, port } = mount({ open: async () => ready('first', saved) }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  const employer = root.querySelector('.private-experience-employer')!;
+  const privacy = employer.nextElementSibling!;
+  let offset = 300;
+  vi.stubGlobal('visualViewport', { offsetTop: 0, height });
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => offset);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number) => {
+    if (typeof options !== 'number') offset = options.top ?? offset;
+  });
+  const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus');
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const rect = (y: number, h: number) => new DOMRect(30, top + 300 - offset + y, 360, h);
+    if (this === employer) return rect(0, 24);
+    if (this === privacy) return rect(32, 48);
+    if (this.matches('label')) return rect(88, 24);
+    if (this.matches('textarea')) return rect(118, fieldHeight);
+    if (this.matches('button, .private-experience-actions')) return rect(130 + fieldHeight, 36);
+    return rect(0, 0);
+  });
+  try {
+    find(name).click();
+    const field = root.querySelector('textarea')!;
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe(saved ?? '');
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(employer.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(field.labels![0].getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(field.getBoundingClientRect().top + 50).toBeLessThanOrEqual(height);
+    if (fieldHeight < height) {
+      expect(field.getBoundingClientRect().bottom + 6).toBeLessThanOrEqual(height);
+      for (const action of ['Save note', 'Cancel']) {
+        expect(find(action).getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+      }
+    }
+    expect(scroll).toHaveBeenCalledTimes(1);
+    offset += 80;
+    window.dispatchEvent(new Event('scroll'));
+    field.select();
+    find('Save note').focus();
+    await settle();
+    expect(document.activeElement).toBe(find('Save note'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(port.save).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 test('retires ordinary note progress and ignores a pending save when the owner leaves', async () => {
   let resolve!: (note: NoteResult) => void;
   const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(done => { resolve = done; }));
