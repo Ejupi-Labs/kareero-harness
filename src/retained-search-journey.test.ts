@@ -6,7 +6,7 @@ import { createRetainedSearchRequests } from './retained-search-requests';
 import { briefFields, createVacancyAdapter } from './vacancy-reads';
 
 const id = (n: number) => '87000000-0000-4000-8000-' + String(n).padStart(12, '0');
-const goal = { id: id(1), title: 'Water quality in Basel', aim: null, createdAt: '2026-09-24T10:01:00Z' };
+const goal = { id: id(1), title: 'Water quality in Basel', aim: null, createdAt: '2026-09-24T10:01:00.123456Z' };
 const session: AgentSnapshot = {
   goalId: goal.id, revision: 0, context: { note: '', selectedVacancyId: null, selectedVacancy: null }, plan: [], events: [],
   vacancies: [], assessment: null, packet: null, applications: [], turns: [],
