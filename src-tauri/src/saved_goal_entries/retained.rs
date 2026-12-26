@@ -4,6 +4,8 @@
     dead_code,
     reason = "The internal first-use flow is not registered for IPC"
 )]
+mod forget;
+
 use super::{Caller, Current, Entries, Entry, Route, Unavailable};
 use panta_source::{
     AccessError, CurrentRetainedGoal, FirstSend, HandoffDecision, RetainedEntryStamp,
@@ -29,6 +31,7 @@ pub(crate) struct RetainedReview {
 #[derive(Default)]
 pub(super) struct RetainedEntry {
     pending: Option<Pending>,
+    visit: Option<forget::FirstVisit>,
 }
 
 struct Pending {

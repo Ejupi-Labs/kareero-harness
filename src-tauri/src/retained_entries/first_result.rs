@@ -16,6 +16,7 @@ type FirstSelection = (Uuid, Uuid);
 
 pub(super) struct ComputedFirst {
     owner: Entry,
+    request: Uuid,
     handle: Uuid,
     selection: FirstSelection,
     origin: RetainedShelfOrigin,
@@ -31,7 +32,7 @@ impl Entries {
         handle: Uuid,
         selection: FirstSelection,
     ) -> Result<ComputedFirst, Unavailable> {
-        let owner = self.get(caller, handle)?;
+        let (owner, request) = self.begin_retained_display(caller, handle)?;
         let current = || self.get(caller, handle).is_ok();
         let (origin, witness, reply) = owner.with_original_retained(current, |active| {
             let origin = active.pin_shelf()?;
@@ -47,6 +48,7 @@ impl Entries {
         self.get(caller, handle)?;
         Ok(ComputedFirst {
             owner,
+            request,
             handle,
             selection,
             origin,
@@ -66,40 +68,60 @@ impl Entries {
         selection: FirstSelection,
         computed: ComputedFirst,
     ) -> Result<Response, Unavailable> {
+        self.release_displayed_first(caller, handle, selection, computed)
+            .map(|(response, _)| response)
+    }
+
+    pub(super) fn release_displayed_first(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        selection: FirstSelection,
+        computed: ComputedFirst,
+    ) -> Result<(Response, Uuid), Unavailable> {
         if &computed.owner.caller != caller
             || computed.handle != handle
             || computed.selection != selection
         {
             return Err(Unavailable);
         }
-        self.with_locked_entry(caller, handle, |entry| {
-            if !Arc::ptr_eq(&entry.goal, &computed.owner.goal) {
-                return Err(Unavailable);
-            }
-            entry.with_original_retained(
-                || true,
-                |active| {
-                    let serialized = active.with_original_first_selection(
-                        &computed.origin,
-                        selection.0,
-                        selection.1,
-                        |header, result, witness| {
-                            if witness != computed.witness {
-                                return Err(AccessError::NoCurrentReview);
-                            }
-                            let reply = project(header, result)?;
-                            if reply != computed.reply {
-                                return Err(AccessError::NoCurrentReview);
-                            }
-                            serde_json::to_string(&reply)
-                                .map_err(|_| AccessError::LocalStateUnavailable)
-                        },
-                    )?;
-                    active.verify_shelf_origin(&computed.origin)?;
-                    Ok(Response::new(serialized))
-                },
-            )
-        })
+        self.release_retained_display(
+            caller,
+            handle,
+            computed.request,
+            computed.origin,
+            computed.witness,
+            |entry, origin, expected| {
+                if !Arc::ptr_eq(&entry.goal, &computed.owner.goal) {
+                    return Err(Unavailable);
+                }
+                entry.with_original_retained(
+                    || true,
+                    |active| {
+                        let (serialized, brief) = active.with_original_first_selection(
+                            origin,
+                            selection.0,
+                            selection.1,
+                            |header, result, witness| {
+                                if &witness != expected {
+                                    return Err(AccessError::NoCurrentReview);
+                                }
+                                let brief = header.brief.clone();
+                                let reply = project(header, result)?;
+                                if reply != computed.reply {
+                                    return Err(AccessError::NoCurrentReview);
+                                }
+                                serde_json::to_string(&reply)
+                                    .map(|json| (json, brief))
+                                    .map_err(|_| AccessError::LocalStateUnavailable)
+                            },
+                        )?;
+                        active.verify_shelf_origin(origin)?;
+                        Ok((Response::new(serialized), brief))
+                    },
+                )
+            },
+        )
     }
 }
 
