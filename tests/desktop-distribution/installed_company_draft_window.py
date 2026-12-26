@@ -315,6 +315,9 @@ def scoped_control(tree, heading, label, roles=BUTTONS, *, description_context=N
         company, _ = heading
         expected_values = (company, NOTE_PRIVACY)
         need('EDITABLE' in selected['states'], 'control')
+        # An unnamed peer can share the note label. Never choose by name alone.
+        need(all(row is selected or row['role'] not in ENTRIES or
+                 not {'VISIBLE', 'EDITABLE'} <= row['states'] for row in branch), 'control')
         if selected.get('note_description_present') is False and 'note_native_description' in selected:
             try:
                 native_note_form(tree, heading, selected, branch, expected_values, description_context)
