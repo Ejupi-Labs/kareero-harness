@@ -1,6 +1,7 @@
 """Refusal controls for the independent native first-reservation observer."""
 
-from contextlib import closing, nullcontext
+from collections import defaultdict
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 import re
 import shutil
@@ -484,6 +485,102 @@ class FirstReservationControls(unittest.TestCase):
                     actor.begin('WRITER HELD store-begin')
 
 
+class GuardFirstSchedule(unittest.TestCase):
+    def exercise(self, route, fault=None):
+        import first_reservation as first
+
+        events = []
+        run = SimpleNamespace(report=defaultdict(int, schema="linux-saved-cv-v9"), no_actors=Mock())
+        held = {first.ORIGINAL: "original", first.LOCK: "lock", first.LEDGER: "uncommitted"}
+        committed = {**held, first.LEDGER: "committed"}
+        case = SimpleNamespace(root=Path("/fixture"), unchanged=Mock(),
+                               snapshot=Mock(side_effect=(held, committed)))
+        material = ["original review"]
+        opened_movements = 0
+
+        @contextmanager
+        def movement(_):
+            nonlocal opened_movements
+            opened_movements += 1
+            reopened = opened_movements == 2
+            watch = Mock()
+            watch.add.return_value = 17
+            def drain():
+                if not reopened:
+                    return []
+                events.append("reopen-close-read")
+                return [] if fault == "close" else [(17, 0x10, 0, b"")]
+            watch.drain.side_effect = drain
+            yield watch
+
+        @contextmanager
+        def actor(owner, specimen, mode):
+            events.append(("enter", mode))
+            target = Mock(run=owner, case=specimen, mode=mode)
+            if fault == "substitution" and mode == "reserve-recorded":
+                target.case = object()
+            def pause(point, *_):
+                events.append((mode, point))
+                if fault == "reopen" and point == "passages-reopened":
+                    raise observe.Refusal("RESERVATION_SEQUENCE")
+            target.paused.side_effect = pause
+            target.reply.side_effect = lambda: events.append((mode, "reply"))
+            target.payload.return_value = "proof"
+            target.prepared.side_effect = lambda: events.append("writer-prepared")
+            target.begin.side_effect = lambda outcome: events.append(("writer", outcome))
+            try:
+                yield target
+            finally:
+                events.append(("exit", mode))
+
+        def ledger(*args, **kwargs):
+            events.append("ledger")
+            return None
+
+        with ExitStack() as patches:
+            patches.enter_context(patch.object(publication, "Movement", side_effect=movement))
+            for name, options in (
+                ("prepared_original", {"return_value": (held, material, {}, "generation")}),
+                ("choose_passages", {"return_value": (held, ("claim", "positions", "rows"))}),
+                ("ReservationActor", {"side_effect": actor}), ("WriterActor", {"side_effect": actor}),
+                ("ledger", {"side_effect": ledger}), ("unchanged_files", {}),
+                ("materials_rows", {"return_value": material}), ("require_actor_inode", {}),
+                ("reserved_owner", {"return_value": None}), ("verify_writer_result", {"return_value": (committed, material)}),
+                ("settle_case", {}),
+            ):
+                patches.enter_context(patch.object(first, name, **options))
+            if fault is None:
+                first.guard_first(run, case, route, None)
+            else:
+                with self.assertRaises(observe.Refusal):
+                    first.guard_first(run, case, route, None)
+        return events, run.report
+
+    def test_writer_prepares_after_verified_reopen_and_resumes_after_both_reservation_actors(self):
+        for route, first_role in (("campaign", "reserve-recorded"), ("panta", "race-lose")):
+            with self.subTest(route=route):
+                events, report = self.exercise(route)
+                self.assertEqual(events[0], ("enter", first_role))
+                self.assertLess(events.index(("reserve-recorded", "passages-reopened")), events.index("reopen-close-read"))
+                self.assertLess(events.index("reopen-close-read"), events.index("ledger"))
+                self.assertLess(events.index("ledger"), events.index(("enter", "guard-first")))
+                self.assertEqual(events.count("writer-prepared"), 1)
+                self.assertLess(events.index("writer-prepared"), events.index(("race-lose", "reservation-refused")))
+                self.assertLess(events.index(("race-lose", "reservation-refused")), events.index(("writer", "WRITER BLOCKED")))
+                resume = events.index(("writer", "WRITER HELD store-begin"))
+                self.assertLess(events.index(("exit", "reserve-recorded")), resume)
+                self.assertLess(events.index(("exit", "race-lose")), resume)
+                self.assertLess(resume, events.index(("exit", "guard-first")))
+                self.assertEqual(report["reservationColdReads"], 2)
+
+    def test_unverified_reopen_close_or_actor_context_never_starts_writer(self):
+        for fault in ("reopen", "close", "substitution"):
+            with self.subTest(fault=fault):
+                events, report = self.exercise("panta", fault)
+                self.assertNotIn(("enter", "guard-first"), events)
+                self.assertEqual(report["reservationWriterGuardFirstBlocks"], 0)
+
+
 class GuardFirstSequenceDiagnostics(unittest.TestCase):
     def writer_failure(self, lines, label, *, ordinal=2, route="campaign",
                        schema="linux-saved-cv-v9", teardown=False):
@@ -513,6 +610,13 @@ class GuardFirstSequenceDiagnostics(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 self.writer_failure(lines, label, teardown=True)
+
+    def test_panta_requires_actual_begin_and_preserves_marker_through_teardown(self):
+        self.writer_failure(["WRITER BEFORE store-open", "WRITER BLOCKED"],
+                            "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN",
+                            route="panta", ordinal=4, teardown=True)
+        self.writer_failure(["WRITER BEFORE store-open", "WRITER BLOCKED"],
+                            "RESERVATION_SEQUENCE", route="campaign", ordinal=4)
 
     def test_fixed_vocabulary_at_the_actual_actor_predicates(self):
         from first_reservation import ReservationActor, WriterActor, guard_sequence

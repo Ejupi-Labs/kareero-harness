@@ -158,6 +158,23 @@ class PublicationReceiptTests(unittest.TestCase):
             result, record = self.publish_supervised(invalid, exact, status=1)
             self.assertEqual((result, record["refusal"]), (1, "REPORT"))
 
+    def test_panta_guard_first_label_needs_exact_fourth_prefix_and_supervision(self):
+        stop = STEPS.index(("first-reservation", 4)) + 1
+        exact = wire(STEPS[:stop])
+        label = "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN"
+        failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label)
+        result, record = self.publish_supervised(failure, exact, status=1)
+        self.assertEqual((result, record["refusal"], record["cleanup"]), (1, label, "confirmed"))
+        self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+        for progress, status, cleanup in (
+            (wire(STEPS[:stop - 1]), 1, "confirmed"), (wire(STEPS[:stop + 1]), 1, "confirmed"),
+            (wire(STEPS[:stop], EARLIER), 1, "confirmed"), (exact, 0, "confirmed"), (exact, 1, "unconfirmed"),
+        ):
+            with self.subTest(status=status, cleanup=cleanup, progress=progress[-100:]):
+                result, record = self.publish_supervised(failure, progress, status=status, cleanup=cleanup)
+                self.assertEqual((result, record["refusal"], record["cleanup"]),
+                                 (1, "RESERVATION_SEQUENCE", cleanup))
+
     def test_reservation_process_refusals_require_current_matching_supervised_progress(self):
         prefix = wire(STEPS[:TRANSITION])
         refusal = "RESERVATION_PROCESS_WINNER_CHECKPOINT_EOF"
