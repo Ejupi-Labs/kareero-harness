@@ -623,7 +623,8 @@ describe('Save the two reviewed Word files locally', () => {
     expect(group.children).toHaveLength(4);
     expect([heading?.tagName, heading?.textContent]).toEqual(['H3', 'Folder path for this visit']);
     expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(heading);
-    expect(document.getElementById(field.getAttribute('aria-labelledby')!)).toBe(heading);
+    expect(field.hasAttribute('aria-labelledby')).toBe(false);
+    expect(heading.childElementCount).toBe(1);
     const caption = heading.querySelector('label');
     expect(caption?.textContent).toBe(heading.textContent);
     expect(field.id).not.toBe('');
@@ -722,7 +723,11 @@ describe('Save the two reviewed Word files locally', () => {
       const savedMessage = 'Saved CV.docx and Cover letter.docx in a new local folder.';
       expect(savedStatus.textContent).toBe(savedMessage);
       expect(feedback.textContent).toBe('');
-      expect(document.getElementById(pathField!.getAttribute('aria-labelledby')!)?.textContent).toContain('Folder path');
+      const caption = group.querySelector('h3 > label');
+      expect(caption?.textContent).toBe('Folder path for this visit');
+      expect(Array.from(pathField!.labels)).toEqual([caption]);
+      expect(pathField!.hasAttribute('aria-labelledby')).toBe(false);
+      expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(caption?.parentElement);
       expect(f.host.textContent).toMatch(/paste.*file manager/i);
       expect(clipboard).not.toHaveBeenCalled();
       expect(f.available(saveBoth)).toBe(false);

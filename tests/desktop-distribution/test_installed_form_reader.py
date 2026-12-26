@@ -459,6 +459,195 @@ class ReviewedWordReaderTests(unittest.TestCase):
         self.assertEqual(first_field['text'], literal)
         self.assertEqual(first_field['labelled_by'], label.actual_name)
 
+    def final_folder_read(self, *, child_target=True, fault=None, when="first"):
+        # Supply one already scoped snapshot. Decode, receipt projection and both
+        # final live checks use the real reader.
+        from io import BytesIO
+
+        caption = "Folder path for this visit"
+        literal = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        operation = "synthetic-packet-operation"
+        visible = {"VISIBLE", "SHOWING"}
+
+        def element(role, name="", **options):
+            return EmbeddedNode(role, 84, name=name, states=visible, **options)
+
+        child = element("label", text=caption)
+        heading = element("heading", caption, children=[child] if child_target else [])
+        field = EmbeddedNode("entry", 84, name=caption, text=literal,
+                             states=visible | {"FOCUSABLE", "ENABLED", "SENSITIVE"},
+                             labels=(child if child_target else heading,))
+        folder = element("panel", children=[heading, field])
+        copy = element("push button", "Copy folder path")
+        receipt = element("landmark", "Word file save result", children=[
+            element("push button", "Word files saved"),
+            element("status bar", "Saved CV.docx and Cover letter.docx in a new local folder."),
+            copy, folder,
+        ])
+        document = element("document web", children=[element("section", children=[
+            element("heading", "Review Word attachments"),
+            element("paragraph", "Saved operation · " + operation),
+            element("heading", "CV.docx"), element("heading", "Cover letter.docx"), receipt,
+        ])])
+
+        replacement = element("label", text=caption)
+        replacement.parent = heading
+        replacement.get_process_id()
+        replacement.clear_cache()
+        reverse = (field,)
+        last = None
+        generation_changed = False
+        for member in (heading, field, child):
+            def identify(node=member, process=member.get_process_id):
+                nonlocal last
+                last = node
+                return process()
+            member.get_process_id = identify
+
+        def identity(pid):
+            return 1000, 1, "99" if last is child and generation_changed else str(pid)
+
+        child.getRelationSet = lambda: [
+            SimpleNamespace(getRelationType=lambda: "label-for",
+                            getNTargets=lambda: len(reverse), getTarget=lambda i: reverse[i]),
+        ] if reverse else []
+
+        def mutate():
+            nonlocal generation_changed, reverse
+            if fault == "unheld substitute":
+                heading.children = [replacement]
+                field.labels = (replacement,)
+            elif fault == "not sole":
+                heading.children = [child, replacement]
+            elif fault == "moved":
+                child.parent = folder
+            elif fault == "nonzero index":
+                child.index = 1
+            elif fault == "reverse child":
+                heading.getChildAtIndex = lambda _: replacement
+            elif fault == "foreign process":
+                child.pid = 93
+            elif fault == "changed generation":
+                generation_changed = True
+            elif fault == "target changed":
+                field.labels = (heading,)
+            elif fault == "missing target":
+                field.labels = ()
+            elif fault == "additional target":
+                field.labels = (child, heading)
+            elif fault == "additional relation":
+                relation, = field.getRelationSet()
+                field.getRelationSet = lambda: [relation, relation]
+            elif fault == "wrong role":
+                child.role = "paragraph"
+            elif fault == "contradictory name":
+                child.actual_name = "Different caption"
+            elif fault == "changed caption":
+                child.actual_text = "Different caption"
+            elif fault in ("VISIBLE", "SHOWING"):
+                child.actual_states.discard(fault)
+            elif fault in ("EDITABLE", "FOCUSED", "FOCUSABLE"):
+                child.actual_states.add(fault)
+            elif fault == "conflicting label-for":
+                reverse = (copy,)
+            elif fault == "multiple label-for":
+                reverse = (field, copy)
+            elif fault == "no reverse relation":
+                reverse = ()
+            elif fault == "changed path":
+                field.actual_text = literal.replace("  ", " ")
+
+        def read_form(pid, generation, *, references, receipt_scope, receipt_identity, receipt_save_path, reviewed_client):
+            self.assertEqual((pid, generation, reviewed_client), (42, "42", (0, 0, 850, 690)))
+            self.assertEqual((receipt_scope, receipt_save_path), (((0, 4), {}), (0, 4, 0)))
+            self.assertEqual(receipt_identity, {})
+            owner = (1000, 1, "84")
+            app = references.reference(document, owner)
+            rows = []
+
+            def visit(node, parent=None, depth=0):
+                node.get_process_id()
+                node.clear_cache()
+                index = len(rows)
+                rows.append(dict(role=node.role, name=node.name, text=node.actual_text,
+                                 labelled_by=caption if node is field else "", states=sorted(node.actual_states),
+                                 rect=[10, 12, 120, 20], id=index, parent=parent, depth=depth,
+                                 native=(84, "84", references.reference(node, owner), app)))
+                for slot, member in enumerate(node.children):
+                    member.index = slot
+                    visit(member, index, depth + 1)
+
+            visit(document)
+            if when == "first":
+                mutate()
+            return rows
+
+        reads = Mock(wraps=field.queryText)
+
+        def literal_read():
+            if when == "second" and reads.call_count == 1:
+                mutate()
+            return reads()
+
+        field.queryText = literal_read
+        if when == "second" and fault != "changed path":
+            original_relations = field.getRelationSet
+
+            def relations():
+                if reads.call_count == 1:
+                    mutate()
+                return original_relations()
+
+            field.getRelationSet = relations
+        request = {"plan": [[0, 4], [], [0, 4, 0]], "operation": operation, "deadline": 100,
+                   "other": {"posting_id": "separate-posting", "url": "https://separate.invalid/other",
+                             "receipt_id": "separate-receipt", "operation_id": "separate-operation",
+                             "digest": "a" * 64}}
+        stdin, stdout = BytesIO(json.dumps(request).encode()), BytesIO()
+        at = SimpleNamespace(RELATION_LABELLED_BY="labelled-by", RELATION_LABEL_FOR="label-for",
+                             **{"STATE_" + flag: flag for flag in reader.STATES | {"ACTIVE", "DEFUNCT"}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {"pyatspi": at, "gi": SimpleNamespace(repository=gi), "gi.repository": gi}),
+              patch.object(reader.sys, "stdin", SimpleNamespace(buffer=stdin)),
+              patch.object(reader.sys, "stdout", SimpleNamespace(buffer=stdout)),
+              patch.object(reader.time, "monotonic", return_value=0),
+              patch.object(reader, "read_form", side_effect=read_form) as acquire,
+              patch.object(reader, "original_process") as original_process,
+              patch.object(reader, "proc_identity", side_effect=identity)):
+            if fault not in (None, "no reverse relation"):
+                reason = "reviewed-word-folder-literal-text" if fault == "changed path" else "reviewed-word-folder-field"
+                with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                    reader.serve_reviewed_folder(42, "42", (0, 0, 850, 690))
+                self.assertEqual(stdout.getvalue(), b"")
+                original_process.assert_not_called()
+                if when == "second":
+                    self.assertEqual(reads.call_count, 2 if fault == "changed path" else 1)
+            else:
+                self.assertEqual(reader.serve_reviewed_folder(42, "42", (0, 0, 850, 690)), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), literal)
+                self.assertEqual(reads.call_count, 2)
+                original_process.assert_called_once_with(42, "42", reviewed=True)
+            acquire.assert_called_once()
+
+    def test_final_folder_accepts_the_bound_heading_or_its_exact_native_caption_child(self):
+        for child_target, fault in ((False, None), (True, None), (True, "no reverse relation")):
+            with self.subTest(child_target=child_target, reverse=fault):
+                self.final_folder_read(child_target=child_target, fault=fault)
+
+    def test_final_folder_refuses_a_substitute_or_unproved_native_caption_child(self):
+        for fault in ("unheld substitute", "not sole", "moved", "nonzero index", "reverse child",
+                      "foreign process", "changed generation", "missing target", "additional target", "additional relation",
+                      "wrong role", "contradictory name", "changed caption", "VISIBLE", "SHOWING",
+                      "EDITABLE", "FOCUSED", "FOCUSABLE", "conflicting label-for", "multiple label-for"):
+            with self.subTest(fault=fault):
+                self.final_folder_read(fault=fault)
+
+    def test_final_folder_refuses_changed_caption_target_or_literal_on_the_second_read(self):
+        for fault in ("unheld substitute", "target changed", "changed caption",
+                      "conflicting label-for", "changed path"):
+            with self.subTest(fault=fault):
+                self.final_folder_read(child_target=fault != "changed path", fault=fault, when="second")
+
     def test_receipt_only_acquisition_retains_the_original_bridge_and_refuses_a_bad_receipt_parent(self):
         view = live_embedded_view(original_application=True)
         receipt = EmbeddedNode('section', 84, name='Word file save result', children=[view.field])
