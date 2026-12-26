@@ -523,8 +523,7 @@ fn exercise_bound_reservation(
         if empty {
             let current = read(original);
             assert!(
-                current.inspection.is_some()
-                    && current.record.unpublished_reservation().is_none()
+                current.inspection.is_some() && current.record.unpublished_reservation().is_none()
             );
             assert_eq!(
                 public["binding"],
