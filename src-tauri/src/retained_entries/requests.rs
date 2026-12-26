@@ -5,9 +5,40 @@ use crate::saved_goal_entries::RetainedReviewFields;
 use panta_source::{RetainedDispatchStatus, RetainedFirstWitness};
 use panta_source::{ReviewedBrief, SwissLocation};
 use serde::Deserialize;
-use serde::Deserializer;
+use serde::{
+    Deserializer,
+    de::{DeserializeOwned, Error as _},
+};
 use serde_json::Value;
 use tauri::ipc::Response;
+
+struct Object<T>(T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        object_value(deserializer).map(Self)
+    }
+}
+
+fn object_value<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    struct OnlyObject<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for OnlyObject<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a retained request object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(OnlyObject(std::marker::PhantomData))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +50,7 @@ struct EntryRequest {
 #[serde(deny_unknown_fields)]
 struct ReviewRequest {
     entry: String,
+    #[serde(deserialize_with = "object_value")]
     brief: BriefRequest,
 }
 
@@ -28,7 +60,7 @@ struct BriefRequest {
     terms: String,
     #[serde(deserialize_with = "present_nullable")]
     canton: Option<String>,
-    #[serde(deserialize_with = "present_nullable")]
+    #[serde(deserialize_with = "present_location")]
     location: Option<SwissLocation>,
     internship_only: bool,
 }
@@ -101,6 +133,18 @@ where
     Option::deserialize(deserializer)
 }
 
+fn present_location<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SwissLocation>, D::Error> {
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None => Ok(None),
+        Some("physical") => Ok(Some(SwissLocation::Physical)),
+        Some("remote_eligible") => Ok(Some(SwissLocation::RemoteEligible)),
+        Some("multi_country") => Ok(Some(SwissLocation::MultiCountry)),
+        Some(_) => Err(D::Error::custom("unknown workplace filter")),
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ConfirmReply {
@@ -118,7 +162,12 @@ impl From<RetainedDispatchStatus> for ConfirmReply {
 }
 
 impl ReviewRequest {
-    fn review(self, entries: &Entries, caller: &Caller) -> Result<ReviewReply, Unavailable> {
+    fn review(
+        self,
+        entries: &Entries,
+        caller: &Caller,
+        returning_caller: impl FnOnce() -> Result<Caller, Unavailable>,
+    ) -> Result<ReviewReply, Unavailable> {
         let handle = request_id(&self.entry)?;
         let brief = self.brief;
         // Refuse malformed input before it can retire a separately reviewed choice.
@@ -139,7 +188,16 @@ impl ReviewRequest {
                 internship_only: brief.internship_only,
                 retain: true,
             },
-            |review| ReviewReply::new(review.collection, review.consent, review.brief),
+            |review| {
+                if &returning_caller()? != caller {
+                    return Err(Unavailable);
+                }
+                Ok(ReviewReply::new(
+                    review.collection,
+                    review.consent,
+                    review.brief,
+                ))
+            },
         )
     }
 }
@@ -255,10 +313,10 @@ fn release_confirmation(
 async fn probe_retained_panta_history(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: EntryRequest,
+    input: Object<EntryRequest>,
 ) -> Result<RetainedEligibility, Unavailable> {
     let caller = Caller::from_window(&window)?;
-    let handle = request_id(&input.entry)?;
+    let handle = request_id(&input.0.entry)?;
     let worker_caller = caller.clone();
     let entries = Arc::clone(&state);
     let pending = tauri::async_runtime::spawn_blocking(move || {
@@ -274,28 +332,31 @@ async fn probe_retained_panta_history(
 fn review_retained_panta_first(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: ReviewRequest,
+    input: Object<ReviewRequest>,
 ) -> Result<ReviewReply, Unavailable> {
-    input.review(&state, &Caller::from_window(&window)?)
+    let caller = Caller::from_window(&window)?;
+    input
+        .0
+        .review(&state, &caller, || Caller::from_window(&window))
 }
 
 #[tauri::command]
 fn dismiss_retained_panta_first(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: ConsentRequest,
+    input: Object<ConsentRequest>,
 ) -> Result<(), Unavailable> {
-    input.dismiss(&state, &Caller::from_window(&window)?)
+    input.0.dismiss(&state, &Caller::from_window(&window)?)
 }
 
 #[tauri::command]
 async fn confirm_retained_panta_first(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: ConsentRequest,
+    input: Object<ConsentRequest>,
 ) -> Result<ConfirmReply, Unavailable> {
     let caller = Caller::from_window(&window)?;
-    let (handle, consent) = input.selection()?;
+    let (handle, consent) = input.0.selection()?;
     let original = state.get(&caller, handle)?;
     let wait = state.confirm_retained_first(&caller, handle, consent)?;
     let status = wait.wait().await;
@@ -312,11 +373,11 @@ async fn confirm_retained_panta_first(
 async fn open_retained_panta_first(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
-    input: OpenRequest,
+    input: Object<OpenRequest>,
 ) -> Result<Response, Unavailable> {
     let caller = Caller::from_window(&window)?;
     let entries = Arc::clone(&state);
-    let pending = tauri::async_runtime::spawn_blocking(move || input.compute(&entries, &caller))
+    let pending = tauri::async_runtime::spawn_blocking(move || input.0.compute(&entries, &caller))
         .await
         .map_err(|_| Unavailable)??;
     pending.release(&state, &Caller::from_window(&window)?)

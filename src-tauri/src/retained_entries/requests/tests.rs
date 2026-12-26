@@ -9,9 +9,10 @@ fn retained_request_keeps_the_exact_renderer_envelope() {
         struct Invocation<T> {
             input: T,
         }
-        serde_json::from_value::<Invocation<T>>(json!({ "input": input }))
+        serde_json::from_value::<Invocation<Object<T>>>(json!({ "input": input }))
             .unwrap()
             .input
+            .0
     }
     let entry = Uuid::new_v4().to_string();
     let collection = Uuid::new_v4().to_string();
@@ -57,10 +58,10 @@ fn retained_request_rejects_noncanonical_authority_and_missing_explicit_filters(
             "terms":"water engineer","canton":null,"location":null,"internshipOnly":false
         }});
         input[unauthorized] = json!("synthetic");
-        assert!(serde_json::from_value::<ReviewRequest>(input.clone()).is_err());
+        assert!(serde_json::from_value::<Object<ReviewRequest>>(input.clone()).is_err());
         input.as_object_mut().unwrap().remove(unauthorized);
         input["brief"][unauthorized] = json!("synthetic");
-        assert!(serde_json::from_value::<ReviewRequest>(input).is_err());
+        assert!(serde_json::from_value::<Object<ReviewRequest>>(input).is_err());
     }
     for unavailable in ["canton", "location", "internshipOnly"] {
         let mut brief =
@@ -140,9 +141,17 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
             direct
         };
         let input = |terms| {
-            serde_json::from_value::<ReviewRequest>(json!({
-            "entry":handle,"brief":{"terms":terms,"canton":"ZH","location":null,"internshipOnly":false}
-        })).unwrap()
+            serde_json::from_value::<Object<ReviewRequest>>(json!({
+                "entry": handle,
+                "brief": {
+                    "terms": terms,
+                    "canton": "ZH",
+                    "location": null,
+                    "internshipOnly": false
+                }
+            }))
+            .unwrap()
+            .0
         };
         let provider = caller.profile.join("swiss-listing-access");
         let probe = entries
@@ -158,18 +167,35 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
             "fresh"
         );
         let retired = input("synthetic previous")
-            .review(&entries, &caller)
+            .review(&entries, &caller, || Ok(caller.clone()))
             .unwrap();
         let reviewed = input("synthetic engineer")
-            .review(&entries, &caller)
+            .review(&entries, &caller, || Ok(caller.clone()))
             .unwrap();
-        assert!(input("").review(&entries, &caller).is_err());
+        assert!(
+            input("")
+                .review(&entries, &caller, || Ok(caller.clone()))
+                .is_err()
+        );
         let dismiss = |consent: Uuid| ConsentRequest {
             entry: handle.to_string(),
             consent: consent.to_string(),
         };
         assert!(dismiss(retired.consent).dismiss(&entries, &caller).is_err());
         assert!(!provider.exists());
+        let foreign = Caller {
+            window: "other".into(),
+            profile: caller.profile.clone(),
+        };
+        assert!(
+            input("synthetic blocked")
+                .review(&entries, &caller, || Ok(foreign))
+                .is_err()
+        );
+        assert!(!provider.exists());
+        let reviewed = input("synthetic engineer")
+            .review(&entries, &caller, || Ok(caller.clone()))
+            .unwrap();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = listener.local_addr().unwrap();
@@ -282,12 +308,17 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
             let value: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(value["result"]["status"], "responseFailure");
             let prior = input("synthetic translator")
-                .review(&entries, &caller)
+                .review(&entries, &caller, || Ok(caller.clone()))
                 .unwrap();
             let guard = std::fs::File::open(&provider).unwrap();
             guard.try_lock().unwrap();
-            assert!(input("synthetic welder").review(&entries, &caller).is_err());
+            assert!(
+                input("synthetic welder")
+                    .review(&entries, &caller, || Ok(caller.clone()))
+                    .is_err()
+            );
             guard.unlock().unwrap();
+            assert!(dismiss(prior.consent).dismiss(&entries, &caller).is_err());
             assert!(
                 entries
                     .confirm_retained_fixture(&caller, handle, prior.consent, endpoint)
@@ -313,17 +344,19 @@ fn retained_requests_reject_positional_arrays_and_object_location() {
     let collection = Uuid::new_v4().to_string();
     let brief =
         json!({"terms":"water engineer","canton":null,"location":null,"internshipOnly":false});
-    assert!(serde_json::from_value::<EntryRequest>(json!([entry])).is_err());
-    assert!(serde_json::from_value::<ConsentRequest>(json!([entry, consent])).is_err());
-    assert!(serde_json::from_value::<OpenRequest>(json!([entry, collection, consent])).is_err());
-    assert!(serde_json::from_value::<ReviewRequest>(json!([entry, brief])).is_err());
+    assert!(serde_json::from_value::<Object<EntryRequest>>(json!([entry])).is_err());
+    assert!(serde_json::from_value::<Object<ConsentRequest>>(json!([entry, consent])).is_err());
     assert!(
-        serde_json::from_value::<ReviewRequest>(json!({
+        serde_json::from_value::<Object<OpenRequest>>(json!([entry, collection, consent])).is_err()
+    );
+    assert!(serde_json::from_value::<Object<ReviewRequest>>(json!([entry, brief])).is_err());
+    assert!(
+        serde_json::from_value::<Object<ReviewRequest>>(json!({
             "entry":entry,"brief":["water engineer",null,null,false]
         }))
         .is_err()
     );
-    assert!(serde_json::from_value::<ReviewRequest>(json!({
+    assert!(serde_json::from_value::<Object<ReviewRequest>>(json!({
         "entry":entry,"brief":{"terms":"water engineer","canton":null,"location":{"physical":null},"internshipOnly":false}
     })).is_err());
 }

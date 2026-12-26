@@ -129,7 +129,7 @@ impl Entries {
         handle: Uuid,
         fields: RetainedReviewFields<'_>,
     ) -> Result<Option<RetainedReview>, Unavailable> {
-        self.review_retained_with(caller, handle, fields, false, |review| review)
+        self.review_retained_with(caller, handle, fields, false, |review| Ok(review))
     }
 
     pub(crate) fn review_retained_request<T>(
@@ -137,7 +137,7 @@ impl Entries {
         caller: &Caller,
         handle: Uuid,
         fields: RetainedReviewFields<'_>,
-        project: impl FnOnce(RetainedReview) -> T,
+        project: impl FnOnce(RetainedReview) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         self.review_retained_with(caller, handle, fields, true, project)?
             .ok_or(Unavailable)
@@ -149,7 +149,7 @@ impl Entries {
         handle: Uuid,
         fields: RetainedReviewFields<'_>,
         require_eligible_history: bool,
-        project: impl FnOnce(RetainedReview) -> T,
+        project: impl FnOnce(RetainedReview) -> Result<T, Unavailable>,
     ) -> Result<Option<T>, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
@@ -166,6 +166,11 @@ impl Entries {
             fields.internship_only,
         )
         .map_err(|_| Unavailable)?;
+        // A valid replacement supersedes the older choice even if the original
+        // history cannot be reopened for the new review.
+        if require_eligible_history {
+            state.retained.pending = None;
+        }
         let stamp = RetainedEntryStamp::issue();
         let mut searches = RetainedSearches::new(&entry.caller.profile);
         let (consent, response) = with_original(
@@ -188,17 +193,16 @@ impl Entries {
                 let preview = current
                     .review_start_for_entry(brief, true, now, &stamp)?
                     .ok_or(AccessError::NoCurrentReview)?;
+                let reply = project(RetainedReview {
+                    consent: preview.consent,
+                    collection: preview.collection,
+                    brief: preview.brief,
+                })
+                .map_err(|_| AccessError::NoCurrentReview)?;
                 if let Some(origin) = origin {
                     current.verify_shelf_origin(&origin)?;
                 }
-                Ok((
-                    preview.consent,
-                    project(RetainedReview {
-                        consent: preview.consent,
-                        collection: preview.collection,
-                        brief: preview.brief,
-                    }),
-                ))
+                Ok((preview.consent, reply))
             },
         )?;
         state.retained.pending = Some(Pending {
