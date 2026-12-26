@@ -328,6 +328,25 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
   } finally { mounted.dispose(); }
 });
 
+function expectOriginalReference(article: HTMLElement, reference: string) {
+  expect(article.querySelectorAll(':scope > dl')).toHaveLength(1);
+  const facts = article.querySelector(':scope > dl')!;
+  const caption = facts.firstElementChild!;
+  const value = caption.nextElementSibling!;
+  expect([caption.tagName, caption.textContent, caption.getAttribute('aria-label')]).toEqual(['DT', 'Listing ID', 'Listing ID']);
+  expect([value.tagName, value.textContent, value.getAttribute('aria-label')]).toEqual(['DD', reference, reference]);
+  expect(article.textContent!.split(reference)).toHaveLength(2);
+  expect(facts.querySelector('button, a, input, [tabindex], [hidden], [aria-hidden=true]')).toBeNull();
+  expect(facts.querySelectorAll(':scope > dt')).toHaveLength(7);
+  for (const term of facts.querySelectorAll(':scope > dt')) {
+    expect(term.getAttribute('aria-label')).toBe(term.textContent);
+    expect(term.nextElementSibling?.tagName).toBe('DD');
+    if (term !== caption) expect(term.nextElementSibling?.hasAttribute('aria-label')).toBe(false);
+  }
+  expect(facts.classList.contains('vacancy-facts')).toBe(false);
+  expect(facts.querySelectorAll(':scope > dd > time')).toHaveLength(1);
+}
+
 it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
   const host = root();
   invoke.mockImplementation(async (command: string) => {
@@ -341,6 +360,7 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
   expect(invoke).not.toHaveBeenCalled();
   const origin = button(host, 'Assess for this goal');
+  expectOriginalReference(host.querySelector<HTMLElement>('article.manual-listing-evidence')!, listing.listingId);
   origin.focus(); origin.click();
   await settle();
   expect(invoke.mock.calls).toContainEqual(['list_assessment_postings', {input: scope}]);
@@ -438,6 +458,7 @@ it('identifies same-title saved listings before long excerpts and returns from e
       expect(heading?.nextElementSibling).toBe(article.querySelector(':scope > dl'));
       expect(article.querySelector('time')?.dateTime).toBe(item.enteredAt);
       expect(article.closest('[hidden], [aria-hidden=true]')).toBeNull();
+      expectOriginalReference(article, item.listingId);
       const facts = pairs(article);
       expect(facts.filter(([term]) => term === 'Listing ID')).toEqual([['Listing ID', item.listingId]]);
       expect(facts).toEqual(expect.arrayContaining([
