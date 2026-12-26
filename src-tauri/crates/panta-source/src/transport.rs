@@ -137,34 +137,51 @@ mod retained_send {
         task::{Context, Poll},
     };
 
+    #[cfg(test)]
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     pub(crate) enum Destination {
         Provider,
         #[cfg(test)]
-        Loopback(std::net::SocketAddr),
+        Loopback {
+            receiver: std::net::SocketAddr,
+            first_polls: Option<Arc<AtomicUsize>>,
+        },
     }
 
     type SendFuture =
         Pin<Box<dyn Future<Output = Result<reqwest::Response, reqwest::Error>> + Send>>;
 
-    pub(crate) struct StartedSend {
-        future: SendFuture,
-        first: Poll<Result<reqwest::Response, reqwest::Error>>,
-        until: tokio::time::Instant,
+    pub(crate) struct PreparedSend {
+        client: Client,
+        url: Url,
+        #[cfg(test)]
+        first_polls: Option<Arc<AtomicUsize>>,
     }
 
-    impl StartedSend {
-        /// Invoked only inside the native authority callback. Poll the actual
-        /// request future, keeping it unchanged for the subsequent wait.
-        pub(crate) fn start(
+    impl PreparedSend {
+        /// Prepare the validated endpoint and fixed TLS client before the last
+        /// native accounting check. Do not construct the request future yet.
+        pub(crate) fn prepare(
             reviewed: &Url,
             destination: &Destination,
-            cx: &mut Context<'_>,
         ) -> Result<Self, ReadFailure> {
             let original = provider_url(reviewed)?;
-            let (client, url) = match destination {
-                Destination::Provider => (client()?, original),
+            match destination {
+                Destination::Provider => Ok(Self {
+                    client: client()?,
+                    url: original,
+                    #[cfg(test)]
+                    first_polls: None,
+                }),
                 #[cfg(test)]
-                Destination::Loopback(receiver) => {
+                Destination::Loopback {
+                    receiver,
+                    first_polls,
+                } => {
                     if !receiver.ip().is_loopback() {
                         return Err(ReadFailure::InvalidRequest);
                     }
@@ -175,19 +192,40 @@ mod retained_send {
                     let client = builder()
                         .build()
                         .map_err(|_| ReadFailure::TransportUnavailable)?;
-                    (client, url)
+                    Ok(Self {
+                        client,
+                        url,
+                        first_polls: first_polls.clone(),
+                    })
                 }
-            };
+            }
+        }
+
+        /// Invoked only inside the native authority callback. Construct and poll
+        /// the actual request together, preserving that future for the wait.
+        pub(crate) fn start(&self, cx: &mut Context<'_>) -> StartedSend {
             let until = tokio::time::Instant::now() + DEADLINE;
-            let mut future: SendFuture = Box::pin(send_request(&client, url));
+            let mut future: SendFuture = Box::pin(send_request(&self.client, self.url.clone()));
             let first = future.as_mut().poll(cx);
-            Ok(Self {
+            #[cfg(test)]
+            if let Some(first_polls) = &self.first_polls {
+                first_polls.fetch_add(1, Ordering::Release);
+            }
+            StartedSend {
                 future,
                 first,
                 until,
-            })
+            }
         }
+    }
 
+    pub(crate) struct StartedSend {
+        future: SendFuture,
+        first: Poll<Result<reqwest::Response, reqwest::Error>>,
+        until: tokio::time::Instant,
+    }
+
+    impl StartedSend {
         pub(crate) async fn finish(self) -> Result<Reply, ReadFailure> {
             let response = match self.first {
                 Poll::Ready(value) => value,
@@ -202,7 +240,7 @@ mod retained_send {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use retained_send::{Destination as RetainedDestination, StartedSend};
+pub(crate) use retained_send::{Destination as RetainedDestination, PreparedSend, StartedSend};
 
 async fn read_response(
     mut response: reqwest::Response,

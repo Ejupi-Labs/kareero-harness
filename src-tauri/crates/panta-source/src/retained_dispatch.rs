@@ -2,7 +2,7 @@
 use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement, UNAVAILABLE};
 use crate::{
     AccessError, ReadData, ReadFailure,
-    transport::{RetainedDestination, StartedSend},
+    transport::{PreparedSend, RetainedDestination, StartedSend},
 };
 use std::{
     future::poll_fn,
@@ -87,7 +87,29 @@ impl ChargedSearchStart {
         destination: std::net::SocketAddr,
         authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
     ) -> Result<RetainedFirstWait, AccessError> {
-        self.launch(RetainedDestination::Loopback(destination), authorize)
+        self.launch(
+            RetainedDestination::Loopback {
+                receiver: destination,
+                first_polls: None,
+            },
+            authorize,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn launch_first_observed_fixture(
+        &self,
+        destination: std::net::SocketAddr,
+        first_polls: Arc<std::sync::atomic::AtomicUsize>,
+        authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
+    ) -> Result<RetainedFirstWait, AccessError> {
+        self.launch(
+            RetainedDestination::Loopback {
+                receiver: destination,
+                first_polls: Some(first_polls),
+            },
+            authorize,
+        )
     }
 
     fn launch(
@@ -115,7 +137,7 @@ impl ChargedSearchStart {
         current: &CurrentRetainedGoal<'_>,
         stamp: &RetainedEntryStamp,
         opted_in: bool,
-        target: &RetainedDestination,
+        prepared: &PreparedSend,
         cx: &mut std::task::Context<'_>,
     ) -> Result<StartedSend, AccessError> {
         let charge = self.verified_charge()?;
@@ -131,8 +153,7 @@ impl ChargedSearchStart {
         self.history.verify_profile(&current.searches.profile)?;
         self.history
             .verify_before_retained_send(charge, wall_clock().ok_or(UNAVAILABLE)?)?;
-        StartedSend::start(charge.operation.reviewed_identity().1, target, cx)
-            .map_err(|_| UNAVAILABLE)
+        Ok(prepared.start(cx))
     }
 }
 
@@ -141,6 +162,11 @@ async fn run(
     target: RetainedDestination,
     authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send,
 ) -> RetainedDispatchStatus {
+    let Ok(prepared) =
+        PreparedSend::prepare(charge.charge.operation.reviewed_identity().1, &target)
+    else {
+        return RetainedDispatchStatus::Uncertain;
+    };
     let mut authorize = Some(authorize);
     let (started, attempted, contradiction, decision) = poll_fn(|cx| {
         let mut started = None;
@@ -152,7 +178,7 @@ async fn run(
                 return Err(AccessError::AlreadyAttempted);
             }
             attempted = true;
-            started = Some(charge.start_send(current, stamp, opted_in, &target, cx)?);
+            started = Some(charge.start_send(current, stamp, opted_in, &prepared, cx)?);
             Ok(())
         };
         let decision = authorize.take().and_then(|authorize| {
