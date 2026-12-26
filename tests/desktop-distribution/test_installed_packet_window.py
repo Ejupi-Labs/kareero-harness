@@ -610,6 +610,7 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
             ("wrapped", "nested-grouped"),
             ("split", "split-adjacent"),
             ("decorated", "decorated-adjacent"),
+            ("decorated-child", "decorated-adjacent"),
             ("disagreement", "disagreement-adjacent"),
             ("outside", "alternate-outside"),
             ("different", "disputed"),
@@ -640,8 +641,13 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 rows.extend((leaf(23, 19, 7, "Listing"), leaf(24, 19, 7, "ID")))
             else:
                 rows.append(leaf(23, 19, 7, "Listing ID"))
-        elif fault == "decorated":
-            term["name"] = "\ufffc Lis ting ID"
+        elif fault in ("decorated", "decorated-child"):
+            text = "\ufffc Lis ting ID"
+            if fault == "decorated-child":
+                term["name"] = ""
+                rows.append(leaf(23, 19, 7, text))
+            else:
+                term["name"] = text
         else:
             term["role"] = "static"
             if fault == "outside":
