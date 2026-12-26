@@ -16,7 +16,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
+#[cfg(target_os = "linux")]
+pub(crate) mod retained_destination;
 
+const LEAF: &str = "goal-vacancies.sqlite3";
 const APPLICATION_ID: i64 = 0x4b565343;
 const OFFICIAL_PROVIDER: &str = "official_campaign";
 const SCHEMA: &str = "CREATE TABLE vacancies(
@@ -143,32 +146,37 @@ impl VacancyStore {
         }
     }
     pub(crate) fn connection(&self, create: bool) -> Result<Option<Connection>, VacancyError> {
-        let path = self.dir.join("goal-vacancies.sqlite3");
+        let path = self.dir.join(LEAF);
         let Some(mut db) = open_private_database(&path, create)? else {
             return Ok(None);
         };
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         if app == 0 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let app: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-            if app == 0 {
-                let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-                if count != 0 || version != 0 {
-                    return Err(VacancyError::store());
-                }
-                tx.execute(SCHEMA, [])?;
-                tx.execute(INDEX, [])?;
-                tx.pragma_update(None, "user_version", 1)?;
-                tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            }
+            Self::initialize(&tx)?;
             tx.commit()?;
         }
         let inspection = db.transaction()?;
         Self::validate_schema(&inspection)?;
         inspection.commit()?;
         Ok(Some(db))
+    }
+
+    fn initialize(db: &Connection) -> Result<(), VacancyError> {
+        let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        if app == 0 {
+            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            let count: i64 =
+                db.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+            if count != 0 || version != 0 {
+                return Err(VacancyError::store());
+            }
+            db.execute(SCHEMA, [])?;
+            db.execute(INDEX, [])?;
+            db.pragma_update(None, "user_version", 1)?;
+            db.pragma_update(None, "application_id", APPLICATION_ID)?;
+        }
+        Ok(())
     }
 
     fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
@@ -478,12 +486,26 @@ impl VacancyStore {
         keep: bool,
         reason: Option<&str>,
     ) -> Result<Option<SavedVacancy>, VacancyError> {
-        let provider = panta_source::INDEX_NAME;
         let Some(mut db) = self.connection(keep)? else {
             return Ok(None);
         };
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous: Option<(i64, String)> = tx.query_row(
+        let saved = Self::change_in(&tx, goal, listing, when, new_lead, keep, reason)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn change_in(
+        db: &Connection,
+        goal: &str,
+        listing: &str,
+        when: OffsetDateTime,
+        new_lead: Option<&Lead>,
+        keep: bool,
+        reason: Option<&str>,
+    ) -> Result<Option<SavedVacancy>, VacancyError> {
+        let provider = panta_source::INDEX_NAME;
+        let previous: Option<(i64, String)> = db.query_row(
             "SELECT checked_ns,record FROM vacancies WHERE goal_id=?1 AND provider=?2 AND listing_id=?3",
             params![goal, provider, listing], |r| Ok((r.get(0)?,r.get(1)?)),
         ).optional()?;
@@ -540,14 +562,13 @@ impl VacancyStore {
             None => return Ok(None),
         };
         let json = serde_json::to_string(&updated).map_err(|_| VacancyError::store())?;
-        tx.execute(
+        db.execute(
             "INSERT INTO vacancies (goal_id,provider,listing_id,vacancy_id,checked_ns,record)
              VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(goal_id,provider,listing_id) DO UPDATE SET
                checked_ns=excluded.checked_ns, record=excluded.record",
             params![goal, provider, listing, updated.vacancy_id, ns, json],
         )?;
-        tx.commit()?;
         Ok(Some(updated))
     }
 }

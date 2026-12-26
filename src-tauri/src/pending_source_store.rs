@@ -12,6 +12,12 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod retained;
+#[cfg(target_os = "linux")]
+pub(crate) use retained::{check_retained_source, keep_retained_source};
+
+const LEAF: &str = "pending-panta-sources-v2.sqlite3";
 const APP: i64 = 0x4b505352;
 const SCHEMA: &str = "CREATE TABLE pending_sources(id TEXT PRIMARY KEY NOT NULL, goal_id TEXT NOT NULL, operation_id TEXT UNIQUE NOT NULL, tuple_hash TEXT NOT NULL, state INTEGER NOT NULL CHECK(state IN (0,1,2)), record TEXT, digest TEXT, CHECK((state=0 AND record IS NOT NULL AND digest IS NOT NULL) OR (state IN (1,2) AND record IS NULL AND digest IS NULL))) STRICT";
 const LIMIT: usize = 1000;
@@ -95,26 +101,15 @@ fn validate(
 }
 
 pub(crate) fn connection(dir: &Path, create: bool) -> Result<Option<Connection>, VacancyError> {
-    let Some(mut db) =
-        open_private_database(&dir.join("pending-panta-sources-v2.sqlite3"), create)?
-    else {
+    let Some(mut db) = open_private_database(&dir.join(LEAF), create)? else {
         return Ok(None);
     };
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let app: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let count: i64 = tx.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )?;
-        if app == 0 && version == 0 && count == 0 {
+        if empty(&tx)? {
             if create {
-                tx.execute(SCHEMA, [])?;
-                tx.pragma_update(None, "application_id", APP)?;
-                tx.pragma_update(None, "user_version", 2)?;
+                initialize(&tx)?;
             } else {
                 // A creator may have created the file but not yet begun its schema transaction.
                 // Release our SQLite lock before waiting; an abandoned file still fails closed.
@@ -126,18 +121,45 @@ pub(crate) fn connection(dir: &Path, create: bool) -> Result<Option<Connection>,
                 continue;
             }
         } else {
-            let valid: i64 = tx.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name='pending_sources' AND sql=?1",
-                [SCHEMA],
-                |r| r.get(0),
-            )?;
-            if app != APP || version != 2 || count != 1 || valid != 1 {
-                return Err(VacancyError::store());
-            }
+            validate_schema(&tx)?;
         }
         tx.commit()?;
         return Ok(Some(db));
     }
+}
+
+fn empty(db: &Connection) -> Result<bool, VacancyError> {
+    Ok(schema_state(db)? == (0, 0, 0))
+}
+
+fn schema_state(db: &Connection) -> Result<(i64, i64, i64), VacancyError> {
+    let app = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let count = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((app, version, count))
+}
+
+fn initialize(db: &Connection) -> Result<(), VacancyError> {
+    db.execute(SCHEMA, [])?;
+    db.pragma_update(None, "application_id", APP)?;
+    db.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
+    let valid: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name='pending_sources' AND sql=?1",
+        [SCHEMA],
+        |r| r.get(0),
+    )?;
+    if schema_state(db)? != (APP, 2, 1) || valid != 1 {
+        return Err(VacancyError::store());
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -267,65 +289,100 @@ pub fn keep(
     reasons: Vec<String>,
     observed_at: String,
 ) -> Result<PendingSource, VacancyError> {
-    if !valid_input(read, &lead.listing_id, operation) {
-        return Err(VacancyError::new("validation"));
-    }
-    let row = PendingSource {
-        id: id(goal, read, &lead.listing_id, operation),
-        goal_id: goal.into(),
-        read_id: read.into(),
-        operation_id: operation.into(),
-        lead,
-        reasons,
-        observed_at,
-    };
-    let pair = tuple(goal, read, &row.lead.listing_id);
-    validate(&row, goal, &row.id, operation, &pair)?;
-    let record = serde_json::to_string(&row).map_err(|_| VacancyError::store())?;
-    if record.len() > MAX_RECORD {
-        return Err(VacancyError::store());
-    }
-    let digest = format!("{:x}", Sha256::digest(record.as_bytes()));
+    let candidate = KeepCandidate::new(goal, read, operation, lead, reasons, observed_at)?;
     let mut db = connection(dir, true)?.ok_or_else(VacancyError::store)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(saved) = outcome(operation_in(
-        &tx,
-        goal,
-        read,
-        &row.lead.listing_id,
-        operation,
-    )?)? {
-        tx.commit()?;
-        return Ok(saved);
-    }
-    let count: i64 = tx.query_row(
-        "SELECT count(*) FROM pending_sources WHERE goal_id=?1",
-        [goal],
-        |r| r.get(0),
-    )?;
-    if count >= LIMIT as i64 {
-        return Err(VacancyError::new("source_limit"));
-    }
-    let active = {
-        let mut stmt = tx.prepare("SELECT id,operation_id,tuple_hash,state,record,digest FROM pending_sources WHERE goal_id=?1 AND tuple_hash=?2 AND state=0 LIMIT 2")?;
-        let mut rows = stmt.query(params![goal, pair])?;
-        if let Some(first) = rows.next()? {
-            if !matches!(read_row(first, goal)?.3, Existing::Active(_)) || rows.next()?.is_some() {
-                return Err(VacancyError::store());
-            }
-            true
-        } else {
-            false
-        }
-    };
-    if active {
-        tx.execute("INSERT INTO pending_sources(id,goal_id,operation_id,tuple_hash,state,record,digest) VALUES (?1,?2,?3,?4,2,NULL,NULL)", params![row.id, goal, operation, pair])?;
-        tx.commit()?;
-        return Err(VacancyError::new("source_already_kept"));
-    }
-    tx.execute("INSERT INTO pending_sources(id,goal_id,operation_id,tuple_hash,state,record,digest) VALUES (?1,?2,?3,?4,0,?5,?6)", params![row.id, goal, operation, pair, record, digest])?;
+    let disposition = candidate.keep_in(&tx)?;
     tx.commit()?;
-    Ok(row)
+    outcome(disposition)?.ok_or_else(VacancyError::store)
+}
+
+struct KeepCandidate {
+    row: PendingSource,
+    pair: String,
+    record: String,
+    digest: String,
+}
+
+impl KeepCandidate {
+    fn new(
+        goal: &str,
+        read: &str,
+        operation: &str,
+        lead: Lead,
+        reasons: Vec<String>,
+        observed_at: String,
+    ) -> Result<Self, VacancyError> {
+        if !valid_input(read, &lead.listing_id, operation) {
+            return Err(VacancyError::new("validation"));
+        }
+        let row = PendingSource {
+            id: id(goal, read, &lead.listing_id, operation),
+            goal_id: goal.into(),
+            read_id: read.into(),
+            operation_id: operation.into(),
+            lead,
+            reasons,
+            observed_at,
+        };
+        let pair = tuple(goal, read, &row.lead.listing_id);
+        validate(&row, goal, &row.id, operation, &pair)?;
+        let record = serde_json::to_string(&row).map_err(|_| VacancyError::store())?;
+        if record.len() > MAX_RECORD {
+            return Err(VacancyError::store());
+        }
+        let digest = format!("{:x}", Sha256::digest(record.as_bytes()));
+        Ok(Self {
+            row,
+            pair,
+            record,
+            digest,
+        })
+    }
+
+    fn keep_in(self, db: &Connection) -> Result<Existing, VacancyError> {
+        let Self {
+            row,
+            pair,
+            record,
+            digest,
+        } = self;
+        let goal = &row.goal_id;
+        let operation = &row.operation_id;
+        let read = &row.read_id;
+        let existing = operation_in(db, goal, read, &row.lead.listing_id, operation)?;
+        if !matches!(existing, Existing::Missing) {
+            return Ok(existing);
+        }
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM pending_sources WHERE goal_id=?1",
+            [goal],
+            |r| r.get(0),
+        )?;
+        if count >= LIMIT as i64 {
+            return Err(VacancyError::new("source_limit"));
+        }
+        let active = {
+            let mut stmt = db.prepare("SELECT id,operation_id,tuple_hash,state,record,digest FROM pending_sources WHERE goal_id=?1 AND tuple_hash=?2 AND state=0 LIMIT 2")?;
+            let mut rows = stmt.query(params![goal, pair])?;
+            if let Some(first) = rows.next()? {
+                if !matches!(read_row(first, goal)?.3, Existing::Active(_))
+                    || rows.next()?.is_some()
+                {
+                    return Err(VacancyError::store());
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if active {
+            db.execute("INSERT INTO pending_sources(id,goal_id,operation_id,tuple_hash,state,record,digest) VALUES (?1,?2,?3,?4,2,NULL,NULL)", params![row.id, goal, operation, pair])?;
+            return Ok(Existing::Rejected);
+        }
+        db.execute("INSERT INTO pending_sources(id,goal_id,operation_id,tuple_hash,state,record,digest) VALUES (?1,?2,?3,?4,0,?5,?6)", params![row.id, goal, operation, pair, record, digest])?;
+        Ok(Existing::Active(Box::new(row)))
+    }
 }
 
 pub fn list(dir: &Path, goal: &str) -> Result<Vec<PendingSource>, VacancyError> {
