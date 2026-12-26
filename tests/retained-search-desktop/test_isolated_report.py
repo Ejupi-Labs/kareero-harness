@@ -70,9 +70,38 @@ class OuterReportTests(unittest.TestCase):
                     return SimpleNamespace(returncode=status, stdout=b"untrusted desktop output", stderr=b"noise")
 
                 output = Output()
-                self.assertEqual(self.relay(session, output=output), status)
+                self.assertEqual(self.relay(session, output=output), 67 if status == 1 else 0)
                 self.assertEqual(relayed, [body])
                 self.assertEqual(output.getvalue(), body)
+
+    def test_account_distinguishes_reader_refusal_from_missing_service(self):
+        # Exercise only the actual exit mapping. No service or account exists here.
+        script = Path(__file__).with_name("run_account.sh").read_text()
+        start = script.index('case ${pipeline[0]} in')
+        mapping = 'phase=74\npipeline=("$1" 0)\n' + script[start:]
+        def shell_exit(code):
+            return subprocess.run(["bash", "-eu", "-c", mapping, "case", str(code)], timeout=2).returncode
+
+        for code, expected in ((0, 0), (1, 74), (62, 62), (64, 64), (66, 66), (67, 1), (255, 74)):
+            with self.subTest(code=code):
+                self.assertEqual(shell_exit(code), expected)
+
+        def refusal(command, **options):
+            self.report_path(command, options).write_bytes(INCOMPLETE)
+            return SimpleNamespace(returncode=1)
+        self.assertEqual(shell_exit(self.relay(refusal)), 1)
+        self.assertEqual(self.output.getvalue(), INCOMPLETE)
+
+    def test_reader_refuses_a_bad_report_and_unconfirmed_close_even_with_valid_looking_bytes(self):
+        for status in (64, 66):
+            with self.subTest(status=status):
+                def refused(command, **options):
+                    self.report_path(command, options).write_bytes(PASS)
+                    return SimpleNamespace(returncode=status)
+
+                self.assertEqual(self.relay(refused), status)
+                self.assertEqual(self.output.getvalue(), b"")
+                self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_missing_and_invalid_records_never_use_session_output(self):
         for body, expected in ((None, 63), (b'{}', 64), (b'{}\n{}\n', 64), (b'{"x":"\x00"}\n', 64),
