@@ -1,5 +1,6 @@
 """Independent synthetic controls for the installed packet record and Word verifier."""
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -39,7 +40,7 @@ def paragraph(style, text):
 
 
 def database(path, app, version, statements):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(f"PRAGMA application_id={app}")
         db.execute(f"PRAGMA user_version={version}")
         for statement, values in statements:
@@ -108,7 +109,7 @@ class Fixture:
         ])
 
     def update(self, path, sql, values=()):
-        with sqlite3.connect(self.root / path) as db:
+        with closing(sqlite3.connect(self.root / path)) as db, db:
             db.execute(sql, values)
 
     def agent_search(self, selected=False):
