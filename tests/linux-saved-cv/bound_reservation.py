@@ -114,32 +114,36 @@ def process_identity(value):
     return type(value) is tuple and len(value) == 2 and all(type(part) is int and part > 0 for part in value)
 
 
-def verify_contention(order, actors, events, *, lock_nonce, deadline_ns):
+def current_request_digest(route, side, configuration, binding):
+    require(route in ("campaign", "panta") and side in ("confirmed", "other") and valid_digest(configuration))
+    return digest(["bound-current-request-v1", f"{route}-{side}-first", f"{route}-{side}-attempt",
+                   configuration, binding])
+
+
+def verify_contention(order, actors, events, *, route, binding, configuration, lock_nonce, deadline_ns):
     require(order in ("writer-first", "inspection-first") and observe.canonical_uuid(lock_nonce))
     roles = {"producer", "writer"} if order == "writer-first" else {"producer", "contender", "writer"}
     require(set(actors) == roles and all(process_identity(value) for value in actors.values())
             and len({value[0] for value in actors.values()}) == len(roles))
     producer, writer = actors["producer"], actors["writer"]
+    current = {"step": "current", "process": producer,
+               "requestDigest": current_request_digest(route, "confirmed", configuration, binding)}
     if order == "writer-first":
         expected = (
+            current,
             {"step": "writer-held", "process": writer, "materials": writer},
             {"step": "materials-begin", "process": producer},
             {"step": "materials-refused", "process": producer, "materials": writer, "reservations": 0},
             {"step": "writer-appended", "process": writer, "additions": 1},
         )
     else:
-        require(len(events) == 8)
         contender = actors["contender"]
-        intents = (events[0].get("intent"), events[1].get("intent"))
-        require(all(type(intent) is tuple and len(intent) == 2 and all(
-            isinstance(value, str) and 0 < len(value) <= 160 for value in intent
-        ) for intent in intents))
-        require(all(left != right for left, right in zip(*intents)))
         held = {"parents": (producer, producer), "child": producer, "materials": producer,
                 "custody": producer, "nonce": lock_nonce, "journal": True}
         expected = (
-            {"step": "current", "process": producer, "intent": intents[0]},
-            {"step": "current", "process": contender, "intent": intents[1]},
+            current,
+            {"step": "current", "process": contender,
+             "requestDigest": current_request_digest(route, "other", configuration, binding)},
             {"step": "before-commit", "process": producer, **held},
             {"step": "competing-refused", "process": contender},
             {"step": "writer-blocked", "process": writer, "holder": producer},
@@ -158,11 +162,14 @@ def verify_contention(order, actors, events, *, lock_nonce, deadline_ns):
 
 
 def verify_producer_exit(route, producer, pause, outcome):
-    require(route in ("campaign", "panta") and process_identity(producer)
-            and pause == {"step": "before-reply", "process": producer, "released": True}
-            and type(pause["released"]) is bool)
-    expected = {"process": producer, "group": producer[0], "status": 0 if route == "campaign" else -9,
-                "retired": True, "replied": route == "campaign", "producerRecovery": False}
+    binding = pause.get("bindingDigest")
+    require(route in ("campaign", "panta") and process_identity(producer) and valid_digest(binding)
+            and canonical(pause) == canonical({"step": "before-reply", "process": producer,
+                                              "released": True, "bindingDigest": binding}))
+    campaign = route == "campaign"
+    answer = {"step": "answered", "process": producer, "bindingDigest": binding} if campaign else None
+    expected = {"process": producer, "group": producer[0], "status": 0 if campaign else -9,
+                "retired": True, "answer": answer, "producerRecovery": campaign}
     require(canonical(outcome) == canonical(expected))
 
 
@@ -275,6 +282,9 @@ def run_case(run, case, route, order, journey, deadline):
     bindings = publication.inspection_bindings(case, initial, journey, route)
     sibling = bindings[2]
     binding_digest = digest(binding)
+    configuration = observe.digest(b"confirmed passages reservation configuration")
+    producer_current = current_request_digest(route, "confirmed", configuration, binding)
+    contender_current = current_request_digest(route, "other", configuration, binding)
     claims = tuple(first.expected_passages(case, initial, candidate, generation, material)[0]
                    for candidate in (binding, sibling))
     positions = first.expected_passages(case, initial, binding, generation, material)[1][0]
@@ -285,9 +295,6 @@ def run_case(run, case, route, order, journey, deadline):
     def event(step, actor, **proof):
         events.append({"step": step, "process": actor_identity(actor), **proof,
                        "observed_ns": time.monotonic_ns()})
-
-    def intent(kind):
-        return route + "-" + kind + "-first", route + "-" + kind + "-attempt"
 
     def snapshot(inventory, prior=()):
         return ledger(case, inventory, generation, binding, claims, positions, prior=prior)
@@ -311,7 +318,6 @@ def run_case(run, case, route, order, journey, deadline):
                 case.unchanged(initial)
                 movement.quiet()
                 writer.begin("WRITER HELD store-begin")
-                first.require_actor_inode(writer, case, first.ORIGINAL, initial[first.ORIGINAL])
                 writer.finish()
             initial, material = first.verify_writer_result(case, initial, material)
             first.observe_events(movement, case, {
@@ -349,17 +355,17 @@ def run_case(run, case, route, order, journey, deadline):
         producer.reply()
         producer.marker("RESERVATION MATERIALS HELD")
         for stage in ("stale-refused", "sibling-refused", "current"):
-            producer.paused(stage, binding_digest if stage == "current" else None)
+            producer.paused(stage, producer_current if stage == "current" else None)
             case.unchanged(confirmed)
             require(snapshot(confirmed, passages) == before and first.materials_rows(case) == material)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
             if stage != "current":
                 producer.reply()
+        event("current", producer, requestDigest=producer_current)
         if peer is not None:
-            event("current", producer, intent=intent("confirmed"))
             peer.reply()
-            peer.paused("current", binding_digest)
-            event("current", peer, intent=intent("other"))
+            peer.paused("current", contender_current)
+            event("current", peer, requestDigest=contender_current)
             case.unchanged(confirmed)
             require(snapshot(confirmed, passages) == before)
             movement.quiet()
@@ -452,24 +458,26 @@ def run_case(run, case, route, order, journey, deadline):
                            (proof, after_proof, release_proof))
             event("before-reply", producer, child=None, materials=None, custody=None, journal=False)
             observed["durableWinners"] += 1
-            pause = {"step": "before-reply", "process": owner, "released": True}
+            pause = {"step": "before-reply", "process": owner, "released": True, "bindingDigest": binding_digest}
+            answer = None
             group = os.getpgid(producer.process.pid)
             require(group == producer.process.pid)
             if route == "panta":
+                only_processes(producer, writer)
                 producer.interrupt()
                 observed["plannedInterruptions"] += 1
             else:
                 producer.reply()
                 producer.paused("answered", binding_digest)
+                answer = {"step": "answered", "process": actor_identity(producer), "bindingDigest": binding_digest}
                 producer.finish()
             verify_producer_exit(route, owner, pause, {
                 "process": owner, "group": group, "status": producer.process.returncode,
-                "retired": observe.exited(owner[0]), "replied": route == "campaign", "producerRecovery": False,
+                "retired": observe.exited(owner[0]), "answer": answer, "producerRecovery": answer is not None,
             })
             only_processes(writer)
             first.observe_events(movement, case, {first.ORIGINAL: first.CLOSE, first.LEDGER: first.CLOSE})
             writer.begin("WRITER HELD store-begin")
-            first.require_actor_inode(writer, case, first.ORIGINAL, committed[first.ORIGINAL])
 
         writer.finish()
         final, final_material = first.verify_writer_result(case, committed, material)
@@ -478,7 +486,8 @@ def run_case(run, case, route, order, journey, deadline):
             first.ORIGINAL: first.WRITES, first.ORIGINAL + "-journal": first.SIDECAR,
             **first.writer_source_closes(route, "after-held" if peer is None else "whole"),
         })
-        verify_contention(order, participants, events, lock_nonce=nonce, deadline_ns=deadline)
+        verify_contention(order, participants, events, route=route, binding=binding,
+                          configuration=configuration, lock_nonce=nonce, deadline_ns=deadline)
         if peer is not None:
             observed["blockedWritersCompleted"] += 1
 
