@@ -5,12 +5,13 @@ from io import StringIO
 from itertools import combinations
 import json
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from unittest.mock import patch
 
 import installed_inbox_check as check
-from test_installed_firefox_assets import expected_pins
+from test_installed_firefox_assets import PAIRED_PINS, expected_pins
 
 
 DRIVER = Path(__file__).parent
@@ -146,9 +147,29 @@ class IntegratedVisitControls(unittest.TestCase):
         self.assertIn('run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$route"', standard)
         self.assertLess(standard.index('first-fact-attachment-handback'), standard.index('exit "$entered"', standard.index('first-fact-attachment-handback')))
         self.assertIn('fail-fast: false', workflow)
-        self.assertIn('f29029f66b5759607118e8c46eedb8758c67cca4', workflow)
-        self.assertIn('5763f4b00ac4c2bfe9316fac82afe8064181459a', workflow)
         self.assertIn('inputs.saved_search != true', workflow)
+
+    def test_firefox_workflow_passes_the_exact_reviewed_checkout_and_package_to_the_asset_verifier(self):
+        workflow = (DRIVER.parents[1] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        firefox = workflow.split('elif [ "$INSTALLED_VISIT" = firefox ]', 1)[1].split('Unexpected installed visit', 1)[0]
+        reviewed = expected_pins()
+        for (key, earlier, current), variable in zip(PAIRED_PINS[:2], ('extension_revision', 'extension_tree'), strict=True):
+            with self.subTest(variable=variable):
+                self.assertEqual(re.findall(rf"^\s*{variable}=([0-9a-f]{{40}})$", firefox, re.MULTILINE), [current])
+                self.assertEqual(reviewed[key], current)
+                self.assertNotIn(earlier, firefox)
+        for key, earlier, current in PAIRED_PINS[2:]:
+            with self.subTest(key=key):
+                self.assertEqual(reviewed[key], current)
+                self.assertNotEqual(reviewed[key], earlier)
+        self.assertIn('= "$extension_revision"', firefox)
+        self.assertIn('= "$extension_tree"', firefox)
+        self.assertIn('-OutputDirectory "$output/paired" -FirefoxDelivery', firefox)
+        self.assertIn('"$EXPECTED_REVISION" "$tree" firefox "$output"', firefox)
+        runner = (DRIVER / 'run_installed_inbox.sh').read_text(encoding='utf-8')
+        self.assertIn('xpi="$output/paired/kareero-firefox-paired.xpi"', runner)
+        self.assertIn('installed_firefox_assets.py" "$extension" "$xpi" "$node" "$firefox"', runner)
+        self.assertIn('pins+=(--firefox-assets "$firefox_assets")', runner)
 
 
 if __name__ == '__main__':

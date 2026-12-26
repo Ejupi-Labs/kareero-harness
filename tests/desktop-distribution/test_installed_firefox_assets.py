@@ -17,6 +17,26 @@ import installed_firefox_assets as assets
 from installed_inbox_check import CheckFailure
 
 
+# The approved compact companion must replace all four previous pins together.
+PAIRED_PINS = (
+    ("extensionRevision", "f29029f66b5759607118e8c46eedb8758c67cca4",
+     "404e88f8a337a01f96660f40023ce29679185070"),
+    ("extensionTree", "5763f4b00ac4c2bfe9316fac82afe8064181459a",
+     "88d3969e03661c763cf335928b0911155a9c3929"),
+    ("xpiContentsSha256", "25c1bc86c9b0bc1c976ebe7e56623e964b2aa017f23998d6380e466b9b88a38f",
+     "a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961"),
+    ("xpiSourceSha256", "c9783f458d9dfb458fe3cd8bf0c170bd352d8221374dd4e15eaa9911a5e2d1ca",
+     "d76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb"),
+)
+PAIRED_MEMBERS = {
+    "manifest.json", "popup.html", "popup.css", "popup.mjs", "listing.mjs",
+    "listing-delivery-client.mjs", "listing-delivery-protocol.mjs", "listing-delivery-background.mjs",
+    "firefox-listing-background.mjs", "firefox-transfer-permission.mjs",
+    "icons/kareero-16.png", "icons/kareero-32.png", "icons/kareero-48.png", "icons/NOTICE.md",
+    "LICENSE", "SOURCE.json",
+}
+
+
 def expected_pins():
     return {**assets.REVIEWED, 'firefoxVersion': '162.0', 'firefoxBuildId': '20261215000000',
             **{name: 'b' * 64 for name in assets.RUNTIME_DIGESTS}}
@@ -39,6 +59,22 @@ def synthetic_archive(entries):
 class FirefoxAssetControls(unittest.TestCase):
     def failure(self):
         return self.assertRaisesRegex(CheckFailure, '^firefox-assets$')
+
+    def test_reviewed_paired_companion_moves_all_pins_together_and_keeps_fixture_and_members(self):
+        current = {key: value for key, _, value in PAIRED_PINS}
+        unchanged = {
+            "fixtureSha256": "994ba8925cbd3b64d8c1a32304b0c4acdea0319e3744a395edd473ee933cffff",
+            "fixtureListingSha256": "68875238e1f549e3bd0a0e79288e827b352980e3941c384170c74c17f589beef",
+        }
+        self.assertEqual(assets.REVIEWED, current | unchanged)
+        self.assertEqual(assets.PACKAGE_MEMBERS, PAIRED_MEMBERS)
+        pins = expected_pins() | current
+        self.assertEqual(assets.parse_assets(json.dumps(pins)), pins)
+        for key, earlier, _ in PAIRED_PINS:
+            with self.subTest(key=key), self.failure():
+                assets.parse_assets(json.dumps(pins | {key: earlier}))
+        with self.failure():
+            assets.parse_assets(json.dumps(pins | {key: earlier for key, earlier, _ in PAIRED_PINS}))
 
     def test_identity_schema_refuses_other_companions_extra_metadata_and_duplicate_keys(self):
         pins = expected_pins()
@@ -100,14 +136,39 @@ class FirefoxAssetControls(unittest.TestCase):
             self.assertNotEqual(assets.content_digest(mutated), expected)
 
     def test_archive_requires_the_independently_pinned_content_and_source_manifest(self):
-        entries = [(name, name.encode()) for name in sorted(assets.PACKAGE_MEMBERS)]
+        members = {name: name.encode() for name in PAIRED_MEMBERS - {"SOURCE.json"}}
+        members["manifest.json"] = json.dumps({
+            "manifest_version": 3, "name": "Kareero Listing Inbox", "optional_permissions": ["nativeMessaging"],
+            "browser_specific_settings": {"gecko": {
+                "id": "listing-inbox@kareero.org", "strict_min_version": "153.0",
+                "data_collection_permissions": {"required": ["none"], "optional": ["browsingActivity", "websiteContent"]},
+            }},
+        }).encode()
+        source = {"formatVersion": 1, "repository": assets.REPOSITORY, "target": "firefox-paired",
+                  "members": {name: {"sha256": assets.sha(data)} for name, data in members.items()}}
+        members["SOURCE.json"] = json.dumps(source).encode()
+        approved = {"xpiContentsSha256": assets.content_digest(members),
+                    "xpiSourceSha256": assets.sha(members["SOURCE.json"])}
         with tempfile.TemporaryDirectory() as name:
             xpi = Path(name) / assets.XPI
-            xpi.write_bytes(synthetic_archive(entries))
+            payload = synthetic_archive(sorted(members.items()))
+            xpi.write_bytes(payload)
             with self.failure():
                 assets.checked_xpi(xpi)
-            with patch.dict(assets.REVIEWED, {'xpiContentsSha256': assets.content_digest(dict(entries))}), self.failure():
-                assets.checked_xpi(xpi)
+            with patch.dict(assets.REVIEWED, approved):
+                self.assertEqual(assets.checked_xpi(xpi), assets.sha(payload))
+                for changed in (
+                        members | {"popup.mjs": b"substituted code"},
+                        members | {"SOURCE.json": members["SOURCE.json"] + b"\n"},
+                        {key: value for key, value in members.items() if key != "popup.mjs"},
+                        members | {"additional.mjs": b"unknown member"}):
+                    xpi.write_bytes(synthetic_archive(sorted(changed.items())))
+                    with self.failure():
+                        assets.checked_xpi(xpi)
+            xpi.write_bytes(payload)
+            for key, earlier, _ in PAIRED_PINS[2:]:
+                with self.subTest(key=key), patch.dict(assets.REVIEWED, approved | {key: earlier}), self.failure():
+                    assets.checked_xpi(xpi)
 
     def test_fixture_requires_both_original_files(self):
         with tempfile.TemporaryDirectory() as name:
