@@ -28,7 +28,6 @@ use std::{
 const UNAVAILABLE: AccessError = AccessError::LocalStateUnavailable;
 const DIRECTORY: &CStr = c"swiss-listing-access";
 const LEDGER: &CStr = c"request-budget.sqlite3";
-#[cfg(test)]
 const JOURNAL: &CStr = c"request-budget.sqlite3-journal";
 #[cfg(test)]
 const SOURCE: &CStr =
@@ -123,7 +122,11 @@ impl CreationWatch {
         Ok(())
     }
 
-    fn verify_publication(&self, stage: &CStr, published: bool) -> Result<(), AccessError> {
+    fn verify_publication(
+        &self,
+        stage: &CStr,
+        published: bool,
+    ) -> Result<Option<u32>, AccessError> {
         let mut moved_from = None;
         let mut moved_to = false;
         self.drain(|name, events, cookie| {
@@ -150,13 +153,17 @@ impl CreationWatch {
         if published != moved_to {
             return Err(UNAVAILABLE);
         }
-        Ok(())
+        Ok(moved_from)
     }
 }
+
+mod protected;
+pub(crate) use protected::{HistoryLayout, ProtectedHistory, layout};
 
 pub(crate) struct ReviewRoot {
     ancestry: Vec<OwnedFd>,
     identity: Identity,
+    protected_review: Option<protected::ReviewWitness>,
 }
 
 impl ReviewRoot {
@@ -168,7 +175,11 @@ impl ReviewRoot {
             FileType::Directory,
             false,
         )?;
-        let held = Self { ancestry, identity };
+        let held = Self {
+            ancestry,
+            identity,
+            protected_review: None,
+        };
         held.verify(profile)?;
         Ok(held)
     }
@@ -195,14 +206,25 @@ impl ReviewRoot {
     }
 
     pub(crate) fn verify(&self, profile: &Path) -> Result<(), AccessError> {
+        self.verify_ancestry(profile, |_, _| Ok(true))
+    }
+
+    fn verify_ancestry(
+        &self,
+        profile: &Path,
+        same_mount: impl Fn(&OwnedFd, &OwnedFd) -> Result<bool, AccessError>,
+    ) -> Result<(), AccessError> {
         let named = Self::open_ancestry(profile)?;
         if named.len() != self.ancestry.len() {
             return Err(UNAVAILABLE);
         }
         for (original, current) in self.ancestry.iter().zip(&named) {
-            let original = fstat(original).map_err(|_| UNAVAILABLE)?;
-            let current = fstat(current).map_err(|_| UNAVAILABLE)?;
-            if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+            let original_identity = fstat(original).map_err(|_| UNAVAILABLE)?;
+            let current_identity = fstat(current).map_err(|_| UNAVAILABLE)?;
+            if (original_identity.st_dev, original_identity.st_ino)
+                != (current_identity.st_dev, current_identity.st_ino)
+                || !same_mount(original, current)?
+            {
                 return Err(UNAVAILABLE);
             }
         }
@@ -211,6 +233,17 @@ impl ReviewRoot {
             return Err(UNAVAILABLE);
         }
         Ok(())
+    }
+
+    pub(crate) fn verify_ordinary_layout(&self, profile: &Path) -> Result<(), AccessError> {
+        self.verify(profile)?;
+        let root = self.root()?;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = openat(root, DIRECTORY, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        if !protected::is_ordinary(root, &held)? {
+            return Err(UNAVAILABLE);
+        }
+        self.verify(profile)
     }
 
     fn verify_descriptor_path(&self) -> Result<(), AccessError> {
@@ -231,58 +264,77 @@ impl ReviewRoot {
         after_stage: impl FnOnce(&CStr),
     ) -> Result<(OwnedFd, bool), AccessError> {
         let root = self.root()?;
-        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        if create && child(root, DIRECTORY)?.is_none() {
-            let stage = CString::new(format!(
-                ".new-swiss-listing-access-{}",
-                uuid::Uuid::new_v4().simple()
-            ))
-            .map_err(|_| UNAVAILABLE)?;
-            let creation = CreationWatch::new(root)?;
-            mkdirat(root, stage.as_c_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)
-                .map_err(|_| UNAVAILABLE)?;
-            after_creation(&stage, &creation.events);
-            let held =
-                openat(root, stage.as_c_str(), flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
-            creation.verify_created(&stage)?;
-            let actual = checked(
-                fstat(&held).map_err(|_| UNAVAILABLE)?,
-                FileType::Directory,
-                true,
-            )?;
-            let require_name = |name| {
-                let named = child(root, name)?.ok_or(UNAVAILABLE)?;
-                if checked(named, FileType::Directory, true)? != actual {
-                    return Err(UNAVAILABLE);
-                }
-                Ok(())
-            };
-            after_stage(&stage);
-            require_name(stage.as_c_str())?;
-            self.verify(profile)?;
-            match renameat_with(
-                root,
-                stage.as_c_str(),
-                root,
-                DIRECTORY,
-                RenameFlags::NOREPLACE,
-            ) {
-                Ok(()) => {
-                    creation.verify_publication(&stage, true)?;
-                    require_name(DIRECTORY)?;
-                    return Ok((held, true));
-                }
-                Err(Errno::EXIST) => {
-                    // A losing stage has no ledger. Leave its private marker in
-                    // place because unlink does not bind the entry to the held fd.
-                    creation.verify_publication(&stage, false)?;
-                    require_name(stage.as_c_str())?;
-                }
-                Err(_) => return Err(UNAVAILABLE),
-            }
+        if create
+            && child(root, DIRECTORY)?.is_none()
+            && let Some((directory, _)) =
+                self.publish_directory(profile, after_creation, after_stage, |_| Ok(()))?
+        {
+            return Ok((directory, true));
         }
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let directory = openat(root, DIRECTORY, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
         Ok((directory, false))
+    }
+
+    fn publish_directory(
+        &self,
+        profile: &Path,
+        after_creation: impl FnOnce(&CStr, &OwnedFd),
+        after_stage: impl FnOnce(&CStr),
+        before_publication: impl FnOnce(&OwnedFd) -> Result<(), AccessError>,
+    ) -> Result<Option<(OwnedFd, u32)>, AccessError> {
+        let root = self.root()?;
+        let stage = CString::new(format!(
+            ".new-swiss-listing-access-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+        .map_err(|_| UNAVAILABLE)?;
+        let creation = CreationWatch::new(root)?;
+        mkdirat(root, stage.as_c_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)
+            .map_err(|_| UNAVAILABLE)?;
+        after_creation(&stage, &creation.events);
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = openat(root, stage.as_c_str(), flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        creation.verify_created(&stage)?;
+        let actual = checked(
+            fstat(&held).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            true,
+        )?;
+        let require_name = |name| {
+            let named = child(root, name)?.ok_or(UNAVAILABLE)?;
+            if checked(named, FileType::Directory, true)? != actual {
+                return Err(UNAVAILABLE);
+            }
+            Ok(())
+        };
+        after_stage(&stage);
+        require_name(stage.as_c_str())?;
+        self.verify(profile)?;
+        before_publication(&held)?;
+        match renameat_with(
+            root,
+            stage.as_c_str(),
+            root,
+            DIRECTORY,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => {
+                let cookie = creation
+                    .verify_publication(&stage, true)?
+                    .ok_or(UNAVAILABLE)?;
+                require_name(DIRECTORY)?;
+                Ok(Some((held, cookie)))
+            }
+            Err(Errno::EXIST) => {
+                // A losing stage has no ledger. Leave its private marker in
+                // place because unlink does not bind the entry to the held fd.
+                creation.verify_publication(&stage, false)?;
+                require_name(stage.as_c_str())?;
+                Ok(None)
+            }
+            Err(_) => Err(UNAVAILABLE),
+        }
     }
 
     pub(crate) fn open(
@@ -305,6 +357,7 @@ impl ReviewRoot {
 
         let (directory, fresh) =
             self.open_directory(profile, prior.is_none(), after_creation, after_stage)?;
+        protected::require_ordinary_names(&directory)?;
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let provider = checked(
             fstat(&directory).map_err(|_| UNAVAILABLE)?,
@@ -355,6 +408,7 @@ impl ReviewRoot {
             return Err(UNAVAILABLE);
         }
         after_leaf();
+        protected::require_ordinary_names(&directory)?;
         let name = format!("kareero-ordinary-budget-{}", uuid::Uuid::new_v4().simple());
         let native_name = CString::new(name.as_str()).map_err(|_| UNAVAILABLE)?;
         let mut raw = std::ptr::null_mut();
@@ -385,7 +439,8 @@ impl ReviewRoot {
                 | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
             name.as_str(),
         )?;
-        self.verify(profile)?;
+        self.verify_ordinary_layout(profile)?;
+        protected::require_ordinary_names(&custody.directory)?;
         if super::binding(profile)? != Some(binding) {
             return Err(UNAVAILABLE);
         }
@@ -600,6 +655,7 @@ impl HeldBudget {
         private_sqlite::read_snapshot(store, current, read)
     }
     fn check_path(&self) -> Result<(), AccessError> {
+        protected::require_ordinary_names(&self.directory)?;
         let directory = FileType::Directory;
         if checked(
             fstat(&self.root).map_err(|_| UNAVAILABLE)?,
@@ -740,7 +796,7 @@ mod tests {
 }
 
 #[test]
-fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transport() {
+fn a_refused_goal_never_creates_a_fresh_budget_or_grants_transport() {
     use crate::{RetainedSearches, ReviewedBrief};
     let root = tempfile::tempdir().unwrap();
     let mut searches = RetainedSearches::new(root.path());
@@ -761,10 +817,10 @@ fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transpo
         .unwrap();
     let charge = searches.with_current_goal(
         goal,
-        |_, _| Ok(()),
+        |_, _| Err::<(), _>(AccessError::NoCurrentReview),
         |current| current.reserve_start(preview.consent, 1),
     );
-    assert!(matches!(charge, Err(AccessError::LocalStateUnavailable)));
+    assert!(matches!(charge, Err(AccessError::NoCurrentReview)));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
 

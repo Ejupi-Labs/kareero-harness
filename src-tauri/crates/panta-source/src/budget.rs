@@ -1,13 +1,57 @@
+#[cfg(not(target_os = "linux"))]
 use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(not(target_os = "linux"))]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+#[cfg(not(target_os = "linux"))]
+use rusqlite::OpenFlags;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use crate::retained_search::{RETAINED_SCHEMA, RetainedAdmission};
+use crate::retained_search::RETAINED_SCHEMA;
+#[cfg(test)]
+use crate::retained_search::RetainedAdmission;
 use crate::{AccessError, AttemptKind, RetryDelay, budget_file};
+
+#[cfg(target_os = "linux")]
+mod protected;
+#[cfg(target_os = "linux")]
+pub(crate) use protected::ProtectedBudget;
+
+pub(crate) enum Rows<'a> {
+    Ordinary(&'a Connection),
+    #[cfg(target_os = "linux")]
+    Protected(&'a private_sqlite::PreparedRows<'a>),
+}
+
+impl Rows<'_> {
+    pub(crate) fn query_row<T>(
+        &self,
+        sql: &str,
+        values: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        match self {
+            Self::Ordinary(db) => db.query_row(sql, values, read),
+            #[cfg(target_os = "linux")]
+            Self::Protected(db) => db.query_row(sql, values, read),
+        }
+    }
+
+    pub(crate) fn execute(
+        &self,
+        sql: &str,
+        values: impl rusqlite::Params,
+    ) -> rusqlite::Result<usize> {
+        match self {
+            Self::Ordinary(db) => db.execute(sql, values),
+            #[cfg(target_os = "linux")]
+            Self::Protected(db) => db.execute(sql, values),
+        }
+    }
+}
 
 const APPLICATION_ID: i64 = 0x4b504e54;
 const MINUTE_MS: i64 = 60_000;
@@ -449,27 +493,39 @@ impl Budget {
         Self::open_for(profile, false)
     }
 
-    pub(crate) fn open_for(profile: &Path, retained: bool) -> Result<Self, AccessError> {
-        #[cfg(windows)]
-        let preflight = if retained {
-            Some(budget_file::windows::Custody::inspect(profile)?)
-        } else {
-            None
-        };
-        let (path, binding, fresh) = Self::prepare_paths(profile, || {
-            #[cfg(windows)]
-            if let Some(guard) = &preflight {
-                return guard.initialize(profile);
+    pub(crate) fn open_for(profile: &Path, _retained: bool) -> Result<Self, AccessError> {
+        #[cfg(target_os = "linux")]
+        {
+            use budget_file::linux::HistoryLayout;
+            if budget_file::linux::layout(profile)? == HistoryLayout::Protected {
+                return Err(AccessError::LocalStateUnavailable);
             }
-            Ok(false)
-        })?;
-        let db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        Self::finish_open(db, profile, binding, retained, fresh, || Ok(()))
+            PreviewBudget::pin(profile)?.open(|| ())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            #[cfg(windows)]
+            let preflight = if _retained {
+                Some(budget_file::windows::Custody::inspect(profile)?)
+            } else {
+                None
+            };
+            let (path, binding, fresh) = Self::prepare_paths(profile, || {
+                #[cfg(windows)]
+                if let Some(guard) = &preflight {
+                    return guard.initialize(profile);
+                }
+                Ok(false)
+            })?;
+            let db = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            Self::finish_open(db, profile, binding, _retained, fresh, || Ok(()))
+        }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn prepare_paths(
         profile: &Path,
         initialize: impl FnOnce() -> Result<bool, AccessError>,
@@ -606,7 +662,7 @@ impl Budget {
         binding: [u8; 32],
     ) -> Result<(), AccessError> {
         if let Some(root) = root {
-            root.verify(profile)?;
+            root.verify_ordinary_layout(profile)?;
             if budget_file::binding(profile)? != Some(binding) {
                 return Err(AccessError::LocalStateUnavailable);
             }
@@ -642,15 +698,6 @@ impl Budget {
         Ok(Some((guard, directory, leaf)))
     }
 
-    pub(crate) fn matches_review(
-        &self,
-        root: [u8; 16],
-        ledger: Option<[u8; 32]>,
-    ) -> Result<bool, AccessError> {
-        Ok(budget_file::profile_identity(&self.profile)? == root
-            && ledger.is_none_or(|old| old == self.binding))
-    }
-
     /// Charge the exact attempt before handing it to the transport. If the process
     /// dies before settlement, the response (including a possible 429) is unknown.
     pub(crate) fn reserve(
@@ -661,7 +708,15 @@ impl Budget {
         kind: AttemptKind,
         now: i64,
     ) -> Result<(), AccessError> {
-        self.reserve_with_collection(consent, brief, operation, kind, now, None)
+        self.reserve_with_collection(
+            consent,
+            brief,
+            operation,
+            kind,
+            now,
+            #[cfg(test)]
+            None,
+        )
     }
 
     pub(crate) fn reserve_with_collection(
@@ -671,19 +726,29 @@ impl Budget {
         operation: &[u8; 32],
         kind: AttemptKind,
         now: i64,
-        retained: Option<&RetainedAdmission>,
+        #[cfg(test)] retained: Option<&RetainedAdmission>,
     ) -> Result<(), AccessError> {
         #[cfg(windows)]
         let _ordinary_history = self.hold_ordinary_history()?;
         #[cfg(target_os = "linux")]
         Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
+        #[cfg(test)]
         if retained.is_some() {
             budget_file::require_retention_custody()?;
         }
         let custody = budget_file::OperationCustody::begin(
             &self.db,
             &self.profile,
-            retained.is_some(),
+            {
+                #[cfg(test)]
+                {
+                    retained.is_some()
+                }
+                #[cfg(not(test))]
+                {
+                    false
+                }
+            },
             false,
         )?;
         let tx = self
@@ -694,6 +759,7 @@ impl Budget {
         }
         let version = schema_version(&tx, &self.binding, &custody)?;
         Self::check_admission(&tx, brief, operation, kind, now)?;
+        #[cfg(test)]
         let origin = if let Some(retained) = retained {
             custody.require_private()?;
             if version == 1 {
@@ -705,11 +771,13 @@ impl Budget {
                 )?;
                 tx.pragma_update(None, "user_version", 2)?;
             }
-            Some(retained.admit(&tx, consent, brief, operation, now)?)
+            Some(retained.admit(&Rows::Ordinary(&tx), consent, brief, operation, now)?)
         } else {
             None
         };
-        let insert = if version == 2 || retained.is_some() {
+        #[cfg(test)]
+        let version = if retained.is_some() { 2 } else { version };
+        let insert = if version == 2 {
             "INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version)
                 VALUES (?1,?2,?3,?4,'in_flight',0,2)"
         } else {
@@ -720,6 +788,7 @@ impl Budget {
             insert,
             params![consent.to_string(), brief.to_string(), &operation[..], now],
         )?;
+        #[cfg(test)]
         if let Some((retained, origin)) = retained.zip(origin) {
             tx.execute("INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
                 params![retained.collection.to_string(),consent.to_string(),&origin[..]])?;
@@ -743,73 +812,7 @@ impl Budget {
         kind: AttemptKind,
         now: i64,
     ) -> Result<(), AccessError> {
-        let (last, hold): (i64, i64) = tx.query_row(
-            "SELECT last_clock,hold_until FROM provider WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if now < last {
-            return Err(AccessError::ClockChanged);
-        }
-        if now < hold {
-            return Err(AccessError::WaitUntil(hold));
-        }
-        let unsettled: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE state='in_flight')",
-            [],
-            |r| r.get(0),
-        )?;
-        if unsettled {
-            return Err(AccessError::UnsettledAttempt);
-        }
-        let cutoff = now.saturating_sub(MINUTE_MS);
-        let (recent, oldest): (i64, Option<i64>) = tx.query_row(
-            "SELECT count(*),min(started) FROM attempts WHERE started>=?1",
-            [cutoff],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if recent >= 6 {
-            return Err(AccessError::WaitUntil(
-                oldest
-                    .ok_or(AccessError::LocalStateUnavailable)?
-                    .saturating_add(MINUTE_MS + 1),
-            ));
-        }
-        let brief = brief.to_string();
-        let (operations, total): (i64, i64) = tx.query_row(
-            "SELECT count(DISTINCT operation),count(*) FROM attempts WHERE brief=?1",
-            [&brief],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if total >= 4 {
-            return Err(AccessError::BriefBudgetExhausted);
-        }
-        let attempts: i64 = tx.query_row(
-            "SELECT count(*) FROM attempts WHERE brief=?1 AND operation=?2",
-            params![brief, &operation[..]],
-            |r| r.get(0),
-        )?;
-        match (kind, attempts) {
-            (AttemptKind::Initial, 0) if operations < 2 => {}
-            (AttemptKind::Initial, 0) => return Err(AccessError::BriefBudgetExhausted),
-            (AttemptKind::Initial, _) => return Err(AccessError::AlreadyAttempted),
-            (AttemptKind::Retry, 1) => {
-                let retry_at: Option<i64> = tx
-                    .query_row(
-                        "SELECT retry_at FROM attempts
-                     WHERE brief = ?1 AND operation = ?2 AND state = 'retryable'",
-                        params![brief, &operation[..]],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let deadline = retry_at.ok_or(AccessError::RetryNotEligible)?;
-                if now < deadline {
-                    return Err(AccessError::WaitUntil(deadline));
-                }
-            }
-            (AttemptKind::Retry, _) => return Err(AccessError::RetryNotEligible),
-        }
-        Ok(())
+        check_admission(&Rows::Ordinary(tx), brief, operation, kind, now)
     }
 
     pub(crate) fn settle(
@@ -830,46 +833,132 @@ impl Budget {
             return Err(AccessError::LocalStateUnavailable);
         }
         schema_version(&tx, &self.binding, &custody)?;
-        let last: i64 = tx.query_row(
-            "SELECT last_clock FROM provider WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )?;
-        let now = now.max(last);
-        let (state, retry_at, provider_hold) = match settlement {
-            Settlement::Finished => ("finished", 0, 0),
-            Settlement::Retry {
-                delay,
-                provider_wide,
-            } => {
-                let until = match delay {
-                    RetryDelay::Seconds(n) => i64::try_from(n)
-                        .ok()
-                        .and_then(|s| s.checked_mul(1000))
-                        // The stored timestamp is rounded down to milliseconds.
-                        // Round the hold outward so a request never goes early.
-                        .and_then(|ms| now.checked_add(ms)?.checked_add(1))
-                        .unwrap_or(i64::MAX),
-                    RetryDelay::Indefinite => i64::MAX,
-                };
-                ("retryable", until, if provider_wide { until } else { 0 })
-            }
-        };
-        let changed = tx.execute(
-            "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
-            params![state, retry_at, consent.to_string()],
-        )?;
-        if changed != 1 {
-            return Err(AccessError::LocalStateUnavailable);
-        }
-        tx.execute(
-            "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
-            params![now, provider_hold],
-        )?;
+        settle_rows(&Rows::Ordinary(&tx), consent, settlement, now)?;
         custody.verify(&tx, true)?;
         #[cfg(target_os = "linux")]
         Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn check_admission(
+    tx: &Rows<'_>,
+    brief: Uuid,
+    operation: &[u8; 32],
+    kind: AttemptKind,
+    now: i64,
+) -> Result<(), AccessError> {
+    let (last, hold): (i64, i64) = tx.query_row(
+        "SELECT last_clock,hold_until FROM provider WHERE singleton=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if now < last {
+        return Err(AccessError::ClockChanged);
+    }
+    if now < hold {
+        return Err(AccessError::WaitUntil(hold));
+    }
+    let unsettled: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE state='in_flight')",
+        [],
+        |r| r.get(0),
+    )?;
+    if unsettled {
+        return Err(AccessError::UnsettledAttempt);
+    }
+    let cutoff = now.saturating_sub(MINUTE_MS);
+    let (recent, oldest): (i64, Option<i64>) = tx.query_row(
+        "SELECT count(*),min(started) FROM attempts WHERE started>=?1",
+        [cutoff],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if recent >= 6 {
+        return Err(AccessError::WaitUntil(
+            oldest
+                .ok_or(AccessError::LocalStateUnavailable)?
+                .saturating_add(MINUTE_MS + 1),
+        ));
+    }
+    let brief = brief.to_string();
+    let (operations, total): (i64, i64) = tx.query_row(
+        "SELECT count(DISTINCT operation),count(*) FROM attempts WHERE brief=?1",
+        [&brief],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if total >= 4 {
+        return Err(AccessError::BriefBudgetExhausted);
+    }
+    let attempts: i64 = tx.query_row(
+        "SELECT count(*) FROM attempts WHERE brief=?1 AND operation=?2",
+        params![brief, &operation[..]],
+        |r| r.get(0),
+    )?;
+    match (kind, attempts) {
+        (AttemptKind::Initial, 0) if operations < 2 => {}
+        (AttemptKind::Initial, 0) => return Err(AccessError::BriefBudgetExhausted),
+        (AttemptKind::Initial, _) => return Err(AccessError::AlreadyAttempted),
+        (AttemptKind::Retry, 1) => {
+            let retry_at: Option<i64> = tx
+                .query_row(
+                    "SELECT retry_at FROM attempts
+                     WHERE brief = ?1 AND operation = ?2 AND state = 'retryable'",
+                    params![brief, &operation[..]],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let deadline = retry_at.ok_or(AccessError::RetryNotEligible)?;
+            if now < deadline {
+                return Err(AccessError::WaitUntil(deadline));
+            }
+        }
+        (AttemptKind::Retry, _) => return Err(AccessError::RetryNotEligible),
+    }
+    Ok(())
+}
+
+fn settle_rows(
+    tx: &Rows<'_>,
+    consent: Uuid,
+    settlement: Settlement,
+    now: i64,
+) -> Result<(), AccessError> {
+    let last: i64 = tx.query_row(
+        "SELECT last_clock FROM provider WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let now = now.max(last);
+    let (state, retry_at, provider_hold) = match settlement {
+        Settlement::Finished => ("finished", 0, 0),
+        Settlement::Retry {
+            delay,
+            provider_wide,
+        } => {
+            let until = match delay {
+                RetryDelay::Seconds(n) => i64::try_from(n)
+                    .ok()
+                    .and_then(|s| s.checked_mul(1000))
+                    // The stored timestamp is rounded down to milliseconds.
+                    // Round the hold outward so a request never goes early.
+                    .and_then(|ms| now.checked_add(ms)?.checked_add(1))
+                    .unwrap_or(i64::MAX),
+                RetryDelay::Indefinite => i64::MAX,
+            };
+            ("retryable", until, if provider_wide { until } else { 0 })
+        }
+    };
+    let changed = tx.execute(
+        "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
+        params![state, retry_at, consent.to_string()],
+    )?;
+    if changed != 1 {
+        return Err(AccessError::LocalStateUnavailable);
+    }
+    tx.execute(
+        "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
+        params![now, provider_hold],
+    )?;
+    Ok(())
 }
