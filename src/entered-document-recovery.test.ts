@@ -514,7 +514,37 @@ describe.each(surface)('passive saved history from %s', entry => {
     return f;
   }
 
-  it.each(['layout scroll', 'deliberate reading'] as const)('shows the exact saved version after %s with no jump', async movement => {
+  it('puts the original saved version before new questions on an immediate cold opening', async () => {
+    const f = await saveBeforeReopening();
+    const namesake = f.mount();
+    const returnToNamesake = await enter(namesake, entry, neighbor);
+    expect(packet(namesake).textContent).toContain(neighbor.listingId);
+    expect(packet(namesake).querySelector('.packet-history')).toBeNull();
+    await returnToNamesake();
+    namesake.retire();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const version = button(panel, historyLabel);
+    const history = version.closest('.packet-history')!;
+    const evidence = panel.querySelector(':scope > .manual-listing-evidence');
+    expect(history.nextElementSibling).toBe(evidence);
+    expect(evidence?.textContent).toContain(original.listingId);
+    const question = input(panel, 'Why are you applying?');
+    expect(version.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(question.value).toBe('');
+    expect(document.activeElement).toBe(panel.firstElementChild);
+    expect(calls('get_application_packet')).toHaveLength(0);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    await activate(version);
+    expect(calls('get_application_packet')).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+    expect(packet(view).textContent).toContain(cvText);
+    expect(packet(view).textContent).toContain(letterText);
+  });
+
+  it.each(['layout scroll', 'deliberate reading', 'selected heading'] as const)('shows the exact saved version after %s with no jump', async movement => {
     const f = await saveBeforeReopening();
     const settle = f.delayContext();
     const view = f.mount();
@@ -537,6 +567,8 @@ describe.each(surface)('passive saved history from %s', entry => {
       if (user !== heading) {
         user.focus();
         selection.setBaseAndExtent(user.firstChild!, 0, user.firstChild!, 4);
+      } else if (movement === 'selected heading') {
+        selection.setBaseAndExtent(heading.firstChild!, 0, heading.firstChild!, 11);
       }
       settle();
       await flush();
@@ -545,16 +577,17 @@ describe.each(surface)('passive saved history from %s', entry => {
       const published = [...panel.children].filter(node => !before.has(node));
       const evidence = panel.querySelector(':scope > .manual-listing-evidence');
       expect(evidence?.textContent).toContain(original.listingId);
-      expect(published[0]).toBe(evidence);
+      expect(published[0]).toBe(history);
+      expect(published[1]).toBe(evidence);
       expect(history.parentElement).toBe(panel);
       expect(published.some(node => node.contains(question))).toBe(true);
-      expect(published.at(-1)).toBe(history);
       mutations.push(...observer.takeRecords());
       const inserted = mutations.filter(record => [...record.addedNodes].some(node => published.includes(node as Element)));
       expect(inserted.map(record => [...record.addedNodes])).toEqual([published]);
       expect(mutations.flatMap(record => [...record.removedNodes]).some(node => published.includes(node as Element))).toBe(false);
-      expect(movement === 'deliberate reading' ? back.nextElementSibling : history.nextElementSibling)
-        .toBe(movement === 'deliberate reading' ? published[0] : back);
+      const reading = movement !== 'layout scroll';
+      expect(reading ? back.nextElementSibling : published.at(-1)?.nextElementSibling)
+        .toBe(reading ? history : back);
       expect(packet(view)).toBe(panel);
       expect(panel.firstElementChild).toBe(heading);
       expect(document.activeElement).toBe(user);
@@ -562,6 +595,9 @@ describe.each(surface)('passive saved history from %s', entry => {
       if (user !== heading) {
         expect(selection.anchorNode).toBe(user.firstChild);
         expect(selection.toString()).toBe('Back');
+      } else if (movement === 'selected heading') {
+        expect(selection.anchorNode).toBe(heading.firstChild);
+        expect(selection.toString()).toBe('Application');
       }
       expect(calls('get_packet_context')).toHaveLength(2);
       expect(calls('get_application_packet')).toHaveLength(0);
@@ -592,7 +628,10 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(document.activeElement).toBe(load);
     expect(calls('get_packet_context')).toHaveLength(3);
     expect(calls('get_application_packet')).toHaveLength(0);
-    await activate(button(packet(view), historyLabel));
+    const version = button(packet(view), historyLabel);
+    expect(version.closest('.packet-history')?.nextElementSibling)
+      .toBe(packet(view).querySelector(':scope > .manual-listing-evidence'));
+    await activate(version);
     expect(load.isConnected).toBe(false);
     expect(calls('get_application_packet')).toEqual([['get_application_packet', {
       input: { ...scopeFor(original), operationId: operation.operationId },

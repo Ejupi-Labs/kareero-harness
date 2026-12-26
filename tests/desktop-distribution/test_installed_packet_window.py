@@ -216,6 +216,47 @@ class Observations(unittest.TestCase):
                                                     call("Return", "reopen-packet-open")])
         driver.mark.assert_any_call("original-packet-reopened")
 
+    def test_cold_history_reader_failure_names_only_the_current_step_and_never_opens(self):
+        expected = "2026-01-02T03:04:05Z"
+        label = f"Open version 1 · {expected}"
+        for index, stage in enumerate(("discovery", "movement", "movement", "final")):
+            for failure in ("packet-form-reader-unavailable", "packet-form-reader-retirement", "window-identity"):
+                with self.subTest(index=index, stage=stage, failure=failure):
+                    driver = history_driver(expected)
+                    del driver.focus
+                    driver.active = Mock()
+                    driver.process = types.SimpleNamespace(pid=43)
+                    driver.descendants = set()
+                    travelling = history_projection(label, offset=40)
+                    travelling[-1]["states"].remove("FOCUSED")
+                    travelling[4]["states"].update({"FOCUSED", "FOCUSABLE"})
+                    projections = [history_projection(label), travelling, history_projection(label, offset=80)]
+                    seen = []
+
+                    def fresh(observed, require, category):
+                        self.assertIs(observed, driver)
+                        self.assertTrue(driver._form_observation)
+                        self.assertEqual(category, "packet-form-reader")
+                        position = len(seen)
+                        seen.append(position)
+                        if position == index:
+                            raise CheckFailure(failure)
+                        return projections[position]
+
+                    expected_reason = ("reopen-packet-history-reader-" + stage
+                                       if failure == "packet-form-reader-unavailable" else failure)
+                    with (patch.object(window, "fresh_snapshot", side_effect=fresh),
+                          patch.object(window, "owned_descendants", return_value=set()),
+                          patch.object(window.time, "sleep") as pause,
+                          patch.object(window, "accessibility", side_effect=AssertionError("flat read during history"))):
+                        with self.assertRaisesRegex(CheckFailure, "^" + expected_reason + "$"):
+                            driver.reopen_and_export(expected)
+                    self.assertEqual(seen, list(range(index + 1)))
+                    self.assertFalse(driver._form_observation)
+                    self.assertEqual(driver.key.call_args_list, [call("Tab", "reopen-packet-open")] if index >= 2 else [])
+                    self.assertEqual(pause.call_args_list, [call(0.06)] if index >= 2 else [])
+                    self.assertNotIn(call("original-packet-reopened"), driver.mark.call_args_list)
+
     def test_opening_failure_reports_only_fixed_visible_states(self):
         for label, reason in [
             ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),

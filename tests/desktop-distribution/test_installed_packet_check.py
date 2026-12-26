@@ -153,6 +153,25 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         for value in ("packet-cv-wording: private text", "packet-document-scan /private/path"):
             self.assertIsNone(check.checked_result(partial | {"reason": value}, self.pins, 0))
 
+    def test_cold_history_reader_refusals_are_closed_to_the_second_visit_boundary(self):
+        end = check.STEPS.index("original-packet-reopened")
+        for stage in ("discovery", "movement", "final"):
+            reason = "reopen-packet-history-reader-" + stage
+            failed = self.passed | {"outcome": "FAIL", "reason": reason, "observations": list(check.STEPS[:end])}
+            with self.subTest(stage=stage):
+                self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
+                self.assertFalse(check.accepted(failed))
+                self.assertIsNone(check.checked_result(failed | {"reason": reason + "-private-text"}, self.pins, 0))
+                self.assertIsNone(check.checked_result(failed | {"outcome": "PASS"}, self.pins, 0))
+                for wrong in (end - 1, end + 1):
+                    self.assertIsNone(check.checked_result(
+                        failed | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
+                first = check.STEPS.index("assessment-returned") + 1
+                self.assertIsNone(check.checked_result(failed | {
+                    "observations": list(check.STEPS[:first]), "recordsSha256": None,
+                    "viewports": [{"width": 960, "height": 700}],
+                }, self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)
