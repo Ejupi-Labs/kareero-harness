@@ -169,7 +169,7 @@ export function mountFollowedCompanies(
   }
 
   function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
-    let activation: { key: string; control: EventTarget; enter: boolean } | undefined;
+    let activation: { key: string; control: EventTarget; enter: boolean; openedEditor?: boolean } | undefined;
     let replacement: HTMLTextAreaElement | undefined;
     const blockedKeys = new Set<string>();
     doc.addEventListener('keydown', event => {
@@ -190,6 +190,11 @@ export function mountFollowedCompanies(
       }
     }, { signal, capture: true });
     doc.addEventListener('keyup', event => {
+      if (event.isComposing && activation?.openedEditor && event.code === activation.key) {
+        activation = undefined;
+        replacement = undefined;
+        return;
+      }
       const key = verifiedOpeningActivationKey(event);
       if (!key) return;
       if (blockedKeys.delete(key)) event.preventDefault();
@@ -211,7 +216,10 @@ export function mountFollowedCompanies(
     view.addEventListener('blur', releaseKeys, { signal });
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
     return (opener: HTMLButtonElement, field: HTMLTextAreaElement) => {
-      if (activation?.control === opener && activation.enter) replacement = field;
+      if (activation?.control === opener && activation.enter) {
+        activation.openedEditor = true;
+        replacement = field;
+      }
     };
   }
 

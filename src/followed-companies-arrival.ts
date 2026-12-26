@@ -102,7 +102,10 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
   function onKeyDown(event: KeyboardEvent) {
     if (press) press.preserveVisible = false;
     const key = verifiedOpeningActivationKey(event);
-    if (key && (event.repeat || heldKey || blockedKeys.has(key))) {
+    // The arrival guard owns an outstanding opening press, but an editor
+    // can start its own repeats once that press has ended.
+    const textarea = event.target instanceof HTMLTextAreaElement;
+    if (key && (heldKey || blockedKeys.has(key) || event.repeat && !textarea)) {
       if (key !== heldKey) blockedKeys.add(key);
       event.preventDefault();
       return;
