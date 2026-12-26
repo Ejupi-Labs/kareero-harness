@@ -1,6 +1,6 @@
 use super::*;
 use crate::pending_source_store::{self, Existing};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 
 const GOAL: &str = "original-goal";
 const OTHER: &str = "another-goal";
@@ -82,9 +82,25 @@ fn destination_absence_is_passive_and_empty_or_damaged_files_are_disputed() {
     assert!(matches!(check(dir, FIRST).unwrap(), Existing::Missing));
     assert!(snapshot(dir).is_empty());
 
+    let orphan = dir.join(format!("{SOURCES}-wal"));
+    fs::write(&orphan, b"orphaned sidecar").unwrap();
+    let before = snapshot(dir);
+    assert!(check(dir, FIRST).is_err());
+    assert_eq!(snapshot(dir), before);
+    fs::remove_file(orphan).unwrap();
+
     for bytes in [b"".as_slice(), b"SQLite but damaged".as_slice()] {
         for leaf in [VACANCIES, SOURCES] {
-            fs::write(dir.join(leaf), bytes).unwrap();
+            use std::io::Write;
+            OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(dir.join(leaf))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
         }
         let before = snapshot(dir);
         assert!(store.check_retained_match(GOAL, LISTING).is_err());
@@ -103,23 +119,25 @@ fn retained_match_preserves_newer_observation_and_cold_check_needs_no_write_lock
         .save_retained_match(GOAL, &lead("Original"), at)
         .unwrap();
     let newer = store
-        .observe(GOAL, &lead("Newer"), at + time::Duration::SECOND, true)
+        .observe(GOAL, &lead("Newer"), at + time::Duration::seconds(1), true)
         .unwrap()
         .unwrap();
+    let latest_bytes = snapshot(dir);
     store
         .save_retained_match(GOAL, &lead("Original"), at)
         .unwrap();
+    assert_eq!(snapshot(dir), latest_bytes);
 
     let mut writer = store.connection(false).unwrap().unwrap();
     let reservation = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let cold = VacancyStore::new(dir);
-    let before = snapshot(dir);
     assert!(cold.check_retained_match(GOAL, LISTING).unwrap());
     assert!(!cold.check_retained_match(OTHER, LISTING).unwrap());
-    assert_eq!(snapshot(dir), before);
     reservation.rollback().unwrap();
+    drop(writer);
+    assert_eq!(snapshot(dir), latest_bytes);
     assert_eq!(cold.get(GOAL, &newer.vacancy_id).unwrap().unwrap(), newer);
 }
 
@@ -129,20 +147,21 @@ fn retained_source_cold_check_preserves_active_duplicate_and_removed_receipts() 
     let dir = dir.path();
     keep(dir, FIRST).unwrap();
     assert_eq!(keep(dir, SECOND).unwrap_err().code, "source_already_kept");
+    let before = snapshot(dir);
     let mut writer = pending_source_store::connection(dir, false)
         .unwrap()
         .unwrap();
     let reservation = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    let before = snapshot(dir);
     let Existing::Active(active) = check(dir, FIRST).unwrap() else {
         panic!("missing active operation");
     };
     assert!(matches!(check(dir, SECOND).unwrap(), Existing::Rejected));
     assert!(pending_source_store::check_retained_source(dir, OTHER, READ, LISTING, FIRST).is_err());
-    assert_eq!(snapshot(dir), before);
     reservation.rollback().unwrap();
+    drop(writer);
+    assert_eq!(snapshot(dir), before);
 
     assert!(pending_source_store::remove(dir, GOAL, &active.id).unwrap());
     let before = snapshot(dir);
@@ -185,4 +204,31 @@ fn changed_leaf_and_journal_never_prove_absence_or_presence() {
         fs::remove_file(dir.join(leaf)).unwrap();
         fs::rename(dir.join("original"), dir.join(leaf)).unwrap();
     }
+}
+
+#[test]
+fn initialized_but_damaged_exact_rows_cannot_prove_destination_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let store = VacancyStore::new(dir);
+    store
+        .save_retained_match(GOAL, &lead("Original"), OffsetDateTime::UNIX_EPOCH)
+        .unwrap();
+    keep(dir, FIRST).unwrap();
+    store
+        .connection(false)
+        .unwrap()
+        .unwrap()
+        .execute("UPDATE vacancies SET vacancy_id='unexpected'", [])
+        .unwrap();
+    pending_source_store::connection(dir, false)
+        .unwrap()
+        .unwrap()
+        .execute("UPDATE pending_sources SET digest='damaged'", [])
+        .unwrap();
+
+    let before = snapshot(dir);
+    assert!(store.check_retained_match(GOAL, LISTING).is_err());
+    assert!(check(dir, FIRST).is_err());
+    assert_eq!(snapshot(dir), before);
 }
