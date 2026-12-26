@@ -462,7 +462,100 @@ def manual_path_collapsed(row, index):
     return False
 
 
-def manual_article_sample(rows, reference, *, diagnose=None):
+def manual_reference_term_shape(listing, index, children, reference):
+    """Describe only a refusal, using the already qualified description list."""
+    label = "Listing ID"
+
+    def readable(row):
+        return ("VISIBLE" in row["states"] and not manual_path_collapsed(row, index)
+                and row["role"] not in BUTTONS + ("heading",)
+                and not {"EDITABLE", "FOCUSABLE", "FOCUSED"} & row["states"])
+
+    def descendants(root):
+        pending = list(reversed(children.get(root["id"], ())))
+        while pending:
+            row = pending.pop()
+            if readable(row):
+                yield row
+                pending.extend(reversed(children.get(row["id"], ())))
+
+    def compact(text):
+        return "".join(text.replace("\ufffc", "").split())
+
+    def decorated(text):
+        return compact(text) == compact(label) or re.search(r"(?<!\w)Listing\s+ID(?!\w)", text)
+
+    def caption(row):
+        own = text_values(row)
+        leaves = [node for node in descendants(row) if node["role"] in MANUAL_TEXT_CHILDREN
+                  and not children.get(node["id"])]
+        words = [text_values(node) for node in leaves]
+        exact_child = any(values == {label} for values in words)
+        if exact_child:
+            return "disagreement" if own and own != {label} else "child"
+        if label in own:
+            if len(own) > 1 or any(values and values != {label} for values in words):
+                return "disagreement"
+            return "alternate" if row["parent"] == listing["id"] else "nested"
+        if len(words) > 1 and all(len(values) == 1 for values in words):
+            joined = " ".join(next(iter(values)) for values in words)
+            if compact(joined) == compact(label):
+                return "split"
+        if any(decorated(text) for text in own) or (
+                len(words) == 1 and any(decorated(text) for text in words[0])):
+            return "decorated"
+        return None
+
+    def containing_child(row, parent):
+        while row["parent"] is not None:
+            if row["parent"] == parent:
+                return row
+            row = index[row["parent"]]
+        return None
+
+    facts = list(descendants(listing))
+    captions = [(row, kind) for row in facts if (kind := caption(row)) is not None]
+    # A container's exact text and its own terminal child are one caption.
+    captions = [(row, kind) for row, kind in captions
+                if not any(other["id"] != row["id"] and containing_child(row, other["id"]) is not None
+                           for other, _ in captions)]
+    if not captions:
+        return None
+    if len(captions) != 1:
+        return "disputed"
+    term, kind = captions[0]
+    values = [(row, text_values(row)) for row in facts
+              if row["role"] == "description value" or row["role"] in MANUAL_TEXT_CHILDREN
+              if any(re.fullmatch(LISTING_ID, text) for text in text_values(row))]
+    # Count separate value carriers, not the same aggregate echoed on its child.
+    values = [(row, texts) for row, texts in values
+              if not any(other["id"] != row["id"] and texts == other_texts
+                         and containing_child(row, other["id"]) is not None for other, other_texts in values)]
+    siblings = children[term["parent"]]
+    position = siblings.index(term) + 1
+    adjacent = siblings[position] if position < len(siblings) else None
+
+    def in_slot(row):
+        return adjacent is not None and (row is adjacent or containing_child(row, adjacent["id"]) is not None)
+
+    matching = [row for row, texts in values if reference in texts]
+    if (len(matching) > 1 or any(reference in texts and texts != {reference} for _, texts in values)
+            or sum(in_slot(row) for row, _ in values) > 1
+            or any(in_slot(row) and texts != {reference} for row, texts in values)):
+        return "disputed"
+    if not matching:
+        return None
+    value = matching[0]
+    if in_slot(value):
+        location = "adjacent" if term["parent"] == listing["id"] else "grouped"
+    elif containing_child(value, listing["id"]) is containing_child(term, listing["id"]):
+        return "disputed"
+    else:
+        location = "outside"
+    return f"{kind}-{location}"
+
+
+def manual_article_sample(rows, reference, *, diagnose=None, diagnose_term=None):
     """Return a bound article, None for unavailable evidence or False for a disagreement."""
     index = tree_index(rows)
     children = {}
@@ -580,6 +673,13 @@ def manual_article_sample(rows, reference, *, diagnose=None):
     if duplicate:
         return rejected("reference-pair", False if exact else None)
     if identifier is None or identifier["role"] != "description value":
+        if (term_missing and exact and diagnose_term is not None
+                and text_values(displayed_heading) == {TITLE}
+                and "VISIBLE" in (heading["states"] & displayed_heading["states"])
+                and not manual_path_collapsed(displayed_heading, index)):
+            shape = manual_reference_term_shape(lists[0], index, children, reference)
+            if shape is not None:
+                diagnose_term(shape)
         return rejected("reference-term" if term_missing else "reference-pair")
     displayed_id = manual_text_row(identifier, children)
     if displayed_id is None or not text_values(displayed_id):
@@ -636,6 +736,7 @@ class ManualListingEvidence:
         self.identity_conflict = False
         self.binding_conflict = None
         self.binding_boundary = None
+        self.reference_term_shape = None
         self.incomplete = False
         self.previous = None
         self.stationary = False
@@ -649,10 +750,17 @@ class ManualListingEvidence:
                 MANUAL_LISTING_BINDING_DETAILS.index(self.binding_boundary)):
             self.binding_boundary = detail
 
+    def record_reference_term_shape(self, shape):
+        if self.reference_term_shape is None:
+            self.reference_term_shape = shape
+        elif self.reference_term_shape != shape:
+            self.reference_term_shape = "conflict"
+
     def collect(self, rows, viewport):
         self.anchors = None
         try:
-            article = manual_article_sample(rows, self.reference, diagnose=self.binding_diagnostic)
+            article = manual_article_sample(rows, self.reference, diagnose=self.binding_diagnostic,
+                                            diagnose_term=self.record_reference_term_shape)
         except (TypeError, ValueError):
             self.incomplete = True
             if rows:
@@ -722,6 +830,8 @@ class ManualListingEvidence:
     def public_reason(self, diagnostic):
         if not self.bound or self.identity_conflict:
             detail = self.binding_conflict if self.identity_conflict else self.binding_boundary
+            if detail == "reference-term" and self.reference_term_shape is not None:
+                detail += "-" + self.reference_term_shape
             return "listing-evidence-binding" if detail is None else f"listing-evidence-binding-{detail}"
         for field, expected in MANUAL_LISTING_FIELDS:
             if expected not in self.seen:
