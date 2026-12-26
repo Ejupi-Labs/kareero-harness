@@ -1349,7 +1349,6 @@ export function mountApplicationPacket(
     local.className = 'packet-word-copy-local';
     const decisions = el('div');
     decisions.className = 'actions';
-    const resultControls = el('div');
     const receipt = el('section');
     receipt.className = 'packet-word-copy-receipt';
     receipt.setAttribute('aria-label', 'Word file save result');
@@ -1461,8 +1460,7 @@ export function mountApplicationPacket(
         folder = result;
         state = 'saved';
         folderText.defaultValue = folder;
-        resultControls.append(copy);
-        receipt.append(location);
+        receipt.append(copy, location);
         saveCopy.textContent = 'Word files saved';
         report('Saved CV.docx and Cover letter.docx in a new local folder.');
         if (revealResult) revealWorkspaceControl(saveCopy, receipt);
@@ -1521,8 +1519,7 @@ export function mountApplicationPacket(
     folderText.addEventListener('focus', () => {
       if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(folderText, folderLabel);
     });
-    resultControls.append(saveCopy, outcome);
-    receipt.append(resultControls);
+    receipt.append(saveCopy, outcome);
     local.append(explanation, receipt);
     actions.append(local, decisions);
     const next = continueToGmail && button('Continue to Gmail in Agent', () => {
