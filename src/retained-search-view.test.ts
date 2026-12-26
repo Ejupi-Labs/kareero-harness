@@ -214,7 +214,10 @@ describe.each(areas)('Keep this search in %s', area => {
       if (command === 'probe_retained_panta_history') return 'protected';
       if (command === 'review_retained_panta_first') return { ...grant, brief: header.brief };
       if (command === 'confirm_retained_panta_first') return 'uncertain';
-      if (command === 'open_retained_panta_first') return { header, result: page };
+      if (command === 'open_retained_panta_first') {
+        const { created, ...identity } = header;
+        return { header: { ...identity, createdMs: String(created) }, result: page };
+      }
       throw new Error('unexpected command');
     });
     const entry = new RetainedSearchEntry(native, id(1), Promise.resolve(id(77)));
