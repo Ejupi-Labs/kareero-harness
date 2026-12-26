@@ -104,6 +104,226 @@ function mount(data: ReturnType<typeof fixture>, goalId = goal.id, earlier?: typ
 const commands = (data: ReturnType<typeof fixture>, name: string) => data.retained.mock.calls.filter(([cmd]) => cmd === name);
 const providerOperations = (data: ReturnType<typeof fixture>) => data.provider.mock.calls.map(([cmd]) => cmd).filter(cmd => cmd !== 'list_goal_vacancies');
 
+const workingRole = { ...second, terms: 'warehouse liaison' };
+const roleRange = (field: HTMLInputElement) => [field.selectionStart, field.selectionEnd, field.selectionDirection];
+
+function nativeTab(target: HTMLElement, backward = false, focusDefault?: () => void, commitTextChange = false) {
+  const from = document.activeElement as HTMLElement;
+  expect(from).not.toBe(target);
+  const key = { key: 'Tab', code: 'Tab', shiftKey: backward, bubbles: true, cancelable: true };
+  expect(from.dispatchEvent(new KeyboardEvent('keydown', key))).toBe(true);
+  if (commitTextChange) from.dispatchEvent(new Event('change', { bubbles: true }));
+  // jsdom does not follow native Tab order or run the input's focus default.
+  // Represent that movement and the browser's observed select-all after focus.
+  target.focus();
+  focusDefault?.();
+  target.dispatchEvent(new KeyboardEvent('keyup', key));
+  expect(document.activeElement).toBe(target);
+}
+
+function pressFocusedButton() {
+  const button = document.activeElement;
+  expect(button).toBeInstanceOf(HTMLButtonElement);
+  const key = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+  expect(button!.dispatchEvent(new KeyboardEvent('keydown', key))).toBe(true);
+  (button as HTMLButtonElement).click();
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keyup', key));
+}
+
+async function roleComparison(path: 'direct' | 'agent', savedValues = first) {
+  const data = fixture();
+  const original = saved(savedValues);
+  data.records.set(goal.id, original);
+  const view = mount(data); await view.open(path); view.enter(workingRole);
+  const controls = view.controls();
+  const { terms } = controls;
+  const form = terms.form!;
+  const comparison = form.nextElementSibling as HTMLElement;
+  const trigger = view.button('Saved criteria');
+  const approach = [controls.canton, controls.location, controls.internship, view.button('Review search'),
+    view.button('Keep working locally'), trigger];
+  const clear = view.button('Clear current form');
+  vi.useFakeTimers();
+
+  async function openFromRole(direction: 'forward' | 'backward', commitTextChange = false) {
+    terms.focus(); terms.setSelectionRange(4, 9, direction);
+    expect(terms.value.slice(terms.selectionStart!, terms.selectionEnd!)).toBe('house');
+    for (const [index, control] of approach.entries()) nativeTab(control, false, undefined, index === 0 && commitTextChange);
+    pressFocusedButton(); await flush();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    nativeTab(clear);
+    nativeTab(view.button('Fill form'));
+  }
+
+  function returnToRole() {
+    for (const control of [...approach, clear].reverse()) nativeTab(control, true);
+    nativeTab(terms, true, () => terms.select());
+  }
+
+  function unchanged() {
+    const current = view.controls();
+    expect(current.terms).toBe(controls.terms);
+    expect(current.canton).toBe(controls.canton);
+    expect(current.location).toBe(controls.location);
+    expect(current.internship).toBe(controls.internship);
+    expect(terms.form).toBe(form);
+    expect(form.nextElementSibling).toBe(comparison);
+    expect(form.contains(comparison)).toBe(false);
+    expect(view.values()).toEqual(workingRole);
+    expect(data.records.get(goal.id)).toEqual(original);
+    expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+    expect(providerOperations(data)).toEqual([]);
+  }
+
+  return { data, view, terms, clear, trigger, comparison, openFromRole, returnToRole, unchanged };
+}
+
+async function settleRoleFocus() {
+  await flush();
+  await vi.advanceTimersByTimeAsync(40);
+  await flush();
+}
+
+it.each([
+  ['direct', 'forward', false], ['agent', 'backward', false],
+  ['direct', 'backward', true], ['agent', 'forward', true],
+] as const)('returns to the same interior range in %s with %s selection and cancellation=%s', async (path, direction, cancel) => {
+  const visit = await roleComparison(path);
+  await visit.openFromRole(direction, !cancel);
+  if (cancel) {
+    const fill = visit.view.button('Fill form');
+    pressFocusedButton();
+    expect(visit.comparison.textContent).toContain('This will replace your current terms and filters.');
+    nativeTab(visit.view.button('Confirm fill'));
+    nativeTab(visit.view.button('Cancel'));
+    pressFocusedButton();
+    const restored = visit.view.button('Fill form');
+    expect(restored).not.toBe(fill);
+    expect(fill.isConnected).toBe(false);
+    expect(document.activeElement).toBe(restored);
+  }
+  expect(visit.trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(visit.comparison.hidden).toBe(false);
+  visit.unchanged();
+  const focus = vi.spyOn(visit.terms, 'focus');
+  cleanups.push(() => focus.mockRestore());
+  visit.returnToRole();
+  await settleRoleFocus();
+  expect(focus).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(visit.terms);
+  expect(roleRange(visit.terms)).toEqual([4, 9, direction]);
+  expect(visit.terms.value.slice(visit.terms.selectionStart!, visit.terms.selectionEnd!)).toBe('house');
+  visit.unchanged();
+});
+
+it.each(['programmatic', 'pointer', 'outside', 'window blur', 'hidden', 'edit', 'composition'] as const)(
+  'does not carry an earlier role range through %s', async interruption => {
+    const visit = await roleComparison('direct');
+    await visit.openFromRole('backward');
+    const { terms } = visit;
+    if (interruption === 'programmatic' || interruption === 'pointer') {
+      if (interruption === 'pointer') terms.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      terms.focus();
+      if (interruption === 'pointer') terms.setSelectionRange(12, 12);
+      else terms.select();
+      const current = roleRange(terms);
+      await settleRoleFocus();
+      expect(roleRange(terms)).toEqual(current);
+      expect(document.activeElement).toBe(terms);
+    } else {
+      if (interruption === 'outside') {
+        document.body.appendChild(document.createElement('button')).focus();
+        visit.view.button('Fill form').focus();
+      } else if (interruption === 'window blur') window.dispatchEvent(new Event('blur'));
+      else if (interruption === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockRestore();
+      } else if (interruption === 'edit') {
+        terms.value = 'warehouse assistant'; terms.dispatchEvent(new Event('input', { bubbles: true }));
+        // Even a later edit back to the same text must not revive the old range.
+        terms.value = workingRole.terms; terms.dispatchEvent(new Event('input', { bubbles: true }));
+      } else terms.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      visit.returnToRole();
+      const defaultRange = roleRange(terms);
+      await settleRoleFocus();
+      expect(roleRange(terms)).toEqual(defaultRange);
+      expect(roleRange(terms).slice(0, 2)).toEqual([0, terms.value.length]);
+    }
+    visit.unchanged();
+  },
+);
+
+it.each(['equal fill', 'clear', 'redraw', 'dispose'] as const)('retires the role range after %s', async interruption => {
+  const visit = await roleComparison('direct', workingRole);
+  await visit.openFromRole('backward');
+  const old = visit.terms;
+  const sameEntry = interruption === 'equal fill' || interruption === 'clear';
+  let current = visit.view;
+  if (interruption === 'equal fill') {
+    pressFocusedButton(); await flush();
+    expect(current.root.textContent).toContain('Saved criteria filled.');
+    expect(document.activeElement).toBe(old);
+  } else if (interruption === 'clear') {
+    visit.clear.focus(); pressFocusedButton();
+    expect(current.values()).toEqual(blank);
+    expect(document.activeElement).toBe(old);
+    current.enter(workingRole);
+  } else if (interruption === 'redraw') {
+    current.click('Keep working locally'); current.click('Open Panta search'); await flush();
+  } else {
+    current.dispose();
+    current = mount(visit.data, otherGoal.id); await current.open('direct'); current.enter(workingRole);
+  }
+  const { terms, canton } = current.controls();
+  expect(terms === old).toBe(sameEntry);
+  expect(current.values()).toEqual(workingRole);
+  canton.focus();
+  nativeTab(terms, true, () => terms.select());
+  const defaultRange = roleRange(terms);
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual(defaultRange);
+  expect(commands(visit.data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(providerOperations(visit.data)).toEqual([]);
+});
+
+it.each(['selection', 'input', 'new focus'] as const)('does not apply older work over later %s after keyboard return', async later => {
+  const visit = await roleComparison('agent');
+  await visit.openFromRole('forward');
+  visit.returnToRole();
+  const { terms } = visit;
+  if (later === 'new focus') visit.trigger.focus();
+  else if (later === 'input') {
+    terms.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    terms.setSelectionRange(2, 2);
+    terms.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  } else {
+    terms.setSelectionRange(10, 14, 'backward');
+    terms.dispatchEvent(new Event('selectionchange', { bubbles: true }));
+  }
+  const current = roleRange(terms);
+  const focused = document.activeElement;
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual(current);
+  expect(document.activeElement).toBe(focused);
+  visit.unchanged();
+});
+
+it('uses the newer range when two keyboard returns occur before delayed work settles', async () => {
+  const visit = await roleComparison('agent');
+  await visit.openFromRole('forward');
+  visit.returnToRole();
+  const { terms } = visit;
+  terms.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }));
+  terms.setSelectionRange(10, 14, 'backward');
+  terms.dispatchEvent(new Event('selectionchange', { bubbles: true }));
+  nativeTab(visit.view.controls().canton);
+  nativeTab(terms, true, () => terms.select());
+  await settleRoleFocus();
+  expect(roleRange(terms)).toEqual([10, 14, 'backward']);
+  expect(document.activeElement).toBe(terms);
+  visit.unchanged();
+});
+
 function compactComparison(view: ReturnType<typeof mount>) {
   const panel = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
   const trigger = view.button('Saved criteria');
