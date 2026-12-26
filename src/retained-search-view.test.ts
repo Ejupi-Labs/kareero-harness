@@ -481,6 +481,40 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(document.activeElement?.textContent).toBe('Retained Panta searches');
   });
 
+  it('preserves a pending removal Check when the reopened shelf finishes loading', async () => {
+    const peer = { ...header, collection: id(8), originalRead: id(9), created: header.created + 1 };
+    const { v, rowActions, operation, openOriginal } = withActions({ confirmForget: async () => 'uncertain' });
+    let finishList!: (records: RetainedHeader[]) => void;
+    const pendingList = new Promise<RetainedHeader[]>(resolve => { finishList = resolve; });
+    let finishCheck!: (status: 'confirmed') => void;
+    const pendingCheck = new Promise<'confirmed'>(resolve => { finishCheck = resolve; });
+    rowActions.checkForget.mockReturnValueOnce(pendingCheck);
+
+    await openOriginal();
+    v.press('Forget retained search');
+    await flush();
+    v.press('Confirm removal');
+    await flush();
+    v.press('Back to retained searches');
+    v.press('Back to search');
+    v.list.mockReturnValueOnce(pendingList);
+    v.press('Retained Panta searches');
+    const notice = v.host.querySelector('.vacancy-notice[role=status]')!;
+    const control = v.press('Check removal');
+    expect(notice.textContent).toBe('Checking removal on this device…');
+
+    finishList([header, peer]);
+    await flush();
+    expect(v.button('Open search').getAttribute('aria-label')).toContain(peer.collection);
+    expect(notice.textContent).toBe('Checking removal on this device…');
+    expect(document.activeElement).toBe(control);
+    finishCheck('confirmed');
+    await flush();
+    expect(notice.textContent).toBe('Retained search removed.');
+    expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
+    expect(v.buttons('Check removal')).toHaveLength(0);
+  });
+
   it('settles the first removal if focus moves to another receipt while the check is pending', async () => {
     const peer = { ...header, collection: id(8), originalRead: id(9), created: header.created + 1 };
     const { v, rowActions, displayed, operation, openOriginal } = withActions({ confirmForget: async () => 'uncertain' },
