@@ -1,0 +1,214 @@
+//! One-shot native ownership of the original retained first request.
+use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement, UNAVAILABLE};
+use crate::{
+    AccessError, ReadData, ReadFailure,
+    transport::{RetainedDestination, StartedSend},
+};
+use std::{
+    future::poll_fn,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, atomic::Ordering},
+    task::Poll,
+};
+use time::OffsetDateTime;
+
+/// An opaque identity allocated by the native entry owner, never a renderer key.
+#[derive(Clone)]
+pub struct RetainedEntryStamp(Arc<()>);
+
+impl RetainedEntryStamp {
+    pub fn issue() -> Self {
+        Self(Arc::new(()))
+    }
+
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The synchronous entry owner's result. Withdrawal needs independent positive
+/// proof before touching the one-shot send, never a failed authorization.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum HandoffDecision {
+    Authorized,
+    Withdrawn,
+    Unknown,
+}
+
+/// Borrowed by the synchronous authorizer. A caller cannot retain the send
+/// future, use this token twice, or provide the request or provider response.
+pub struct FirstSend<'a> {
+    poll: &'a mut PollUnderAuthority<'a>,
+}
+
+type PollUnderAuthority<'a> =
+    dyn FnMut(&CurrentRetainedGoal<'_>, &RetainedEntryStamp, bool) -> Result<(), AccessError> + 'a;
+
+impl FirstSend<'_> {
+    /// Call inside the same locked native entry used for reauthorization.
+    pub fn poll_current(
+        &mut self,
+        current: &CurrentRetainedGoal<'_>,
+        stamp: &RetainedEntryStamp,
+        opted_in: bool,
+    ) -> Result<(), AccessError> {
+        (self.poll)(current, stamp, opted_in)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetainedDispatchStatus {
+    Settled,
+    Uncertain,
+}
+
+/// Dropping this wait detaches the task. There is no abort or page-return API.
+pub struct RetainedFirstWait(tokio::task::JoinHandle<RetainedDispatchStatus>);
+
+impl RetainedFirstWait {
+    pub async fn wait(self) -> RetainedDispatchStatus {
+        self.0.await.unwrap_or(RetainedDispatchStatus::Uncertain)
+    }
+}
+
+impl ChargedSearchStart {
+    /// Consume the shared dispatch claim synchronously before returning a wait.
+    /// The authorizer is invoked once by the worker at the actual send edge.
+    pub fn launch_first(
+        &self,
+        authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
+    ) -> Result<RetainedFirstWait, AccessError> {
+        self.launch(RetainedDestination::Provider, authorize)
+    }
+
+    #[cfg(test)]
+    pub(super) fn launch_first_fixture(
+        &self,
+        destination: std::net::SocketAddr,
+        authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
+    ) -> Result<RetainedFirstWait, AccessError> {
+        self.launch(RetainedDestination::Loopback(destination), authorize)
+    }
+
+    fn launch(
+        &self,
+        target: RetainedDestination,
+        authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
+    ) -> Result<RetainedFirstWait, AccessError> {
+        self.verified_charge()?;
+        if self.entry.is_none() {
+            return Err(AccessError::NoCurrentReview);
+        }
+        self.dispatch_claim
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| AccessError::AlreadyAttempted)?;
+        let runtime =
+            tokio::runtime::Handle::try_current().map_err(|_| AccessError::UnsettledAttempt)?;
+        let owned = self.clone();
+        Ok(RetainedFirstWait(
+            runtime.spawn(run(owned, target, authorize)),
+        ))
+    }
+
+    fn start_send(
+        &self,
+        current: &CurrentRetainedGoal<'_>,
+        stamp: &RetainedEntryStamp,
+        opted_in: bool,
+        target: &RetainedDestination,
+        cx: &mut std::task::Context<'_>,
+    ) -> Result<StartedSend, AccessError> {
+        let charge = self.verified_charge()?;
+        if !opted_in
+            || current.goal != charge.goal
+            || self
+                .entry
+                .as_ref()
+                .is_none_or(|original| !original.same(stamp))
+        {
+            return Err(AccessError::NoCurrentReview);
+        }
+        self.history.verify_profile(&current.searches.profile)?;
+        self.history
+            .verify_before_retained_send(charge, wall_clock().ok_or(UNAVAILABLE)?)?;
+        StartedSend::start(charge.operation.reviewed_identity().1, target, cx)
+            .map_err(|_| UNAVAILABLE)
+    }
+}
+
+async fn run(
+    charge: ChargedSearchStart,
+    target: RetainedDestination,
+    authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send,
+) -> RetainedDispatchStatus {
+    let mut authorize = Some(authorize);
+    let (started, attempted, contradiction, decision) = poll_fn(|cx| {
+        let mut started = None;
+        let mut attempted = false;
+        let mut contradiction = false;
+        let mut poll = |current: &CurrentRetainedGoal<'_>, stamp: &RetainedEntryStamp, opted_in| {
+            if attempted {
+                contradiction = true;
+                return Err(AccessError::AlreadyAttempted);
+            }
+            attempted = true;
+            started = Some(charge.start_send(current, stamp, opted_in, &target, cx)?);
+            Ok(())
+        };
+        let decision = authorize.take().and_then(|authorize| {
+            catch_unwind(AssertUnwindSafe(|| {
+                authorize(&mut FirstSend { poll: &mut poll })
+            }))
+            .ok()
+        });
+        Poll::Ready((started, attempted, contradiction, decision))
+    })
+    .await;
+
+    let (evidence, report_settled) = if let Some(send) = started {
+        let evidence = match send.finish().await {
+            Ok(reply) => match charge.charge.operation.decode(&reply) {
+                Ok(ReadData::Page(page)) => FirstSettlement::Page {
+                    page,
+                    request_id: reply.request_id,
+                },
+                Err(ReadFailure::Source(failure)) => FirstSettlement::ResponseFailure {
+                    failure,
+                    request_id: reply.request_id,
+                },
+                _ => return RetainedDispatchStatus::Uncertain,
+            },
+            Err(ReadFailure::Source(failure)) => FirstSettlement::ResponseFailure {
+                failure,
+                request_id: None,
+            },
+            Err(failure) => FirstSettlement::DispatchedFailure(failure),
+        };
+        (
+            evidence,
+            decision == Some(HandoffDecision::Authorized) && !contradiction,
+        )
+    } else if !attempted && decision == Some(HandoffDecision::Withdrawn) {
+        (FirstSettlement::WithdrawnBeforeHandoff, true)
+    } else {
+        return RetainedDispatchStatus::Uncertain;
+    };
+
+    let Some(now) = wall_clock() else {
+        return RetainedDispatchStatus::Uncertain;
+    };
+    if charge.settle_first(evidence, now).is_ok() && report_settled {
+        RetainedDispatchStatus::Settled
+    } else {
+        RetainedDispatchStatus::Uncertain
+    }
+}
+
+fn wall_clock() -> Option<i64> {
+    i64::try_from(
+        OffsetDateTime::now_utc()
+            .unix_timestamp_nanos()
+            .div_euclid(1_000_000),
+    )
+    .ok()
+}

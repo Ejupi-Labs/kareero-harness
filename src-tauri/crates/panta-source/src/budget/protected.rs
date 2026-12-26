@@ -6,7 +6,7 @@ use crate::{
         RetainedAdmission,
         retained_settlement::{
             FirstCharge, FirstSettlement, settle_first_rows, validate_first_structure,
-            validate_links, verify_first_settled,
+            validate_links, verify_first_in_flight, verify_first_settled,
         },
     },
 };
@@ -234,6 +234,14 @@ impl ProtectedBudget {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn verify_before_retained_send(
+        &self,
+        charge: &FirstCharge,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        self.read_accounting(|rows| verify_first_in_flight(rows, self.binding(), charge, now))
     }
 
     pub(crate) fn settle_first(

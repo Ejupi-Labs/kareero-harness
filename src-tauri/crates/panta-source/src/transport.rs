@@ -111,18 +111,98 @@ async fn get_with_deadline(
     deadline: Duration,
 ) -> Result<Reply, ReadFailure> {
     let until = tokio::time::Instant::now() + deadline;
-    let response = tokio::time::timeout_at(
-        until,
-        client
-            .get(url)
-            .header(header::ACCEPT, "application/json")
-            .send(),
-    )
-    .await
-    .map_err(|_| ReadFailure::Timeout)?
-    .map_err(classify_error)?;
+    let response = tokio::time::timeout_at(until, send_request(client, url))
+        .await
+        .map_err(|_| ReadFailure::Timeout)?
+        .map_err(classify_error)?;
     read_response(response, until).await
 }
+
+fn send_request(
+    client: &Client,
+    url: Url,
+) -> impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>> + use<> {
+    client
+        .get(url)
+        .header(header::ACCEPT, "application/json")
+        .send()
+}
+
+#[cfg(target_os = "linux")]
+mod retained_send {
+    use super::*;
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    pub(crate) enum Destination {
+        Provider,
+        #[cfg(test)]
+        Loopback(std::net::SocketAddr),
+    }
+
+    type SendFuture =
+        Pin<Box<dyn Future<Output = Result<reqwest::Response, reqwest::Error>> + Send>>;
+
+    pub(crate) struct StartedSend {
+        future: SendFuture,
+        first: Poll<Result<reqwest::Response, reqwest::Error>>,
+        until: tokio::time::Instant,
+    }
+
+    impl StartedSend {
+        /// Invoked only inside the native authority callback. Poll the actual
+        /// request future, keeping it unchanged for the subsequent wait.
+        pub(crate) fn start(
+            reviewed: &Url,
+            destination: &Destination,
+            cx: &mut Context<'_>,
+        ) -> Result<Self, ReadFailure> {
+            let original = provider_url(reviewed)?;
+            let (client, url) = match destination {
+                Destination::Provider => (client()?, original),
+                #[cfg(test)]
+                Destination::Loopback(receiver) => {
+                    if !receiver.ip().is_loopback() {
+                        return Err(ReadFailure::InvalidRequest);
+                    }
+                    let mut url = Url::parse(&format!("http://{receiver}"))
+                        .map_err(|_| ReadFailure::InvalidRequest)?;
+                    url.set_path(original.path());
+                    url.set_query(original.query());
+                    let client = builder()
+                        .build()
+                        .map_err(|_| ReadFailure::TransportUnavailable)?;
+                    (client, url)
+                }
+            };
+            let until = tokio::time::Instant::now() + DEADLINE;
+            let mut future: SendFuture = Box::pin(send_request(&client, url));
+            let first = future.as_mut().poll(cx);
+            Ok(Self {
+                future,
+                first,
+                until,
+            })
+        }
+
+        pub(crate) async fn finish(self) -> Result<Reply, ReadFailure> {
+            let response = match self.first {
+                Poll::Ready(value) => value,
+                Poll::Pending => tokio::time::timeout_at(self.until, self.future)
+                    .await
+                    .map_err(|_| ReadFailure::Timeout)?,
+            }
+            .map_err(classify_error)?;
+            read_response(response, self.until).await
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use retained_send::{Destination as RetainedDestination, StartedSend};
 
 async fn read_response(
     mut response: reqwest::Response,

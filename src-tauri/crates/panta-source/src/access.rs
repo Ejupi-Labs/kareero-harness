@@ -136,7 +136,7 @@ impl ReadOperation {
             Query::Detail(_) => OperationKind::Detail,
         }
     }
-    fn decode(&self, reply: &Reply) -> Result<ReadData, ReadFailure> {
+    pub(crate) fn decode(&self, reply: &Reply) -> Result<ReadData, ReadFailure> {
         let response = reply.response();
         let data = match &self.query {
             Query::First(brief) => brief.read_first_page(&response),

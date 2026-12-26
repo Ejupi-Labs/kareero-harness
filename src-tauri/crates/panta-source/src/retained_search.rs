@@ -149,6 +149,10 @@ pub struct ChargedSearchStart {
     charge: retained_settlement::FirstCharge,
     #[cfg(target_os = "linux")]
     history: Arc<ProtectedBudget>,
+    #[cfg(target_os = "linux")]
+    entry: Option<RetainedEntryStamp>,
+    #[cfg(target_os = "linux")]
+    dispatch_claim: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for ChargedSearchStart {
@@ -170,6 +174,8 @@ struct PendingStart {
     root: Arc<ReviewRoot>,
     #[cfg(target_os = "linux")]
     layout: HistoryLayout,
+    #[cfg(target_os = "linux")]
+    entry: Option<RetainedEntryStamp>,
 }
 
 pub enum CollectionSelection {
@@ -482,6 +488,8 @@ impl RetainedSearches {
             #[cfg(target_os = "linux")]
             operation,
             #[cfg(target_os = "linux")]
+            entry: None,
+            #[cfg(target_os = "linux")]
             root,
             #[cfg(target_os = "linux")]
             layout,
@@ -594,6 +602,8 @@ impl RetainedSearches {
                     brief: retained.brief,
                 },
                 history: Arc::new(history),
+                entry: pending.entry,
+                dispatch_claim: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             })
         }
     }
@@ -699,6 +709,50 @@ impl CurrentRetainedGoal<'_> {
     ) -> Result<Option<ReviewedSearchStart>, AccessError> {
         self.searches.review_start(self.goal, brief, retain, now)
     }
+    /// Associate a new reviewed opt-in with a host-owned native entry.
+    #[cfg(target_os = "linux")]
+    pub fn review_start_for_entry(
+        &mut self,
+        brief: ReviewedBrief,
+        retain: bool,
+        now: i64,
+        entry: &RetainedEntryStamp,
+    ) -> Result<Option<ReviewedSearchStart>, AccessError> {
+        let review = self.review_start(brief, retain, now)?;
+        if let Some(pending) = &mut self.searches.pending {
+            pending.entry = Some(entry.clone());
+        }
+        Ok(review)
+    }
+
+    /// The caller holds its native entry guard across this reservation.
+    #[cfg(target_os = "linux")]
+    pub fn reserve_start_for_entry(
+        &mut self,
+        consent: Uuid,
+        now: i64,
+        entry: &RetainedEntryStamp,
+    ) -> Result<ChargedSearchStart, AccessError> {
+        if self.searches.pending.as_ref().is_none_or(|pending| {
+            pending.preview.consent != consent
+                || pending.preview.goal != self.goal
+                || pending
+                    .entry
+                    .as_ref()
+                    .is_none_or(|reviewed| !reviewed.same(entry))
+        }) {
+            self.searches.pending = None;
+            return Err(AccessError::NoCurrentReview);
+        }
+        self.searches.reserve_start(consent, now, |goal| {
+            if goal == self.goal {
+                Ok(())
+            } else {
+                Err(AccessError::NoCurrentReview)
+            }
+        })
+    }
+
     pub fn select_predecessor(
         &mut self,
         selection: CollectionSelection,
@@ -713,13 +767,22 @@ impl CurrentRetainedGoal<'_> {
         consent: Uuid,
         now: i64,
     ) -> Result<ChargedSearchStart, AccessError> {
-        self.searches.reserve_start(consent, now, |goal| {
-            if goal == self.goal {
-                Ok(())
-            } else {
-                Err(AccessError::NoCurrentReview)
-            }
-        })
+        self.searches
+            .reserve_start(consent, now, |goal| {
+                if goal == self.goal {
+                    Ok(())
+                } else {
+                    Err(AccessError::NoCurrentReview)
+                }
+            })
+            .map(|charge| {
+                #[cfg(target_os = "linux")]
+                let charge = ChargedSearchStart {
+                    entry: None,
+                    ..charge
+                };
+                charge
+            })
     }
 }
 
@@ -845,8 +908,16 @@ mod retained_outcome;
 #[path = "retained_settlement.rs"]
 pub(crate) mod retained_settlement;
 #[cfg(target_os = "linux")]
-pub use retained_settlement::{
-    FirstSettlement, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+use retained_settlement::FirstSettlement;
+#[cfg(target_os = "linux")]
+pub use retained_settlement::{RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult};
+
+#[cfg(target_os = "linux")]
+#[path = "retained_dispatch.rs"]
+mod retained_dispatch;
+#[cfg(target_os = "linux")]
+pub use retained_dispatch::{
+    FirstSend, HandoffDecision, RetainedDispatchStatus, RetainedEntryStamp, RetainedFirstWait,
 };
 
 #[cfg(all(test, target_os = "linux"))]

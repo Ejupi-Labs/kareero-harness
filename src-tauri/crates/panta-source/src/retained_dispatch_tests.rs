@@ -22,6 +22,11 @@ fn synthetic_brief() -> ReviewedBrief {
 
 #[tokio::test]
 async fn detached_original_send_reaches_only_one_receiver_and_settles_without_entry_reply() {
+    real_send_and_local_check(false).await;
+    real_send_and_local_check(true).await;
+}
+
+async fn real_send_and_local_check(drop_waiter: bool) {
     let dir = tempdir().unwrap();
     let goal = Uuid::new_v4();
     let stamp = RetainedEntryStamp::issue();
@@ -104,12 +109,14 @@ async fn detached_original_send_reaches_only_one_receiver_and_settles_without_en
         duplicate.launch_first_fixture(destination, |_| panic!("duplicate callback")),
         Err(AccessError::AlreadyAttempted)
     ));
-    assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
-    receiver.join().unwrap();
-    assert_eq!(arrivals.load(Ordering::SeqCst), 1);
+    if drop_waiter {
+        drop(wait);
+    } else {
+        assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
+    }
 
-    let result = searches
-        .with_current_goal(
+    let read = |searches: &mut RetainedSearches| {
+        searches.with_current_goal(
             goal,
             |_, _| Ok(()),
             |current| {
@@ -117,20 +124,46 @@ async fn detached_original_send_reaches_only_one_receiver_and_settles_without_en
                 current.with_original_first_result(&origin, charged.collection, charged.consent, Ok)
             },
         )
-        .unwrap();
-    assert!(matches!(
-        result,
-        RetainedFirstResult::Settled {
-            outcome: RetainedFirstOutcome::Failure {
-                failure: RetainedFirstFailure::Response {
-                    failure: crate::ProviderFailure::RateLimited(crate::RetryDelay::Seconds(10)),
-                    retry_at: Some(_)
-                },
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    let result = loop {
+        if let Ok(result @ RetainedFirstResult::Settled { .. }) = read(&mut searches) {
+            break result;
+        }
+        assert!(
+            Instant::now() < until,
+            "detached original settlement did not become readable"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    receiver.join().unwrap();
+    assert_eq!(arrivals.load(Ordering::SeqCst), 1);
+    let RetainedFirstResult::Settled {
+        outcome:
+            RetainedFirstOutcome::Failure {
+                failure:
+                    RetainedFirstFailure::Response {
+                        failure: crate::ProviderFailure::RateLimited(crate::RetryDelay::Seconds(10)),
+                        retry_at: Some(deadline),
+                    },
                 ..
             },
-            ..
-        }
-    ));
+        ..
+    } = result
+    else {
+        panic!("original retryable response required")
+    };
+    let (root, _) = ReviewRoot::pin_protected_review(dir.path()).unwrap();
+    let ordinary = ProtectedBudget::open(dir.path(), Arc::new(root), true).unwrap();
+    let consent = Uuid::new_v4();
+    let brief = Uuid::new_v4();
+    assert_eq!(
+        ordinary.reserve(consent, brief, &[4; 32], AttemptKind::Initial, deadline - 1),
+        Err(AccessError::WaitUntil(deadline))
+    );
+    ordinary
+        .reserve(consent, brief, &[4; 32], AttemptKind::Initial, deadline)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -218,4 +251,51 @@ async fn withdrawal_and_failed_preflight_cannot_call_the_receiver() {
             ));
         }
     }
+}
+
+#[test]
+fn unavailable_runtime_latches_original_claim_and_unbound_charge_cannot_launch() {
+    let dir = tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let mut searches = RetainedSearches::new(dir.path());
+    let stamp = RetainedEntryStamp::issue();
+    let charge = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let review = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                current.reserve_start_for_entry(review.consent, clock(), &stamp)
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        charge.launch_first(|_| panic!("no runtime")),
+        Err(AccessError::UnsettledAttempt)
+    ));
+    assert!(matches!(
+        charge.launch_first(|_| panic!("spent")),
+        Err(AccessError::AlreadyAttempted)
+    ));
+
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let unbound = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let review = current
+                    .review_start(synthetic_brief(), true, clock())?
+                    .unwrap();
+                current.reserve_start(review.consent, clock())
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        unbound.launch_first(|_| panic!("unbound")),
+        Err(AccessError::NoCurrentReview)
+    ));
 }

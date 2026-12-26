@@ -18,7 +18,7 @@ pub use super::retained_outcome::{
 
 /// Evidence from the native owner of the actual dispatch boundary. An unknown
 /// handoff or result must keep its charge unresolved and never call settlement.
-pub enum FirstSettlement {
+pub(crate) enum FirstSettlement {
     WithdrawnBeforeHandoff,
     DispatchedFailure(ReadFailure),
     ResponseFailure {
@@ -54,7 +54,7 @@ pub(crate) struct FirstCharge {
 impl ChargedSearchStart {
     /// Settle the one original debit, independently of the initiating entry.
     /// The detached native worker supplies only positively witnessed evidence.
-    pub fn settle_first(&self, evidence: FirstSettlement, now: i64) -> Result<(), AccessError> {
+    pub(super) fn verified_charge(&self) -> Result<&FirstCharge, AccessError> {
         let charge = &self.charge;
         if (self.consent, self.goal, self.collection, self.brief_id)
             != (
@@ -63,9 +63,21 @@ impl ChargedSearchStart {
                 charge.collection,
                 charge.brief_id,
             )
+            || charge.operation.first_brief() != Some(&charge.brief)
+            || charge.operation.reviewed_identity()
+                != (charge.brief_id, &charge.brief.first_page_url())
         {
             return Err(UNAVAILABLE);
         }
+        Ok(charge)
+    }
+
+    pub(super) fn settle_first(
+        &self,
+        evidence: FirstSettlement,
+        now: i64,
+    ) -> Result<(), AccessError> {
+        let charge = self.verified_charge()?;
         self.history.settle_first(charge, evidence, now)
     }
 }
@@ -110,6 +122,7 @@ struct FirstLink {
     origin: [u8; 32],
     started: i64,
     last_clock: i64,
+    provider_hold: i64,
     result: RetainedFirstResult,
     commit: Option<FirstCommit>,
 }
@@ -256,6 +269,7 @@ fn read_link(
         origin,
         started,
         last_clock,
+        provider_hold: hold,
         result,
         commit,
     })
@@ -361,13 +375,11 @@ pub(crate) struct FirstCommit {
     pub digest: [u8; 32],
 }
 
-pub(crate) fn settle_first_rows(
+fn in_flight_link(
     rows: &Rows<'_>,
     store: [u8; 32],
     charge: &FirstCharge,
-    evidence: FirstSettlement,
-    now: i64,
-) -> Result<FirstCommit, AccessError> {
+) -> Result<FirstLink, AccessError> {
     let first = first_link(
         rows,
         store,
@@ -376,8 +388,7 @@ pub(crate) fn settle_first_rows(
     )?
     .ok_or(UNAVAILABLE)?;
     let exact = charge.operation.reviewed_identity();
-    if now < first.last_clock
-        || !matches!(first.result, RetainedFirstResult::InFlight)
+    if !matches!(first.result, RetainedFirstResult::InFlight)
         || (first.goal, first.collection, first.brief_id, first.started)
             != (
                 charge.goal,
@@ -390,6 +401,33 @@ pub(crate) fn settle_first_rows(
         || exact.0 != charge.brief_id
         || exact.1 != &charge.brief.first_page_url()
     {
+        return Err(UNAVAILABLE);
+    }
+    Ok(first)
+}
+
+pub(crate) fn verify_first_in_flight(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+    now: i64,
+) -> Result<(), AccessError> {
+    let first = in_flight_link(rows, store, charge)?;
+    if now < first.last_clock || now < first.provider_hold {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}
+
+pub(crate) fn settle_first_rows(
+    rows: &Rows<'_>,
+    store: [u8; 32],
+    charge: &FirstCharge,
+    evidence: FirstSettlement,
+    now: i64,
+) -> Result<FirstCommit, AccessError> {
+    let first = in_flight_link(rows, store, charge)?;
+    if now < first.last_clock {
         return Err(UNAVAILABLE);
     }
     let observed = now;
