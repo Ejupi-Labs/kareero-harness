@@ -65,6 +65,94 @@ type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
 
 type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
 
+function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, comparison: HTMLElement, ownsForm: () => boolean) {
+  const doc = terms.ownerDocument, view = doc.defaultView!;
+  const lifetime = new AbortController();
+  const options = { capture: true, signal: lifetime.signal };
+  const range = () => ({ start: terms.selectionStart!, end: terms.selectionEnd!, direction: terms.selectionDirection });
+  type Range = ReturnType<typeof range>;
+  const same = (left: Range, right: Range) => left.start === right.start && left.end === right.end && left.direction === right.direction;
+  const inBrief = (target: EventTarget | null) => target instanceof Node && (form.contains(target) ||
+    (!comparison.hidden && comparison.contains(target)));
+  const resetByFocus = (current: Range) => current.start === current.end || (current.start === 0 && current.end === terms.value.length);
+  let saved: { value: string; range: Range } | null = null;
+  let tab: KeyboardEvent | null = null;
+  let returning: { arrival: Range; reset?: Range; frame: number } | null = null;
+  const forget = () => {
+    saved = null;
+    tab = null;
+    if (returning) view.cancelAnimationFrame(returning.frame);
+    returning = null;
+  };
+
+  function observeFocusRange() {
+    if (!returning || !saved) return;
+    const current = range();
+    const expected = returning.reset ?? returning.arrival;
+    if (same(current, expected)) return;
+    // The browser can reset the selection after dispatching focus. Allow that
+    // reset once, while letting a later caret or selection own the field.
+    if (!returning.reset && resetByFocus(current)) returning.reset = current;
+    else forget();
+  }
+
+  doc.addEventListener('keydown', event => {
+    if (!ownsForm()) { forget(); return; }
+    const source = doc.activeElement;
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented
+        || event.target !== source || !inBrief(source)) {
+      tab = null;
+      if (source === terms || !inBrief(source)) forget();
+      return;
+    }
+    if (source === terms) {
+      const current = range();
+      forget();
+      if (current.start < current.end) saved = { value: terms.value, range: current };
+    }
+    if (saved?.value !== terms.value) { forget(); return; }
+    tab = event;
+    // Keep the intent through the default focus action, which can run after
+    // event listeners and their microtasks have finished.
+    view.setTimeout(() => { if (tab === event) tab = null; }, 0);
+  }, options);
+  doc.addEventListener('keyup', event => { if (event.key === 'Tab') tab = null; }, options);
+
+  doc.addEventListener('focusin', event => {
+    const navigation = tab;
+    tab = null;
+    if (event.target === doc.body && !navigation && !returning) {
+      // Cancel can replace its focused button before focusing the new Fill.
+      const original = saved;
+      queueMicrotask(() => { if (saved === original && !inBrief(doc.activeElement)) forget(); });
+      return;
+    }
+    if (!inBrief(event.target) || returning) { forget(); return; }
+    if (event.target !== terms) return;
+    if (!navigation || navigation.defaultPrevented || !saved || !ownsForm() || doc.hidden) { forget(); return; }
+    const arrival = range();
+    const visit = { arrival, reset: !same(arrival, saved.range) && resetByFocus(arrival) ? arrival : undefined, frame: 0 };
+    returning = visit;
+    queueMicrotask(() => { if (returning === visit) observeFocusRange(); });
+    visit.frame = view.requestAnimationFrame(() => {
+      if (returning !== visit) return;
+      observeFocusRange();
+      const original = saved;
+      forget();
+      if (!original || !ownsForm() || doc.activeElement !== terms || !doc.hasFocus() || doc.hidden || terms.value !== original.value) return;
+      if (!same(range(), original.range)) terms.setSelectionRange(original.range.start, original.range.end, original.range.direction ?? 'none');
+    });
+  }, options);
+
+  doc.addEventListener('selectionchange', observeFocusRange, options);
+  terms.addEventListener('select', observeFocusRange, options);
+  for (const event of ['beforeinput', 'input', 'compositionstart', 'pointerdown']) terms.addEventListener(event, forget, options);
+  doc.addEventListener('pointerdown', () => { tab = null; if (returning) forget(); }, options);
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) forget(); }, options);
+  view.addEventListener('blur', event => { if (event.target === view) forget(); }, options);
+  return { forget, dispose() { forget(); lifetime.abort(); } };
+}
+
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
   references?: HTMLElement, entry?: RetainedSearchEntry, working?: { goal: GoalSummary; form: CurrentPantaForm },
@@ -76,6 +164,7 @@ export function mountVacancySearch(
   let screen: Screen = agent?.initial ?? 'home';
   let brief = working?.form.read() ?? emptyPantaForm();
   let rememberCurrent: (() => void) | null = null;
+  let retireRoleSelection: (() => void) | null = null;
   let reviewBrief: VacancyBrief | null = null;
   let review: VacancyReview | null = null;
   let reviewLocation: SwissLocation | null = null;
@@ -231,6 +320,7 @@ export function mountVacancySearch(
   function invalidate() {
     rememberCurrent?.();
     rememberCurrent = null;
+    retireRoleSelection?.(); retireRoleSelection = null;
     epoch++;
     termProposals?.dispose();
     termProposals = null;
@@ -557,6 +647,8 @@ export function mountVacancySearch(
     form.addEventListener('change', remember);
     const fill = (criteria: VacancyBrief) => {
       if (!ownsForm()) return;
+      // Even accepting the same text ends the previous selection visit.
+      roleSelection.forget();
       if (terms.value !== criteria.terms) {
         terms.value = criteria.terms; terms.dispatchEvent(new Event('input', { bubbles: true }));
       }
@@ -572,6 +664,8 @@ export function mountVacancySearch(
     };
     termProposals?.dispose(); savedCriteria?.dispose();
     savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, goalIdentity(), entry);
+    const roleSelection = preserveRoleSelection(terms, form, savedCriteria.panel, ownsForm);
+    retireRoleSelection = roleSelection.dispose;
     const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
     const currentScope = el('p', 'Your current form stays with this goal while Kareero is open. Use Saved criteria to keep a set after quitting.', 'supporting');
     const clear = action('Clear current form', () => {
@@ -814,6 +908,7 @@ export function mountVacancySearch(
     draw(focus);
   }
   function draw(focus: boolean, returnTo?: FollowUp, reviewBack = false) {
+    retireRoleSelection?.(); retireRoleSelection = null;
     resultActions.clear();
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
