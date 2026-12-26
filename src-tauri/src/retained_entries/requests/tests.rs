@@ -281,6 +281,18 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
             };
             let value: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(value["result"]["status"], "responseFailure");
+            let prior = input("synthetic translator")
+                .review(&entries, &caller)
+                .unwrap();
+            let guard = std::fs::File::open(&provider).unwrap();
+            guard.try_lock().unwrap();
+            assert!(input("synthetic welder").review(&entries, &caller).is_err());
+            guard.unlock().unwrap();
+            assert!(
+                entries
+                    .confirm_retained_fixture(&caller, handle, prior.consent, endpoint)
+                    .is_err()
+            );
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
@@ -292,4 +304,26 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
         serde_json::to_value(ConfirmReply::Uncertain).unwrap(),
         "uncertain"
     );
+}
+
+#[test]
+fn retained_requests_reject_positional_arrays_and_object_location() {
+    let entry = Uuid::new_v4().to_string();
+    let consent = Uuid::new_v4().to_string();
+    let collection = Uuid::new_v4().to_string();
+    let brief =
+        json!({"terms":"water engineer","canton":null,"location":null,"internshipOnly":false});
+    assert!(serde_json::from_value::<EntryRequest>(json!([entry])).is_err());
+    assert!(serde_json::from_value::<ConsentRequest>(json!([entry, consent])).is_err());
+    assert!(serde_json::from_value::<OpenRequest>(json!([entry, collection, consent])).is_err());
+    assert!(serde_json::from_value::<ReviewRequest>(json!([entry, brief])).is_err());
+    assert!(
+        serde_json::from_value::<ReviewRequest>(json!({
+            "entry":entry,"brief":["water engineer",null,null,false]
+        }))
+        .is_err()
+    );
+    assert!(serde_json::from_value::<ReviewRequest>(json!({
+        "entry":entry,"brief":{"terms":"water engineer","canton":null,"location":{"physical":null},"internshipOnly":false}
+    })).is_err());
 }
