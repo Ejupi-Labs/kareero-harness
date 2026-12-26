@@ -81,7 +81,8 @@ NOTE_REFUSALS = (
                     'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-add-focus-identity'}
     | frozenset(f'company-draft-private-note-save-slot-{reason}' for reason in (
-        'owner', 'state', 'read', 'missing', 'deadline'))
+        'owner', 'state', 'read', 'missing', 'deadline', 'form-inventory', 'membership', 'proof',
+        'depth', 'ancestry', 'wrapper-role', 'wrapper-name', 'visibility', 'wrapper-state', 'identity', 'context'))
     | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
         'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
@@ -1127,49 +1128,60 @@ class NoteSaveRoute(NamedTuple):
 
 
 def note_save_route(tree, panel, current, text):
-    stage = 'control'
-    company, note = note_binding(tree, panel, stage)
-    need('BUSY' not in note['states'], stage)
+    context = 'slot-context'
+    company, note = note_binding(tree, panel, context)
+    need('BUSY' not in note['states'], context)
     heading = only((row for row in tree if row['role'] == 'heading' and panel[0] in values(row)
-                    and 'VISIBLE' in row['states']), stage)
+                    and 'VISIBLE' in row['states']), context)
     note_heading_path = (*note['path'], 0)
     note_heading = only((row for row in tree if row['path'] == note_heading_path and row['role'] == 'heading'
-                         and NOTE_REGION in values(row) and 'VISIBLE' in row['states']), stage)
+                         and NOTE_REGION in values(row) and 'VISIBLE' in row['states']), context)
     progress = (*note['path'][:-1], note['path'][-1] + 1)
-    pinned = {row['path']: native_binding(row, stage)[0] for row in tree
+    pinned = {row['path']: native_binding(row, 'slot-identity')[0] for row in tree
               if inside(note_heading, row['path']) or inside(heading, row['path'])
               or row['path'] == progress and row['role'] in NOTE_STATUSES}
     branch = [row for row in tree if inside(row, note['path'])]
-    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']), stage)
-    actions = [scoped_control(tree, panel, label) for label in ('Save note', 'Cancel')]
-    need(all(inside(row, form['path']) and row['path'] != form['path'] for row in (current, *actions)), stage)
+    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']),
+                'slot-form-inventory')
+    try:
+        actions = [scoped_control(tree, panel, label) for label in ('Save note', 'Cancel')]
+    except CheckFailure as failure:
+        if str(failure) != 'company-draft-control':
+            raise
+        raise CheckFailure('company-draft-slot-membership') from None
+    need(all(inside(row, form['path']) and row['path'] != form['path'] for row in (current, *actions)), 'slot-membership')
     proof = current.get('note_form_proof')
     if proof is not None:
-        need(native_binding(form, stage) == proof.controls[0], stage)
+        need(native_binding(form, 'slot-identity') == proof.controls[0], 'slot-proof')
     form_path = form['path']
-    need(1 <= len(form_path) - len(note['path']) <= 2 and VISIBLE <= form['states'], stage)
-    owners = tuple(only((row for row in tree if row['path'] == form_path[:depth]), stage)
-                   for depth in range(1, len(form_path)))
-    if len(form_path) - len(note['path']) == 2:
+    depth = len(form_path) - len(note['path'])
+    need(1 <= depth <= 2, 'slot-depth')
+    need(VISIBLE <= form['states'], 'slot-visibility')
+    owners = tuple(only((row for row in tree if row['path'] == form_path[:length]), 'slot-ancestry')
+                   for length in range(1, len(form_path)))
+    if depth == 2:
         parent = owners[-1]
-        need(parent['role'] in ('panel', 'section', 'group', 'grouping', 'filler')
-             and not values(parent) and VISIBLE <= parent['states']
-             and not {'EDITABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], stage)
-    form_route = tuple(native_binding(row, stage) for row in (*owners, form))
-    need(len({identity for identity, _ in form_route}) == len(form_route), stage)
+        need(parent['role'] in ('panel', 'section', 'group', 'grouping', 'filler'), 'slot-wrapper-role')
+        # Text can contain descendant evidence or an object marker, even
+        # on a native wrapper with an observed empty accessible Name.
+        need(parent.get('observed_name') == '', 'slot-wrapper-name')
+        need(VISIBLE <= parent['states'], 'slot-visibility')
+        need(not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], 'slot-wrapper-state')
+    form_route = tuple(native_binding(row, 'slot-identity') for row in (*owners, form))
+    need(len({identity for identity, _ in form_route}) == len(form_route), 'slot-identity')
     pinned.update({path: identity for identity, path in form_route[:-1]})
     structural_anchors = note_structural_anchors(current)
     if structural_anchors:
         description_paths = tuple(path for _, path in structural_anchors)
     else:
         targets = note_editor_targets(current)
-        description_paths = tuple(row['path'] for row in tree if row['identity'] in targets)
-    need(len(description_paths) == 2, stage)
+        description_paths = tuple(row['path'] for row in tree if row.get('identity') in targets)
+    need(len(description_paths) == 2, context)
     for path in description_paths:
-        description = only((row for row in branch if row['path'] == path), stage)
-        pinned[path] = native_binding(description, stage)[0]
-    return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
-                         native_binding(current, stage), pinned, progress, description_paths, text, form_route)
+        description = only((row for row in branch if row['path'] == path), context)
+        pinned[path] = native_binding(description, 'slot-identity')[0]
+    return NoteSaveRoute(native_binding(company, 'slot-identity'), native_binding(note, 'slot-identity'),
+                         native_binding(current, 'slot-identity'), pinned, progress, description_paths, text, form_route)
 
 
 def activate_note_save(app, binding, save, deadline):

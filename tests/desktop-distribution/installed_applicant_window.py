@@ -150,9 +150,12 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None):
     role = node.getRoleName()
     if role == "section" and node.childCount == 0:
         role = "section-text"
-    result = {"name": normalize(node.name or ""), "role": role,
+    native_name = node.name
+    result = {"name": normalize(native_name or ""), "role": role,
               "text": get_text(node, writing=strict_read),
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
+    if defer_relations_for is not None and isinstance(native_name, str):
+        result["observed_name"] = result["name"]
     read_relations = defer_relations_for is None or not defer_relations_for(result)
     if writing and (role in BUTTONS + CHECKBOXES
                     or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
