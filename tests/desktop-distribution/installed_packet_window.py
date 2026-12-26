@@ -421,7 +421,7 @@ MANUAL_LISTING_TERMS = {
 MANUAL_TEXT_CHILDREN = {"paragraph", "text", "static", "label", "section-text"}
 
 
-def manual_text_row(row, children):
+def manual_text_row(row, children, *, compare_parent=True):
     """Use the actual text child when the native container exposes one."""
     nested = children.get(row["id"], ())
     if not nested:
@@ -429,7 +429,7 @@ def manual_text_row(row, children):
     if len(nested) == 1 and nested[0]["role"] in MANUAL_TEXT_CHILDREN and not children.get(nested[0]["id"]):
         child = nested[0]
         if (not {"EDITABLE", "FOCUSABLE", "FOCUSED"} & child["states"]
-                and (not text_values(row) or text_values(row) == text_values(child))):
+                and (not compare_parent or not text_values(row) or text_values(row) == text_values(child))):
             return child
     return None
 
@@ -607,13 +607,15 @@ class ManualListingEvidence:
                     self.seen.discard(expected)
                 if row is None:
                     continue
-                displayed, expected_role = manual_text_row(row, children), "description value"
+                displayed = manual_text_row(row, children, compare_parent=False)
+                expected_role = "description value"
             if displayed is None or "VISIBLE" not in row["states"]:
                 continue
             current = (row["role"] == expected_role and diagnostic_bounds(displayed)
                        and in_view(displayed, viewport))
             shown = text_values(displayed)
-            if shown != {expected}:
+            container_text = text_values(row)
+            if shown != {expected} or (container_text and container_text != shown):
                 if current and shown:
                     self.conflicts.add(field)
                     self.seen.discard(expected)
