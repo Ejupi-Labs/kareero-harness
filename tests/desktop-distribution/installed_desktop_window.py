@@ -8,6 +8,8 @@ import re
 import signal
 import subprocess
 import time
+from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, owns_keyboard, reach_answer, reach_field
+from installed_form_reader import fresh_snapshot
 
 import pyatspi
 from gi.repository import GLib
@@ -143,16 +145,20 @@ def selection_text(node, depth=0):
 
 
 def describe(node):
-    state = node.getState()
     role = node.getRoleName()
+    name = form_name(node, role, ENTRIES + CHECKBOXES)
+    state = node.getState()
     if role == "section" and node.childCount == 0:
         role = "section-text"
-    result = {"name": normalize(node.name or ""), "role": role,
+    result = {"name": normalize(name), "role": role,
               "text": get_text(node), "states": {name for name in STATES
                 if getattr(pyatspi, "STATE_" + name, None) is not None
                 and state.contains(getattr(pyatspi, "STATE_" + name))}}
     result["selected"] = selection_text(node) if role in SELECTS else ()
-    if not result["name"] and result["role"] in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
+    if role in ENTRIES and "EDITABLE" in result["states"]:
+        result["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+        result["name"] = result["name"] or result["labelled_by"]
+    elif not result["name"] and role in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
     if result["role"] in VISIBLE_TEXT_ROLES or result["role"] in DISCLOSURES or "FOCUSED" in result["states"]:
         try:
@@ -198,6 +204,8 @@ def matches(name, expected):
 
 
 def controls(tree, name, roles):
+    if roles == ENTRIES and name == QUESTION:
+        return answers(tree, roles)
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
     if roles == DISCLOSURES:
@@ -379,6 +387,8 @@ class Window:
     def snapshot(self):
         self.active()
         self.descendants.update(owned_descendants(self.process.pid))
+        if getattr(self, "_form_observation", False):
+            return fresh_snapshot(self, require, "capture-packet-form-reader")
         tree = accessibility(self.process.pid)
         self.active()
         return tree
@@ -404,34 +414,44 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        fact = reason == "capture-packet-fact"
-        self.expect(name, roles, "capture-fact-control" if fact else reason)
-        if fact:
-            reason = "capture-fact-focus"
+        form = field_reason(reason)
+        if form:
+            if name == QUESTION and roles == ENTRIES:
+                return reach_answer(self, roles, form, require)
+            return reach_field(self, name, roles, form, require)
+        self.expect(name, roles, reason)
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
             selected = controls(self.snapshot(), name, roles)
             require(len(selected) <= 1, reason)
             if selected and "FOCUSED" in selected[0]["states"]:
-                # Allow the label and focus ring to scroll into view without
-                # moving on to another command or pressing the key twice.
-                return self.focused_in_view(name, roles, "capture-fact-clipped" if fact else reason)
+                return self.focused_in_view(name, roles, reason)
             self.key("Tab", reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
 
-    def focused_in_view(self, name, roles, reason, checked=False):
+    def focused_in_view(self, name, roles, reason, checked=False, value=None):
+        form = any(reason.startswith(prefix) for prefix in ("first-fact-field-", "packet-fact-", "capture-fact-", "packet-motivation-",
+                    "capture-packet-motivation-", "capture-packet-approval-", "packet-cv-wording-",
+                    "packet-letter-wording-", "capture-packet-wording-"))
+        def choices(rows):
+            return field_choices(rows, name, roles) if form else controls(rows, name, roles)
+
         def ready(rows):
-            choices = controls(rows, name, roles)
-            if len(choices) != 1:
+            selected = choices(rows)
+            if len(selected) != 1:
                 return False
-            node = choices[0]
+            node = selected[0]
             return ("FOCUSED" in node["states"] and (not checked or "CHECKED" in node["states"])
+                    and (value is None or node["text"] == normalize(value))
+                    and (not form or (len(field_candidates(rows, name)) == 1
+                         and owns_keyboard(rows, node)))
                     and in_view(node, self.client()))
 
-        rows = self.wait(ready, reason, seconds=2)
-        return unique_control(rows, name, roles, reason)
+        rows = self.wait(ready, reason, seconds=4 if form else 2)
+        require(ready(rows), reason)
+        return choices(rows)[0]
 
     def click(self, name, reason="control-unavailable", roles=BUTTONS):
         self.focus(name, roles, reason)
@@ -446,20 +466,26 @@ class Window:
 
     def type(self, name, value, reason="control-unavailable"):
         self.focus(name, ENTRIES, reason)
-        self.key("ctrl+a", reason)
+        form = field_reason(reason)
+        entry = form + "-entry" if form else reason
+        self.key("ctrl+a", entry)
+        if form:
+            self.focused_in_view(name, ENTRIES, entry)
         self.active()
-        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=reason)
-        self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
-                                   for node in controls(rows, name, ENTRIES)), reason)
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=entry)
+        if form:
+            self.focused_in_view(name, ENTRIES, form + "-readback", value=value)
+        else:
+            self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
+                                       for node in controls(rows, name, ENTRIES)), reason)
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
-        if reason == "capture-packet-fact":
-            # A new application starts with no fact selected. Require one
-            # keyboard activation and the same visible, still-focused choice.
-            require("CHECKED" not in node["states"], "capture-fact-already-selected")
-            self.key("space", "capture-fact-key")
-            self.focused_in_view(name, CHECKBOXES, "capture-fact-readback", checked=True)
+        form = field_reason(reason)
+        if form:
+            require("CHECKED" not in node["states"], form + "-already-selected")
+            self.key("space", form + "-key")
+            self.focused_in_view(name, CHECKBOXES, form + "-readback", checked=True)
             return
         if "CHECKED" not in node["states"]:
             self.key("space", reason)
@@ -522,17 +548,32 @@ class Window:
         self.scan(collect, lambda: len(seen) == len(set(values)), reason,
                   incomplete_reason if missing_reasons else None)
 
-    def close(self):
-        require(not self.closed, "window-close")
+    def close(self, *, qualified=False):
+        def failure(reason):
+            return reason if qualified else "window-close"
+
+        def image_matches():
+            try:
+                return sha(self.image.read_bytes()) == self.digest
+            except OSError:
+                if qualified:
+                    return False
+                raise
+
+        require(not self.closed, "window-identity" if qualified else "window-close")
+        if qualified:
+            self.active()
+            require(image_matches(), "window-close-image")
         self.descendants.update(owned_descendants(self.process.pid))
         self.key("Alt+F4")
         try:
-            require(self.process.wait(timeout=18) == 0, "window-close")
+            require(self.process.wait(timeout=18) == 0, failure("window-close-exit"))
         except subprocess.TimeoutExpired:
-            raise CheckFailure("window-close") from None
+            raise CheckFailure(failure("window-close-timeout")) from None
         deadline = time.monotonic() + 8
         while (not group_gone(self.process.pid) or not descendants_gone(self.descendants)) and time.monotonic() < deadline:
             time.sleep(0.1)
-        require(group_gone(self.process.pid) and descendants_gone(self.descendants)
-                and sha(self.image.read_bytes()) == self.digest, "window-close")
+        require(group_gone(self.process.pid), failure("window-close-group"))
+        require(descendants_gone(self.descendants), failure("window-close-descendants"))
+        require(image_matches(), failure("window-close-image"))
         self.closed = True

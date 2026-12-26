@@ -10,7 +10,7 @@ import { createManualListings } from './local-manual-listings';
 import { createGoalAdapter } from './local-goals';
 import { mountApp } from './main';
 
-const { mountApplicationPacket } = applicationPacket;
+const { mountApplicationPacket, mountEnteredApplication } = applicationPacket;
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 const goalId = '123e4567-e89b-42d3-a456-426614174001';
@@ -160,7 +160,7 @@ it('keeps the manual packet motivation and approval in view with their exact lab
 
     // The visible text alone is the accessible name, independent of the live
     // value inside the associated control. Labels remain unique across fields.
-    const references = [motivation, approval].map(control => {
+    const references = [label('Name (optional)').control as HTMLInputElement, contact, motivation, approval].map(control => {
       const caption = control.labels?.[0];
       expect(control.labels).toHaveLength(1);
       expect(caption?.control).toBe(control);
@@ -174,7 +174,14 @@ it('keeps the manual packet motivation and approval in view with their exact lab
       expect(document.querySelectorAll('[id="' + control.id + '"]')).toHaveLength(1);
       return caption?.textContent;
     });
-    expect(references).toEqual(['Why are you applying?', 'I approve this motivation for the letter']);
+    expect(references).toEqual(['Name (optional)', 'Contact details (optional)', 'Why are you applying?', 'I approve this motivation for the letter']);
+    const clickedAnswer = vi.fn();
+    motivation.addEventListener('click', clickedAnswer);
+    motivationLabel.click();
+    expect(clickedAnswer).toHaveBeenCalledTimes(1);
+    motivation.removeEventListener('click', clickedAnswer);
+    approval.focus();
+    await settle();
 
     // A rapid Tab away cannot run the stale field reveal. The new control's
     // own question and ring are fully visible, so no scroll is appropriate.
@@ -243,7 +250,7 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
       field.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const selectFact = (control: HTMLInputElement, expected: boolean) => {
-      control.focus(); control.click();
+      control.focus(); control.labels![0].click();
       expect(document.activeElement).toBe(control);
       expect(control.isConnected).toBe(true);
       expect(control.checked).toBe(expected);
@@ -263,6 +270,13 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     const cv = wording('CV wording', firstGroup);
     const letter = wording('Cover letter wording', firstGroup);
     const approval = check('I confirm my revised wording matches this fact', firstGroup);
+    for (const control of [first, second, third, cv, letter, approval]) {
+      expect(control.labels).toHaveLength(1);
+      expect(control.labels![0].htmlFor).toBe(control.id);
+      expect(control.labels![0].contains(control)).toBe(false);
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+    }
     write(cv, 'Mapped the basin during the project.');
     write(letter, 'During the project, I mapped the basin.');
     approval.click();
@@ -671,15 +685,19 @@ describe('manual application workspace from the saved Agent listing', () => {
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
     const returns: Array<() => void> = [];
-    const mounting = vi.spyOn(applicationPacket, 'mountApplicationPacket').mockImplementation((...args) => {
+    const mounting = vi.spyOn(applicationPacket, 'mountEnteredApplication').mockImplementation((...args) => {
       returns.push(args[2]);
-      return mountApplicationPacket(...args);
+      return mountEnteredApplication(...args);
     });
     try {
       const { opportunities, prepare } = await view.openListing();
       const complete = view.delayPacket();
       prepare.click();
       const older = editor(view.host);
+      expect(mounting).toHaveBeenNthCalledWith(1, older.parentElement, scope, expect.any(Function),
+        { listing, goalTitle: goal.title }, expect.objectContaining({
+          factVisitState: expect.any(Function), openFact: expect.any(Function),
+        }));
       button(older, 'Back to listing').click();
       expect(document.activeElement).toBe(prepare);
       prepare.click(); await settle();
@@ -729,10 +747,12 @@ describe('entered packet save recovery', () => {
     let check: () => Promise<unknown> = async () => null;
     let save: () => Promise<unknown> = async () => { throw Error('lost'); };
     let close: () => Promise<unknown> = async () => ({ status: 'closed', operation });
+    let contextRead = async () => await Promise.resolve();
     let contextFails = false;
     let facts: Fact[] = [];
     const calls = vi.fn(async (command: string, args: Record<string, any>) => {
       if (command === 'get_packet_context') {
+        await contextRead();
         if (contextFails) throw Error('unavailable');
         return { postings: [choice], facts, history: [] };
       }
@@ -776,6 +796,7 @@ describe('entered packet save recovery', () => {
       setFacts: (current: Fact[]) => { facts = current; },
       setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
       setClose: (fn: typeof close) => { close = fn; },
+      setContextRead: (fn: typeof contextRead) => { contextRead = fn; },
       failContext: (fail = true) => { contextFails = fail; } };
   }
   async function afterMissingReceipt() {
@@ -783,13 +804,25 @@ describe('entered packet save recovery', () => {
     localStorage.setItem(key, pending);
     const view = f.mount();
     await f.click('Check this save');
+    expect(f.has('Retry the same save')).toBe(true);
     return { ...f, view };
   }
-  it('offers closure only after a new successful negative Check and never after an expired retry alone', async () => {
+  it('only allows the latest explicit absent Check to authorize Retry or Close', async () => {
     const f = await afterMissingReceipt();
-    expect(f.has('Close unfinished save')).toBe(true);
+    const retry = button(f.host, 'Retry the same save');
+    const close = button(f.host, 'Close unfinished save');
+    f.setCheck(async () => { throw Error('unavailable'); });
+    await f.click('Check this save');
+    retry.click(); close.click();
+    expect(f.has('Retry the same save')).toBe(false);
+    expect(f.has('Close unfinished save')).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save' || name === 'save_application_packet')).toHaveLength(0);
+    f.setCheck(async () => null);
+    await f.click('Check this save');
+    const stale = button(f.host, 'Close unfinished save');
     f.setSave(async () => { throw { code: 'packet_review_expired' }; });
     await f.click('Retry the same save');
+    stale.click();
     expect(f.has('Close unfinished save')).toBe(false);
     expect(localStorage.getItem(key)).toBe(pending);
     await f.click('Check this save');
@@ -799,7 +832,7 @@ describe('entered packet save recovery', () => {
     expect(f.has('Close unfinished save')).toBe(false);
     expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(0);
   });
-  it('opens the existing version when the earlier writer beats closure', async () => {
+  it('opens the actual version when a delayed original writer beats closure', async () => {
     const f = fixture();
     f.mount(); await f.prepare();
     await f.click('Save reviewed version');
@@ -847,18 +880,22 @@ describe('entered packet save recovery', () => {
     try { await f.click('Close unfinished save'); } finally { remove.mockRestore(); }
     expect(localStorage.getItem(key)).toBe(pending);
     expect(f.has('Check this save')).toBe(true);
+    expect(f.has('Close unfinished save')).toBe(false);
     await f.click('Check this save');
     await f.click('Close unfinished save');
     expect(f.has('Review CV and cover letter')).toBe(true);
     expect(localStorage.getItem(key)).toBeNull();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save').map(call => call[1].input)).toEqual([operation, operation]);
   });
   it.each(['replacement', 'departed', 'moved'])('guards a delayed closure after the owner has %s', async kind => {
     const f = await afterMissingReceipt();
     let finish!: (value: unknown) => void;
     f.setClose(() => new Promise(resolve => { finish = resolve; }));
     const control = button(f.host, 'Close unfinished save');
-    control.focus(); control.click(); control.click();
+    const retry = button(f.host, 'Retry the same save');
+    control.focus(); control.click(); control.click(); retry.click();
     expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(0);
     const replacement = JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174097' });
     if (kind === 'replacement') localStorage.setItem(key, replacement);
     if (kind === 'departed') f.view.dispose();
@@ -869,6 +906,37 @@ describe('entered packet save recovery', () => {
     expect(document.activeElement).toBe(next);
     expect(localStorage.getItem(key)).toBe(kind === 'moved' ? null : kind === 'departed' ? pending : replacement);
     expect(f.has('Review CV and cover letter')).toBe(kind === 'moved');
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(kind === 'moved' ? 1 : 0);
+  });
+  it('keeps an outside selection through a delayed Check and successful closure reload', async () => {
+    const f = fixture();
+    localStorage.setItem(key, pending);
+    f.mount();
+    let checked!: (value: unknown) => void;
+    f.setCheck(() => new Promise(resolve => { checked = resolve; }));
+    button(f.host, 'Check this save').click();
+    const next = document.body.appendChild(document.createElement('button'));
+    next.textContent = 'Keep this text selected';
+    next.focus();
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(next.firstChild!, 0, next.firstChild!, 4);
+    checked(null); await settle();
+    expect(f.has('Close unfinished save')).toBe(true);
+    expect(document.activeElement).toBe(next);
+    expect(selection.toString()).toBe('Keep');
+    selection.removeAllRanges();
+    let loaded!: () => void;
+    f.setContextRead(() => new Promise(resolve => { loaded = resolve; }));
+    const close = button(f.host, 'Close unfinished save');
+    close.focus(); close.click();
+    await settle();
+    expect(localStorage.getItem(key)).toBeNull();
+    next.focus(); selection.setBaseAndExtent(next.firstChild!, 0, next.firstChild!, 4);
+    loaded(); await settle();
+    expect(f.has('Review CV and cover letter')).toBe(true);
+    expect(document.activeElement).toBe(next);
+    expect(selection.toString()).toBe('Keep');
+    selection.removeAllRanges();
   });
   it('does not dispatch when reservation fails, retaining the review', async () => {
     const f = fixture(); f.mount(); await f.prepare();

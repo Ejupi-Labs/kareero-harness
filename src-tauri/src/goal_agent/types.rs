@@ -94,6 +94,52 @@ pub(crate) struct ReadInput {
     pub goal_id: String,
 }
 
+pub(crate) struct CapturedPacketAttachmentsInput {
+    pub operation: crate::application_packet::PacketOperation,
+    pub version: u32,
+}
+
+// Serde's default struct reader also accepts positional arrays. The comparison
+// command requires named fields for both the request and its saved operation.
+fn named_fields<'de, D, T>(reader: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    use std::{fmt, marker::PhantomData};
+
+    struct Named<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+        type Value = T;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("an object with named fields")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> std::result::Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    reader.deserialize_map(Named(PhantomData))
+}
+
+impl<'de> Deserialize<'de> for CapturedPacketAttachmentsInput {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            #[serde(deserialize_with = "named_fields")]
+            operation: crate::application_packet::PacketOperation,
+            version: u32,
+        }
+
+        let Request { operation, version } = named_fields(reader)?;
+        Ok(Self { operation, version })
+    }
+}
+
 mutation!(UpdateInput {
     action: UpdateAction
 });
@@ -251,6 +297,12 @@ pub(crate) struct Attachment {
     pub name: String,
     pub sha256: String,
     pub bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CapturedPacketAttachments {
+    pub packet: crate::application_packet::PacketVersion,
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

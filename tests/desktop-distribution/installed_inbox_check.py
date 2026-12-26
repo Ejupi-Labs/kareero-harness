@@ -17,6 +17,9 @@ import subprocess
 import sys
 import time
 
+from installed_packet_question import CONTRIBUTION_DETAILS
+from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -65,12 +68,23 @@ REOPEN_STEPS = (
 )
 DOCUMENT_FAILURES = FAILURES | {
     "capture-fact", "capture-packet-open", "capture-packet-identity", "capture-packet-motivation",
+    "capture-packet-motivation-question", "capture-packet-motivation-control", "capture-packet-motivation-clipped",
+    "capture-packet-motivation-duplicate", "capture-packet-motivation-name", "capture-packet-motivation-state",
+    "capture-packet-motivation-role", "capture-packet-motivation-relation",
+    "capture-packet-motivation-focus", "capture-packet-motivation-entry", "capture-packet-motivation-readback",
     "capture-fact-control", "capture-fact-focus", "capture-fact-clipped", "capture-fact-already-selected",
     "capture-fact-key", "capture-fact-readback",
     "capture-packet-approval", "capture-packet-fact", "capture-packet-wording", "capture-packet-preview",
     "capture-packet-documents", "capture-packet-evidence", "capture-packet-save", "capture-packet-time",
     "capture-packet-history", "capture-packet-export", "capture-agent-selection", "capture-agent-return",
 }
+DOCUMENT_FAILURES.update({"capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement"})
+DOCUMENT_FAILURES.update("capture-fact-" + detail for detail in CONTRIBUTION_DETAILS)
+DOCUMENT_FAILURES.update(prefix + "-" + detail
+    for prefix in ('capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 DOCUMENT_FAILURES.update({
     'profile-cardinality-mismatch', 'profile-fact-mismatch', 'profile-receipt-mismatch',
     'packet-cardinality-mismatch', 'packet-version-or-identity-mismatch', 'packet-time-mismatch',
@@ -85,6 +99,54 @@ DOCUMENT_FAILURES.update({
 DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-records-verified',
                   'second-window', *REOPEN_STEPS, 'second-window-closed',
                   'original-records-and-word-pair-verified', 'scope-retired')
+
+
+ATTACHMENT_SCHEMA = 'installed-browser-attachments-v1'
+ATTACHMENT_VISIT = (
+    'attachment-goal-reopened', 'attachment-listing-still-selected', 'attachment-original-packet-reopened',
+    'attachment-word-pair-matched', 'attachment-session-choice-offered', 'attachment-session-pair-confirmed',
+    'attachment-no-account',
+)
+ATTACHMENT_STEPS = (*DOCUMENT_STEPS[:-1], 'third-window', *ATTACHMENT_VISIT, 'third-window-closed',
+                    'original-selection-and-files-verified', 'scope-retired')
+ATTACHMENT_FAILURES = DOCUMENT_FAILURES | {
+    'attachment-input', 'attachment-history', 'attachment-identity', 'attachment-word-pair', 'attachment-file-size',
+    'attachment-digest-control', 'attachment-file-digest', 'attachment-session-offer',
+    'attachment-session-confirmation', 'attachment-session-files', 'attachment-no-account',
+}
+
+
+FIRST_FACT_ATTACHMENT_SCHEMA = 'installed-browser-first-fact-attachments-v1'
+FIRST_FACT_PREPARE = (*PREPARE_STEPS[1:5], 'agent-listing-selected', 'packet-opened',
+                      *FIRST_FACT_VISIT, *PREPARE_STEPS[6:])
+FIRST_FACT_REOPEN = ('other-goal-empty', 'goal-reopened', 'direct-original-packet-reopened',
+                     'word-export-confirmed', 'direct-packet-returned', 'agent-listing-retained',
+                     'original-assessment-reopened', 'original-packet-reopened', 'packet-returned-to-agent')
+FIRST_FACT_ATTACHMENT_STEPS = (*STEPS[:6], *FIRST_FACT_PREPARE, 'first-window-closed', 'first-records-verified',
+    'second-window', *FIRST_FACT_REOPEN, 'second-window-closed', 'original-records-and-word-pair-verified',
+    'third-window', *ATTACHMENT_VISIT, 'third-window-closed', 'original-selection-and-files-verified', 'scope-retired')
+
+
+FIRST_FACT_HANDBACK_SCHEMA = 'installed-browser-first-fact-attachment-handback-v1'
+HANDBACK_VISIT = ('attachment-handback-focus', 'attachment-handback-version', 'attachment-handback-pair-matched',
+                  'attachment-handback-returned')
+FIRST_FACT_HANDBACK_STEPS = (*FIRST_FACT_ATTACHMENT_STEPS[:-3], *HANDBACK_VISIT, *FIRST_FACT_ATTACHMENT_STEPS[-3:])
+HANDBACK_FAILURES = {'attachment-handback-focus', 'attachment-handback-version', 'attachment-handback-pair'}
+CLOSE_FAILURES = {'window-close-timeout', 'window-close-exit', 'window-close-group', 'window-close-descendants',
+                  'window-close-image'}
+
+
+def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False):
+    if first_fact_attachment_handback:
+        return (FIRST_FACT_HANDBACK_SCHEMA, FIRST_FACT_HANDBACK_STEPS,
+                (ATTACHMENT_FAILURES | FIRST_FACT_FAILURES | HANDBACK_FAILURES | CLOSE_FAILURES) - {'window-close'})
+    if first_fact_attachments:
+        return FIRST_FACT_ATTACHMENT_SCHEMA, FIRST_FACT_ATTACHMENT_STEPS, ATTACHMENT_FAILURES | FIRST_FACT_FAILURES
+    if attachments:
+        return ATTACHMENT_SCHEMA, ATTACHMENT_STEPS, ATTACHMENT_FAILURES
+    if documents:
+        return DOCUMENT_SCHEMA, DOCUMENT_STEPS, DOCUMENT_FAILURES
+    return SCHEMA, STEPS, FAILURES
 
 
 class CheckFailure(Exception):
@@ -273,15 +335,14 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False):
-    return {'schema': DOCUMENT_SCHEMA if documents else SCHEMA, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
+def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False):
+    schema, _, _ = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback)
+    return {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
             'observations': [], 'viewports': [], 'recordsSha256': None}
 
 
-def checked_result(data, pins, status, *, documents=False):
-    schema = DOCUMENT_SCHEMA if documents else SCHEMA
-    required = DOCUMENT_STEPS if documents else STEPS
-    failures = DOCUMENT_FAILURES if documents else FAILURES
+def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False):
+    schema, required, failures = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback)
     if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
@@ -289,12 +350,12 @@ def checked_result(data, pins, status, *, documents=False):
     steps, views, digest = data['observations'], data['viewports'], data['recordsSha256']
     if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
-    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window')):
+    if not isinstance(views, list) or len(views) != sum(s in steps for s in ('first-window', 'second-window', 'third-window')):
         return None
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if documents and any(v != {'width': 960, 'height': 700} for v in views):
+    if (documents or attachments or first_fact_attachments or first_fact_attachment_handback) and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -304,7 +365,15 @@ def checked_result(data, pins, status, *, documents=False):
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
     if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
-            and len(steps) < len(required)):
+            and len(steps) < len(required)
+            and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
+            and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
+                ['packet-returned'], ['packet-returned-to-agent'], ['attachment-handback-returned']))
+            and (data['reason'] != 'attachment-handback-focus' or steps[-1:] in (
+                ['attachment-no-account'], ['attachment-handback-pair-matched']))
+            and (data['reason'] != 'attachment-handback-version' or steps[-1:] in (
+                ['attachment-handback-focus'], ['attachment-handback-pair-matched']))
+            and (data['reason'] != 'attachment-handback-pair' or steps[-1:] == ['attachment-handback-version'])):
         return data
     return None
 
@@ -326,25 +395,29 @@ def native_reason(error, fallback):
     return reason if isinstance(reason, str) and reason in FAILURES else fallback
 
 
-def prove_documents(desktop, receiver, workspace, receipt):
+def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False, first_fact_attachments=False,
+                    first_fact_attachment_handback=False):
     from installed_capture_records import confirm_export, snapshot
     from installed_capture_window import prepare, reopen
     from installed_inbox_receipts import A, B, VerificationError
 
     observed = receipt['observations']
+    options = {'first_fact': True} if first_fact_attachments or first_fact_attachment_handback else {}
+    close_options = {'qualified': True} if first_fact_attachment_handback else {}
+    handback_options = {'handback': True} if first_fact_attachment_handback else {}
     try:
         with desktop.launch() as first_window:
             receipt['viewports'].append(first_window.viewport)
             observed.append('first-window')
-            first, second, assessment, packet = prepare(first_window, receiver, observed.append)
+            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **options)
             require(first.posting == A and second.posting == B, 'native-admission')
             checks = tuple(receiver.checks)
             require([item.operation_id for item in checks] == [first.operation_id, first.operation_id,
                     second.operation_id, second.operation_id], 'receiver-exchange-ledger-mismatch')
-            first_window.close()
+            first_window.close(**close_options)
         observed.append('first-window-closed')
         saved = snapshot(workspace, first, second, checks=checks,
-                         assessment_saved_at=assessment, packet_saved_at=packet)
+                         assessment_saved_at=assessment, packet_saved_at=packet, **options)
         verify_observed_snapshot(saved, second, assessment)
         require(saved.packet_version == 1 and saved.packet_time == packet, 'packet-time-mismatch')
         receipt['recordsSha256'] = saved.retained_digest
@@ -353,18 +426,35 @@ def prove_documents(desktop, receiver, workspace, receipt):
         with desktop.launch() as second_window:
             receipt['viewports'].append(second_window.viewport)
             observed.append('second-window')
-            seen, reopened = reopen(second_window, first, second, assessment, packet, observed.append)
+            seen, reopened = reopen(second_window, first, second, assessment, packet, observed.append, **options)
             require(seen == assessment and reopened == packet, 'visible-saved-time-mismatch')
-            second_window.close()
+            second_window.close(**close_options)
         require(len(desktop.past_processes) == 2, 'window-identity')
         observed.append('second-window-closed')
         require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
         confirm_export(workspace, first, second, saved, checks=checks,
-                       assessment_saved_at=seen, packet_saved_at=reopened)
+                       assessment_saved_at=seen, packet_saved_at=reopened, **options)
         observed.append('original-records-and-word-pair-verified')
+
+        if attachments or first_fact_attachments or first_fact_attachment_handback:
+            from installed_capture_records import confirm_selection, verified_exports
+            from installed_capture_window import review_attachments
+
+            files, identity = verified_exports(workspace, saved)
+            with desktop.launch() as third_window:
+                receipt['viewports'].append(third_window.viewport)
+                observed.append('third-window')
+                review_attachments(third_window, first, second, saved, files, observed.append, **handback_options)
+                third_window.close(**close_options)
+            require(len(desktop.past_processes) == 3, 'window-identity')
+            observed.append('third-window-closed')
+            require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
+            confirm_selection(workspace, first, second, saved, files, checks=checks, export_identity=identity,
+                              assessment_saved_at=seen, packet_saved_at=reopened, **options)
+            observed.append('original-selection-and-files-verified')
     except VerificationError as failed:
         reason = failed.args[0] if len(failed.args) == 1 else None
-        if not isinstance(reason, str) or reason not in DOCUMENT_FAILURES:
+        if not isinstance(reason, str) or reason not in contract(True, attachments, first_fact_attachments, first_fact_attachment_handback)[2]:
             reason = native_reason(failed, 'capture-native-state-unconfirmed')
         raise CheckFailure(reason) from None
 
@@ -400,9 +490,13 @@ def prove_route(args, pins, receipt):
         raise CheckFailure(native_reason(failed, 'native-support')) from None
     observed.append('support-without-inbox')
 
-    if args.documents:
+    first_fact_attachments = getattr(args, "first_fact_attachments", False)
+    first_fact_attachment_handback = getattr(args, "first_fact_attachment_handback", False)
+    if args.documents or args.attachments or first_fact_attachments or first_fact_attachment_handback:
         with Desktop(launcher, pins['desktopSha256']) as desktop:
-            prove_documents(desktop, receiver, workspace, receipt)
+            prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments,
+                            first_fact_attachments=first_fact_attachments,
+                            first_fact_attachment_handback=first_fact_attachment_handback)
         observed.append('scope-retired')
         receipt.update(outcome='PASS', reason='complete')
         return
@@ -452,7 +546,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PIN_LENGTHS:
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--documents', action='store_true')
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument('--documents', action='store_true')
+    route.add_argument('--attachments', action='store_true')
+    route.add_argument('--first-fact-attachments', action='store_true')
+    route.add_argument('--first-fact-attachment-handback', action='store_true')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
@@ -462,35 +560,37 @@ def main():
     report.add_argument('result', type=Path)
     report.add_argument('status', type=int)
     args = parser.parse_args()
+    options = dict(documents=args.documents, attachments=args.attachments, first_fact_attachments=args.first_fact_attachments,
+                   first_fact_attachment_handback=args.first_fact_attachment_handback)
+    _, _, failures = contract(**options)
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
     if args.action == 'summarize':
         result = None
         try:
-            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, documents=args.documents)
+            result = checked_result(read_json(bounded_bytes(args.result, MAX_OUTPUT)), pins, args.status, **options)
         except (ValueError, KeyError, TypeError, OSError, AssertionError, RuntimeError, CheckFailure):
             pass
         print(json.dumps(result or {'outcome': 'INCOMPLETE', 'reason': 'carrier-incomplete'}, sort_keys=True))
         return 0 if accepted(result) else 1
     if args.action == 'recover':
         try:
-            result = checked_result(read_private_result(registered_home()), pins, 0, documents=args.documents)
+            result = checked_result(read_private_result(registered_home()), pins, 0, **options)
             require(result is not None)
             print(json.dumps(result, sort_keys=True))
             return 0
         except Exception:
             return 2
-    receipt = new_receipt(pins, documents=args.documents)
+    receipt = new_receipt(pins, **options)
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in (
-            DOCUMENT_FAILURES if args.documents else FAILURES) else 'unexpected-failure'
+        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in failures else 'unexpected-failure'
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:
-        require(checked_result(receipt, pins, 0, documents=args.documents) is not None)
+        require(checked_result(receipt, pins, 0, **options) is not None)
         write_private_result(registered_home(), receipt)
     except Exception:
         return 2

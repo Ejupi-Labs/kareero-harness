@@ -479,6 +479,80 @@ async fn local<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| unavailable())?
 }
 
+fn captured_packet_attachments(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    captured_packet_attachments_checked(root, input, || {})
+}
+
+fn captured_packet_attachments_checked(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+    after_read: impl FnOnce(),
+) -> Result<CapturedPacketAttachments> {
+    let operation = &input.operation;
+    if input.version == 0
+        || operation.digest.len() != 64
+        || !operation
+            .digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(AgentError::new("validation"));
+    }
+    tools::goal(root, &operation.goal_id)?;
+    if !operation.vacancy_id.starts_with("browser:") {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    let docs = tools::documents(
+        root,
+        &operation.goal_id,
+        &operation.vacancy_id,
+        &operation.operation_id,
+    )?;
+    if docs.version.operation != *operation || docs.version.version != input.version {
+        return Err(AgentError::new("stale_packet"));
+    }
+    let reviewed = &docs.version.reviewed;
+    if reviewed.source.provider != "Browser"
+        || reviewed.source.browser_observation.is_none()
+        || reviewed.source.reference_state != "attached"
+    {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    if reviewed.draft.facts.len() != reviewed.facts.len()
+        || reviewed
+            .draft
+            .facts
+            .iter()
+            .zip(&reviewed.facts)
+            .any(|(wording, fact)| wording.id != fact.id || wording.revision != fact.revision)
+    {
+        return Err(AgentError::new("stale_fact"));
+    }
+    let result = delivery::captured_attachment_receipts(docs);
+    if result
+        .attachments
+        .iter()
+        .any(|file| file.bytes == 0 || file.bytes as u64 > 9_007_199_254_740_991)
+    {
+        return Err(unavailable());
+    }
+    after_read();
+    tools::recheck_documents(root, &result.packet)?;
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) async fn get_captured_packet_attachments(
+    app: AppHandle,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    let root = directory(&app)?;
+    local(move || captured_packet_attachments(&root, input)).await
+}
+
 #[tauri::command]
 pub(crate) async fn get_goal_agent_session(
     app: AppHandle,

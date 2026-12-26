@@ -1,6 +1,6 @@
 use super::types::*;
 use crate::{
-    application_packet::{self, FactWording, PacketDraft, VersionId},
+    application_packet::{self, FactWording, PacketDraft, PacketVersion, VersionId},
     assessment_store,
     goal_store::GoalStore,
     manual_listings::{ImportError, ListingStore},
@@ -325,20 +325,34 @@ pub(super) fn documents(
         vacancy_id: vacancy.into(),
         operation_id: operation.into(),
     };
-    let latest = PacketStore::new(root)
-        .history(goal, vacancy)
-        .map_err(vacancy_error)?;
-    if latest
-        .first()
-        .is_none_or(|version| version.operation_id != operation)
-    {
-        return Err(AgentError::new("stale_packet"));
-    }
-    application_packet::require_delivery_packet(root, &id).map_err(vacancy_error)?;
+    latest_packet(root, &id)?;
+    let packet = application_packet::require_delivery_packet(root, &id).map_err(vacancy_error)?;
     let docs = packet_export::version_documents(root, &id).map_err(vacancy_error)?;
     application_packet::validate_delivery_packet_identity(&id, &docs.version)
         .map_err(vacancy_error)?;
-    let reviewed = &docs.version.reviewed;
+    if docs.version != packet {
+        return Err(AgentError::new("stale_packet"));
+    }
+    check_current_source(root, input, &docs.version)?;
+    check_confirmed_facts(&facts(root)?, &docs.version)?;
+    Ok(docs)
+}
+
+fn latest_packet(root: &Path, id: &VersionId) -> Result<()> {
+    let latest = PacketStore::new(root)
+        .history(&id.goal_id, &id.vacancy_id)
+        .map_err(vacancy_error)?;
+    if latest
+        .first()
+        .is_none_or(|version| version.operation_id != id.operation_id)
+    {
+        return Err(AgentError::new("stale_packet"));
+    }
+    Ok(())
+}
+
+fn check_current_source(root: &Path, input: GetInput, packet: &PacketVersion) -> Result<()> {
+    let reviewed = &packet.reviewed;
     if reviewed.source.official_source.is_some() {
         return Err(AgentError::new("campaign_packet_required"));
     }
@@ -351,11 +365,41 @@ pub(super) fn documents(
     {
         return Err(AgentError::new("stale_evidence"));
     }
-    let confirmed = facts(root)?;
+    Ok(())
+}
+
+fn check_confirmed_facts(confirmed: &[ProfileFact], packet: &PacketVersion) -> Result<()> {
+    let reviewed = &packet.reviewed;
     if reviewed.facts.is_empty() || reviewed.facts.iter().any(|fact| !confirmed.contains(fact)) {
         return Err(AgentError::new("stale_fact"));
     }
-    Ok(docs)
+    Ok(())
+}
+
+pub(super) fn recheck_documents(root: &Path, packet: &PacketVersion) -> Result<()> {
+    let id = VersionId {
+        goal_id: packet.operation.goal_id.clone(),
+        vacancy_id: packet.operation.vacancy_id.clone(),
+        operation_id: packet.operation.operation_id.clone(),
+    };
+    application_packet::validate_delivery_packet_identity(&id, packet).map_err(vacancy_error)?;
+    // Keep confirmed revisions stable through the final current-record and history checks.
+    ProfileFactStore::new(root).with_stable_facts(
+        |confirmed| {
+            let input = actionable_scope(root, &id.goal_id, &id.vacancy_id)?;
+            check_current_source(root, input, packet)?;
+            check_confirmed_facts(confirmed, packet)?;
+            if application_packet::delivery_packet_record(root, &id)
+                .map_err(vacancy_error)?
+                .as_ref()
+                != Some(packet)
+            {
+                return Err(AgentError::new("stale_packet"));
+            }
+            latest_packet(root, &id)
+        },
+        |_| unavailable(),
+    )
 }
 
 pub(super) fn use_packet(

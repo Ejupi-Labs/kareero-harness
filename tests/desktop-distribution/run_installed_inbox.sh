@@ -3,7 +3,11 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback ) ) ]]; then exit 2; fi
+# Only the full visit also enters the original fact and returns to the selected pair.
+visit_limit=480s
+if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
+readonly visit_limit
 extra_sources=()
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
@@ -34,11 +38,8 @@ test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
 
 if [[ $# == 5 ]]; then
-    pins+=(--documents)
-    extra_sources=(
-        installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py
-        installed_packet_question.py installed_form_reader.py installed_webkit_bridge.py
-    )
+    pins+=("--$5")
+    extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
 fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-inbox-reports.XXXXXXXXXX")
@@ -46,7 +47,9 @@ trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local account=kareero-inbox-check stage= unit= created=no uid= service=no
+    # EXIT still needs these values after a redirected call unwinds its locals.
+    # The subshell already isolates them from the next application visit.
+    account=kareero-inbox-check stage= unit= created=no uid= service=no
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
@@ -98,7 +101,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py "${extra_sources[@]}"; do
+    for source in installed_webkit_bridge.py installed_form_reader.py installed_packet_question.py installed_first_fact.py installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py "${extra_sources[@]}"; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
@@ -107,7 +110,7 @@ run_route() (
     sudo -n chmod 0750 "$stage"
     service=yes
     sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
-        --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=15s \
+        --working-directory="$stage/home" --property=RuntimeMaxSec="$visit_limit" --property=TimeoutStopSec=15s \
         --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax=256 \
         --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \

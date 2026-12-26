@@ -1,13 +1,12 @@
 import { createAssessmentAdapter } from './local-assessments';
-import { packetAdapter } from './local-packets';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket } from './application-packet';
+import { mountEnteredApplication, type ApplicationProfile } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
   agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
-  type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
+  type AgentVacancy, type AgentPacket, type AgentAccountChoice, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
 import { isGoalId, type Goal } from './local-goals';
 import type { CapturedPacketEntry } from './captured-packet';
@@ -19,6 +18,9 @@ import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from 
 import { isManualListing, type ManualListing } from './local-manual-listings';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
+import { readCapturedAttachments, sameCapturedAttachments } from './local-packets';
+import { mailTarget, matchingCapturedPacket, matchingCapturedApplication, sameVacancy,
+  type CapturedMailIntent, type MailReviewAction } from './captured-mail';
 
 export type AgentView = {
   instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
@@ -29,12 +31,15 @@ export type AgentView = {
   // return without sending it again or persisting any inspection evidence.
   pendingSearch?: SavedSearchAttempt;
   campaignMail?: { packet: CampaignMailPacket; title: string };
+  capturedMail?: CapturedMailIntent;
+  mailDraft?: MailDraft;
 };
 type Options = {
   goal: Goal;
   adapter: AgentAdapter;
   readChoices: ReadAgentChoices;
   readBrowserListings: BrowserInbox['forGoal'];
+  profile?: ApplicationProfile;
   makeId: () => string;
   view: AgentView;
   back: () => void;
@@ -47,6 +52,14 @@ type Options = {
   packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
   campaignPacket?: () => void;
   gmailApprovals?: () => void;
+  returnCapturedMail?: (packet: AgentPacket | null) => void;
+};
+type MailDraft = { binding: string | null; accountGeneration: string; recipient: string; subject: string; body: string };
+type CapturedReviewAttempt = { action: MailReviewAction; account: AgentAccountChoice; existing: string[]; revision: number };
+type CapturedFlow = {
+  intent: CapturedMailIntent; target: AgentVacancy | null;
+  phase: 'waiting' | 'offer' | 'ready' | 'blocked' | 'uncertain-use' | 'uncertain-review' | 'reviewed';
+  message: string; basis: string | null; busy: boolean; attempt?: CapturedReviewAttempt;
 };
 type ModelReview = {
   model: AgentModelChoice;
@@ -162,8 +175,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let mutating = false;
   let startingTurn = false;
   let submittingApplication: string | null = null;
-  let checkingChoices = false;
+  let checkingChoices: Promise<boolean> | null = null;
   let choices: AgentChoices = { models: [], accounts: [] };
+  let accountRead: 'pending' | 'unavailable' | 'available' = 'pending';
   let snapshot: AgentSnapshot | null = null;
   let savedSearchFeedback: SearchFeedback | null = null;
   let listingInspection: ListingInspection | null = null;
@@ -173,7 +187,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let poll: ReturnType<typeof setTimeout> | null = null;
   let instructionEdited = view.instruction !== undefined;
   let uncertainTurn: { id: string; expectedRevision: number; resumed: boolean } | null = null;
-  const mailDraft = { accountGeneration: '', recipient: '', subject: '', body: '' };
+  const mailDraft = view.mailDraft ?? { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' };
+  view.mailDraft = mailDraft;
+  const captured: CapturedFlow | null = view.capturedMail ? { intent: structuredClone(view.capturedMail),
+    target: mailTarget(view.capturedMail, goal.id), phase: 'waiting', message: 'Checking the saved session…', basis: null, busy: false } : null;
+  delete view.capturedMail;
   const followupDrafts = new Map<string, { note: string; reminderOn: string }>();
   let sendStorageUnavailable = false;
 
@@ -275,10 +293,26 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const identification = el('div');
   identification.append(title, el('p', goal.title, 'intro'));
   sessionHeader.append(identification, actions(
-    button('Back to goal', 'back', options.back),
+    button('Back to goal', 'back', () => leaveSession(options.back)),
     button('Go to conversation', 'conversation', () => doc.getElementById('agent-instruction-heading')?.focus()),
   ));
   panel.append(sessionHeader);
+  const capturedArea = section('Continue with reviewed Word attachments', 'agent-captured-mail');
+  capturedArea.classList.add('agent-captured-mail');
+  const capturedIdentity = el('div');
+  const capturedStatus = el('p', undefined, 'supporting');
+  const capturedCurrent = el('p', undefined, 'supporting');
+  const capturedControls = el('div', undefined, 'actions');
+  const capturedForm = el('div');
+  const returnHelp = el('p', undefined, 'supporting');
+  if (captured) {
+    returnHelp.id = 'agent-attachment-return-help';
+    returnHelp.hidden = true;
+    capturedForm.addEventListener('input', syncCapturedReturn);
+    capturedForm.addEventListener('change', syncCapturedReturn);
+    capturedArea.append(capturedIdentity, capturedStatus, capturedCurrent, capturedControls, returnHelp, capturedForm);
+    panel.append(capturedArea);
+  }
   const saved = section('Opportunities', 'agent-opportunities', true);
   saved.hidden = true;
   saved.classList.add('agent-saved');
@@ -335,10 +369,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     sourceOptions.hidden = !view.choosingSource;
     if (view.choosingSource) sourceOptions.replaceChildren(actions(
       button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
-      ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', options.verifiedOpenings)] : []),
-      button('Search online', 'source-online', options.online),
-      button('Open Browser Inbox', 'source-inbox', options.inbox),
-      button('Open Panta search', 'search-panta', options.panta),
+      ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', () => leaveSession(options.verifiedOpenings!))] : []),
+      button('Search online', 'source-online', () => leaveSession(options.online!)),
+      button('Open Browser Inbox', 'source-inbox', () => leaveSession(options.inbox!)),
+      button('Open Panta search', 'search-panta', () => leaveSession(options.panta!)),
     ));
     else sourceOptions.replaceChildren();
   }
@@ -421,7 +455,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   conversation.append(
     field('Instruction for this goal', instruction), actions(save),
     field('Model connection', modelInput), modelHelp, searchFirst.wrap, searchDetails, optionalContext,
-    actions(ask, button('Open Connections', 'connections', options.connections)),
+    actions(ask, button('Open Connections', 'connections', () => leaveSession(options.connections!))),
   );
   const modelReview = el('div');
   const history = el('div', undefined, 'agent-history');
@@ -506,7 +540,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     else control.removeAttribute('aria-disabled');
   }
   function usable() {
-    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
+    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch && !captured?.busy &&
+      captured?.phase !== 'uncertain-use' && captured?.phase !== 'uncertain-review';
   }
   function canRetrySearch() {
     return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
@@ -596,14 +631,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     poll = setTimeout(() => { poll = null; void refresh(false); }, 1000);
   }
   async function loadChoices() {
-    if (checkingChoices) return;
-    checkingChoices = true;
+    if (checkingChoices) return checkingChoices;
+    checkingChoices = readCurrentChoices();
+    try { return await checkingChoices; } finally { checkingChoices = null; }
+  }
+  async function readCurrentChoices() {
     let next;
     try { next = await options.readChoices(goal.id); } catch { next = null; }
-    checkingChoices = false;
-    if (!alive) return;
+    if (!alive) return false;
     const previous = modelSelection();
     choices = next ?? { models: [], accounts: [] };
+    accountRead = next === null ? 'unavailable' : 'available';
     const keep = previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id);
     if (!keep && modelInput.value !== '') modelInput.value = '';
     const entries = new Map(Array.from(modelInput.options, entry => [entry.value, entry]));
@@ -621,9 +659,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ? 'Kareero could not check Connections. Manual tools are available.'
       : choices.models.length ? 'Choose a connection before reviewing your request.' : 'Manual tools are available. Open Connections to check setup.';
     draw();
+    return next !== null;
   }
   async function refresh(interactive: boolean) {
-    if (reading || !alive) return;
+    if (reading || !alive) return false;
     const waiting = view.pendingSearch;
     // A passive poll or a check already in progress cannot clear a later loss.
     const checkingSearch = interactive && !mutating && waiting && savedSearchFeedback?.kind === 'unconfirmed'
@@ -643,7 +682,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
     reading = false;
-    if (!alive) return;
+    if (!alive) return false;
     const wasCurrent = current;
     const initial = snapshot === null;
     const recovery = savedSearchFeedback?.kind === 'unconfirmed' ? savedSearchFeedback : null;
@@ -670,7 +709,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
       if (changed || interactive || !wasCurrent || newer) draw();
-      if (view.handback && usable()) {
+      if (view.handback && usable() && !captured) {
         const action = view.handback;
         delete view.handback;
         change(action);
@@ -686,6 +725,240 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     refreshControls();
     scheduleRead();
+    if (captured?.phase === 'waiting' && !captured.busy) beginCaptured();
+    return received !== null && !outdated;
+  }
+
+  function mailBinding(choice: AgentVacancy | null, operation: string | null, version: number | null) {
+    return JSON.stringify([goal.id, choice?.id, choice?.provider, choice?.title, choice?.employer, choice?.observedAt, operation, version]);
+  }
+  function currentMailBinding(state: AgentSnapshot) {
+    if (view.campaignMail) return JSON.stringify([goal.id, view.campaignMail.packet]);
+    const choice = selected(state);
+    const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
+    return mailBinding(choice, packet?.operationId ?? null, packet?.version ?? null);
+  }
+  function requestedMailBinding() {
+    const saved = captured?.intent.review.packet;
+    return saved ? mailBinding(captured!.target, saved.operation.operationId, saved.version) : null;
+  }
+  function dirtyMail() { return !!(mailDraft.recipient || mailDraft.subject || mailDraft.body || mailDraft.accountGeneration); }
+  function clearMail() {
+    Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
+  }
+  function canLeave() {
+    const held = captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review';
+    // Any child tool can be followed by Today or Settings. Keep the sole
+    // in-memory draft here until the person clears it or reviews its message.
+    if (!held && !dirtyMail()) return true;
+    const message = held ? 'Resolve the current document or application check before leaving.' :
+      captured && mailDraft.binding !== requestedMailBinding() ?
+        'An unfinished application is held in Applications. Read or clear that draft before leaving this session.' :
+        'Clear or finish your application draft before leaving this session.';
+    if (captured) {
+      captured.message = message;
+      updateText(capturedStatus, message);
+    }
+    setStatus(message, !!captured);
+    return false;
+  }
+  function leaveSession(run: () => void) {
+    if (canLeave()) run();
+  }
+  function returnToCapturedDocuments() {
+    if (!captured || !canLeave()) return;
+    const packet = current && snapshot && captured.target && sameVacancy(selected(snapshot), captured.target) &&
+      snapshot.packet?.vacancyId === captured.target.id ? structuredClone(snapshot.packet) : null;
+    if (options.returnCapturedMail) options.returnCapturedMail(packet);
+    else options.back();
+  }
+  function capturedBasis() {
+    return current && snapshot ? JSON.stringify([snapshot.goalId, snapshot.revision, snapshot.context.selectedVacancyId,
+      snapshot.context.selectedVacancy, snapshot.packet, snapshot.assessment]) : null;
+  }
+  function exactCaptured() {
+    return !!(captured?.target && current && snapshot && !view.campaignMail &&
+      matchingCapturedPacket(snapshot, captured.target, captured.intent.review));
+  }
+  function captureConflict(): string | null {
+    if (!captured?.target || !current || !snapshot) return 'Could not confirm the requested Browser listing and the saved session.';
+    if (captured.intent.origin === 'agent' && !sameVacancy(selected(snapshot), captured.target))
+      return 'The Browser listing selected in Agent changed. Return to the documents to choose again.';
+    if (view.campaignMail) return 'A Campaign or Panta packet is already chosen for mail. Return and resolve that choice first.';
+    if (dirtyMail() && mailDraft.binding !== requestedMailBinding())
+      return 'An unfinished application is held for other materials. Return and resolve that mail draft first.';
+    if (snapshot.packet?.draft) return 'There is an unsaved packet draft. Return to the documents and resolve it first.';
+    if (retryLocal || view.pendingSearch || view.handback || mutating || startingTurn || uncertainTurn || hasRunningTurn())
+      return 'There is another unfinished session action. Resolve it before choosing these documents.';
+    if (snapshot.context.selectedVacancyId === captured.target.id && !sameVacancy(selected(snapshot), captured.target))
+      return 'The selected Browser listing no longer matches the saved capture.';
+    return null;
+  }
+  function capturedNotice(message: string) {
+    if (!captured) return;
+    captured.message = message;
+    updateText(capturedStatus, message);
+    setStatus(message, true);
+  }
+  function stopCaptured(message: string) {
+    if (!captured) return;
+    captured.busy = false;
+    captured.phase = 'blocked';
+    capturedNotice(message);
+    draw();
+  }
+  function beginCaptured() {
+    if (!captured || captured.phase !== 'waiting') return;
+    const conflict = captureConflict();
+    if (conflict) { stopCaptured(conflict); return; }
+    captured.basis = capturedBasis();
+    captured.phase = 'offer';
+    if (exactCaptured()) void useCaptured(false);
+    else {
+      capturedNotice('Choose these reviewed documents before composing mail. Switching a vacancy replaces its current selection, assessment and packet.');
+      draw();
+    }
+  }
+  async function freshCaptured() {
+    if (!captured) return false;
+    try {
+      const fresh = await readCapturedAttachments(captured.intent.review.packet);
+      return alive && sameCapturedAttachments(captured.intent.review, fresh);
+    } catch { return false; }
+  }
+  async function sameCurrentCapturedBasis(basis: string | null) {
+    if (!basis || reading || !alive) return false;
+    const accepted = await refresh(false);
+    return accepted && alive && basis === capturedBasis();
+  }
+  function readyCaptured() {
+    if (!captured) return;
+    captured.busy = false;
+    captured.phase = 'ready';
+    capturedNotice('The selected Browser documents match the reviewed Word attachments.');
+    draw();
+  }
+  async function useCaptured(confirmed: boolean) {
+    if (!captured?.target || !snapshot || captured.phase !== 'offer' || captured.busy || !usable() ||
+      captured.basis !== capturedBasis() || captureConflict()) return;
+    const basis = captured.basis, revision = snapshot.revision;
+    const target = captured.target;
+    captured.busy = true;
+    capturedNotice('Checking the saved Word attachments…');
+    draw();
+    const fresh = await freshCaptured();
+    const sameBasis = fresh && await sameCurrentCapturedBasis(basis);
+    if (!alive) return;
+    if (!sameBasis || captureConflict()) {
+      stopCaptured('The saved documents or session changed during the check. Return to the documents and compare again.'); return;
+    }
+    if (exactCaptured()) { readyCaptured(); return; }
+    if (!confirmed) { stopCaptured('The selected packet no longer matches. Return to the saved documents and choose again.'); return; }
+    capturedNotice('Selecting the reviewed documents…');
+    const result = await updateSession({ requestId: options.makeId(), expectedRevision: revision, mutation: {
+      command: 'update_goal_agent_session', action: { kind: 'use_reviewed_packet', vacancyId: target.id,
+        packetOperationId: captured.intent.review.packet.operation.operationId },
+    } });
+    if (!alive) return;
+    if (result.ok && result.value.goalId === goal.id && result.value.revision === revision + 1 &&
+      result.value.revision >= (snapshot?.revision ?? 0) && matchingCapturedPacket(result.value, target, captured.intent.review)) {
+      apply(result.value);
+      readyCaptured();
+    } else {
+      if (result.ok && result.value.goalId === goal.id) apply(result.value);
+      if (!result.ok && !['unconfirmed', 'stale_revision', 'request_conflict'].includes(result.code)) {
+        stopCaptured(failure[result.code]); return;
+      }
+      current = false;
+      captured.busy = false;
+      captured.phase = 'uncertain-use';
+      capturedNotice('Could not confirm the document selection. Check the saved session before continuing.');
+      draw();
+    }
+  }
+  function confirmedApplication(attempt: CapturedReviewAttempt) {
+    if (!captured?.target || !snapshot) return false;
+    const target = captured.target, expected = captured.intent.review;
+    const additions = snapshot.applications.filter(item => !attempt.existing.includes(item.id));
+    return additions.length === 1 && matchingCapturedApplication(additions[0], target, expected, attempt.action, attempt.account);
+  }
+  function sameMailFields(action: MailReviewAction) {
+    return mailDraft.binding === requestedMailBinding() && mailDraft.accountGeneration === action.accountGeneration &&
+      mailDraft.recipient.trim() === action.recipient && mailDraft.subject === action.subject && mailDraft.body === action.body;
+  }
+  function finishCapturedReview(attempt: CapturedReviewAttempt) {
+    if (!captured) return;
+    captured.busy = false;
+    captured.phase = 'reviewed';
+    if (sameMailFields(attempt.action)) { clearMail(); capturedNotice('The application review is confirmed with the two Word attachments.'); }
+    else capturedNotice('The earlier application review is confirmed. Your newer mail text remains a draft.');
+    draw();
+  }
+  async function reviewCaptured(action: MailReviewAction, account: AgentAccountChoice) {
+    if (!captured?.target || !snapshot || captured.busy || captured.phase !== 'ready' || !usable() || !exactCaptured()) return;
+    const basis = capturedBasis();
+    const attempt = { action, account: structuredClone(account), existing: snapshot.applications.map(item => item.id), revision: snapshot.revision };
+    captured.busy = true;
+    capturedNotice('Rechecking the two Word attachments before reviewing the application…');
+    draw();
+    const fresh = await freshCaptured();
+    if (!alive) return;
+    const accountsChecked = await loadChoices();
+    const sameBasis = fresh && await sameCurrentCapturedBasis(basis);
+    if (!alive) return;
+    if (!sameBasis || !exactCaptured()) {
+      stopCaptured('The selected documents or session changed. No application was reviewed. Return to the saved documents to compare again.'); return;
+    }
+    if (!accountsChecked || checkingChoices || !sameMailFields(action) ||
+      !choices.accounts.some(item => item.id === account.id && item.generation === account.generation && item.label === account.label)) {
+      captured.busy = false;
+      capturedNotice('The account or email fields changed during the check. Review the current fields before continuing.');
+      draw(); return;
+    }
+    captured.attempt = attempt;
+    capturedNotice('Recording the local application review…');
+    const result = await updateSession({ requestId: options.makeId(), expectedRevision: attempt.revision,
+      mutation: { command: 'update_goal_agent_session', action } });
+    if (!alive) return;
+    if (result.ok && result.value.goalId === goal.id && result.value.revision >= (snapshot?.revision ?? 0)) {
+      apply(result.value);
+      if (result.value.revision === attempt.revision + 1 && exactCaptured() && confirmedApplication(attempt)) {
+        finishCapturedReview(attempt); return;
+      }
+    }
+    captured.busy = false;
+    if (!result.ok && !['unconfirmed', 'stale_revision', 'request_conflict'].includes(result.code)) {
+      capturedNotice(failure[result.code]);
+      captured.attempt = undefined;
+      draw(); return;
+    }
+    current = false;
+    captured.phase = 'uncertain-review';
+    capturedNotice('Could not confirm the application review. Check the saved session before continuing.');
+    draw();
+  }
+  async function checkCaptured() {
+    if (!captured || captured.busy || (captured.phase !== 'uncertain-use' && captured.phase !== 'uncertain-review')) return;
+    const previous = captured.phase;
+    captured.busy = true;
+    capturedNotice('Checking the original document or application choice…');
+    draw();
+    const accepted = await refresh(true);
+    if (!alive) return;
+    if (!accepted || !current) {
+      captured.busy = false;
+      capturedNotice('Could not check the saved session. Check again before continuing.'); draw(); return;
+    }
+    const basis = capturedBasis();
+    const fresh = await freshCaptured();
+    const sameBasis = fresh && await sameCurrentCapturedBasis(basis);
+    if (!alive) return;
+    if (!sameBasis || !exactCaptured()) {
+      stopCaptured('The requested documents could not be confirmed. Return to the saved documents and make a fresh choice.'); return;
+    }
+    if (previous === 'uncertain-use') { readyCaptured(); return; }
+    if (captured.attempt && confirmedApplication(captured.attempt)) { finishCapturedReview(captured.attempt); return; }
+    stopCaptured('The original application review could not be confirmed. Return to the documents before making another choice.');
   }
 
   function change(action: AgentAction) {
@@ -826,8 +1099,33 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     scheduleRead();
   }
 
+  function matchesOrdinaryMailReview(item: AgentApplication, action: MailReviewAction, before: AgentSnapshot) {
+    const { review } = item;
+    const at = action.recipient.lastIndexOf('@');
+    const canonicalRecipient = action.recipient.slice(0, at + 1) + action.recipient.slice(at + 1).toLowerCase();
+    if (item.status !== 'review' || review.accountId !== action.accountId || review.accountGeneration !== action.accountGeneration ||
+      review.recipient !== canonicalRecipient || review.subject !== trimUnicodeWhitespace(action.subject) ||
+      review.body !== trimUnicodeWhitespace(action.body)) return false;
+    const campaign = action.campaignPacket ?? action.pantaPacket;
+    if (campaign) {
+      const recorded = review.campaignMail?.packet;
+      if (!recorded || recorded.assessmentId !== campaign.assessmentId ||
+        recorded.operation.packetVersionId !== campaign.operation.packetVersionId ||
+        recorded.operation.reviewDigest !== campaign.operation.reviewDigest) return false;
+      return 'campaignId' in campaign ? 'campaignId' in recorded && recorded.campaignId === campaign.campaignId :
+        'contextId' in recorded && recorded.contextId === campaign.contextId;
+    }
+    const vacancy = before.context.selectedVacancy;
+    return !review.campaignMail && !!vacancy && before.packet?.vacancyId === vacancy.id &&
+      review.vacancyId === vacancy.id && review.vacancyTitle === vacancy.title &&
+      review.packetOperationId === before.packet.operationId && review.packetVersion === before.packet.version;
+  }
+
   async function perform(request: Request) {
     const { mutation } = request;
+    const before = snapshot;
+    const submittedMailBinding = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application' && before
+      ? currentMailBinding(before) : null;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -857,6 +1155,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (snapshot) settleFences(snapshot);
       if (model) uncertainTurn = null;
       setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
+      if (mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'review_application') {
+        const action = mutation.action;
+        if (!before || !result.value.applications.some(item => matchesOrdinaryMailReview(item, action, before))) {
+          setStatus('Could not confirm the application review for these materials. Your draft remains here.');
+        } else if (mailDraft.binding === submittedMailBinding && mailDraft.accountGeneration === action.accountGeneration &&
+          mailDraft.recipient.trim() === action.recipient && mailDraft.subject === action.subject && mailDraft.body === action.body) {
+          clearMail();
+          if (snapshot && currentMailBinding(snapshot) !== submittedMailBinding) applications = undefined;
+          else for (const id of ['agent-account', 'agent-recipient', 'agent-subject', 'agent-message']) {
+            const field = doc.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+            if (field) field.value = '';
+          }
+        } else if (dirtyMail()) setStatus('The earlier application review is recorded. Your current draft remains here.');
+      }
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       if (code === 'unconfirmed' || code === 'stale_revision' || code === 'request_conflict') current = false;
@@ -1187,7 +1499,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       };
       const instance = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
-        : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+        : mountEnteredApplication(editor, scope, back, expected, options.profile);
       // Initial focus can synchronously close the session before mounting returns.
       if (inspection.preparation === preparation) mounted = instance;
       else instance.dispose();
@@ -1565,7 +1877,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (reference) identity.append(el('p', 'Reference ' + reference, 'saved-caption'));
     const assess = button('Check saved assessment', 'check-assessment',
       () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
-    const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
+    const open = button('Open listing assessment', 'open-assessment', () => leaveSession(() => options.assess(choice.id)));
     for (const control of [heading, assess, open]) control.setAttribute('aria-describedby', identity.id);
     header.append(heading, identity, actions(assess, open));
     research.append(header);
@@ -1605,7 +1917,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const parent = section('Application materials', 'agent-materials');
     const choice = selected(state);
     const isCaptured = !!choice && state.context.selectedVacancyId === choice.id && capturedVacancy(choice);
-    const campaign = options.campaignPacket && actions(button('Review campaign documents', 'open-campaign-packet', options.campaignPacket));
+    const campaign = options.campaignPacket && actions(button('Review campaign documents', 'open-campaign-packet', () => leaveSession(options.campaignPacket!)));
     if (!isCaptured && campaign) parent.append(campaign);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
     if (!choice) { parent.append(el('p', 'Select a saved vacancy to prepare materials.', 'supporting')); return parent; }
@@ -1626,8 +1938,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (isCaptured) {
         if (!usable()) return;
         const currentPacket = snapshot.packet?.vacancyId === currentChoice.id ? snapshot.packet : null;
-        options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket }));
-      } else options.packet(currentChoice.id);
+        leaveSession(() => options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket })));
+      } else leaveSession(() => options.packet(currentChoice.id));
     }, isCaptured, isCaptured && !usable());
     const reference = isCaptured ? browserReference(choice) : undefined;
     if (reference) {
@@ -1649,7 +1961,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (eligible) action.dataset.requiresSession = '';
     return action;
   }
-  function drawReviewForm(parent: HTMLElement) {
+  function drawReviewForm(parent: HTMLElement, binding: string, capturedReview = false) {
+    if (!dirtyMail()) mailDraft.binding = binding;
     const account = el('select');
     account.id = 'agent-account';
     const none = el('option', 'Choose a connected Gmail account');
@@ -1661,7 +1974,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       account.append(option);
     }
     account.value = choices.accounts.some(item => item.generation === mailDraft.accountGeneration) ? mailDraft.accountGeneration : '';
-    account.addEventListener('change', () => { mailDraft.accountGeneration = account.value; });
+    account.addEventListener('change', () => {
+      if (mailDraft.accountGeneration && account.value !== mailDraft.accountGeneration &&
+          (mailDraft.recipient || mailDraft.subject || mailDraft.body)) {
+        account.value = choices.accounts.some(item => item.generation === mailDraft.accountGeneration) ? mailDraft.accountGeneration : '';
+        const message = 'Choose the original account or clear your draft before choosing a different account.';
+        if (capturedReview) capturedNotice(message); else setStatus(message);
+        return;
+      }
+      mailDraft.binding = binding;
+      mailDraft.accountGeneration = account.value;
+    });
     const recipient = el('input');
     recipient.id = 'agent-recipient';
     recipient.type = 'email';
@@ -1674,22 +1997,141 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     body.id = 'agent-message';
     body.maxLength = 4000;
     body.value = mailDraft.body;
-    recipient.addEventListener('input', () => { mailDraft.recipient = recipient.value; });
-    subject.addEventListener('input', () => { mailDraft.subject = subject.value; });
-    body.addEventListener('input', () => { mailDraft.body = body.value; });
+    recipient.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.recipient = recipient.value; });
+    subject.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.subject = subject.value; });
+    body.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.body = body.value; });
     const campaign = options.view.campaignMail;
     parent.append(field('Gmail account', account), field(campaign ? 'Application email published on the vacancy' : 'Recipient email', recipient), field('Subject', subject),
       field('Message', body), actions(applicationAction('Review application', 'review-application', () => {
+        if (capturedReview ? !exactCaptured() : !snapshot || currentMailBinding(snapshot) !== binding) return;
         const selectedAccount = choices.accounts.find(choice => choice.generation === account.value);
         if (!selectedAccount) { setStatus('Choose the Gmail account for this application.'); account.focus(); return; }
         if (!recipient.value.trim() || !recipient.validity.valid) { setStatus('Enter one recipient email address.'); recipient.focus(); return; }
         if (!subject.value.trim()) { setStatus('Enter an email subject.'); subject.focus(); return; }
         if (!body.value.trim()) { setStatus('Enter a message for the recipient.'); body.focus(); return; }
-        change({ kind: 'review_application', accountId: selectedAccount.id,
+        const action: MailReviewAction = { kind: 'review_application', accountId: selectedAccount.id,
           accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value,
-          body: body.value, ...(campaign && ('campaignId' in campaign.packet ? { campaignPacket: campaign.packet } : { pantaPacket: campaign.packet })) });
-      }, true)));
+          body: body.value, ...(campaign && ('campaignId' in campaign.packet ? { campaignPacket: campaign.packet } : { pantaPacket: campaign.packet })) };
+        Object.assign(mailDraft, { binding, accountGeneration: selectedAccount.generation,
+          recipient: recipient.value, subject: subject.value, body: body.value });
+        if (capturedReview) void reviewCaptured(action, selectedAccount);
+        else change(action);
+      }, true), button('Clear application draft', 'clear-application-draft', () => {
+        if (mutating || (capturedReview && captured?.busy)) return;
+        clearMail();
+        mailDraft.binding = binding;
+        account.value = recipient.value = subject.value = body.value = '';
+        if (capturedReview) {
+          syncCapturedReturn();
+          capturedNotice('The application draft was cleared.');
+        } else setStatus('The application draft was cleared.');
+      })));
   }
+  function syncCapturedReturn() {
+    const back = capturedControls.querySelector<HTMLButtonElement>('[data-agent-focus="return-captured-mail"]');
+    if (!captured || !back) { returnHelp.hidden = true; return; }
+    const editing = dirtyMail();
+    returnHelp.hidden = !editing;
+    if (editing) {
+      updateText(returnHelp, mailDraft.binding === requestedMailBinding()
+        ? 'Read either file above without leaving your draft. Finish or clear the draft before returning to the document editor.'
+        : 'An unsent draft belongs to other materials. Resolve it in Applications before leaving this session.');
+      back.setAttribute('aria-describedby', returnHelp.id);
+    } else back.removeAttribute('aria-describedby');
+    block(back, editing || captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review');
+  }
+  let capturedControlKey = '';
+  let capturedFormKey = '';
+  function drawCapturedMail() {
+    if (!captured) return;
+    if (!capturedIdentity.hasChildNodes() && captured.target) {
+      const saved = captured.intent.review.packet;
+      const observation = saved.reviewed.source.browserObservation!;
+      capturedIdentity.append(facts([
+        ['Requested vacancy', captured.target.title], ['Employer', captured.target.employer ?? 'Unknown'],
+        ['Reviewed version', String(saved.version)], ['Saved', saved.savedAt],
+      ]));
+      const receipt = el('details');
+      receipt.append(el('summary', 'Listing and file details'), facts([
+        ['Listing', observation.payload.source.originalUrl], ['Capture receipt', observation.commitReceiptId],
+        ['Capture operation', observation.operationId], ['Capture SHA-256', observation.payloadSha256],
+        ['Saved packet', saved.operation.operationId],
+      ]));
+      capturedIdentity.append(el('h3', 'Word attachments'),
+        el('p', 'Read the saved wording here. Word may lay out the pages differently.', 'supporting'));
+      const words = saved.reviewed.documents;
+      for (const [index, file] of captured.intent.review.attachments.entries()) {
+        const document = el('details', undefined, 'agent-attachment');
+        document.append(el('summary', file.name + ' · ' + file.bytes.toLocaleString() + ' bytes'));
+        for (const paragraph of index === 0 ? words.cv : words.letter)
+          document.append(el(paragraph.style === 'body' ? 'p' : 'h4', paragraph.text));
+        capturedIdentity.append(document);
+        receipt.append(facts([[file.name + ' SHA-256', file.sha256]]));
+      }
+      capturedIdentity.append(receipt);
+    }
+    updateText(capturedStatus, captured.message);
+    const currentChoice = selected();
+    const currentPacket = snapshot?.packet;
+    const choiceDescription = currentChoice ? 'Current selection · ' + currentChoice.title + ' · ' +
+      (currentChoice.employer ?? 'Unknown employer') + ' · ' + currentChoice.id +
+      (currentPacket?.version ? ' · Reviewed version ' + currentPacket.version : '') : 'No vacancy selected.';
+    updateText(capturedCurrent, choiceDescription);
+    const controlKey = JSON.stringify([captured.phase, captured.busy, dirtyMail() && mailDraft.binding === requestedMailBinding()]);
+    if (capturedControlKey !== controlKey) {
+      capturedControlKey = controlKey;
+      preserveFocus(capturedControls, () => {
+        const controls: HTMLButtonElement[] = [];
+        if (captured.phase === 'offer') controls.push(button('Use these reviewed documents', 'use-captured-mail', () => void useCaptured(true), true, captured.busy),
+          button('Cancel', 'cancel-captured-mail', returnToCapturedDocuments, false, captured.busy));
+        else {
+          if (captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review')
+            controls.push(button('Check reviewed documents', 'check-captured-mail', () => void checkCaptured(), true, captured.busy));
+          controls.push(button('Return to saved documents', 'return-captured-mail', returnToCapturedDocuments, false, captured.busy));
+        }
+        if (!captured.busy && (captured.phase === 'blocked' || captured.phase === 'reviewed' || captured.phase === 'uncertain-review') && dirtyMail() && mailDraft.binding === requestedMailBinding()) {
+          controls.push(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); draw(); }));
+        }
+        capturedControls.replaceChildren(...controls);
+      }, capturedArea.querySelector<HTMLElement>('h2')!);
+    }
+    syncCapturedReturn();
+    const showForm = captured.phase === 'ready' && exactCaptured();
+    const held = (!showForm || !choices.accounts.length) && dirtyMail() && mailDraft.binding === requestedMailBinding();
+    const formKey = JSON.stringify([showForm, accountRead, choices.accounts, held]);
+    if (capturedFormKey !== formKey) {
+      capturedFormKey = formKey;
+      preserveFocus(capturedForm, () => {
+        capturedForm.replaceChildren();
+        if (held) {
+          const draft = el('details', undefined, 'agent-held-email');
+          draft.append(el('summary', 'Read your unsent draft for these documents'), facts([
+            ['Recipient', mailDraft.recipient], ['Subject', mailDraft.subject], ['Message', mailDraft.body],
+          ]));
+          capturedForm.append(draft);
+        }
+        if (showForm && choices.accounts.length) {
+          capturedForm.append(el('h3', 'Write your email'), el('p', 'Preparing an email does not send it. Review the application first.', 'supporting'));
+          drawReviewForm(capturedForm, requestedMailBinding()!, true);
+        } else if (showForm) {
+          const guidance = accountRead === 'pending' ? 'Checking your Gmail accounts…'
+            : accountRead === 'unavailable' ? 'Kareero could not check your Gmail accounts. Choose Check session to try again.'
+            : held ? 'Your email is still here. Choose Check session when your original account is available.'
+            : 'Open Connections to connect a Gmail account before reviewing this application.';
+          const notice = el('p', guidance, 'supporting');
+          notice.setAttribute('role', 'status');
+          capturedForm.append(notice);
+          if (held) {
+            capturedForm.append(actions(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); capturedFormKey = ''; draw(); })));
+          } else if (accountRead === 'available') {
+            capturedForm.append(actions(button('Go to Connections', 'captured-connections', () => leaveSession(options.connections!), true)));
+          }
+        }
+      }, capturedArea.querySelector<HTMLElement>('h2')!);
+    }
+    for (const action of capturedForm.querySelectorAll<HTMLElement>('[data-requires-session]')) block(action, !usable());
+  }
+
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {
     const note = el('textarea');
     note.id = 'agent-followup-note-' + item.id;
@@ -1707,26 +2149,54 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         kind: 'save_followup', applicationId: item.id, note: note.value, reminderOn: reminder.value || null,
       }))));
   }
+  function clearHeldMail() {
+    if (mutating || captured?.busy || captured?.phase === 'uncertain-use' || captured?.phase === 'uncertain-review') return;
+    clearMail();
+    applications = undefined;
+    if (captured) capturedNotice('The held application draft was cleared. Return to the documents to make a fresh choice.');
+    else setStatus('The held application draft was cleared.');
+    draw();
+  }
+  function heldMailDraft(parent: HTMLElement) {
+    const details = el('details');
+    details.append(el('summary', 'Read unfinished application draft'), facts([
+      ['Recipient', mailDraft.recipient], ['Subject', mailDraft.subject], ['Message', mailDraft.body],
+    ]));
+    parent.append(el('p', 'An unfinished application is held with its original materials. Read or clear that draft before leaving this session.', 'supporting'),
+      details, actions(button('Clear held mail draft', 'clear-held-mail', clearHeldMail)));
+  }
   function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
-      parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
+      parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', () => leaveSession(options.gmailApprovals!))));
     }
     const choice = selected(state);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
     const campaign = options.view.campaignMail;
     const packetSelected = !!campaign || !!packet?.operationId;
+    const binding = currentMailBinding(state);
+    if (captured) {
+      if (dirtyMail() && mailDraft.binding !== requestedMailBinding()) heldMailDraft(parent);
+      parent.append(applicationList);
+      return parent;
+    }
     if (campaign) {
       parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
       parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
+        if (dirtyMail()) { setStatus('Clear your application draft before choosing other materials.'); return; }
         delete options.view.campaignMail;
-        mailDraft.recipient = '';
+        clearMail();
         draw();
       })));
     }
-    if (packetSelected && choices.accounts.length) drawReviewForm(parent);
-    else parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
-      'Choose a reviewed packet version to prepare an application.', 'supporting'));
+    if (dirtyMail() && mailDraft.binding !== binding) {
+      heldMailDraft(parent);
+    } else if (packetSelected && choices.accounts.length) drawReviewForm(parent, binding);
+    else {
+      parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
+        'Choose a reviewed packet version to prepare an application.', 'supporting'));
+      if (dirtyMail()) heldMailDraft(parent);
+    }
     parent.append(applicationList);
     return parent;
   }
@@ -1738,10 +2208,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     held: boolean;
     packetOperation: string | null;
     connected: boolean;
+    heldCapturedReview: boolean;
   };
   const updateApplications = listRows<ApplicationRow>(applicationList,
     row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable],
-    ({ item, held, packetOperation, connected }) => {
+    ({ item, held, packetOperation, connected, heldCapturedReview }) => {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
       const applicationHeading = el('h3', reviewed.vacancyTitle);
@@ -1764,7 +2235,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const files = el('ul');
       for (const attachment of reviewed.attachments) {
         const label = attachment.name + ' · ' + attachment.bytes + ' bytes';
-        files.append(el('li', reviewed.campaignMail ? label + ' · SHA-256 ' + attachment.sha256 : label));
+        files.append(el('li', reviewed.campaignMail || reviewed.vacancyId.startsWith('browser:') ? label + ' · SHA-256 ' + attachment.sha256 : label));
       }
       record.append(el('h4', 'Attachments'), files);
       if (item.receipt) {
@@ -1772,11 +2243,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           el('p', 'Recipient delivery remains unknown.', 'supporting'));
         drawFollowup(record, item);
       } else if (item.status === 'review') {
-        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packetOperation) && connected;
+        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packetOperation) && connected && !heldCapturedReview;
         record.append(actions(applicationAction('Approve this application', 'approve-' + item.id,
           () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, exact)));
       } else if (item.status === 'approved' && item.mandateId) {
-        drawApproval(record, item, item.mandateId, held, connected);
+        drawApproval(record, item, item.mandateId, held, connected && !heldCapturedReview);
       } else if (item.status === 'sending' || item.status === 'uncertain') {
         record.append(actions(applicationAction('Check this attempt', 'check-attempt-' + item.id,
           () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
@@ -1868,12 +2339,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
     // A change to a previous attempt can block Send without invalidating
     // a later draft or follow-up on a different application.
-    const applicationKey = JSON.stringify([choice?.id, packet?.operationId, options.view.campaignMail, choices.accounts]);
+    const applicationKey = JSON.stringify([currentMailBinding(state), options.view.campaignMail, choices.accounts, !!captured]);
     if (applications?.key !== applicationKey) {
       applications = { key: applicationKey, node: applicationForm(state) };
     }
     updateApplications(state.applications.map(item => ({
       item, held: item.status === 'approved' && fenced(item.id),
+      heldCapturedReview: !!captured?.attempt && !captured.attempt.existing.includes(item.id) && captured.phase !== 'reviewed',
       packetOperation: item.status === 'review' ? packet?.operationId ?? null : null,
       connected: (item.status === 'review' || item.status === 'approved') && choices.accounts.some(account =>
         account.id === item.review.accountId && account.generation === item.review.accountGeneration),
@@ -1890,6 +2362,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function draw(focusSearchResult = false) {
     if (!alive) return;
     const restorePassage = rememberVisiblePassage();
+    if (captured && !captured.busy && ((captured.phase === 'offer' && captured.basis !== capturedBasis()) ||
+      (captured.phase === 'ready' && !exactCaptured()))) {
+      captured.phase = 'blocked';
+      capturedNotice('The saved session changed. Return to the saved documents and make a fresh choice.');
+    }
     refreshControls();
     drawHistory();
     drawSavedResults(focusSearchResult);
@@ -1909,6 +2386,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (snapshot) drawWork(snapshot);
       else work.replaceChildren();
     }, check);
+    drawCapturedMail();
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
     if (snapshot && view.returnFocus) {
@@ -1930,7 +2408,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   if (view.returnFocus === 'connections') { focusKey('connections'); delete view.returnFocus; }
   void refresh(false);
   void loadChoices();
-  return { dispose() {
+  return { canLeave: () => canLeave(), dispose() {
     alive = false;
     if (listingInspection) closeInspection();
     searchKeys.abort();

@@ -83,6 +83,8 @@ def answers(rows, roles):
 
 
 def field_reason(reason):
+    if reason.startswith("first-fact-field-"):
+        return reason
     if reason == "packet-fact-selection":
         return "packet-fact"
     if reason == "capture-packet-fact":

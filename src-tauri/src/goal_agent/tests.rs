@@ -1,5 +1,6 @@
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+mod captured_packet_attachments;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]

@@ -56,6 +56,43 @@ A process can stop during **Close unfinished save** as well as during Save. Afte
 
 Exercise actual temporary owner-private stores using process retirement at first schema initialization, inside a staged journal, before publication and after publication before acknowledgement. Include replacing an existing closure, a cloned Save on either side, competing distinct closures, fresh processes reading the original version and an unrelated successful manual save. Confirm exact old or new record sets on disk, no empty authority, no orphan adoption and unchanged older exports. Keep every pause test-only.
 
+## Use the same editor for a manual job and a Browser job
+
+A person may open either listing through the goal or the Agent session.
+A recovery slot alone cannot authorize closure. Offer **Close unfinished
+save** only on an entered job and only when the latest successful,
+deliberate Check of that exact pending operation found no receipt.
+Require manual scope at the control, adapter and native boundaries.
+Browser jobs retain their Check, Retry, conflict review, verified version
+and deliberate attachment choice. Keep every other source unchanged.
+A manual job cannot supply attachments for email or authority to apply.
+
+Withdraw both Retry and Close on a new Check, either decision, replacement
+of the attempt or departure. Include detached controls from an earlier
+visit. Never reopen the choice on an expired review or an uncertain
+response. A deliberate new Check may establish absence again. If a Save
+already won, open exactly its version and offer the ordinary paired export.
+If Close won, clear only the same marker, explain the outcome and read
+current evidence and history. Let the person use a previous version or
+start a new review. A failed refresh must have a way back and a way to
+try the read again. Do not retry Save or Close for them.
+
+Keep one visible label per answer and the original keyboard sequence. A
+manual job can finish its first load after focus moves outside the editor.
+Show the result without moving that focus, changing a selection or
+scrolling back. Keep the same protection for Check and Close. Preserve a
+newer interaction inside the editor if a redraw would destroy it. Keep
+Back available while waiting. After departure, a delayed response cannot
+update the next job, remove a marker or trigger a follow-up read.
+
+Exercise both entry points, simultaneous and late results, active keyboard
+and selection changes, withdrawal, malformed replies, manual and Browser
+jobs with the same title, and the negative Browser control after an empty
+Check. Run the existing native interruption cases and both installed
+document journeys on the combined build. Confirm a fresh start can find
+the original Word files. A separate attachment choice still needs actual
+verified Browser exports. No delivery, account connection or submission.
+
 ## Open the document editor without a redundant section
 
 After returning from the saved assessment of an entered job, a desktop visit reached **Review CV and cover letter**. The next native read stopped before reaching the packet heading or source. It encountered a second disagreement between a visible section and the parent reported for a child. That evidence does not locate the problem at the Motivation field.

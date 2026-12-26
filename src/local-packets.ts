@@ -11,7 +11,7 @@ import {
 } from './local-assessments';
 import { parseFact, type Fact } from './local-profile-facts';
 import { isGoalId } from './local-goals';
-import { validateCapturedContext } from './captured-packet';
+import { sameCapturedVersion, validCapturedAttachmentReply, validateCapturedContext, validateCapturedPacketRecord } from './captured-packet';
 
 export interface FactWording {
   id: string;
@@ -65,6 +65,7 @@ export interface Saved {
   savedAt: string;
   reviewed: Reviewed;
 }
+export type CapturedAttachments = { packet: Saved; attachments: { name: string; bytes: number; sha256: string }[] };
 type Caller = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const time = (v: unknown) => typeof v === 'string' && v.includes('T') && Number.isFinite(Date.parse(v));
@@ -159,12 +160,34 @@ function validSaved(v: unknown, scope: AssessmentScope, id: string): v is Saved 
   );
 }
 const mismatch = () => new Error('packet_response_unavailable');
+
+export async function readCapturedAttachments(value: Saved, call: Caller = invoke): Promise<CapturedAttachments> {
+  if (!obj(value) || !obj(value.operation) || !validSaved(value, value.operation, value.operation.operationId)) throw mismatch();
+  validateCapturedPacketRecord(value);
+  const expected = structuredClone(value);
+  const response = await call('get_captured_packet_attachments', { input: { operation: { ...expected.operation }, version: expected.version } });
+  if (!validCapturedAttachmentReply(response) ||
+      !validSaved(response.packet, expected.operation, expected.operation.operationId)) throw mismatch();
+  validateCapturedPacketRecord(response.packet);
+  if (!sameCapturedVersion(response.packet, expected)) throw mismatch();
+  return structuredClone({ packet: response.packet, attachments: response.attachments });
+}
+
+export function sameCapturedAttachments(left: CapturedAttachments, right: CapturedAttachments): boolean {
+  return sameCapturedVersion(left.packet, right.packet) && left.attachments.length === right.attachments.length &&
+    left.attachments.every((file, index) => {
+      const peer = right.attachments[index];
+      return file.name === peer.name && file.bytes === peer.bytes && file.sha256 === peer.sha256;
+    });
+}
+
 export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceExpectation) {
   function request(command: string, input: unknown) {
     return call(command, { input });
   }
   return {
     ...(expected ? { enteredJob: expected } : {}),
+    attachments(value: Saved): Promise<CapturedAttachments> { return readCapturedAttachments(value, call); },
     async context(s: AssessmentScope): Promise<PacketContext> {
       const v = await request('get_packet_context', s);
       if (
@@ -214,15 +237,21 @@ export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceEx
       return v;
     },
     async closeUnfinished(op: Operation): Promise<Saved | null> {
-      if (!op.vacancyId.startsWith('manual:') || !isPacketOperation(op, op) || Object.keys(op).length !== 4)
+      // Only a pending save for this entered job can be closed. The Browser
+      // editor also has a recovery slot, but no authority to close a save.
+      if (!isPacketOperation(op, op) || Object.keys(op).length !== 4 || !isGoalId(op.goalId) ||
+        typeof op.vacancyId !== 'string' || !op.vacancyId.startsWith('manual:') ||
+        !isGoalId(op.vacancyId.slice('manual:'.length)) ||
+        (expected && (expected.listing.goalId !== op.goalId || 'manual:' + expected.listing.listingId !== op.vacancyId)))
         throw mismatch();
-      const v = await request('close_unfinished_packet_save', op);
+      const original = { ...op };
+      const v = await request('close_unfinished_packet_save', { ...original });
       if (!obj(v) || Object.keys(v).length !== 2) throw mismatch();
-      if (v.status === 'saved' && validSaved(v.version, op, op.operationId) &&
-        matchesManualEvidence(v.version.reviewed.source, expected) && v.version.operation.digest === op.digest)
+      if (v.status === 'saved' && validSaved(v.version, original, original.operationId) &&
+        matchesManualEvidence(v.version.reviewed.source, expected) && v.version.operation.digest === original.digest)
         return v.version;
-      if (v.status === 'closed' && isPacketOperation(v.operation, op) && Object.keys(v.operation).length === 4 &&
-        v.operation.operationId === op.operationId && v.operation.digest === op.digest) return null;
+      if (v.status === 'closed' && isPacketOperation(v.operation, original) && Object.keys(v.operation).length === 4 &&
+        v.operation.operationId === original.operationId && v.operation.digest === original.digest) return null;
       throw mismatch();
     },
     async get(s: AssessmentScope, id: string): Promise<Saved | null> {

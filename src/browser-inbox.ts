@@ -1,4 +1,6 @@
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type ApplicationProfile } from './application-packet';
+import { followPacketVisit } from './application-packet-visit';
+import type { CapturedAttachments } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { browserAssessmentId, browserSourceLabel, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -193,9 +195,12 @@ export function mountBrowserInbox(
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
   goalTitle?: string,
+  continueToMail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  summary.dataset.focus = 'browser-documents';
   const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
@@ -206,6 +211,9 @@ export function mountGoalBrowserListings(
   let busy = false;
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
+  let resuming: {
+    item: BrowserListing; review: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
+  } | undefined;
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
@@ -214,7 +222,7 @@ export function mountGoalBrowserListings(
     caption.textContent = label;
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
-    const open = (kind: 'assessment' | 'packet') => {
+    const open = (kind: 'assessment' | 'packet', returnReview?: CapturedAttachments) => {
       if (!live || busy || assessment || !group.open || !body.contains(article)) return;
       const retainedItem = structuredClone(item);
       returnTo = { item: retainedItem, kind };
@@ -227,10 +235,20 @@ export function mountGoalBrowserListings(
         const owner = doc.activeElement;
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       };
+      const mail = continueToMail && ((files: CapturedAttachments, current?: () => boolean) => {
+        const stillHere = () => live && body.contains(review) && (!current || current());
+        const capture = files.packet.reviewed.source.browserObservation;
+        if (stillHere() && files.packet.operation.goalId === goalId && files.packet.operation.vacancyId === scope.vacancyId
+            && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
+      });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle })
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, returnReview, profile)
         : mountVacancyAssessment(review, scope, back);
     };
+    if (resuming && exactCapture(resuming.item, item)) {
+      const selected = resuming.review;
+      resuming.open = () => open('packet', selected);
+    }
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
     const packet = control(doc, 'Prepare or reopen CV and letter', () => open('packet'));
     for (const button of [assess, packet]) {
@@ -276,7 +294,7 @@ export function mountGoalBrowserListings(
             : labels[i];
           target = renderRow(item, label) ?? target;
         }
-        const missing = returnTo && target === summary;
+        const missing = (returnTo && target === summary) || (resuming && !resuming.open);
         returnTo = null;
         const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';
         report(missing ? 'The previously opened Browser listing could not be matched. ' + count : count);
@@ -298,9 +316,32 @@ export function mountGoalBrowserListings(
     } finally {
       busy = false;
       read.finish(live ? (group.open ? target : summary) : undefined);
+      const requested = resuming;
+      resuming = undefined;
+      if (requested) {
+        const current = requested.visit.current();
+        requested.visit.stop();
+        if (current && live && group.open) requested.open?.();
+      }
     }
   }
 
   void refresh();
-  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
+  return {
+    resume(review: CapturedAttachments) {
+      const saved = review.packet;
+      const item = saved.reviewed.source.browserObservation;
+      if (!live || !busy || resuming || assessment || !group.open || doc.activeElement !== summary
+          || !item || saved.operation.goalId !== goalId || saved.operation.vacancyId !== browserAssessmentId(item)) return;
+      resuming = { item, review: structuredClone(review), visit: followPacketVisit(group) };
+    },
+    dispose() {
+      live = false;
+      resuming?.visit.stop();
+      resuming = undefined;
+      reads.dispose();
+      assessment?.dispose();
+      assessment = null;
+    },
+  };
 }

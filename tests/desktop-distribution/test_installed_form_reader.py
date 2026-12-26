@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from test_installed_desktop_window import load_window as captured_window
 import installed_form_reader as reader
 from test_installed_packet_window import load_window as entered_window
 import installed_packet_question as question
@@ -318,6 +319,68 @@ class FormReaderTests(unittest.TestCase):
         rows = read_cached_fields(field)
         self.assertFalse(question.field_choices(rows, expected, ('entry', 'text')))
 
+    def test_empty_profile_source_is_not_confused_with_whitespace_or_normalized_answers(self):
+        expected = 'Source reference'
+        label = CachedNode('label', expected, text=expected)
+        field = CachedNode('entry', expected, states=choice()['states'] | {'EDITABLE'}, labels=[label])
+        for answer in ('', ' ', '  Practice contact  ', 'two  words'):
+            with self.subTest(answer=answer):
+                field.actual_text = answer
+                rows = read_cached_fields(field)
+                self.assertEqual(rows[1]['text'], answer)
+                self.assertEqual(rows[1]['labelled_by'], expected)
+
+    def test_partial_profile_return_requires_one_resume_action_and_no_new_fact_action(self):
+        import installed_first_fact as visit
+        approval = choice('I approve this motivation for the letter')
+        approval['states'] = (approval['states'] - {'FOCUSED'}) | {'CHECKED'}
+        resume = choice('Resume career fact', role='push button')
+        add = choice('Add a career fact', role='push button')
+        with patch.object(visit, 'form_observation'):
+            for returned, expected, wrong in ((False, add, resume), (True, resume, add)):
+                with self.subTest(returned=returned):
+                    window = Mock()
+                    window.snapshot.return_value = [approval, expected]
+                    visit.empty_application(window, require, returned=returned)
+                    window.expect.assert_called_once_with(expected['name'], reason='first-fact-empty')
+                    for actions in ([], [wrong], [expected, wrong], [expected, expected]):
+                        window.snapshot.return_value = [approval, *actions]
+                        with self.assertRaises(ValueError):
+                            visit.empty_application(window, require, returned=returned)
+
+    def test_first_fact_return_requires_original_live_fields_checked_approval_and_unchecked_initial_focus(self):
+        from installed_first_fact import require_initial_include, verify_application_values
+        include = choice('Include synthetic contribution')
+        approval = choice('I approve this motivation for the letter')
+        approval['states'] = (approval['states'] - {'FOCUSED'}) | {'CHECKED'}
+        fields = []
+        for name, value in (('Name (optional)', 'Synthetic Applicant'),
+                            ('Contact details (optional)', 'Practice contact'), ('Why are you applying?', 'Motivation')):
+            row = choice(name, role='entry', text=value)
+            row['states'] = (row['states'] - {'FOCUSED'}) | {'EDITABLE'}
+            fields.append(row)
+        rows = [include, approval, *fields]
+        verify_application_values(rows, 'Motivation', require)
+        self.assertIs(require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require), include)
+        for field in fields:
+            with self.subTest(field=field['name']):
+                original = field['text']
+                field['text'] = ''
+                with self.assertRaises(ValueError):
+                    verify_application_values(rows, 'Motivation', require)
+                field['text'] = original
+        approval['states'].remove('CHECKED')
+        with self.assertRaises(ValueError):
+            verify_application_values(rows, 'Motivation', require)
+        approval['states'].add('CHECKED')
+        include['states'].add('CHECKED')
+        with self.assertRaises(ValueError):
+            require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require)
+        include['states'].remove('CHECKED')
+        include['states'].remove('FOCUSED')
+        with self.assertRaises(ValueError):
+            require_initial_include(rows, 'synthetic contribution', (0, 0, 960, 700), require)
+
     def test_cache_refresh_failure_refuses_the_snapshot(self):
         field = CachedNode('check box', 'Include a confirmed fact')
         with patch.object(field, 'clear_cache', side_effect=RuntimeError('cache unavailable')), self.assertRaises(RuntimeError):
@@ -449,6 +512,120 @@ class FormReaderTests(unittest.TestCase):
         kill.assert_called_once_with(child.pid, reader.signal.SIGKILL)
         self.assertEqual(child.wait.call_count, 2)
         self.assertEqual(window.active.call_count, 2)
+
+    def test_first_fact_return_child_failure_reports_only_fixed_diagnostics_after_retirement(self):
+        for payload, reason in (
+                (b'reader-fault:bridge-final', 'first-fact-return-empty-reader-bridge-final'),
+                (b'reader-fault:tree-final', 'first-fact-return-empty-reader-tree-final'),
+                (b'reader-fault:private applicant text', 'first-fact-return-empty-reader-unclassified'),
+                (b'reader-fault:bridge-final\nextra', 'first-fact-return-empty-reader-unclassified')):
+            with self.subTest(payload=payload):
+                window = Mock()
+                window.process.pid = 123
+                window.generation = '42'
+                child = Mock(pid=456)
+                child.wait.return_value = 1
+                child.poll.return_value = 1
+
+                def start(args, **kwargs):
+                    kwargs['stdout'].write(payload)
+                    return child
+
+                with reader.form_observation(window, diagnostic='first-fact-return-empty-reader'), \
+                        patch.object(reader.subprocess, 'Popen', side_effect=start), \
+                        patch.object(reader, 'group_gone', return_value=True) as retired, \
+                        self.assertRaisesRegex(ValueError, '^' + reason + '$'):
+                    reader.fresh_snapshot(window, require)
+                retired.assert_called()
+                self.assertEqual(window.active.call_count, 2)
+
+    def test_diagnostic_child_message_contains_no_exception_text_or_native_data(self):
+        self.assertEqual(reader.failure_message(ValueError('reader-tree-final')), b'reader-fault:tree-final')
+        self.assertEqual(reader.failure_message(RuntimeError('Applicant name and source')), b'reader-fault:unclassified')
+        self.assertEqual(reader.failure_message(ValueError('reader-tree-final', 'Applicant name')), b'reader-fault:unclassified')
+
+    def test_only_a_proved_local_parent_difference_can_defer_the_first_empty_read(self):
+        for kind, expected in (("local", "local-parent"), ("missing", "parent-absent"),
+                               ("foreign", "parent-other"), ("application", "parent-other"),
+                               ("defunct", "parent-unavailable"), ("cycle", "parent-unavailable"),
+                               ("pane", "bridge-forward")):
+            with self.subTest(kind=kind):
+                view = embedded_view()
+                alternate = EmbeddedNode('section', 84)
+                view.field.parent = alternate
+                if kind == "missing":
+                    view.field.parent = None
+                if kind == "foreign":
+                    alternate.pid = 89
+                if kind == "application":
+                    alternate.application = 86
+                if kind == "defunct":
+                    alternate.actual_states.add("DEFUNCT")
+                if kind == "cycle":
+                    view.field.parent = view.field
+                if kind == "pane":
+                    view.returned.actual_states.add("FOCUSABLE")
+                with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
+                    read_cached_roots(view.root)
+                if kind == "foreign":
+                    self.assertEqual(alternate.refreshes, 0)
+
+    def test_two_successive_empty_return_reads_match_after_at_most_one_initial_discrepancy(self):
+        valid = choice(states=["VISIBLE", "FOCUSED"])
+        different = {**valid, "states": ["VISIBLE"]}
+        marker = "first-fact-return-empty-reader"
+        def run(sequence, outcome, expected, *, stage=marker, change_window=False):
+            calls = []
+            window = SimpleNamespace(process=SimpleNamespace(pid=123), generation="42", window="main", active=Mock())
+
+            def start(args, **options):
+                index = len(calls)
+                if index:
+                    self.assertTrue(calls[-1].poll.called)
+                self.assertEqual(args[3:], ["123", "42", "--first-fact-reader"])
+                item = sequence[index]
+                child = Mock(pid=456 + index)
+                calls.append(child)
+                if change_window:
+                    window.window = "changed"
+                child.wait.return_value = child.poll.return_value = int(isinstance(item, str))
+                options["stdout"].write((("reader-fault:" + item) if isinstance(item, str) else json.dumps([item])).encode())
+                return child
+
+            with reader.form_observation(window, diagnostic=stage), \
+                    patch.object(reader.subprocess, "Popen", side_effect=start), \
+                    patch.object(reader, "group_gone", return_value=True), \
+                    patch.object(reader, "retire", wraps=reader.retire) as retired:
+                if outcome:
+                    with self.assertRaisesRegex(ValueError, "^" + stage + "-" + outcome + "$"):
+                        reader.fresh_snapshot(window, require)
+                else:
+                    self.assertEqual(reader.fresh_snapshot(window, require), reader.decode_rows(json.dumps([valid]).encode()))
+                self.assertEqual(len(calls), expected)
+                self.assertEqual(retired.call_args_list, [call(child) for child in calls])
+                self.assertTrue(all(child.poll.called for child in calls))
+                self.assertGreaterEqual(window.active.call_count, 2 * expected)
+
+        run([valid, valid], None, 2)
+        run(["local-parent", valid, valid], None, 3)
+        run(["local-parent", "local-parent"], "local-parent", 2)
+        run([valid, "local-parent"], "local-parent", 2)
+        run([valid, different], "return-changed", 2)
+        run(["local-parent", valid, {**valid, "text": "later answer"}], "return-changed", 3)
+        run([valid], "identity", 1, change_window=True)
+        for refusal in ("owner", "bridge-forward", "bridge-final", "tree-final", "parent-other", "parent-absent",
+                        "parent-unavailable", "session", "timeout", "transport"):
+            run([refusal], refusal, 1)
+        run(["local-parent"], "local-parent", 1, stage="first-fact-return-answers-reader")
+
+    def test_first_fact_diagnostic_context_restores_the_original_reader_scope(self):
+        window = SimpleNamespace(_form_observation=False)
+        with reader.form_observation(window, diagnostic='first-fact-return-answers-reader'):
+            self.assertTrue(window._form_observation)
+            with reader.form_observation(window):
+                self.assertEqual(window._form_diagnostic, 'first-fact-return-answers-reader')
+        self.assertFalse(window._form_observation)
+        self.assertIsNone(getattr(window, '_form_diagnostic', None))
 
     def test_history_child_diagnoses_only_the_first_failed_held_operation(self):
         from io import BytesIO
@@ -684,7 +861,7 @@ class FormReaderTests(unittest.TestCase):
             self.assertFalse(ready(current + [choice('Sibling', role='scroll pane', parent=scroll['id'], depth=1)]))
             return current
 
-        for driver, prefix in ((entered_window(), "packet"),):
+        for driver, prefix in ((entered_window(), "packet"), (captured_window(), "capture-packet")):
             with self.subTest(driver=driver.__name__):
                 window = Mock()
                 target.update(parent=None, depth=0)
@@ -695,9 +872,10 @@ class FormReaderTests(unittest.TestCase):
                     window, target["name"], ("entry", "text"), prefix + "-motivation-clipped"), target)
                 window.key.assert_not_called()
 
-    def test_entered_window_checks_the_ancestry_again_during_confirmation_readback(self):
+    def test_both_window_drivers_check_the_ancestry_again_during_confirmation_readback(self):
         for driver, fact_reason, text_reason in (
-                (entered_window(), 'packet-fact-readback', 'packet-motivation-readback'),):
+                (entered_window(), 'packet-fact-readback', 'packet-motivation-readback'),
+                (captured_window(), 'capture-fact-readback', 'capture-packet-motivation-readback')):
             for role, name, reason, options in (
                     ('check box', 'Include a confirmed fact', fact_reason, {'checked': True}),
                     ('entry', question.QUESTION, text_reason, {'value': 'The current answer'})):

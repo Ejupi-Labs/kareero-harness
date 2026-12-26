@@ -36,7 +36,7 @@ VIEW = (0, 0, 960, 700)
 
 
 def control(name, role="unknown"):
-    return {"role": role, "name": name, "text": "", "rect": (25, 30, 200, 30), "states": set(ENABLED)}
+    return {"role": role, "name": name, "labelled_by": name, "text": "", "rect": (25, 30, 200, 30), "states": set(ENABLED)}
 
 
 class DesktopControls(unittest.TestCase):
@@ -88,7 +88,11 @@ class DesktopControls(unittest.TestCase):
         name = "Include a confirmed fact"
         item = control(name, "check box")
         item["states"].add("FOCUSED")
-        rows = [item]
+        root = dict(control("", "application"), id=0, parent=None, depth=0, states={"VISIBLE"})
+        scroll = dict(control("", "scroll pane"), id=1, parent=0, depth=1, states=ENABLED | {"FOCUSED"})
+        document = dict(control("", "document web"), id=2, parent=1, depth=2, states=ENABLED | {"FOCUSED"})
+        item.update(id=3, parent=2, depth=3)
+        rows = [root, scroll, document, item]
         driver.client = Mock(return_value=VIEW)
         driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()
@@ -99,8 +103,9 @@ class DesktopControls(unittest.TestCase):
 
         driver.wait = wait
         reason = "capture-packet-fact"
-        with self.assertRaisesRegex(CheckFailure, "capture-fact-control"):
+        with self.assertRaisesRegex(CheckFailure, "capture-fact-include-replacement"):
             driver.toggle("Include a different fact", reason)
+        driver.key.reset_mock()
         item["rect"] = (20, 690, 15, 16)
         with self.assertRaisesRegex(CheckFailure, "capture-fact-clipped"):
             driver.toggle(name, reason)
@@ -127,6 +132,49 @@ class DesktopControls(unittest.TestCase):
                 patch.object(window, "process_start", return_value="later"):
             with self.assertRaisesRegex(CheckFailure, "^window-identity$"):
                 driver.identity()
+
+    def test_qualified_close_distinguishes_failure_without_issuing_another_key(self):
+        for reason in ('window-close-timeout', 'window-close-exit', 'window-close-group',
+                       'window-close-descendants', 'window-close-image', 'complete'):
+            with self.subTest(reason=reason):
+                driver = object.__new__(window.Window)
+                driver.process = Mock(pid=4242)
+                driver.process.wait.return_value = 5 if reason == 'window-close-exit' else 0
+                if reason == 'window-close-timeout':
+                    driver.process.wait.side_effect = window.subprocess.TimeoutExpired('synthetic', 18)
+                driver.image = Mock()
+                driver.image.read_bytes.side_effect = [b'original', b'changed' if reason == 'window-close-image' else b'original']
+                driver.digest = window.sha(b'original')
+                driver.active, driver.key = Mock(), Mock()
+                driver.descendants, driver.closed = set(), False
+                with patch.multiple(window, owned_descendants=Mock(return_value=set()),
+                                    group_gone=Mock(return_value=reason != 'window-close-group'),
+                                    descendants_gone=Mock(return_value=reason != 'window-close-descendants')), \
+                        patch.object(window.time, 'monotonic', side_effect=[0, 9]):
+                    if reason == 'complete':
+                        driver.close(qualified=True)
+                        self.assertTrue(driver.closed)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^' + reason + '$'):
+                            driver.close(qualified=True)
+                        self.assertFalse(driver.closed)
+                driver.active.assert_called_once_with()
+                self.assertEqual(driver.key.call_count, 1)
+                driver.process.wait.assert_called_once_with(timeout=18)
+
+    def test_qualified_close_refuses_changed_image_before_the_single_command(self):
+        driver = object.__new__(window.Window)
+        driver.process = Mock(pid=4242)
+        driver.image = Mock()
+        driver.image.read_bytes.return_value = b'changed'
+        driver.digest = window.sha(b'original')
+        driver.active, driver.key = Mock(), Mock()
+        driver.closed = False
+        with self.assertRaisesRegex(CheckFailure, '^window-close-image$'):
+            driver.close(qualified=True)
+        driver.active.assert_called_once_with()
+        driver.key.assert_not_called()
+        driver.process.wait.assert_not_called()
 
     def test_closed_desktop_requires_a_new_launch(self):
         from tempfile import TemporaryDirectory

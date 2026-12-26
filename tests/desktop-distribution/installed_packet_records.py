@@ -15,6 +15,7 @@ from uuid import RFC_4122, UUID
 import xml.etree.ElementTree as ET
 import zipfile
 
+from installed_first_fact import NAME, CONTACT, expected_documents
 from installed_packet_check import (ADDRESS, CONTRIBUTION, EMPLOYER, EXCERPT, GOAL,
                                     MOTIVATION, SOURCE, TITLE, CheckFailure, require, sha)
 
@@ -158,7 +159,7 @@ def _header(db, application, version, tables, reason="native-state"):
             and _tables(db) == set(tables), reason)
 
 
-def _record_snapshot(workspace):
+def _record_snapshot(workspace, *, first_fact=False):
     _directory(workspace, "native-state")
     records = []
     with _copied_database(workspace / "goals.sqlite3", "native-state") as (db, evidence):
@@ -178,7 +179,8 @@ def _record_snapshot(workspace):
         _id(fact_id)
         _id(fact_revision)
         _time(confirmed_at)
-        require(kind in ("project", "employment") and contribution == CONTRIBUTION and source == SOURCE
+        require(kind in (("project",) if first_fact else ("project", "employment"))
+                and contribution == CONTRIBUTION and source == SOURCE
                 and receipt == fact_id == recorded_fact == result_revision == fact_revision and base_revision is None
                 and recorded_at == confirmed_at, "native-state")
         payload = b"kareero-profile-fact-v1\0" + b"".join(len(field.encode()).to_bytes(8, "big") + field.encode()
@@ -232,6 +234,8 @@ def _record_snapshot(workspace):
           ("heading", "Project" if kind == "project" else "Employment"), ("body", CONTRIBUTION))
     letter = (("title", "Application for " + TITLE), ("body", "Dear hiring team,"), ("body", MOTIVATION),
               ("body", CONTRIBUTION), ("body", "Thank you for considering my application."))
+    if first_fact:
+        cv, letter = expected_documents(TITLE, CONTRIBUTION, MOTIVATION)
     documents = {"cv": [{"style": style, "text": text} for style, text in cv],
                  "letter": [{"style": style, "text": text} for style, text in letter]}
     with _copied_database(workspace / "application-packets.sqlite3", "native-state") as (db, evidence):
@@ -243,7 +247,12 @@ def _record_snapshot(workspace):
         packet = _decoded(packet_json)
         packet_time = _time(packet["savedAt"])
         reviewed_at = _time(packet["reviewed"]["reviewedAt"])
-        draft = {"selection": selection, "baseVersion": 0, "name": "", "contact": "", "narrative": MOTIVATION,
+        if first_fact:
+            def order(value):
+                return value[:19], value[19:-1].removeprefix(".").ljust(9, "0")
+            require(order(assessment_time) <= order(confirmed_at) <= order(reviewed_at) <= order(packet_time), "native-state")
+        draft = {"selection": selection, "baseVersion": 0, "name": NAME if first_fact else "",
+                 "contact": CONTACT if first_fact else "", "narrative": MOTIVATION,
                  "narrativeApproved": True, "facts": [{"id": fact_id, "revision": fact_revision, "cv": CONTRIBUTION,
                  "letter": CONTRIBUTION, "wordingApproved": False}]}
         reviewed = {"draft": draft, "source": source, "facts": [fact], "reviewedAt": reviewed_at, "documents": documents}
@@ -310,9 +319,9 @@ def _no_effects(workspace, original, after_search):
         require(request_goal == goal and digest == bytes.fromhex(sha(_encoded(["update", input_value]))), "delegated-effect")
 
 
-def snapshot(workspace: Path) -> PacketSnapshot:
+def snapshot(workspace: Path, *, first_fact=False) -> PacketSnapshot:
     try:
-        original = _record_snapshot(workspace)
+        original = _record_snapshot(workspace, first_fact=first_fact)
         _no_effects(workspace, original, False)
         require(not os.path.lexists(workspace / "application-exports"), "export-state")
         return original
@@ -405,9 +414,9 @@ def _verify_exports(workspace, original):
             and _word_paragraphs(version / "Cover letter.docx") == original.letter, "export-content")
 
 
-def confirm_export(workspace: Path, first) -> None:
+def confirm_export(workspace: Path, first, *, first_fact=False) -> None:
     try:
-        current = _record_snapshot(workspace)
+        current = _record_snapshot(workspace, first_fact=first_fact)
         require(isinstance(first, PacketSnapshot) and current == first, "record-drift")
         _no_effects(workspace, first, True)
     except CheckFailure:

@@ -63,3 +63,25 @@
 - [ ] Join the shared editor changes and verify pending-operation continuity and exact saved Browser identity through registered commands.
 - [ ] Reuse installed controls with a separate two-capture, two-goal document check, independent document comparisons and failure controls.
 - [ ] Recheck the original installed visits, current candidate, visual and accessibility behavior and cross-product pairing independently.
+
+## Compare the Browser attachments and continue into the same session
+
+- [ ] Obtain independent specification and product review of the [local read and session decision](contracts/captured-word-attachments.md).
+- [ ] Add failing native checks for exact generated attachments, unchanged stores and stale or unrelated input. Share the file builder with ordinary Gmail and expose only the passive Browser read.
+- [ ] Add failing renderer checks for hostile or mismatched responses, the current-version comparison, Back and delayed replies. Implement the shared saved view and explicit continuation.
+- [ ] Cover both real parent views, exact and conflicting session state, uncertain updates, account changes, draft preservation and the deliberate review boundary before integrating the session changes.
+- [ ] Verify native and renderer tests, build, independent code and visual review, controlled and installed evidence and required repository checks on the combined revision. Keep incomplete coverage explicit.
+
+## Read the reviewed wording without clearing an email
+
+- [ ] Review the [in-place reading contract](contracts/captured-word-attachments.md#reading-while-composing) independently.
+- [ ] Reproduce the missing return to both files with a partially written email. Verify both contents, preserved fields, focus, selection, passive refresh and no new action.
+- [ ] Add the local comparison and protect the distinct return to editing. Confirm ordinary and blocked recovery, independent code and usability review, and installed keyboard and visual checks.
+
+## Verify the route from the saved public posting
+
+- [ ] Exercise both entries with an interrupted save, absent profile, same-title posting, confirmed current version and an unsent message.
+- [ ] Verify the actual installed export pair against both displayed attachment receipts. Reject reordered or changed files.
+- [ ] Follow the explicit Agent choice without a connected account. Check the original history and both files after exit and require zero applications or sends.
+- [ ] Recheck native, renderer, installed, accessibility and independent review evidence for this revision.
+- [ ] From a recovered Browser version check the latest listing and facts in place. Keep receipt verification independent of this choice. Exercise superseded, unavailable and conflicting answers.

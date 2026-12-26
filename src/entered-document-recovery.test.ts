@@ -6,6 +6,7 @@ import { createManualListings, type ManualListing } from './local-manual-listing
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
 import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
+import type { ConfirmationIntent, Fact } from './local-profile-facts';
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(...args) }));
@@ -38,6 +39,8 @@ const fact = { id: id(6), revision: id(7), kind: 'project' as const, contributio
 const motivation = 'I would like to contribute to the freshwater survey.';
 const cvText = 'Mapped the freshwater habitat during the survey.';
 const letterText = 'I mapped a freshwater habitat and recorded the findings.';
+const applicantName = 'Synthetic River Applicant';
+const applicantContact = 'Local test contact only';
 const operation: Operation = { ...scopeFor(original), operationId: id(8), digest: 'c'.repeat(64) };
 const paths = { cv: 'local/original/CV.docx', letter: 'local/original/Cover letter.docx' };
 const storageKey = (item: Entered) => `application-packet-pending.${item.goalId}.manual:${item.listingId}`;
@@ -53,15 +56,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<void>; contextReady?: Promise<void> } = {}) {
+function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, beforeCommit?: Promise<void>, fromEmptyProfile = false) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
   let unavailable = false;
   let versionUnavailable = false;
   let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
-  let contextGate = contextReady;
+  let contextGate = opening;
   let nextRequest = 20;
+  let confirmedFact: Fact | null = fromEmptyProfile ? null : fact;
   const agentMutations: unknown[] = [];
   const unexpectedEffects: string[] = [];
   const empty = (goalId: string): AgentSnapshot => ({
@@ -102,22 +106,47 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
         if (unavailable && item === original) throw { code: 'store_unavailable' };
         if (replacementContext && item === original)
           return { postings: [choiceFor(item)], ...structuredClone(replacementContext) };
-        return { postings: [choiceFor(item)], facts: [fact], history: committed && item === original
+        return { postings: [choiceFor(item)], facts: confirmedFact ? [confirmedFact] : [], history: committed && item === original
           ? [{ version: committed.version, operationId: committed.operation.operationId, savedAt: committed.savedAt }] : [] };
+      }
+      case 'list_profile_facts':
+        if (!fromEmptyProfile) throw new Error('Unavailable in the controlled local profile');
+        return { facts: confirmedFact ? [structuredClone(confirmedFact)] : [] };
+      case 'confirm_profile_fact': {
+        expect(fromEmptyProfile).toBe(true);
+        expect(confirmedFact).toBeNull();
+        const request = args.input as ConfirmationIntent;
+        expect(args).toEqual({ input: { requestId: request.requestId, factId: null, expectedRevision: null,
+          kind: 'project', contribution: fact.contribution, source: fact.source } });
+        confirmedFact = { ...fact, id: request.requestId, revision: request.requestId };
+        return { outcome: 'committed', currentFact: structuredClone(confirmedFact), receipt: {
+          requestId: request.requestId, factId: request.requestId, resultRevision: request.requestId,
+          baseRevision: null, confirmedAt: fact.confirmedAt,
+        } };
       }
       case 'preview_application_packet': {
         const draft = structuredClone(args.input as PacketDraft);
-        expect(draft).toEqual({ selection: choiceFor(original).selection, baseVersion: 0, name: '', contact: '',
-          narrative: motivation, narrativeApproved: true, facts: [{ id: fact.id, revision: fact.revision,
+        expect(confirmedFact).not.toBeNull();
+        const name = fromEmptyProfile ? applicantName : '', contact = fromEmptyProfile ? applicantContact : '';
+        expect(draft).toEqual({ selection: choiceFor(original).selection, baseVersion: 0, name, contact,
+          narrative: motivation, narrativeApproved: true, facts: [{ id: confirmedFact!.id, revision: confirmedFact!.revision,
             cv: cvText, letter: letterText, wordingApproved: true }] });
-        review = { draft, source: choiceFor(original).source, reviewedAt: when, facts: [fact],
-          documents: { cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: motivation }, { style: 'body', text: letterText }] } };
+        const documents: Reviewed['documents'] = fromEmptyProfile ? {
+          cv: [{ style: 'title', text: name }, { style: 'body', text: contact }, { style: 'heading', text: title },
+            { style: 'heading', text: 'Project' }, { style: 'body', text: cvText }],
+          letter: [{ style: 'title', text: `Application for ${title}` }, { style: 'body', text: 'Dear hiring team,' },
+            { style: 'body', text: motivation }, { style: 'body', text: letterText },
+            { style: 'body', text: 'Thank you for considering my application.' }, { style: 'body', text: name },
+            { style: 'body', text: contact }],
+        } : { cv: [{ style: 'body', text: cvText }], letter: [{ style: 'body', text: motivation }, { style: 'body', text: letterText }] };
+        review = { draft, source: choiceFor(original).source, reviewedAt: when, facts: [confirmedFact!], documents };
         return { operation, questions: [], reviewed: structuredClone(review) };
       }
       case 'save_application_packet':
         expect(input).toEqual(operation);
         expect(committed).toBeNull();
         expect(review).toBeDefined();
+        if (beforeCommit) await beforeCommit;
         // The native receipt is durable before the delayed or lost acknowledgement.
         committed = { operation, version: 1, savedAt, reviewed: structuredClone(review!) };
         if (!acknowledgement) throw new Error('Acknowledgement unavailable');
@@ -163,6 +192,7 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
     return { host, retire };
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
+    get confirmedFact() { return confirmedFact && structuredClone(confirmedFact); },
     loseCurrentFacts() { unavailable = true; },
     restoreCurrentFacts() { unavailable = false; },
     loseSavedVersion() { versionUnavailable = true; },
@@ -319,9 +349,313 @@ async function reviewEnteredPair(first: View) {
   expect(calls('save_application_packet')).toHaveLength(0);
 }
 
+function assertFirstFactAnswers(view: View) {
+  const editor = packet(view);
+  expect(input(editor, 'Name (optional)').value).toBe(applicantName);
+  expect(input(editor, 'Contact details (optional)').value).toBe(applicantContact);
+  expect(input(editor, 'Why are you applying?').value).toBe(motivation);
+  expect((input(editor, 'I approve this motivation for the letter') as HTMLInputElement).checked).toBe(true);
+  assertOriginalVisible(editor.textContent);
+}
+
+function assertEnteredDocuments(view: View, review: Reviewed) {
+  for (const [heading, expected] of [['CV', review.documents.cv], ['Cover letter', review.documents.letter]] as const) {
+    const section = [...packet(view).querySelectorAll('h3')].find(item => item.textContent === heading)?.parentElement;
+    expect(section).toBeDefined();
+    expect([...section!.querySelectorAll('h4,p')].map(item => item.textContent)).toEqual(expected.map(part => part.text));
+  }
+  expect(packet(view).textContent).toContain(fact.source);
+  assertOriginalVisible(packet(view).textContent);
+}
+
+it.each(surface)('confirms the first career fact in an entered application via %s and reopens the same saved pair elsewhere', async entry => {
+  const f = fixture(Promise.resolve(), undefined, undefined, true);
+  const otherEntry = entry === 'Direct' ? 'Agent' : 'Direct';
+  const first = f.mount();
+  const back = await enter(first, entry, original);
+  const editor = packet(first);
+  const packetHeading = editor.firstElementChild;
+  const packetIdentity = expectOriginalPacketIdentity(editor);
+  const listingDetails = expectEnteredSource(editor, 'Listing details');
+  const listingHeading = listingDetails.querySelector(':scope > h3');
+  const listingHeadingId = listingHeading?.id;
+
+  function expectSameEnteredPacket() {
+    const current = packet(first);
+    expect(current).toBe(editor);
+    expect(current.firstElementChild).toBe(packetHeading);
+    expectOriginalPacketIdentity(current).forEach((node, index) => expect(node).toBe(packetIdentity[index]));
+    const details = expectEnteredSource(current, 'Listing details');
+    expect(details).toBe(listingDetails);
+    expect(details.parentElement).toBe(current);
+    expect(details.querySelector(':scope > h3')).toBe(listingHeading);
+    expect(details.getAttribute('aria-labelledby')).toBe(listingHeadingId);
+  }
+
+  const opportunities = first.host.querySelector<HTMLElement>('.agent-saved');
+  const add = button(editor, 'Add a career fact');
+  expect([...editor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
+  expect(editor.querySelector('h2')!.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(add.compareDocumentPosition(input(editor, 'Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(editor.textContent).toContain('Both documents need a confirmed project or job');
+  expect(f.confirmedFact).toBeNull();
+  type(input(editor, 'Name (optional)'), applicantName);
+  type(input(editor, 'Contact details (optional)'), applicantContact);
+  type(input(editor, 'Why are you applying?'), motivation);
+  input(editor, 'I approve this motivation for the letter').click();
+  assertFirstFactAnswers(first);
+
+  await activate(add);
+  const profileVisit = first.host.querySelector<HTMLElement>('.application-fact-visit')!;
+  if (entry === 'Agent') {
+    expect(opportunities?.hidden).toBe(true);
+    expect(editor.parentElement?.previousElementSibling).toBe(opportunities);
+    expect(editor.contains(profileVisit)).toBe(true);
+  }
+  expect(profileVisit.textContent).toContain(earlier.title + ' · ' + title);
+  expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
+  expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
+  type(input(profileVisit, 'What did you do?'), fact.contribution);
+  await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
+  assertFirstFactAnswers(first);
+  expect(f.confirmedFact).toBeNull();
+  expect(calls('confirm_profile_fact')).toHaveLength(0);
+  expect(document.activeElement).toBe(button(packet(first), 'Resume career fact'));
+
+  await activate(button(packet(first), 'Resume career fact'));
+  expect(input(first.host, 'What did you do?').value).toBe(fact.contribution);
+  type(input(first.host, 'Source reference'), fact.source);
+  await activate(button(first.host, 'Review fact'));
+  expect(first.host.querySelector('.application-fact-visit')?.textContent).toContain(fact.contribution);
+  expect(first.host.querySelector('.application-fact-visit')?.textContent).toContain(fact.source);
+  expect(calls('confirm_profile_fact')).toHaveLength(0);
+  await activate(button(first.host, 'Confirm and save'));
+  expect(f.confirmedFact).toMatchObject({ kind: 'project', contribution: fact.contribution, source: fact.source });
+  expect(calls('confirm_profile_fact')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(0);
+  await activate(button(first.host, 'Back to application'));
+  expectSameEnteredPacket();
+  assertFirstFactAnswers(first);
+  const include = input(packet(first), 'Include ' + fact.contribution) as HTMLInputElement;
+  if (entry === 'Agent') {
+    expect(opportunities?.hidden).toBe(true);
+  }
+  expect(document.activeElement).toBe(include);
+  expect(include.checked).toBe(false);
+  expect([...packet(first).querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions')).toHaveLength(0);
+  expect(packet(first).textContent).not.toContain('CV wording');
+  expect(calls('preview_application_packet')).toHaveLength(0);
+  expect(calls('get_packet_context')).toEqual(Array(3).fill(['get_packet_context', { input: scopeFor(original) }]));
+
+  include.click();
+  expect(input(packet(first), 'CV wording').value).toBe(fact.contribution);
+  expect(input(packet(first), 'Cover letter wording').value).toBe(fact.contribution);
+  type(input(packet(first), 'CV wording'), cvText);
+  type(input(packet(first), 'Cover letter wording'), letterText);
+  const wordingApproval = input(packet(first), 'I confirm my revised wording matches this fact') as HTMLInputElement;
+  expect(wordingApproval.checked).toBe(false);
+  wordingApproval.click();
+  await activate(button(packet(first), 'Review CV and cover letter'));
+  expect(calls('preview_application_packet')).toHaveLength(1);
+  expect(f.saved).toBeNull();
+  await activate(button(packet(first), 'Save reviewed version'));
+  expect(f.saved?.operation).toEqual(operation);
+  const saved = structuredClone(f.saved!);
+  expect(saved.reviewed.facts).toEqual([f.confirmedFact]);
+  expect(saved.reviewed.source).toEqual(choiceFor(original).source);
+  assertEnteredDocuments(first, saved.reviewed);
+  assertLocalOnly(packet(first));
+  expect(localStorage.getItem(storageKey(original))).toBeNull();
+  await back();
+  first.retire();
+
+  const reopened = f.mount();
+  const returnToListing = await enter(reopened, otherEntry, original);
+  const reopenedEditor = packet(reopened);
+  const history = [...reopenedEditor.querySelectorAll('h3')].filter(heading => heading.textContent === 'Saved versions');
+  expect(history).toHaveLength(1);
+  const openVersion = button(reopenedEditor, 'Open version 1 · ' + saved.savedAt);
+  expect(history[0].parentElement?.contains(openVersion)).toBe(true);
+  expect(history[0].compareDocumentPosition(input(reopenedEditor, 'Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls('get_application_packet')).toEqual([]);
+  await activate(openVersion);
+  assertEnteredDocuments(reopened, saved.reviewed);
+  expect(f.saved).toEqual(saved);
+  expect(calls('get_application_packet')).toEqual([['get_application_packet', { input: {
+    ...scopeFor(original), operationId: operation.operationId,
+  } }]]);
+  await activate(button(packet(reopened), 'Export Word documents'));
+  expect(packet(reopened).querySelector('[role=status]')?.textContent).toContain(paths.cv);
+  expect(packet(reopened).querySelector('[role=status]')?.textContent).toContain(paths.letter);
+  expect(calls('export_application_packet')).toEqual([['export_application_packet', { input: {
+    ...scopeFor(original), operationId: operation.operationId,
+  } }]]);
+  await returnToListing();
+  reopened.retire();
+
+  const different = f.mount();
+  await enter(different, 'Direct', neighbor);
+  expect(packet(different).textContent).toContain(neighbor.listingId);
+  expect(packet(different).textContent).not.toContain(original.listingId);
+  expect(packet(different).textContent).not.toContain('Open version 1');
+  expect((input(packet(different), 'Include ' + fact.contribution) as HTMLInputElement).checked).toBe(false);
+  expect(input(packet(different), 'Name (optional)').value).toBe('');
+  expect(input(packet(different), 'Why are you applying?').value).toBe('');
+  expect(calls('confirm_profile_fact')).toHaveLength(1);
+  expect(calls('check_profile_confirmation')).toHaveLength(0);
+  expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+  expect(calls('preview_application_packet')).toHaveLength(1);
+  expect(f.unexpectedEffects).toEqual([]);
+  for (const session of f.sessions.values()) {
+    expect(session.context.selectedVacancyId).toBeNull();
+    expect(session.assessment).toBeNull();
+    expect(session.packet).toBeNull();
+    expect(session.applications).toEqual([]);
+    expect(session.turns).toEqual([]);
+  }
+});
+
+it.each(['opening', 'later scroll', 'return to application'] as const)(
+  'distinguishes the workspace reveal from a new scroll during %s', async mode => {
+    let finish!: () => void;
+    const opening = new Promise<void>(resolve => { finish = resolve; });
+    const f = fixture(Promise.resolve(), opening, undefined, true);
+    const view = f.mount();
+    const page = document.documentElement;
+    const start = page.scrollTop;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    // At 600 by 480 the complete loading panel fits with its shelf title.
+    // The title and the application heading have different top edges.
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.packet-editor > h2')) return new DOMRect(34, 513 - page.scrollTop, 533, 28);
+      if (this.matches('.manual-shelf .saved-group') && this.querySelector('.packet-editor'))
+        return new DOMRect(34, 380 - page.scrollTop, 533, 392);
+      if (this.matches('.application-first-fact')) return new DOMRect(34, 820 - page.scrollTop, 533, 215);
+      if (this.matches('.application-first-fact button') && this.textContent === 'Add a career fact')
+        return new DOMRect(40, 972 - page.scrollTop, 197, 48);
+      return originalRect.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions) => {
+      if (typeof position !== 'object' || position.top === undefined) return;
+      page.scrollTop += position.top - window.scrollY;
+      queueMicrotask(() => page.dispatchEvent(new Event('scroll')));
+    });
+    try {
+      page.scrollTop = 644;
+      await enter(view, 'Direct', original);
+      expect(page.scrollTop).toBe(370);
+      if (mode === 'later scroll') {
+        page.scrollTop += 48;
+        page.dispatchEvent(new Event('scroll'));
+      }
+      finish();
+      await flush();
+      if (mode === 'later scroll') {
+        expect(page.scrollTop).toBe(418);
+        expect(button(packet(view), 'Add a career fact')).toBeTruthy();
+        expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+        expect(calls('get_packet_context')).toHaveLength(1);
+        return;
+      }
+      expect(button(packet(view), 'Add a career fact')).toBeTruthy();
+      expect(calls('get_packet_context')).toHaveLength(1);
+      if (mode === 'return to application') {
+        await activate(button(packet(view), 'Add a career fact'));
+        page.scrollTop = 1200;
+        await activate(button(view.host, 'Back to application'));
+        expect(document.activeElement).toBe(button(packet(view), 'Add a career fact'));
+        expect(page.scrollTop).toBe(810);
+        expect(packet(view).textContent).toContain('No confirmed facts yet.');
+        expect(calls('get_packet_context')).toHaveLength(2);
+      }
+      expect(packet(view).textContent).not.toContain('Your place was kept.');
+      expect(calls('confirm_profile_fact')).toHaveLength(0);
+      expect(calls('save_application_packet')).toHaveLength(0);
+    } finally {
+      finish();
+      scroll.mockRestore();
+      bounds.mockRestore();
+      page.scrollTop = start;
+    }
+  },
+);
+
+it.each(surface)('opens an entered packet from %s with focus on the new heading during loading', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const view = f.mount();
+  await enter(view, entry, original);
+  expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+  loaded();
+  await flush();
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(calls('get_packet_context')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(0);
+  expect(f.unexpectedEffects).toEqual([]);
+});
+
+it.each(surface)('keeps a later keyboard move while opening an entered packet from %s', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const view = f.mount();
+  await enter(view, entry, original);
+  const back = button(packet(view), 'Back to listing');
+  back.focus();
+  loaded();
+  await flush();
+  expect(document.activeElement).toBe(back);
+  const review = button(packet(view), 'Review CV and cover letter');
+  expect(back.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(calls('get_packet_context')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(0);
+  expect(f.unexpectedEffects).toEqual([]);
+});
+
+it.each(surface)('populates a delayed %s opening without reclaiming outside focus or selection', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  const view = f.mount();
+  const back = await enter(view, entry, original);
+  expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+  expect(packet(view).textContent).toMatch(/loading/i);
+  const elsewhere = view.host.appendChild(document.createElement('button'));
+  elsewhere.textContent = 'Newer reading target';
+  elsewhere.focus();
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(elsewhere.firstChild!, 0, elsewhere.firstChild!, 5);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    loaded(); await flush();
+    expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+    expect(document.activeElement).toBe(elsewhere);
+    expect(selection.toString()).toBe('Newer');
+    expect(scroll).not.toHaveBeenCalled();
+    expect(calls('get_packet_context')).toHaveLength(1);
+    expect(calls('save_application_packet')).toHaveLength(0);
+    selection.removeAllRanges();
+    await back();
+  } finally { selection.removeAllRanges(); scroll.mockRestore(); }
+});
+
+it.each(surface)('leaves the next %s view untouched when a retired first context read fails', async entry => {
+  let loaded!: () => void;
+  const f = fixture(undefined, new Promise<void>(resolve => { loaded = resolve; }));
+  f.loseCurrentFacts();
+  const view = f.mount();
+  await enter(view, entry, original);
+  view.retire();
+  const next = document.body.appendChild(document.createElement('button'));
+  next.focus();
+  const before = view.host.innerHTML;
+  loaded(); await flush();
+  expect(document.activeElement).toBe(next);
+  expect(view.host.innerHTML).toBe(before);
+});
+
 it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
   let acknowledge!: () => void;
-  const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
+  const f = fixture(new Promise<void>(resolve => { acknowledge = resolve; }));
   const first = f.mount();
   await enter(first, 'Direct', original);
   await reviewEnteredPair(first);
@@ -445,7 +779,7 @@ it.each(surface)('recovers the original entered document save from the other ent
   reopened.retire();
 });
 
-it.each(surface)('can leave an interrupted save with no version and start a fresh review via %s', async entry => {
+it.each(surface)('closes the exact interrupted entered save and starts a fresh review via %s', async entry => {
   const f = fixture();
   localStorage.setItem(storageKey(original), JSON.stringify(operation));
   const view = f.mount();
@@ -471,9 +805,43 @@ it.each(surface)('can leave an interrupted save with no version and start a fres
   await back();
 });
 
+it.each(surface)('opens the exact late winner during Close from %s without rereading current evidence', async entry => {
+  let commit!: () => void;
+  const f = fixture(undefined, undefined, new Promise<void>(resolve => { commit = resolve; }));
+  const first = f.mount();
+  await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+  await reviewEnteredPair(first);
+  await activate(button(packet(first), 'Save reviewed version'));
+  expect(f.saved).toBeNull();
+  first.retire();
+
+  const current = f.mount();
+  const back = await enter(current, entry, original);
+  await activate(button(packet(current), 'Check this save'));
+  expect(button(packet(current), 'Close unfinished save')).toBeTruthy();
+  f.loseCurrentFacts();
+  commit(); await flush();
+  expect(f.saved?.operation).toEqual(operation);
+  await activate(button(packet(current), 'Close unfinished save'));
+  expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: operation }]]);
+  expect(calls('get_packet_context')).toHaveLength(1);
+  expect(calls('save_application_packet')).toHaveLength(1);
+  expect(localStorage.getItem(storageKey(original))).toBeNull();
+  const saved = packet(current);
+  assertOriginalVisible(saved.textContent);
+  expect(saved.textContent).toContain(cvText);
+  expect(saved.textContent).toContain(letterText);
+  await activate(button(saved, 'Export Word documents'));
+  expect(calls('export_application_packet')).toEqual([['export_application_packet', { input: {
+    ...scopeFor(original), operationId: operation.operationId,
+  } }]]);
+  assertLocalOnly(packet(current));
+  await back();
+});
+
 it.each(surface)('opens the %s editor before waiting and leaves later navigation alone', async entry => {
   let resume!: () => void;
-  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
   const view = f.mount();
   await enter(view, entry, original);
   expect(document.activeElement).toBe(packet(view).querySelector('h2'));
@@ -489,7 +857,7 @@ it.each(surface)('opens the %s editor before waiting and leaves later navigation
 
 it.each(surface)('retiring the %s editor during a failed read leaves the next view untouched', async entry => {
   let resume!: () => void;
-  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+  const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
   f.loseCurrentFacts();
   const view = f.mount();
   await enter(view, entry, original);
@@ -511,7 +879,7 @@ for (const failed of [false, true]) {
   it.each(surface)('keeps focus on the %s heading when the person waits for a ' +
     (failed ? 'failed' : 'successful') + ' first read', async entry => {
     let resume!: () => void;
-    const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+    const f = fixture(undefined, new Promise<void>(resolve => { resume = resolve; }));
     if (failed) f.loseCurrentFacts();
     const view = f.mount();
     await enter(view, entry, original);
@@ -589,7 +957,7 @@ describe.each(surface)('passive saved history from %s', entry => {
   }
 
   async function saveBeforeReopening() {
-    const f = fixture({ acknowledgement: Promise.resolve() });
+    const f = fixture(Promise.resolve());
     const first = f.mount();
     await enter(first, entry, original);
     await reviewEnteredPair(first);

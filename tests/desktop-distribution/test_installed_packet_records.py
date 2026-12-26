@@ -166,6 +166,33 @@ class Fixture:
 
 
 class InstalledPacketRecordsTests(unittest.TestCase):
+    def test_first_fact_requires_exact_answers_project_time_and_both_new_word_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Fixture(Path(temporary))
+            with self.assertRaises(CheckFailure):
+                snapshot(fixture.root, first_fact=True)
+            reviewed = fixture.packet['reviewed']
+            reviewed['draft'].update(name='Synthetic Applicant', contact='Practice contact')
+            reviewed['facts'][0]['confirmedAt'] = LATER
+            reviewed['reviewedAt'] = LATER
+            fixture.docs['cv'][:1] = [paragraph('title', 'Synthetic Applicant'), paragraph('body', 'Practice contact')]
+            fixture.docs['letter'].extend([paragraph('body', 'Synthetic Applicant'), paragraph('body', 'Practice contact')])
+            fixture.packet['operation']['digest'] = sha(compact(reviewed))
+            fixture.update('career-profile.sqlite3', 'UPDATE profile_facts SET confirmed_at=?', (LATER,))
+            fixture.update('career-profile.sqlite3', 'UPDATE profile_receipts SET confirmed_at=?', (LATER,))
+            fixture.update('application-packets.sqlite3', 'UPDATE packet_versions SET record=?', (compact(fixture.packet).decode(),))
+            old = snapshot(fixture.root, first_fact=True)
+            self.assertEqual(old.cv[:2], (('title', 'Synthetic Applicant'), ('body', 'Practice contact')))
+            self.assertEqual(old.letter[-2:], (('body', 'Synthetic Applicant'), ('body', 'Practice contact')))
+            with self.assertRaises(CheckFailure):
+                snapshot(fixture.root)
+            fixture.agent_search()
+            version = fixture.export()
+            confirm_export(fixture.root, old, first_fact=True)
+            fixture.word(version / 'CV.docx', fixture.docs['cv'][1:])
+            with self.assertRaises(CheckFailure):
+                confirm_export(fixture.root, old, first_fact=True)
+
     def test_exact_cold_packet_and_word_pair(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = Fixture(Path(temporary))

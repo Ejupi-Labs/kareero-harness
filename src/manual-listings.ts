@@ -1,7 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
-import { packetAdapter } from './local-packets';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket } from './application-packet';
+import { mountEnteredApplication, type ApplicationProfile } from './application-packet';
 import { focusWorkspaceControl } from './workspace-focus';
 import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
@@ -530,6 +529,7 @@ export function mountManualListings(
 
 export function mountGoalManualListings(
   host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host, goalTitle?: string,
+  profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
@@ -567,7 +567,7 @@ export function mountGoalManualListings(
     };
     preparation = kind === 'assessment'
       ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
-      : mountApplicationPacket(editor, scope, back, packetAdapter(undefined, expected));
+      : mountEnteredApplication(editor, scope, back, expected, profile);
   }
 
   function record(item: ManualListing) {

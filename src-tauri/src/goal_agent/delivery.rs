@@ -9,6 +9,7 @@ use crate::mail_request_observer::{DispatchOutcome, Operation};
 use crate::{
     application_packet::{self, VersionId},
     campaign, campaign_document_packet,
+    packet_export::VersionDocuments,
     vacancy_assessment::EvidenceSource,
 };
 use provider_connections::{
@@ -406,7 +407,11 @@ impl Materials {
 
 fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> Result<Materials> {
     let docs = tools::documents(root, goal, vacancy, operation)?;
-    Ok(Materials {
+    Ok(legacy_materials_from_documents(operation, docs))
+}
+
+fn legacy_materials_from_documents(operation: &str, docs: VersionDocuments) -> Materials {
+    Materials {
         claim: MaterialClaim::default(),
         source: docs.version.reviewed.source,
         operation: operation.into(),
@@ -420,7 +425,17 @@ fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> 
             })
             .collect(),
         campaign_mail: None,
-    })
+    }
+}
+
+pub(super) fn captured_attachment_receipts(docs: VersionDocuments) -> CapturedPacketAttachments {
+    let packet = docs.version.clone();
+    let attachments =
+        legacy_materials_from_documents(&packet.operation.operation_id, docs).attachments();
+    CapturedPacketAttachments {
+        packet,
+        attachments,
+    }
 }
 
 fn campaign_materials(
