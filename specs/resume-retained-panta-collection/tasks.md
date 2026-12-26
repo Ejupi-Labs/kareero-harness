@@ -35,3 +35,8 @@ T001 establishes the baseline for T002. T003 precedes cold command adoption. T00
 - [ ] **T002a.4** Establish the [first-use comparison](quickstart.md#compare-first-use-on-linux) on the older eager and deferred clients. Show both winning orders and the real pre-change refusal on the current service. Keep the upgrade tests independent.
 - [ ] **T002a.5** Recognize exclusive layouts, bind protected creation to the winning consent, qualify the fixed fresh schema and exercise ordinary use on the protected pair. Cover every interruption, competing entry and detached settlement. Preserve existing ordinary compatibility.
 - [ ] **T003b** Rejoin T002b through T005a on the new generation. No availability change before removal, original-scope disclosure and both cold directions pass. Keep T002a.2 and T002a.3 open for prior-ledger upgrades.
+
+## Shared first-page view
+
+- [ ] **T005a.1** Establish [passive history eligibility and the shared first-page view](contracts/retained-search.md#show-the-same-retained-search-in-opportunities-and-agent). Use the same typed review, confirmation, list and local result boundaries in Direct and the person Agent search. Preserve active reading, local-only navigation, ordinary search and default-off retention. Cover malformed projections, passive disputes, changed entry, lost acknowledgement and both return paths.
+- [ ] **T005a.2** Join the current display and exact row and removal controls to the shared view. Review the real command boundary, then qualify first use in controlled installed builds from both entries with an independent receiver. Keep public registration, second-page work and older ledger upgrade decisions separate.
