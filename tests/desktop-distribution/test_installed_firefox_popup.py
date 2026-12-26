@@ -6697,7 +6697,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.require_retired.assert_called_once_with()
                 else:
                     reason = ("after-tab-second-inventory" if fault.startswith("second") else
-                              "after-tab-reduced-question" if fault == "first reduced" else "after-tab-visibility")
+                              "after-tab-reduced-visible-showing" if fault == "first reduced" else "after-tab-visibility")
                     with self.failure("firefox-close-" + reason):
                         session.close()
                     session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
@@ -6737,7 +6737,9 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertIn("firefox-closed", session.observations)
 
     def test_close_refuses_reduced_warning_with_unproved_hidden_omission_or_selection(self):
-        for fault in ("visible", "visible only", "showing only", "unselected", "selected tab missing"):
+        for fault, detail in (("visible", "visible-showing"), ("visible only", "visible"),
+                              ("showing only", "showing"), ("unselected", "unselected"),
+                              ("selected tab missing", "unselected")):
             with self.subTest(fault=fault):
                 session, rows_at = self.closing_actor()
                 before = self.current_close_tabs(rows_at(0), visible=fault == "visible")
@@ -6751,13 +6753,44 @@ class FirefoxPopupControls(unittest.TestCase):
                 warning = self.close_rows_with_quit_warning(rows)
                 session.snapshot = Mock(side_effect=[before, before, warning])
 
-                with self.failure("firefox-close-after-tab-reduced-question"):
+                with self.failure("firefox-close-after-tab-reduced-" + detail):
                     session.close()
 
                 self.assertEqual(session.snapshot.call_count, 3)
                 session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                 session.process.wait.assert_not_called()
                 session.require_retired.assert_not_called()
+
+    def test_reduced_quit_decision_uses_held_flags_independent_of_omission_order(self):
+        original = ("/fixture", PID, "page tab")
+        first = ("/first", PID, "page tab")
+        second = ("/second", PID, "page tab")
+        for flags, detail in (
+            (((), ()), None),
+            ((("VISIBLE",), ()), "visible"),
+            (((), ("SHOWING",)), "showing"),
+            ((("VISIBLE",), ("SHOWING",)), "visible-showing"),
+            ((("VISIBLE", "SHOWING"), ("SELECTED",)), "selected"),
+        ):
+            retained = dict(zip((first, second), map(frozenset, flags), strict=True))
+            for omitted in ((first, second), (second, first)):
+                with self.subTest(flags=flags, omitted=omitted):
+                    reason = firefox.reduced_quit_refusal(original, original, omitted, retained)
+                    self.assertEqual(reason, None if detail is None else "firefox-close-after-tab-reduced-" + detail)
+
+    def test_reduced_quit_decision_prioritizes_selection_then_missing_or_inconsistent_evidence(self):
+        original = ("/fixture", PID, "page tab")
+        first = ("/first", PID, "page tab")
+        second = ("/second", PID, "page tab")
+        protected = {first: frozenset({"SELECTED", "VISIBLE", "SHOWING"})}
+        for selection, detail in ((None, "unselected"), (first, "changed"), (original, "question")):
+            for retained in (protected, {**protected, second: frozenset({"FOCUSED"})}):
+                for omitted in ((first, second), (second, first)):
+                    with self.subTest(selection=selection, retained=retained, omitted=omitted):
+                        self.assertEqual(
+                            firefox.reduced_quit_refusal(original, selection, omitted, retained),
+                            "firefox-close-after-tab-reduced-" + detail,
+                        )
 
     def test_close_refuses_changed_reduced_inventory_or_warning_on_second_read(self):
         for fault, reason in (("reappeared", "firefox-close-after-tab-second-inventory"),
@@ -6853,7 +6886,7 @@ class FirefoxPopupControls(unittest.TestCase):
                         samples.append(question(False))
                     samples.append(question(True))
                 session.snapshot = Mock(side_effect=samples)
-                reason = {"before": "before-tab-inventory", "first-question": "after-tab-reduced-question",
+                reason = {"before": "before-tab-inventory", "first-question": "after-tab-reduced-visible",
                           "second-question": "after-tab-second-inventory"}[phase]
                 with self.failure(f"firefox-close-{reason}"):
                     session.close()
@@ -6951,6 +6984,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.close()
                 session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                 session.process.wait.assert_not_called()
+                self.assertEqual(session.snapshot.call_count, 3)
 
     def test_close_focused_question_requires_the_original_selection_on_both_reads(self):
         for at_first_read in (False, True):

@@ -81,7 +81,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         stop = check.FIREFOX_VISIT.index('original-records-unchanged') + 1
         reasons = {'firefox-close-before-tab-row'} | {
             'firefox-close-after-tab-' + reason for reason in
-            ('set', 'row', 'visibility', 'reduced-question', 'second-inventory', 'retirement-timeout')
+            ('set', 'row', 'visibility', 'reduced-question', 'reduced-unselected', 'reduced-changed',
+             'reduced-selected', 'reduced-visible-showing', 'reduced-visible', 'reduced-showing',
+             'second-inventory', 'retirement-timeout')
         }
         receipt = check.new_receipt(self.pins, **options)
         receipt.update(permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 4,
