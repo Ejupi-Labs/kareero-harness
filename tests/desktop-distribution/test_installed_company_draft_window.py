@@ -457,7 +457,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 saved.assert_not_called()
             self.assertEqual(keys, ["Return"])
             self.assertEqual(number, failed_read)
-            self.assertEqual(field.getRelationSet.call_count, failed_read - int("marked native field name" in faults))
+            # Only the owned, exactly named field receives the dedicated native read.
+            skipped_field = "marked native field name" in faults or "form outside note" in faults
+            self.assertEqual(field.getRelationSet.call_count, failed_read - int(skipped_field))
+            if "form outside note" in faults:
+                self.assertEqual(form.getRelationSet.call_count, failed_read - 1)
             if any(fault.endswith("present description") for fault in faults):
                 self.assertEqual(form.getRelationSet.call_count, failed_read - 1)
             self.assertLessEqual(form.getRelationSet.call_count, failed_read)
