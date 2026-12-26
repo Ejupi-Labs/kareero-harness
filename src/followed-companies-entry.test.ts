@@ -2840,7 +2840,24 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   await openCompanyDetail(call, railCompany, true, true, visit);
   await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
   expect(visit).not.toHaveBeenCalled();
+  const application = companyButton('Prepare an open application').closest<HTMLElement>('[data-open-application]')!;
+  const progress = application.querySelector<HTMLElement>('[data-open-status]')!;
+  function expectOriginalProgress() {
+    expect(application.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(application.querySelector('[role="status"]')).toBe(progress);
+    expect(progress.parentElement).toBe(application);
+    expect(progress.previousElementSibling).toBe(application.querySelector('#open-application-heading'));
+    expect(progress.nextElementSibling?.getAttribute('data-open-stage')).toBe('home');
+    expect(progress.closest('[hidden]')).toBeNull();
+    expect(progress.getAttribute('aria-atomic')).toBe('true');
+    expect(progress.tabIndex).toBe(-1);
+    expect(document.activeElement).not.toBe(progress);
+    expect(progress.textContent).not.toContain(detail.reason);
+  }
+  expectOriginalProgress();
   clickCompany('Prepare an open application');
+  expectOriginalProgress();
+  expect(progress.textContent).toBe('Checking the official invitation and your CVs…');
   const select = await vi.waitFor(() => {
     const input = root.querySelector<HTMLSelectElement>('[data-open-application] select');
     expect(input?.closest('[hidden]')).toBeNull();
@@ -2849,6 +2866,8 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   });
   const panel = select.closest<HTMLElement>('[data-open-application]')!;
   function activeStage(stage: string, label: string) {
+    expect(panel).toBe(application);
+    expectOriginalProgress();
     const matches = [...panel.querySelectorAll<HTMLElement>('[data-open-stage]:not([hidden])')];
     expect(matches).toHaveLength(1);
     const active = matches[0];
@@ -2861,6 +2880,7 @@ it('reviews the exact private introduction and selected CV in Direct, then check
     return active;
   }
   const editing = activeStage('editing', 'Write your introduction');
+  expect(progress.textContent).toBe('');
   expect(editing.textContent).toContain(railCompany.officialDomain);
   expect(editing.textContent).toContain(source.channel.destination);
   expect(editing.querySelector('textarea')?.value).toBe('');
@@ -2882,7 +2902,7 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   select.dispatchEvent(new Event('change', { bubbles: true }));
   clickCompany('Review draft');
   expect(activeStage('editing', 'Write your introduction')).toBe(editing);
-  expect(panel.textContent).toContain('Choose the exact CV version');
+  expect(progress.textContent).toContain('Choose the exact CV version');
   expect(visit).toHaveBeenCalledTimes(1);
   select.options[1].value = docs[0].fileVersionId;
   select.value = docs[1].fileVersionId;
@@ -2918,6 +2938,8 @@ it('reviews the exact private introduction and selected CV in Direct, then check
     expect(check.closest('[hidden]')).toBeNull();
     expect(check.getAttribute('aria-disabled')).not.toBe('true');
   });
+  expectOriginalProgress();
+  expect(progress.textContent).toContain('Could not confirm whether this draft was saved.');
   expect(panel.textContent).not.toContain('Saved on this device. Nothing sent.');
   expect(companyButton('Open source website').getAttribute('aria-disabled')).toBe('true');
   clickCompany('Check saved draft');

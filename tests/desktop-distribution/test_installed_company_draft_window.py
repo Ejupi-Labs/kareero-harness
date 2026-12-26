@@ -937,7 +937,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       'private raw text', 'wrong selection', 'foreign option',
                       'complete Prepare', 'complete Leave this draft?', 'adjacent note', 'duplicate local',
                       'substituted application', 'substituted status', 'namesake application',
-                      'relocated sibling status', *contradictions):
+                      'relocated sibling status', 'nested status', 'wrong slot',
+                      'initial omission', 'settled omission', 'complete injected status',
+                      'complete missing status', *contradictions):
             with self.subTest(fault=fault):
                 app = Mock()
                 retained = [
@@ -945,18 +947,20 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     row((0, 0), 'heading', company),
                     row((0, 1), 'landmark', 'Open application'),
                     row((0, 1, 0), 'heading', 'Open application'),
-                    row((0, 1, 1, 0), 'paragraph', f'{driver.GOAL} · {company}'),
-                    row((0, 1, 1, 1), 'push button', 'Prepare an open application'),
+                    row((0, 1, 1), 'status bar'),
+                    row((0, 1, 2, 0), 'paragraph', f'{driver.GOAL} · {company}'),
+                    row((0, 1, 2, 1), 'push button', 'Prepare an open application'),
                 ]
                 retained[-1]['states'].add('FOCUSED')
-                progress = row((0, 1, 1, 2), 'status bar', text=status)
+                status_slot = (0, 1, 1)
+                progress = row(status_slot, 'status bar', text=status)
                 binding = retained[:4]
-                pending = binding + retained[4:] + [progress]
+                pending = binding + [progress] + retained[5:]
                 ready = binding + [
+                    row(status_slot, 'status bar'),
                     row((0, 1, 2), 'landmark', stage),
                     row((0, 1, 2, 0), 'heading', stage),
                     row((0, 1, 2, 1), 'paragraph', f'{driver.GOAL} · {company}'),
-                    row((0, 1, 2, 9), 'status bar'),
                 ]
                 panel = (0, 1, 2)
                 source = (*panel, 2)
@@ -979,8 +983,16 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 ]
                 for node in retained + pending + full:
                     node['identity'] = node['path']
-                # The renderer moves the same live status from home to the editor.
-                ready[-1]['identity'] = progress['identity']
+                if fault == 'initial omission':
+                    retained = [node for node in retained if node['path'] != status_slot]
+                if fault in ('settled omission', 'complete injected status'):
+                    ready = [node for node in ready if node['path'] != status_slot]
+                if fault in ('settled omission', 'complete missing status'):
+                    full = [node for node in full if node['path'] != status_slot]
+                if fault in ('nested status', 'wrong slot'):
+                    wrong_path = (0, 1, 2, 2) if fault == 'nested status' else (0, 1, 4)
+                    pending = [dict(node, path=wrong_path) if node is progress else node
+                               for node in pending]
                 if fault in ('adjacent note', 'relocated sibling status'):
                     note_path = (0, 2)
                     note_status = row((*note_path, 1), 'status bar', text=status)
@@ -991,7 +1003,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     ready += note_rows
                     full += note_rows
                     if fault == 'relocated sibling status':
-                        full = [dict(node, identity=note_status['identity']) if node['path'] == (0, 1, 2, 9)
+                        full = [dict(node, identity=note_status['identity']) if node['path'] == status_slot
                                 else node for node in full if node is not note_status]
                 if fault == 'duplicate local':
                     pending += [dict(progress, path=(0, 1, 1, 3), identity='extra application status')]
@@ -999,9 +1011,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     pending = [dict(node, identity='wrong application') if node is binding[2] else node
                                for node in pending]
                 if fault == 'substituted status':
-                    ready = [dict(node, identity='substitute-status') if node['path'] == (0, 1, 2, 9)
+                    ready = [dict(node, identity='substitute-status') if node['path'] == status_slot
                              else node for node in ready]
-                    full = [dict(node, identity='substitute-status') if node['path'] == (0, 1, 2, 9)
+                    full = [dict(node, identity='substitute-status') if node['path'] == status_slot
                             else node for node in full]
                 if fault == 'namesake application':
                     peer = driver.company_heading(driver.PEER)
@@ -1014,7 +1026,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     for node in ready:
                         node.setdefault('identity', node['path'])
                 if fault == 'foreign status':
-                    pending = pending[:-1] + [dict(progress, path=(1, 2))]
+                    pending = [dict(node, path=(1, 2)) if node is progress else node for node in pending]
                 if fault == 'lost heading':
                     pending = [node for node in pending if node is not binding[-1]]
                 if fault == 'contradictory':
@@ -1062,14 +1074,119 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     with self.assertRaises(CheckFailure):
                         driver.save_introduction(app, company, docs, docs[1], 'Synthetic words', 1)
 
-                good = fault in (None, 'immediate', 'adjacent note')
+                good = fault in (None, 'immediate', 'adjacent note', 'initial omission', 'settled omission')
                 passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory', 'duplicate local',
                                             'substituted application', 'substituted status', 'namesake application',
-                                            *(f'passive {name}' for name in competing_stages))
+                                            'nested status', 'wrong slot', *(f'passive {name}' for name in competing_stages))
                 self.assertEqual([call.args for call in app.key.call_args_list],
                                  [('Return',), ('Tab',)] if good else [('Return',)])
                 self.assertEqual(reads, [] if passive_refusal else [1 if fault == 'immediate' else 2])
                 self.assertEqual(len(set(deadlines)), 1)
+
+    def test_save_joins_the_original_status_and_exact_revision_in_one_inventory(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        docs = document(1), document(2)
+        words = 'Synthetic introduction'
+        application = (0, 1)
+        status_slot = (*application, 1)
+        result = (*application, 2)
+        note = (0, 2)
+        confirmation = 'Saved on this device. Nothing sent.'
+        for revision, fault in (
+            (1, None), (2, None), (2, 'initial status omitted'), (2, 'adjacent note matches'),
+            (2, 'note only'), (2, 'wrong revision'), (2, 'missing revision'), (2, 'invalid UTC time'),
+            (2, 'nested status'), (2, 'wrong status slot'), (2, 'duplicate status'),
+            (2, 'substituted status'), (2, 'substituted application'), (2, 'foreign result'),
+            (2, 'split confirmation'), (2, 'full read refusal'),
+        ):
+            with self.subTest(revision=revision, fault=fault):
+                app = Mock()
+                retained = [
+                    row((0,), 'landmark', driver.COMPANY_REGION),
+                    row((0, 0), 'heading', company),
+                    row(application, 'landmark', 'Open application'),
+                    row((*application, 0), 'heading', 'Open application'),
+                ]
+                initial_status = row(status_slot, 'status bar')
+                before = retained + ([] if fault == 'initial status omitted' else [initial_status]) + [
+                    row(result, 'landmark', 'Review your draft'),
+                    row((*result, 0), 'heading', 'Review your draft'),
+                    row((*result, 1), 'push button', 'Save draft'),
+                ]
+                before[-1]['states'].add('FOCUSED')
+                confirmed = row(status_slot, 'status bar', text=confirmation)
+                visible_revision = revision - 1 if fault == 'wrong revision' else revision
+                stamp = 'Nov 14, 2023, 10:30 AM UTC' if fault != 'invalid UTC time' else 'unknown UTC'
+                full = retained + [
+                    confirmed, row(result, 'landmark', 'Draft result'),
+                    row((*result, 0), 'heading', 'Draft result'),
+                    row((*result, 1), 'paragraph', text=f'Revision {visible_revision} · {stamp}'),
+                    row((*result, 2), 'push button', 'Back to company'),
+                    row(note, 'landmark', driver.NOTE_REGION),
+                    row((*note, 0), 'heading', 'Private note'),
+                    row((*note, 1), 'paragraph', text=driver.NOTE),
+                ]
+                if fault in ('note only', 'adjacent note matches'):
+                    full += [row((*note, 2), 'status bar', text=confirmation)]
+                if fault == 'note only':
+                    confirmed['text'] = ''
+                if fault in ('missing revision', 'split confirmation'):
+                    full = [item for item in full if item['path'] != (*result, 1)]
+                if fault == 'duplicate status':
+                    full += [row((*application, 3), 'status bar', text=confirmation)]
+                if fault == 'foreign result':
+                    full = [item for item in full if not driver.inside(item, result)] + [
+                        row((1,), 'landmark', 'Draft result'),
+                        row((1, 0), 'heading', 'Draft result'),
+                        row((1, 1), 'paragraph', text=f'Revision {revision} · {stamp}'),
+                    ]
+                for node in before + full:
+                    node['identity'] = node['path']
+                if fault == 'substituted status':
+                    confirmed['identity'] = 'another status'
+                if fault in ('nested status', 'wrong status slot'):
+                    confirmed['path'] = (*result, 3) if fault == 'nested status' else (*application, 4)
+                if fault == 'substituted application':
+                    full = [dict(node, identity='another application') if node['path'] == application else node
+                            for node in full]
+                reads = []
+                activations = []
+                focused = None
+
+                def focus(_, heading, label, *args, **kwargs):
+                    nonlocal focused
+                    focused = label
+                    return (before[-1], before) if label == 'Save draft' else ({'raw_introduction': words}, before)
+
+                def key(keypress):
+                    activations.append((focused, keypress))
+
+                def snapshot(*args, **kwargs):
+                    self.assertIn(('Save draft', 'Return'), activations)
+                    reads.append(None)
+                    if fault == 'split confirmation' and len(reads) == 2:
+                        return [dict(item, text='') if item is confirmed else item for item in full] + [
+                            dict(row((*result, 1), 'paragraph', text=f'Revision {revision} · {stamp}'),
+                                 identity=(*result, 1)),
+                        ]
+                    if fault == 'full read refusal' or len(reads) > 1:
+                        raise CheckFailure('company-draft-save')
+                    return full
+
+                app.key.side_effect = key
+                with (patch.object(driver, 'prepare_introduction'), patch.object(driver, 'choose_cv'),
+                      patch.object(driver, 'type_into'), patch.object(driver, 'focus', side_effect=focus),
+                      patch.object(driver, 'evidence', return_value=[]),
+                      patch.object(driver, 'snapshot', side_effect=snapshot)):
+                    if fault in (None, 'initial status omitted', 'adjacent note matches'):
+                        driver.save_introduction(app, company, docs, docs[1], words, revision)
+                        self.assertIn(('Back to company', 'Return'), activations)
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.save_introduction(app, company, docs, docs[1], words, revision)
+                        self.assertNotIn(('Back to company', 'Return'), activations)
+                self.assertEqual(activations.count(('Save draft', 'Return')), 1)
+                self.assertEqual(len(reads), 1)
 
     def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
         one, two = document(1), document(2)
