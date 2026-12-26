@@ -1223,7 +1223,9 @@ mod tests {
 
     #[test]
     fn first_publication_completion_is_separate_canonical_and_cannot_replace_the_claim() {
-        use super::bound_publication::{Completion, advance, complete, read_completion};
+        use super::bound_publication::{
+            Completion, advance, complete, read_completion, recorded_reservation,
+        };
 
         let (_temp, mut db, profile, original) = first_publication_ledger();
         let proof = Completion {
@@ -1255,6 +1257,8 @@ mod tests {
                 .is_none()
         );
         let claimed = publication_row(&tx);
+        let operation = &original.request.operation_id;
+        assert!(recorded_reservation(&tx, operation).is_err());
         let crossed = Completion {
             reservation_digest: "a".repeat(64),
             ..proof.clone()
@@ -1290,6 +1294,8 @@ mod tests {
             read_completion(&db, profile.generation, &original).unwrap(),
             Some(proof)
         );
+        assert_eq!(recorded_reservation(&db, operation).unwrap(), original);
+        assert!(recorded_reservation(&db, "another-operation").is_err());
         assert!(
             read_entry(
                 &db,
