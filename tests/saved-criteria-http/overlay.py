@@ -107,24 +107,12 @@ fn assert_confirmed_search(caller: &Caller, review_id: &str) {
     )
     journey = _replace_once(
         journey,
-        """    assert_eq!(saved["criteria"], first_criteria());
-    assert!(!caller.profile.join("swiss-listing-access").exists());
+        """    let cancelled = prepare_from_copy(&service, FIRST, &working);
+    assert!(provider_entries_absent(&caller.profile).unwrap());
 """,
-        """    assert_eq!(saved["criteria"], first_criteria());
-    assert!(!caller.profile.join("swiss-listing-access").exists());
+        """    let cancelled = prepare_from_copy(&service, FIRST, &working);
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     assert!(receiver.checkpoint(0).is_none());
-""",
-    )
-    journey = _replace_once(
-        journey,
-        """    let initial_budget = ledger_digest(caller);
-    assert_eq!(count(caller), 0);
-    assert!(
-""",
-        """    let initial_budget = ledger_digest(caller);
-    assert_eq!(count(caller), 0);
-    assert!(receiver.checkpoint(0).is_none());
-    assert!(
 """,
     )
     journey = _replace_once(
@@ -138,11 +126,11 @@ fn assert_confirmed_search(caller: &Caller, review_id: &str) {
     )
     journey = _replace_once(
         journey,
-        """    assert_eq!(ledger_digest(caller), initial_budget);
+        """    assert!(provider_entries_absent(&caller.profile).unwrap());
 
     let review = prepare_from_copy(&service, FIRST, &working);
 """,
-        """    assert_eq!(ledger_digest(caller), initial_budget);
+        """    assert!(provider_entries_absent(&caller.profile).unwrap());
     assert!(receiver.checkpoint(0).is_none());
 
     let review = prepare_from_copy(&service, FIRST, &working);
@@ -152,8 +140,11 @@ fn assert_confirmed_search(caller: &Caller, review_id: &str) {
         journey,
         """    let outcome = confirm_fixture(&service, confirmation()).unwrap();
     assert_eq!(outcome.status, "partial");
+    assert_eq!(outcome.goal_id, FIRST);
+    assert_eq!(outcome.read_id, review.review_id);
 """,
-        """    receiver.approve(caller, &review.review_id);
+        """    assert!(receiver.checkpoint(0).is_none());
+    receiver.approve(caller, &review.review_id);
     let outcome = confirm_ordinary(&service, confirmation()).unwrap();
     let observed = receiver.checkpoint(1).expect("missing in-flight HTTP debit");
     assert!(outcome.goal_id == FIRST && outcome.read_id == review.review_id);

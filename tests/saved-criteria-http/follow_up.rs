@@ -3,7 +3,8 @@ mod follow_up {
     use super::{check_count, raw_request, validate_request, Failure, IO_LIMIT, MAX_HEADERS, ORIGINAL, TARGET, USER_AGENT};
     use super::super::{
         Caller, Entries, FIRST, Move, SECOND, Uuid, Unavailable, VacancyService,
-        confirm_ordinary, count, ledger_digest, ledger_path, open, prepare_from_copy, read, save,
+        confirm_ordinary, count, ledger_digest, ledger_path, open, prepare_from_copy,
+        provider_entries_absent, read, save,
     };
     use crate::vacancies::{KeepInput, KeepPendingInput, ListInput, PrepareInput, ReadOutcome, ReviewInput, VacancyReview};
     use rusqlite::{Connection, OpenFlags, params};
@@ -568,6 +569,11 @@ mod follow_up {
         assert_eq!(confirm_ordinary(service, approval(review)).unwrap_err().code, "stale_review");
     }
 
+    fn quiet_before_first(caller: &Caller, receiver: &Receiver) {
+        assert!(receiver.checkpoint(0).is_empty());
+        assert!(provider_entries_absent(&caller.profile).unwrap());
+    }
+
     fn quiet(caller: &Caller, receiver: &Receiver, budget: &str, expected: usize) {
         assert_eq!(receiver.checkpoint(expected).len(), expected);
         assert_eq!(count(caller) as usize, expected);
@@ -579,7 +585,11 @@ mod follow_up {
         review: &VacancyReview, expected: usize,
     ) -> ReadOutcome {
         let before = receiver.checkpoint(expected);
-        assert_eq!(count(caller) as usize, expected);
+        if expected == 0 {
+            assert!(provider_entries_absent(&caller.profile).unwrap());
+        } else {
+            assert_eq!(count(caller) as usize, expected);
+        }
         receiver.approve(caller, expected, review);
         let outcome = confirm_ordinary(service, approval(review)).unwrap();
         let after = receiver.checkpoint(expected + 1);
@@ -673,24 +683,24 @@ mod follow_up {
     fn fresh(caller: &Caller, receiver: &Receiver, stage: &str) -> Value {
         let evidence = save(caller);
         let entries = Entries::default();
+        let other = open(&entries, caller, SECOND);
+        assert_eq!(read(&entries, caller, other, SECOND), evidence["second"]);
         let entry = open_search_entry(&entries, caller, matches!(stage, "detail_first" | "retry_second"));
         let saved = read(&entries, caller, entry, FIRST);
         assert_eq!(saved, evidence["first"]);
         let mut working = saved["criteria"].clone();
         working["internshipOnly"] = json!(true);
-        assert!(!ledger_path(caller).exists());
-        assert!(receiver.checkpoint(0).is_empty());
+        quiet_before_first(caller, receiver);
         let service = VacancyService::new(&caller.profile);
         let cancelled = prepare_from_copy(&service, FIRST, &working);
         fields(&cancelled, "search", false);
-        let empty_budget = ledger_digest(caller);
-        quiet(caller, receiver, &empty_budget, 0);
+        quiet_before_first(caller, receiver);
         dismiss(&service, &cancelled);
-        quiet(caller, receiver, &empty_budget, 0);
+        quiet_before_first(caller, receiver);
         let review = prepare_from_copy(&service, FIRST, &working);
         fields(&review, "search", false);
         assert_ne!(review.review_id, cancelled.review_id);
-        quiet(caller, receiver, &empty_budget, 0);
+        quiet_before_first(caller, receiver);
         let first = confirm(caller, &service, receiver, &review, 0);
         first_page(&first);
         let first_budget = ledger_digest(caller);

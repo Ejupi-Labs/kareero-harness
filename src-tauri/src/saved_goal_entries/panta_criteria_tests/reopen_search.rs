@@ -258,7 +258,6 @@ fn save(caller: &Caller) -> Value {
         json!({"goalId":SECOND,"revision":"initial","requestId":null,"criteria":null})
     );
     let other = write(&entries, caller, second, &initial, other_criteria());
-    assert!(!caller.profile.join("swiss-listing-access").exists());
     assert!(provider_entries_absent(&caller.profile).unwrap());
     json!({"entry":first.to_string(),"first":saved,"second":other})
 }
@@ -289,18 +288,15 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     let saved = read(&entries, caller, entry, FIRST);
     assert_eq!(saved, evidence["first"]);
     assert_eq!(saved["criteria"], first_criteria());
-    assert!(!caller.profile.join("swiss-listing-access").exists());
 
     assert!(provider_entries_absent(&caller.profile).unwrap());
 
     let service = VacancyService::new(&caller.profile);
     let mut working = saved["criteria"].clone();
     working["internshipOnly"] = json!(true);
-    assert!(!ledger_path(caller).exists());
+    assert!(provider_entries_absent(&caller.profile).unwrap());
     let cancelled = prepare_from_copy(&service, FIRST, &working);
     assert!(provider_entries_absent(&caller.profile).unwrap());
-    let initial_budget = ledger_digest(caller);
-    assert_eq!(count(caller), 0);
     assert!(
         service
             .dismiss(ReviewInput {
@@ -323,8 +319,6 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
         "stale_review"
     );
     assert!(provider_entries_absent(&caller.profile).unwrap());
-    assert_eq!(count(caller), 0);
-    assert_eq!(ledger_digest(caller), initial_budget);
 
     let review = prepare_from_copy(&service, FIRST, &working);
     assert_ne!(review.review_id, cancelled.review_id);
@@ -345,7 +339,6 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
         ]
     );
     assert_eq!(read(&entries, caller, entry, FIRST), saved);
-    assert_eq!(ledger_digest(caller), initial_budget);
     assert!(provider_entries_absent(&caller.profile).unwrap());
     let confirmation = || ReviewInput {
         goal_id: FIRST.into(),
@@ -353,6 +346,8 @@ fn reopen_and_confirm(caller: &Caller, evidence: &mut Value) {
     };
     let outcome = confirm_fixture(&service, confirmation()).unwrap();
     assert_eq!(outcome.status, "partial");
+    assert_eq!(outcome.goal_id, FIRST);
+    assert_eq!(outcome.read_id, review.review_id);
     assert_eq!(outcome.leads.len(), 1);
     assert_eq!(outcome.leads[0].listing_id, "matches");
     assert_eq!(outcome.excluded, Some(1));
