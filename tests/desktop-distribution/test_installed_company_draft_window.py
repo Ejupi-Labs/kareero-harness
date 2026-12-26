@@ -201,7 +201,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         field = {'raw_note': ''}
         with (patch.object(driver, 'press') as press,
               patch.object(driver, 'opened_note_evidence') as evidence,
-              patch.object(driver, 'focus', return_value=(field, [])),
+              patch.object(driver, 'open_empty_note_editor', return_value=field, create=True) as open_editor,
               patch.object(driver, 'write_note_text') as write,
               patch.object(driver, 'checked_note_text') as readback,
               patch.object(driver, 'save_verified_note', return_value=(field, 14.0)) as save,
@@ -210,9 +210,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
         write.assert_called_once_with(app, driver.NOTE)
         readback.assert_called_once()
         save.assert_called_once()
-        self.assertEqual([call.args[-1] for call in press.call_args_list], ['Open private note', 'Add note'])
         panel = (driver.company_heading(driver.ORIGINAL), 'Private note')
+        press.assert_called_once_with(app, panel, 'Open private note')
         evidence.assert_called_once_with(app, panel, 'control', 'No private note saved.')
+        open_editor.assert_called_once_with(app, panel)
         save.assert_called_once_with(app, panel, field, driver.NOTE)
         result.assert_called_once_with(app, panel, field, 14.0, driver.NOTE)
 
@@ -853,19 +854,146 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 sleep.assert_not_called()
                 app.key.assert_not_called()
 
-    def test_unavailable_or_nonempty_raw_note_stops_before_typing(self):
-        for raw in (None, ' '):
-            with self.subTest(raw=raw):
+    def test_add_note_requires_the_original_owned_edit_inventory_before_typing(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        panel = (company, driver.NOTE_REGION)
+
+        def inventory(state):
+            tree = [
+                row((0,), "landmark", driver.COMPANY_REGION),
+                row((0, 0), "heading", company),
+                row((0, 1), "landmark", driver.NOTE_REGION),
+                row((0, 1, 0), "heading", driver.NOTE_REGION),
+                row((0, 1, 1), "paragraph", company),
+                row((0, 1, 2), "paragraph", driver.NOTE_PRIVACY),
+            ]
+            if state == "reading":
+                tree += [row((0, 1, 3), "paragraph", "No private note saved."),
+                         row((0, 1, 4), "push button", "Add note"),
+                         row((0, 1, 5), "push button", "Close private note")]
+                tree[-2]["states"].update({"FOCUSED", "FOCUSABLE"})
+            elif state == "busy":
+                tree[2]["states"].add("BUSY")
+            else:
+                field = row((0, 1, 3, 0), "entry", "Your private note")
+                field.update(raw_note="", description=company + " " + driver.NOTE_PRIVACY,
+                             note_description_targets=((0, 1, 1), (0, 1, 2)))
+                field["states"].update({"EDITABLE", "FOCUSED", "FOCUSABLE"})
+                tree += [field, row((0, 1, 3, 1), "push button", "Save note"),
+                         row((0, 1, 3, 2), "push button", "Cancel")]
+            tree.append(row((0, 1, 6), "status"))
+            for entry in tree:
+                entry.update(identity=entry["path"], rect=(20, 40, 100, 30))
+            return tree
+
+        for fault in ("immediate", "pending", "expired", "changed waiting view", "tree failure",
+                      "foreign company", "replaced company heading", "moved note", "replaced note heading",
+                      "missing target", "duplicated target", "foreign target", "replaced target",
+                      "reordered targets", "wrong privacy text", "disabled target", "wrong target role",
+                      "competing focus", "not focused", "offscreen", "readonly", "disabled Save",
+                      "missing Cancel", "duplicate Save", "stale Add", "duplicate editor", "unavailable raw",
+                      "nonempty raw", "replaced final field"):
+            with self.subTest(fault=fault):
                 app = Mock()
-                with (patch.object(driver, 'press') as press,
-                      patch.object(driver, 'opened_note_evidence'),
-                      patch.object(driver, 'focus', return_value=({'text': '', 'raw_note': raw}, [])),
-                      patch.object(driver, 'write_note_text') as write):
-                    with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-editing-text$'):
-                        driver.private_save(app, driver.company_heading(driver.ORIGINAL))
-                write.assert_not_called()
-                self.assertEqual([call.args[-1] for call in press.call_args_list], ['Open private note', 'Add note'])
-                app.key.assert_not_called()
+                app.client.return_value = (0, 0, 960, 700)
+                app._word_draft_exact_inventory = False
+                before, ready, final = inventory("reading"), inventory("editing"), inventory("editing")
+                field = ready[6]
+                if fault == "foreign company":
+                    ready[1]["name"] = driver.company_heading(driver.PEER)
+                elif fault == "replaced company heading":
+                    ready[1]["identity"] = "replacement company heading"
+                elif fault == "moved note":
+                    ready[2]["identity"] = "replacement region"
+                elif fault == "replaced note heading":
+                    ready[3]["identity"] = "replacement note heading"
+                elif fault == "missing target":
+                    ready.remove(ready[5])
+                elif fault == "duplicated target":
+                    ready.append(dict(ready[5], path=(0, 1, 9)))
+                elif fault == "foreign target":
+                    ready[5]["path"] = (1, 2)
+                elif fault == "replaced target":
+                    ready[5]["identity"] = "same-text replacement"
+                    field["note_description_targets"] = (ready[4]["identity"], ready[5]["identity"])
+                elif fault == "reordered targets":
+                    field["note_description_targets"] = tuple(reversed(field["note_description_targets"]))
+                elif fault == "wrong privacy text":
+                    ready[5]["name"] = "Private value outside the closed vocabulary."
+                elif fault == "disabled target":
+                    ready[5]["states"].remove("ENABLED")
+                elif fault == "wrong target role":
+                    ready[5]["role"] = "heading"
+                elif fault == "competing focus":
+                    ready[7]["states"].add("FOCUSED")
+                elif fault == "not focused":
+                    field["states"].remove("FOCUSED")
+                elif fault == "offscreen":
+                    field["rect"] = (20, 900, 100, 30)
+                    app.visible.side_effect = CheckFailure("company-draft-focus")
+                elif fault == "readonly":
+                    field["states"].remove("EDITABLE")
+                elif fault == "disabled Save":
+                    ready[7]["states"].remove("ENABLED")
+                elif fault == "missing Cancel":
+                    ready.remove(ready[8])
+                elif fault == "duplicate Save":
+                    ready.append(dict(ready[7], path=(0, 1, 7), identity="other Save"))
+                elif fault == "stale Add":
+                    ready.append(dict(before[7], states=before[7]["states"] - {"FOCUSED"}))
+                elif fault == "duplicate editor":
+                    ready.append(dict(field, path=(0, 1, 7), identity="other editor"))
+                elif fault in ("unavailable raw", "nonempty raw"):
+                    field["raw_note"] = None if fault == "unavailable raw" else " "
+                elif fault == "replaced final field":
+                    final[6]["identity"] = "replacement editor"
+
+                elapsed = 100
+                def sleep(duration):
+                    nonlocal elapsed
+                    elapsed += 15 if fault == "expired" else duration
+
+                if fault == "pending":
+                    samples = [inventory("reading"), inventory("busy"), ready, final]
+                elif fault == "expired":
+                    samples = [inventory("reading")]
+                elif fault == "tree failure":
+                    samples = [CheckFailure("company-draft-private-note-editing-tree-read")]
+                elif fault == "changed waiting view":
+                    altered = inventory("reading")
+                    altered[7]["identity"] = "replacement Add"
+                    samples = [altered]
+                else:
+                    samples = [ready, final]
+
+                with (patch.object(driver, "press") as press,
+                      patch.object(driver, "opened_note_evidence"),
+                      patch.object(driver, "focus", return_value=(before[7], before)) as focus,
+                      patch.object(driver, "snapshot", side_effect=samples) as observe,
+                      patch.object(driver, "keyboard"),
+                      patch.object(driver.time, "monotonic", side_effect=lambda: elapsed),
+                      patch.object(driver.time, "sleep", side_effect=sleep) as wait,
+                      patch.object(driver, "write_note_text") as write,
+                      patch.object(driver, "checked_note_text"),
+                      patch.object(driver, "save_verified_note", return_value=(None, 115)) as save,
+                      patch.object(driver, "await_note_save")):
+                    if fault in ("immediate", "pending"):
+                        driver.private_save(app, company)
+                        write.assert_called_once_with(app, driver.NOTE)
+                        save.assert_called_once()
+                        self.assertEqual(observe.call_count, len(samples))
+                        self.assertEqual(wait.call_count, 2 if fault == "pending" else 0)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, r"^company-draft-private-note-(?:add|editing)-[a-z-]+$"):
+                            driver.private_save(app, company)
+                        self.assertEqual(observe.call_count, 2 if fault == "replaced final field" else 1)
+                        self.assertEqual(wait.call_count, 1 if fault == "expired" else 0)
+                        write.assert_not_called()
+                        save.assert_not_called()
+                press.assert_called_once_with(app, panel, "Open private note")
+                focus.assert_called_once_with(app, panel, "Add note")
+                app.key.assert_called_once_with("Return")
+                self.assertFalse(app._word_draft_exact_inventory)
 
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
