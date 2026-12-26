@@ -231,12 +231,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     row.append(...buttons);
     return row;
   }
-  function section(title: string, id: string) {
+  function section(title: string, id: string, directName = false) {
     const result = el('section', undefined, 'agent-section');
     const headline = el('h2', title);
     headline.id = id;
     headline.tabIndex = -1;
-    result.setAttribute('aria-labelledby', id);
+    if (directName) result.setAttribute('aria-label', title);
+    else result.setAttribute('aria-labelledby', id);
     result.append(headline);
     return result;
   }
@@ -273,7 +274,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     button('Go to conversation', 'conversation', () => doc.getElementById('agent-instruction-heading')?.focus()),
   ));
   panel.append(sessionHeader);
-  const saved = section('Opportunities', 'agent-opportunities');
+  const saved = section('Opportunities', 'agent-opportunities', true);
+  saved.hidden = true;
   saved.classList.add('agent-saved');
   const position = watchReadingPosition(doc);
   const searchArea = el('div', undefined, 'agent-local-search');
