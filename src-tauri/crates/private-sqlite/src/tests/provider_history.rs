@@ -1678,3 +1678,4 @@ fn the_followup_fixture_refuses_indeterminate_and_active_original_journals() {
 }
 
 mod followup;
+mod removal;
