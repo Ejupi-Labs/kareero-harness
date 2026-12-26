@@ -85,6 +85,10 @@ function rowStatus(value: unknown, kind: RetainedRowAction['kind']): RetainedRow
   return reject();
 }
 
+function matchesSelection(left: RetainedSelection | undefined, right: RetainedSelection) {
+  return left?.collection === right.collection && left.originalRead === right.originalRead;
+}
+
 type DisplayState = Pick<RetainedDisplay, 'display' | 'header' | 'canForget'> & {
   available: Map<string, RetainedRowAction>;
   removal: { state: 'requesting' | 'cancelling' } | { state: 'reviewed'; operation: string } | null;
@@ -93,6 +97,7 @@ type DisplayState = Pick<RetainedDisplay, 'display' | 'header' | 'canForget'> & 
 export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: Invoke): RetainedSearchActions {
   let generation = 0;
   let current: DisplayState | undefined;
+  let opening: RetainedSelection | undefined;
   const issued = new Set<string>();
   const request = (command: string, args: RecordValue, when = generation) => entry.useRetainedSearch(async handle => {
     if (when !== generation) return reject();
@@ -111,19 +116,24 @@ export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: 
   return {
     async display(selection) {
       const selected = parseRetainedSelection(selection);
-      const opening = ++generation;
+      const started = ++generation;
+      opening = selected;
       current = undefined;
-      const reply = await request('display_retained_panta_first', selected, opening);
-      if (opening !== generation) return reject();
-      const view = decodeDisplay(reply, selected);
-      const references = [view.display, ...view.actions.map(action => action.operation)];
-      if (references.some(value => issued.has(value))) return reject();
-      for (const value of references) issued.add(value);
-      current = {
-        display: view.display, header: { ...view.header, brief: { ...view.header.brief } }, canForget: view.canForget,
-        available: new Map(view.actions.map(action => [action.operation, { ...action }])), removal: null,
-      };
-      return view;
+      try {
+        const reply = await request('display_retained_panta_first', selected, started);
+        if (started !== generation) return reject();
+        const view = decodeDisplay(reply, selected);
+        const references = [view.display, ...view.actions.map(action => action.operation)];
+        if (references.some(value => issued.has(value))) return reject();
+        for (const value of references) issued.add(value);
+        current = {
+          display: view.display, header: { ...view.header, brief: { ...view.header.brief } }, canForget: view.canForget,
+          available: new Map(view.actions.map(action => [action.operation, { ...action }])), removal: null,
+        };
+        return view;
+      } finally {
+        if (started === generation) opening = undefined;
+      }
     },
     async dismiss(display) {
       bound(display);
@@ -137,11 +147,13 @@ export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: 
       if (view.removal || !expected || expected.listingId !== action.listingId || expected.kind !== action.kind) return reject();
       view.available.delete(action.operation);
       const result = await request('keep_retained_panta_row', { display, operation: action.operation, kind: action.kind });
+      if (current !== view) return reject();
       return rowStatus(result, action.kind);
     },
     async reviewForget(display) {
       const view = bound(display);
       if (!view.canForget || view.removal) return reject();
+      // A disputed review may have reached native. Keep the veto until Back and a new display.
       view.removal = { state: 'requesting' };
       const reply = await request('review_retained_panta_forget', { display });
       if (current !== view) return reject();
@@ -153,6 +165,7 @@ export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: 
     },
     async cancelForget(display, operation) {
       const view = removal(display, operation);
+      // Only a positively acknowledged Cancel clears the current display's veto.
       view.removal = { state: 'cancelling' };
       await request('cancel_retained_panta_forget', { display, operation }).then(requireNull);
       if (current !== view) return reject();
@@ -161,7 +174,10 @@ export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: 
     async confirmForget(display, operation) {
       removal(display, operation);
       current = undefined;
-      return forgetStatus(await request('confirm_retained_panta_forget', { display, operation }, ++generation));
+      const terminal = ++generation;
+      const result = await request('confirm_retained_panta_forget', { display, operation }, terminal);
+      if (terminal !== generation) return reject();
+      return forgetStatus(result);
     },
     async checkForget(reference) {
       if (!exact(reference, ['collection', 'originalRead', 'operation']) || !isGoalId(reference.operation)) return reject();
@@ -171,7 +187,13 @@ export function createRetainedSearchActions(entry: RetainedSearchEntry, invoke: 
       const reply = await entry.useRetainedSearch(handle => waitForNativeResponse(invoke('check_retained_panta_forget', {
         input: { entry: handle, ...selected, operation },
       }), 10_000));
-      return forgetStatus(reply);
+      const status = forgetStatus(reply);
+      if (status === 'confirmed' && (matchesSelection(current?.header, selected) || matchesSelection(opening, selected))) {
+        current = undefined;
+        opening = undefined;
+        generation++;
+      }
+      return status;
     },
   };
 }
