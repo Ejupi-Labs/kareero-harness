@@ -9,6 +9,9 @@ use time::OffsetDateTime;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "retained_progression_tests.rs"]
+mod progression;
+
 fn context<'a>(brief: &'a ReviewedBrief, header: &'a [u8]) -> Binding<'a> {
     let (goal, collection, brief_id, consent) = (
         Uuid::new_v4(),
