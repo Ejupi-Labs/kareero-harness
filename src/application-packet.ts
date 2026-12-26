@@ -508,16 +508,16 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function showVersion(value: Saved) {
+  function showVersion(value: Saved, focusReceipt = false) {
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
     choosing = changed = false;
     preview = null;
     notice = '';
-    draw(true);
+    draw(focusReceipt ? 'saved receipt' : true);
   }
-  function accept(value: Saved, operation: Operation) {
+  function accept(value: Saved, operation: Operation, focusReceipt = false) {
     if (captured) validateCapturedVersion(context, value, { operation, preview });
     if (!remember(null)) {
       announce('Another save needs checking. Return to this listing to check it.');
@@ -527,7 +527,7 @@ export function mountApplicationPacket(
     const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
       .sort((a, b) => b.version - a.version);
     context = { ...context, history };
-    showVersion(value);
+    showVersion(value, focusReceipt);
   }
   function save(op: Operation, reviewButton?: HTMLButtonElement) {
     if (!remember(op)) {
@@ -545,7 +545,7 @@ export function mountApplicationPacket(
       if (control.hasAttribute('data-packet-back')) continue;
       control.setAttribute('aria-disabled', 'true');
     }
-    void action('save', () => api.save(op), value => accept(value, op), () => {
+    void action('save', () => api.save(op), value => accept(value, op, captured), () => {
       if (pending !== op || !host.contains(reviewButton)) return;
       reviewButton.removeAttribute('data-packet-review-save');
       // A release can still click the original disabled target after the
@@ -718,10 +718,9 @@ export function mountApplicationPacket(
     const current = !captured || currentCapturedVersion(context, value);
     const version = 'Version ' + value.version;
     const label = value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
-    panel.append(
-      el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version),
-      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
-    );
+    const heading = el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version);
+    const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
+    panel.append(heading, time);
     if (!current) {
       const old = value.reviewed.source.goalTitle;
       if (old !== context.postings[0].source.goalTitle)
@@ -750,8 +749,9 @@ export function mountApplicationPacket(
           });
         }));
     if (!captured) panel.append(reviseButton);
+    return { heading, time };
   }
-  function draw(focus = false) {
+  function draw(focus: boolean | 'saved receipt' = false) {
     if (!alive) return;
     cancelFeedback?.();
     confirmation = null;
@@ -765,6 +765,7 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
+    let receipt: ReturnType<typeof savedView> | undefined;
     if (!context) {
       panel.append(button('Load packet', load));
     } else if (pending) {
@@ -788,7 +789,11 @@ export function mountApplicationPacket(
       }
       if (preview) panel.append(exact(preview.reviewed, false));
     } else if (saved) {
-      savedView(panel, saved);
+      receipt = savedView(panel, saved);
+      if (focus === 'saved receipt') {
+        receipt.heading.tabIndex = -1;
+        receipt.heading.classList.add('packet-saved-receipt-heading');
+      }
     } else if (preview?.operation) {
       const op = preview.operation;
       const saveButton = button('Save reviewed version', () => save(op, captured ? saveButton : undefined), true);
@@ -813,7 +818,13 @@ export function mountApplicationPacket(
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
     host.replaceChildren(panel);
-    if (focus) heading.focus();
+    if (focus === 'saved receipt' && receipt) {
+      const { heading: resultHeading, time } = receipt;
+      const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading);
+      if (!isCurrent()) return;
+      resultHeading.focus({ preventScroll: true });
+      if (isCurrent() && doc.activeElement === resultHeading) revealWorkspaceControl(resultHeading, time);
+    } else if (focus === true) heading.focus();
   }
   function load() {
     void action('load', loadContext, current => {

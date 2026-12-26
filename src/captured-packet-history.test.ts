@@ -493,7 +493,7 @@ describe('Saving an approved Browser review in place', () => {
   it.each([
     ['direct', 'immediate', 'first version'], ['direct', 'delayed', 'edited revision'],
     ['agent', 'immediate', 'edited revision'], ['agent', 'delayed', 'first version'],
-  ] as const)('focuses one accepted receipt for a %s review with a %s response and %s', async (origin, timing, draftKind) => {
+  ] as const)('focuses one accepted receipt in %s with a %s response for the %s', async (origin, timing, draftKind) => {
     const reply = deferred();
     const { f, action, editor, wording, receipt } = await reviewedVisit(origin,
       saved => timing === 'delayed' ? reply.promise : saved, draftKind);
