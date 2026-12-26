@@ -54,6 +54,56 @@ describe('saved item checks', () => {
     mounted.dispose();
   });
 
+  it('shows a delayed result beside its own reference and disables competitors without stealing focus', async () => {
+    const { api, status, area, mounted } = fixture();
+    const other = '10000000-0000-4000-8000-000000000005';
+    api.list.mockResolvedValueOnce([{ ...row, kind: 'saveMatch' }, { ...row, operation: other }]);
+    let resolve!: (value: RetainedDestinationStatus) => void;
+    api.check.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    button('Check saved items').click();
+    await tick();
+    const [itemA, itemB] = [...area.querySelectorAll('li')];
+    const checkA = itemA!.querySelector('button')!, checkB = itemB!.querySelector('button')!;
+    checkA.focus();
+    checkA.click();
+    expect(checkB.getAttribute('aria-disabled')).toBe('true');
+    expect(checkB.textContent).toContain('unavailable');
+    checkB.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    checkB.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    checkB.click();
+    expect(api.check.mock.calls).toEqual([[operation]]);
+    resolve('saved');
+    await tick();
+    expect(document.activeElement).toBe(checkB);
+    expect(checkB.hasAttribute('aria-disabled')).toBe(false);
+    expect(checkB.textContent).toBe('Check');
+    expect(itemA!.textContent).toContain('currently saved');
+    expect(itemB!.textContent).not.toContain('currently saved');
+    expect(status.textContent).toContain(operation);
+    expect(status.textContent).not.toContain(other);
+    expect(document.querySelectorAll('[role=status]')).toHaveLength(1);
+
+    api.review.mockResolvedValueOnce({ operation, consent, status: 'saved' });
+    button('Remove check reference').click();
+    await tick();
+    expect(checkA.getAttribute('aria-disabled')).toBe('true');
+    expect(checkB.getAttribute('aria-disabled')).toBe('true');
+    checkB.click();
+    expect(api.check.mock.calls).toEqual([[operation]]);
+    button('Keep check reference').click();
+    await tick();
+    expect(checkB.hasAttribute('aria-disabled')).toBe(false);
+    expect(document.activeElement).toBe(checkB);
+    checkB.click();
+    await tick();
+    expect(status.textContent).toContain(other);
+    expect(itemB!.textContent).toContain('source was removed');
+    expect(itemA!.textContent).toContain('currently saved');
+    mounted.dispose();
+  });
+
   it('distinguishes a checked missing item from unavailable and ignores a disposed reply', async () => {
     const { api, status, outside, mounted } = fixture();
     button('Check saved items').click();
