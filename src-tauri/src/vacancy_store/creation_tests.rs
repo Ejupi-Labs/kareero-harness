@@ -11,6 +11,13 @@ use std::{
 type VisibilityCheck = Box<dyn FnOnce(&Path, &str)>;
 thread_local! {
     static VISIBLE: RefCell<Option<VisibilityCheck>> = RefCell::new(None);
+    static BEFORE_PUBLISH: RefCell<Option<VisibilityCheck>> = RefCell::new(None);
+}
+
+pub(super) fn before_publish(root: &Path, leaf: &str) {
+    if let Some(check) = BEFORE_PUBLISH.take() {
+        check(root, leaf);
+    }
 }
 
 pub(super) fn visible(root: &Path, leaf: &str) {
@@ -20,9 +27,14 @@ pub(super) fn visible(root: &Path, leaf: &str) {
 }
 
 fn descriptors() -> BTreeSet<RawFd> {
-    fs::read_dir("/proc/self/fd")
+    let names: Vec<_> = fs::read_dir("/proc/self/fd")
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    // read_dir owned a descriptor that must be excluded before SQLite can reuse it.
+    names
+        .into_iter()
+        .filter(|&fd| database_identity(fd).is_some())
         .collect()
 }
 
@@ -108,7 +120,7 @@ fn first_creation_preserves_reservation(
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect::<Vec<_>>(),
-        [leaf],
+        [std::ffi::OsString::from(leaf)],
     );
     check_cold(dir);
 }
@@ -153,4 +165,73 @@ fn original_and_retained_first_creators_preserve_the_kernel_reservation() {
             },
         );
     }
+}
+
+#[test]
+fn competing_creator_keeps_the_winner_and_retires_only_its_own_stage() {
+    use super::retained_tests::{GOAL, LISTING, VACANCIES, lead};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let at = OffsetDateTime::UNIX_EPOCH;
+    BEFORE_PUBLISH.set(Some(Box::new(move |root, leaf| {
+        assert_eq!(leaf, VACANCIES);
+        assert!(matches!(fs::symlink_metadata(root.join(leaf)), Err(error) if error.kind() == ErrorKind::NotFound));
+        let staging: Vec<_> = fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(staging.len(), 1);
+        let stage = fs::symlink_metadata(&staging[0]).unwrap();
+        assert_eq!((stage.len(), stage.nlink(), stage.mode() & 0o777), (0, 1, 0o600));
+        assert!(descriptors().iter().all(|&fd| database_identity(fd) != Some((stage.dev(), stage.ino()))));
+
+        let root = root.to_owned();
+        std::thread::spawn(move || {
+            VacancyStore::new(&root).observe(GOAL, &lead("Winner"), at, true).unwrap();
+        }).join().unwrap();
+    })));
+
+    let store = VacancyStore::new(dir);
+    store
+        .save_retained_match(GOAL, &lead("Contender"), at)
+        .unwrap();
+    assert!(
+        matches!(fs::read_dir(dir).unwrap().collect::<Result<Vec<_>, _>>().unwrap().as_slice(), [leaf] if leaf.file_name() == VACANCIES)
+    );
+    let record = store
+        .get(GOAL, &VacancyStore::id(GOAL, LISTING))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.lead.title, "Winner");
+}
+
+#[test]
+fn changed_profile_and_linked_collision_do_not_publish_or_delete_another_leaf() {
+    use super::retained_tests::{FIRST, SOURCES, keep};
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path();
+    let dir = parent.join("current");
+    let retired = parent.join("retired");
+    fs::create_dir(&dir).unwrap();
+    BEFORE_PUBLISH.set(Some(Box::new({
+        let retired = retired.clone();
+        move |root, _| {
+            fs::rename(root, &retired).unwrap();
+            fs::create_dir(root).unwrap();
+        }
+    })));
+    assert!(keep(&dir, FIRST).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&retired).unwrap().count(), 0);
+
+    let unrelated = parent.join("unrelated");
+    fs::write(&unrelated, b"sentinel").unwrap();
+    BEFORE_PUBLISH.set(Some(Box::new({
+        let unrelated = unrelated.clone();
+        move |root, leaf| {
+            assert_eq!(leaf, SOURCES);
+            std::os::unix::fs::symlink(&unrelated, root.join(leaf)).unwrap();
+        }
+    })));
+    assert!(keep(&dir, FIRST).is_err());
+    assert_eq!(fs::read_link(dir.join(SOURCES)).unwrap(), unrelated);
+    assert_eq!(fs::read(unrelated).unwrap(), b"sentinel");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }
