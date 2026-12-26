@@ -220,7 +220,13 @@ class Observations(unittest.TestCase):
         expected = "2026-01-02T03:04:05Z"
         label = f"Open version 1 · {expected}"
         for index, stage in enumerate(("discovery", "movement", "movement", "final")):
-            for failure in ("packet-form-reader-unavailable", "packet-form-reader-retirement", "window-identity"):
+            for failure, detail in (
+                ("packet-form-reader-unavailable", ""),
+                ("packet-form-reader-final-child-count", "-final-child-count"),
+                ("packet-form-reader-forward-parent-opportunities", "-forward-parent-opportunities"),
+                ("packet-form-reader-retirement", None), ("window-identity", None),
+                ("packet-form-reader-arbitrary", None),
+            ):
                 with self.subTest(index=index, stage=stage, failure=failure):
                     driver = history_driver(expected)
                     del driver.focus
@@ -236,6 +242,7 @@ class Observations(unittest.TestCase):
                     def fresh(observed, require, category):
                         self.assertIs(observed, driver)
                         self.assertTrue(driver._form_observation)
+                        self.assertEqual(driver._form_diagnostic, "manual-history")
                         self.assertEqual(category, "packet-form-reader")
                         position = len(seen)
                         seen.append(position)
@@ -243,8 +250,8 @@ class Observations(unittest.TestCase):
                             raise CheckFailure(failure)
                         return projections[position]
 
-                    expected_reason = ("reopen-packet-history-reader-" + stage
-                                       if failure == "packet-form-reader-unavailable" else failure)
+                    expected_reason = ("reopen-packet-history-reader-" + stage + detail
+                                       if detail is not None else failure)
                     with (patch.object(window, "fresh_snapshot", side_effect=fresh),
                           patch.object(window, "owned_descendants", return_value=set()),
                           patch.object(window.time, "sleep") as pause,
@@ -253,6 +260,7 @@ class Observations(unittest.TestCase):
                             driver.reopen_and_export(expected)
                     self.assertEqual(seen, list(range(index + 1)))
                     self.assertFalse(driver._form_observation)
+                    self.assertIsNone(driver._form_diagnostic)
                     self.assertEqual(driver.key.call_args_list, [call("Tab", "reopen-packet-open")] if index >= 2 else [])
                     self.assertEqual(pause.call_args_list, [call(0.06)] if index >= 2 else [])
                     self.assertNotIn(call("original-packet-reopened"), driver.mark.call_args_list)

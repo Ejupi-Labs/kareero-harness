@@ -155,10 +155,17 @@ class InstalledPacketReceiptTests(unittest.TestCase):
 
     def test_cold_history_reader_refusals_are_closed_to_the_second_visit_boundary(self):
         end = check.STEPS.index("original-packet-reopened")
-        for stage in ("discovery", "movement", "final"):
-            reason = "reopen-packet-history-reader-" + stage
+        details = ("", "-owner", "-forward-parent", "-forward-parent-opportunities",
+                   "-forward-parent-packet", "-forward-parent-versions", "-forward-bridge", "-label",
+                   "-final-role", "-final-parent", "-final-child-count", "-final-focus", "-final-reciprocal",
+                   "-final-root", "-final-bridge", "-transport", "-timeout", "-decode")
+        reasons = {f"reopen-packet-history-reader-{stage}{detail}"
+                   for stage in ("discovery", "movement", "final") for detail in details}
+        self.assertEqual({reason for reason in check.FAILURES if reason.startswith("reopen-packet-history-reader-")},
+                         reasons)
+        for reason in sorted(reasons):
             failed = self.passed | {"outcome": "FAIL", "reason": reason, "observations": list(check.STEPS[:end])}
-            with self.subTest(stage=stage):
+            with self.subTest(reason=reason):
                 self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
                 self.assertFalse(check.accepted(failed))
                 self.assertIsNone(check.checked_result(failed | {"reason": reason + "-private-text"}, self.pins, 0))
