@@ -198,6 +198,24 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                     self.assertIsNone(check.checked_result(
                         receipt | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
 
+    def test_manual_evidence_reason_grammar_requires_the_exact_linked_prefix(self):
+        end = check.STEPS.index("manual-listing-opened")
+        prefix = list(check.STEPS[:end])
+        receipt = check.new_receipt(self.pins)
+        receipt.update(observations=prefix, viewports=[{"width": 960, "height": 700}])
+        for detail in ("binding", "title", "employer-role", "address-bounds-unavailable",
+                       "excerpt-clipped", "source-status-outside", "entry-method-motion-unobserved",
+                       "excerpt-sampling"):
+            with self.subTest(detail=detail):
+                candidate = receipt | {"reason": "listing-evidence-" + detail}
+                self.assertEqual(check.checked_result(candidate, self.pins, 0), candidate)
+                for wrong in (prefix[:-1], list(check.STEPS[:end + 1])):
+                    self.assertIsNone(check.checked_result(candidate | {"observations": wrong}, self.pins, 0))
+        for detail in ("binding-clipped", "reference-role", "excerpt-unverified", "excerpt-clipped-outside"):
+            with self.subTest(detail=detail):
+                self.assertIsNone(check.checked_result(receipt | {"reason": "listing-evidence-" + detail},
+                                                       self.pins, 0))
+
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)

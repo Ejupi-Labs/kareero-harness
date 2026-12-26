@@ -265,6 +265,46 @@ def assignment_visit(viewport, *, rejected=None, fault=None, shelf=None):
     return driver, events
 
 
+def manual_listing_article(changes=None, *, reference=LISTING, action_reference=LISTING, below=False, shift=0):
+    changes = changes or {}
+    rows = []
+
+    def add(key, parent, depth, value, role, y, **overrides):
+        item = record(value, role, rect=(20, y - shift, 220, 30))
+        item.update(id=key, parent=parent, depth=depth, **overrides)
+        rows.append(item)
+
+    add(0, None, 0, "Application", "application", 0)
+    add(1, 0, 1, "Kareero", "frame", 0)
+    add(2, 1, 2, "", "document web", 0)
+    add(3, 2, 3, "", "section", 90)
+    add(4, 3, 4, "", "article", 90)
+    add(5, 4, 5, window.TITLE, "heading", 100)
+    rows[-1].update(changes.get("title", {}))
+    add(6, 4, 5, "", "description list", 134)
+    for index, (term, field, value) in enumerate((
+        ("Entry method", "entry-method", "Entered manually"),
+        ("Entered in Kareero", "entered", "2 January 2026 UTC"),
+        ("Original posting", "address", window.ADDRESS),
+        ("Employer", "employer", window.EMPLOYER),
+        ("Excerpt", "excerpt", window.EXCERPT),
+        ("Source status", "source-status", "Source unverified"),
+        ("Listing ID", "reference", reference),
+    )):
+        y = 140 + 38 * index
+        add(7 + index * 2, 6, 6, term, "description term", y)
+        change = changes.get(field, {})
+        if change is not None:
+            key = 8 + index * 2
+            add(key, 6, 6, value, "description value", y)
+            rows[-1].update(change)
+    add(21, 3, 4, "", "section", 370)
+    label = f"Assess for this goal for {window.TITLE}, entered manually, listing {action_reference}"
+    add(22, 21, 5, label, "push button", 805 if below else 370)
+    rows[-1].update(changes.get("assessment", {}))
+    return rows
+
+
 class ManualShelf:
     def __init__(self, fault):
         self.fault = fault
@@ -305,13 +345,15 @@ class ManualShelf:
 
         row_states = ENABLED - {"VISIBLE", "SHOWING"} if self.fault == "expanded with hidden rows" else ENABLED
         action = self.action if self.fault != "wrong action" else self.action.removesuffix(LISTING) + "unverified"
-        rows += [record(action, "push button", states=row_states),
-                 record(self.prepare, "push button", states=row_states)]
+        changes = {field: None for field, value in window.MANUAL_LISTING_FIELDS if value == self.fault}
+        article = manual_listing_article(changes)
+        assessment = article[-1]
+        assessment.update(name=action, states=row_states)
+        article.append(dict(record(self.prepare, "push button", states=row_states), id=23, parent=21, depth=5))
         if self.fault == "duplicate action":
-            rows.append(record(action, "push button", states=row_states))
-        values = (window.TITLE, window.EMPLOYER, window.ADDRESS, window.EXCERPT, "Source unverified", "Entered manually")
-        rows += [record(value, states=row_states) for value in values if value != self.fault]
-        return rows
+            article.append(dict(assessment, id=24))
+        rows[0].update(id=25, parent=2, depth=3)
+        return article[:3] + rows + article[3:]
 
 
 class LinkedManualShelfControls(unittest.TestCase):
@@ -372,43 +414,7 @@ class LinkedManualShelfControls(unittest.TestCase):
 
 
 class ManualListingEvidenceDiagnostics(unittest.TestCase):
-    def article(self, changes=None, *, reference=LISTING, action_reference=LISTING, below=False, shift=0):
-        changes = changes or {}
-        rows = []
-
-        def add(key, parent, depth, value, role, y, **overrides):
-            item = record(value, role, rect=(20, y - shift, 220, 30))
-            item.update(id=key, parent=parent, depth=depth, **overrides)
-            rows.append(item)
-
-        add(0, None, 0, "Application", "application", 0)
-        add(1, 0, 1, "Kareero", "frame", 0)
-        add(2, 1, 2, "", "document web", 0)
-        add(3, 2, 3, "", "section", 90)
-        add(4, 3, 4, "", "article", 90)
-        add(5, 4, 5, window.TITLE, "heading", 100)
-        rows[-1].update(changes.get("title", {}))
-        add(6, 4, 5, "", "description list", 134)
-        for index, (term, field, value) in enumerate((
-            ("Entry method", "entry-method", "Entered manually"),
-            ("Original posting", "address", window.ADDRESS),
-            ("Employer", "employer", window.EMPLOYER),
-            ("Excerpt", "excerpt", window.EXCERPT),
-            ("Source status", "source-status", "Source unverified"),
-            ("Listing ID", "reference", reference),
-        )):
-            y = 140 + 38 * index
-            add(7 + index * 2, 6, 6, term, "description term", y)
-            change = changes.get(field, {})
-            if change is not None:
-                key = 8 + index * 2
-                add(key, 6, 6, value, "description value", y)
-                rows[-1].update(change)
-        add(19, 3, 4, "", "section", 370)
-        label = f"Assess for this goal for {window.TITLE}, entered manually, listing {action_reference}"
-        add(20, 19, 5, label, "push button", 805 if below else 370)
-        rows[-1].update(changes.get("assessment", {}))
-        return rows
+    article = staticmethod(manual_listing_article)
 
     def driver(self, rows):
         driver = object.__new__(window.Window)
@@ -433,7 +439,72 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
         self.assertEqual(pause.call_args_list, [call(0.17)] + [call(0.13)] * 22)
         driver.key.assert_not_called()
         driver.click.assert_not_called()
-        return getattr(raised.exception, "manual_listing_diagnostic", None)
+        self.refusal = raised.exception
+        return getattr(self.refusal, "manual_listing_diagnostic", None)
+
+    def test_exact_facts_accumulate_across_existing_views_and_flattened_actions(self):
+        first = self.article({"excerpt": {"rect": (20, 715, 220, 30)}}, below=True)
+        last = self.article(shift=170)
+        last[-1].update(parent=3, depth=4)
+        value = next(row for row in last if row["name"] == window.EXCERPT)
+        value.update(rect=None)
+        last.append(dict(record(window.EXCERPT, "static", rect=(20, 120, 220, 30)),
+                         id=23, parent=value["id"], depth=7))
+        driver = self.driver([first, [], last])
+        with patch.object(window.time, "sleep") as pause:
+            driver.listing_details("listing-link", missing_reason="listing-evidence")
+        self.assertEqual(driver.snapshot.call_args_list, [call()] * 3)
+        driver.wheel.assert_called_once_with(4, 36, "listing-link")
+        pause.assert_called_once_with(0.17)
+        driver.key.assert_not_called()
+        driver.click.assert_not_called()
+
+    def test_facts_require_own_exact_pairs_current_visibility_and_full_geometry(self):
+        for fault in ("foreign", "reversed", "wrong", "hidden", "clipped", "duplicate", "hidden child",
+                      "control child", "contradictory"):
+            with self.subTest(fault=fault):
+                rows = self.article()
+                value = next(row for row in rows if row["name"] == window.EXCERPT)
+                at = rows.index(value)
+                if fault == "foreign":
+                    rows.pop(at)
+                    rows.append(dict(value, id=23, parent=2, depth=3))
+                elif fault == "reversed":
+                    rows[at - 1:at + 1] = [value, rows[at - 1]]
+                elif fault == "wrong":
+                    value["name"] += " Extra text."
+                elif fault == "hidden":
+                    value["states"] = ENABLED - {"SHOWING"}
+                elif fault == "clipped":
+                    value["rect"] = (20, 685, 220, 30)
+                elif fault == "duplicate":
+                    rows[at + 1:at + 1] = [dict(rows[at - 1], id=23), dict(value, id=24)]
+                elif fault in ("hidden child", "control child"):
+                    child = record(window.EXCERPT, "static" if fault == "hidden child" else "push button",
+                                   states=ENABLED - {"VISIBLE"} if fault == "hidden child" else ENABLED)
+                    rows.append(dict(child, id=23, parent=value["id"], depth=7))
+                else:
+                    value["text"] = "A contradictory excerpt."
+                diagnostic = self.refused(self.driver([rows] * 24))
+                cause = "-clipped" if fault == "clipped" else ""
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-excerpt" + cause)
+                self.assertEqual(diagnostic, ("excerpt", "clipped") if fault == "clipped" else None)
+
+    def test_positive_identity_conflict_on_final_frame_refuses_earlier_evidence(self):
+        early = self.article({"excerpt": {"rect": (20, 715, 220, 30)}}, below=True)
+        for conflict in ("different identifier", "duplicate heading", "duplicate action"):
+            with self.subTest(conflict=conflict):
+                last = self.article(reference=CROSSED_LISTING if conflict == "different identifier" else LISTING)
+                if conflict in ("duplicate heading", "duplicate action"):
+                    original = last[5] if conflict == "duplicate heading" else last[-1]
+                    last.append(dict(original, id=23))
+                self.assertIsNone(self.refused(self.driver([early] * 23 + [last])))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
+
+    def test_absent_article_never_supplies_evidence(self):
+        rows = [dict(record(window.EXCERPT), id=0, parent=None, depth=0)]
+        self.assertIsNone(self.refused(self.driver([rows] * 24)))
+        self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
 
     def test_first_missing_field_has_one_bounded_role_or_geometry_cause(self):
         excluded_with_bounds = {"role": "list", "states": ENABLED | {"FOCUSED"}}
@@ -461,10 +532,10 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 elif issue == "foreign field":
                     rows = self.article({"excerpt": None})
                     rows.append(dict(record(window.EXCERPT, "description value", rect=(20, 680, 220, 30)),
-                                     id=21, parent=2, depth=3))
+                                     id=23, parent=2, depth=3))
                 else:
                     rows = self.article(changes)
-                    rows.append(dict(next(row for row in rows if row["id"] == 20), id=21))
+                    rows.append(dict(next(row for row in rows if row["id"] == 22), id=23))
                 self.assertIsNone(self.refused(self.driver([rows] * 24)))
 
     def test_sampling_and_unobserved_motion_require_direct_evidence_on_the_same_sweep(self):
