@@ -537,3 +537,56 @@ fn cold_binding_detects_the_same_profile_under_a_different_parent() {
     assert_ne!(new.binding(), old.binding());
     assert_eq!(old.verify(), Err(UNAVAILABLE));
 }
+
+#[test]
+fn independent_process_observes_provider_directory_order_before_opening_a_pair() {
+    const PROFILE: &str = "KAREERO_TEST_ORDERED_HISTORY_PROFILE";
+    const MODE: &str = "KAREERO_TEST_ORDERED_HISTORY_MODE";
+    if let Some(profile) = std::env::var_os(PROFILE) {
+        let profile = Path::new(&profile);
+        match std::env::var(MODE).unwrap().as_str() {
+            "exclusive" => {
+                assert!(matches!(layout(profile), Err(UNAVAILABLE)));
+                assert!(matches!(cold(profile, false), Err(UNAVAILABLE)));
+            }
+            "shared" => {
+                assert_eq!(layout(profile), Ok(HistoryLayout::Protected));
+                assert!(cold(profile, false).is_ok());
+                assert!(matches!(cold(profile, true), Err(UNAVAILABLE)));
+            }
+            _ => panic!("unexpected directory ordering test mode"),
+        }
+        println!("original provider directory ordering observed");
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let provider = named_pair(dir.path());
+    for mode in ["exclusive", "shared"] {
+        let original = fs::File::open(&provider).unwrap();
+        if mode == "exclusive" {
+            original.try_lock().unwrap();
+        } else {
+            original.try_lock_shared().unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "budget_file::linux::protected::tests::independent_process_observes_provider_directory_order_before_opening_a_pair",
+                "--nocapture",
+            ])
+            .env(PROFILE, dir.path())
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .contains("original provider directory ordering observed"),
+            "{mode}: {output:?}"
+        );
+        drop(original);
+        assert!(cold(dir.path(), true).is_ok());
+        contains_only_pair(&provider);
+    }
+}
