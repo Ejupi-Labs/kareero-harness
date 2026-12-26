@@ -81,8 +81,8 @@ impl ChargedSearchStart {
         self.launch(RetainedDestination::Provider, authorize)
     }
 
-    #[cfg(test)]
-    pub(super) fn launch_first_fixture(
+    #[cfg(any(test, feature = "fixture-responses"))]
+    pub fn launch_first_fixture(
         &self,
         destination: std::net::SocketAddr,
         authorize: impl FnOnce(&mut FirstSend<'_>) -> HandoffDecision + Send + 'static,
