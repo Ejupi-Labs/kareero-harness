@@ -140,7 +140,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
     def test_discard_preserves_the_saved_note_on_the_same_employer(self):
         for fault in ('none', 'other text', 'another employer', 'new privacy', 'ambiguous decision', 'missing body',
                       'incomplete question', 'lost unsaved words', 'changed decision', 'status question',
-                      'status note', 'changed whitespace', 'contradictory body', 'status child', 'absent raw'):
+                      'status note', 'changed whitespace', 'contradictory body', 'status child', 'absent raw',
+                      'replaced prepare', 'hidden editor', 'wrong application branch', 'wrong decision focus'):
             with self.subTest(fault=fault):
                 self.exercise_discard(fault)
 
@@ -150,9 +151,12 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         step, written = 0, False
         keys = []
-        focus = ('Edit note', 'Your private note', 'Your private note', 'Prepare an open application',
+        stages = (0, 1, 2, 2, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9)
+        focus = ('Edit note', 'Your private note', 'Your private note', 'Save note', 'Cancel',
+                 'Original invitation', 'Read saved source', 'Prepare an open application',
                  'Keep editing', 'Your private note', 'Cancel', 'Keep editing', 'Discard changes', 'Edit note')
-        actions = ('Return', 'ctrl+a', 'Tab', 'Return', 'Return', 'Tab', 'Return', 'Tab', 'Return')
+        actions = ('Return', 'ctrl+a', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab',
+                   'Return', 'Return', 'Tab', 'Return', 'Tab', 'Return')
 
         def key(value):
             nonlocal step
@@ -171,58 +175,72 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         def item(path, role, name, identity):
             result = {**row(path, role, name), 'identity': identity}
-            if name == focus[step]:
+            target = 'Discard changes' if step == 8 and fault == 'wrong decision focus' else focus[step]
+            if name == target:
                 result['states'].add('FOCUSED')
             return result
 
         def snapshot(*_args, **_kwargs):
+            phase = stages[step]
             result = [item((0,), 'landmark', driver.COMPANY_REGION, 'company'),
                       item((0, 0), 'heading', company, 'title'),
                       item(note, 'landmark', driver.NOTE_REGION, 'note'),
                       item((*note, 0), 'heading', driver.NOTE_REGION, 'note-title'),
                       item((*note, 1), 'paragraph', company, 'employer'),
                       item((*note, 2), 'paragraph', driver.NOTE_PRIVACY, 'privacy')]
-            if step in (0, 9):
-                value = driver.UNSAVED if step == 9 and fault == 'other text' else driver.NOTE
-                if step == 9 and fault in ('status note', 'status child'):
+            if phase in (0, 9):
+                value = driver.UNSAVED if phase == 9 and fault == 'other text' else driver.NOTE
+                if phase == 9 and fault in ('status note', 'status child'):
                     result.append(item((*note, 3), 'status', driver.NOTE, 'message'))
                     if fault == 'status child':
                         result.append({**item((*note, 3, 0), 'text', driver.NOTE, 'child'), 'raw_note': driver.NOTE})
                     else:
                         result.append({**item((*note, 9), 'paragraph', driver.UNSAVED, 'other'), 'raw_note': driver.UNSAVED})
-                elif step != 9 or fault != 'missing body':
+                elif phase != 9 or fault != 'missing body':
                     body = item((*note, 3), 'paragraph', value, 'body')
-                    if step != 9 or fault != 'absent raw':
-                        body['raw_note'] = value.replace(' ', '\n', 1) if step == 9 and fault == 'changed whitespace' else value
+                    if phase != 9 or fault != 'absent raw':
+                        body['raw_note'] = value.replace(' ', '\n', 1) if phase == 9 and fault == 'changed whitespace' else value
                     result.append(body)
-                    if step == 9 and fault == 'contradictory body':
+                    if phase == 9 and fault == 'contradictory body':
                         result.append({**item((*note, 9), 'paragraph', driver.UNSAVED, 'other'), 'raw_note': driver.UNSAVED})
-                if step == 9 and fault == 'another employer':
+                if phase == 9 and fault == 'another employer':
                     result[0]['identity'] = 'another'
-                if step == 9 and fault == 'new privacy':
+                if phase == 9 and fault == 'new privacy':
                     result[5]['identity'] = 'replacement'
                 names = ('Edit note', 'Remove note', 'Close private note')
-            elif step in (4, 7, 8):
-                if step != 8 or fault != 'incomplete question':
-                    role = 'status' if step == 8 and fault == 'status question' else 'paragraph'
+            elif phase in (4, 7, 8):
+                if phase != 8 or fault != 'incomplete question':
+                    role = 'status' if phase == 8 and fault == 'status question' else 'paragraph'
                     result.append(item((*note, 3), role, 'Discard your unsaved note changes?', 'prompt'))
                 names = ('Keep editing', 'Discard changes')
-                if step == 8 and fault == 'ambiguous decision':
+                if phase == 8 and fault == 'ambiguous decision':
                     names += ('Leave without checking',)
-                if step == 8 and fault == 'changed decision':
+                if phase == 8 and fault == 'changed decision':
                     result[4]['identity'] = 'other employer'
             else:
-                field = item((*note, 3), 'entry', 'Your private note', 'field' if step < 4 else 'return')
+                field = item((*note, 3), 'entry', 'Your private note', 'field' if phase < 4 else 'return')
                 value = driver.UNSAVED if written else driver.NOTE
-                if step == 6 and fault == 'lost unsaved words':
+                if phase == 6 and fault == 'lost unsaved words':
                     value = driver.NOTE
                 field.update(raw_note=value, description=company + ' ' + driver.NOTE_PRIVACY,
                              note_description_targets=('employer', 'privacy'))
                 field['states'].add('EDITABLE')
+                if step == 5 and fault == 'hidden editor':
+                    field['states'].discard('VISIBLE')
                 result.append(field)
                 names = ('Save note', 'Cancel')
             result.extend(item((*note, i + 4), 'push button', name, name) for i, name in enumerate(names))
-            result.append(item((0, 2), 'push button', 'Prepare an open application', 'prepare'))
+            application = (0, 3)
+            result.extend([
+                item((0, 2), 'landmark', 'Original source', 'source'),
+                item((0, 2, 0), 'link', 'Original invitation', 'invitation'),
+                item((0, 2, 1), 'push button', 'Read saved source', 'read-source'),
+                item(application, 'landmark', driver.APPLICATION_HEADING, 'application'),
+                item((*application, 0), 'heading', driver.APPLICATION_HEADING, 'application-title'),
+            ])
+            path = (0, 2, 2) if step == 5 and fault == 'wrong application branch' else (*application, 1)
+            identity = 'replacement' if step == 5 and fault == 'replaced prepare' else 'prepare'
+            result.append(item(path, 'push button', 'Prepare an open application', identity))
             return result
 
         with (patch.object(driver, 'snapshot', side_effect=snapshot), patch.object(driver, 'keyboard'),
@@ -233,13 +251,16 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 if fault == 'none':
                     driver.discard_private_edit(app, company)
                 else:
-                    stage = {'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
+                    stage = {'replaced prepare': 'leave-traversal-identity', 'hidden editor': 'leave-traversal-visibility',
+                             'wrong application branch': 'leave-traversal-identity', 'wrong decision focus': 'leave-decision-focus',
+                             'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
                              'changed decision': 'discard', 'incomplete question': 'discard', 'status question': 'discard'}.get(fault, 'original')
                     with self.assertRaisesRegex(CheckFailure, '^company-draft-private-edit-' + stage + '$'):
                         driver.discard_private_edit(app, company)
         self.assertTrue(written)
-        length = {'lost unsaved words': 6, 'changed decision': 8, 'ambiguous decision': 8,
-                  'incomplete question': 8, 'status question': 8}.get(fault, len(actions))
+        length = {'replaced prepare': 5, 'hidden editor': 5, 'wrong application branch': 5,
+                  'wrong decision focus': 8, 'lost unsaved words': 10, 'changed decision': 12,
+                  'ambiguous decision': 12, 'incomplete question': 12, 'status question': 12}.get(fault, len(actions))
         self.assertEqual(keys, list(actions[:length]))
 
     def native_tree(self):
