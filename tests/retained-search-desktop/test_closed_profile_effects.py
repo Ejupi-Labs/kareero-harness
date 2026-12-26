@@ -178,11 +178,16 @@ class FourClosedCuts(unittest.TestCase):
             root = journey.root
             preview = read_cut(root, "preview", origin)
             journey.publish_page()
+            runtime = root / "hsts-storage.sqlite"
+            runtime.touch(mode=0o600)
+            runtime.write_bytes(b"first runtime state")
             kept = read_cut(root, "kept", origin, preview)
             self.assertEqual((kept.saved_operation, kept.source_operation), (str(journey.saved_op), str(journey.source_op)))
             journey.forget()
+            runtime.write_bytes(b"later runtime state")
             forgotten = read_cut(root, "forgotten", origin, kept)
             (root / RECOVERY / forgotten.saved_operation).unlink()
+            runtime.unlink()
             acknowledged = read_cut(root, "acknowledged", origin, forgotten)
             self.assertEqual((acknowledged.saved_operation, acknowledged.source_operation), (None, kept.source_operation))
 
