@@ -26,6 +26,22 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanup.splice(0)) dispose(); document.body.replaceChildren(); });
 
+function openBrowserShelf(root: HTMLElement) {
+  const toggles = root.querySelectorAll<HTMLButtonElement>('.browser-shelf .saved-group > button');
+  expect(toggles).toHaveLength(1);
+  const [toggle] = toggles;
+  const group = toggle.parentElement!;
+  const body = group.querySelector<HTMLElement>(':scope > .saved-rows')!;
+  expect(group.isConnected).toBe(true);
+  expect(group.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+  expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBe(body);
+  expect(toggle.getAttribute('aria-expanded')).toBe(String(!body.hidden));
+  if (body.hidden) { toggle.focus(); toggle.click(); }
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(body.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+  return { group, body };
+}
+
 function setup(mode: 'ok' | 'lost' | 'read-error' | 'busy' | 'silent' = 'ok',
   children: Pick<NonNullable<Parameters<typeof mountApp>[1]>, 'readCampaignShortlist' | 'careerDocumentsInvoke'> = {}) {
   const root = document.createElement('div');
@@ -166,11 +182,13 @@ describe('reviewing a listing received from the browser', () => {
       const namesake = view.root.querySelector<HTMLElement>('.goal-shortlist')!;
       expect(namesake.textContent).toContain(listing.payload.title);
       expect(namesake.textContent).toContain('Prepare application');
-      const group = view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
-      group.open = true;
+      const { group, body } = openBrowserShelf(view.root);
       const button = (label: string) => {
-        const control = [...group.querySelectorAll('button')].find(item => item.textContent === label);
-        if (!control) throw new Error('Missing browser action ' + label);
+        const controls = [...body.querySelectorAll('button')].filter(item => item.textContent === label &&
+          !item.closest('[hidden], [inert], [aria-hidden="true"]'));
+        expect(controls, `Visible browser action ${label}`).toHaveLength(1);
+        const [control] = controls;
+        expect(control.isConnected).toBe(true);
         return control;
       };
       const press = async (label: string) => {
@@ -226,8 +244,7 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Find an earlier goal'); await view.click('Show more goals');
     view.root.querySelector<HTMLButtonElement>('[data-action="open-earlier-goal"]')!.click();
     await settle();
-    const shelf = view.root.querySelector('.browser-shelf .saved-group')!;
-    shelf.querySelector<HTMLButtonElement>(':scope > button')!.click();
+    const { body: shelf } = openBrowserShelf(view.root);
     await settle();
     expect(shelf.textContent).toContain(listing.payload.title);
     expect(shelf.textContent).toContain(listing.payload.observedAt);

@@ -134,14 +134,28 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
       await press(action(root, `[data-action="open-earlier-goal"][data-goal-id="${chosen.id}"]`));
     } else await press(action(root, '[data-action="open-recent"]'));
   }
+  function browserShelf() {
+    const toggle = action(root, '.browser-shelf .saved-group > button');
+    const group = toggle.parentElement!;
+    const body = group.querySelector<HTMLElement>(':scope > .saved-rows')!;
+    expect(group.isConnected && visible(group)).toBe(true);
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBe(body);
+    expect(toggle.getAttribute('aria-expanded')).toBe(String(!body.hidden));
+    return { toggle, body };
+  }
   function directRow(capture: BrowserListing) {
-    const group = root.querySelector<HTMLDetailsElement>('.browser-shelf details');
-    expect(group).not.toBeNull();
-    group!.open = true;
-    const rows = [...group!.querySelectorAll<HTMLElement>('.browser-observation')];
-    const row = rows.find(item => item.textContent?.includes(capture.payload.excerpt!));
-    expect(row, `Linked Browser row ${capture.commitReceiptId}`).toBeDefined();
-    return row!;
+    const { toggle, body } = browserShelf();
+    if (body.hidden) { toggle.focus(); toggle.click(); }
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(visible(body)).toBe(true);
+    const rows = [...body.querySelectorAll<HTMLElement>('.browser-observation')].filter(row => {
+      const evidence = row.textContent ?? '';
+      return visible(row) && row.querySelector('h3')?.textContent === capture.payload.title &&
+        evidence.includes(capture.payload.excerpt!) && evidence.includes(capture.payload.source.originalUrl) &&
+        evidence.includes(capture.payload.observedAt);
+    });
+    expect(rows, `Visible linked Browser row ${capture.commitReceiptId}`).toHaveLength(1);
+    return rows[0];
   }
   function agentRow(capture: BrowserListing) {
     const rows = [...root.querySelectorAll<HTMLElement>('.agent-vacancy')];
@@ -154,7 +168,7 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
     expect(heading).not.toBeNull();
     return heading!.parentElement!;
   }
-  return { root, close, panel, openGoal, directRow, agentRow, materials };
+  return { root, close, panel, openGoal, browserShelf, directRow, agentRow, materials };
 }
 
 function selectedBrowserDescription(control: HTMLElement, region: HTMLElement, item: BrowserListing, other: BrowserListing) {
@@ -520,6 +534,60 @@ describe('leaving a captured application with unsaved edits', () => {
 });
 
 describe('returning to the same captured application from either view', () => {
+  it('leaves a hidden or replaced Browser action inert and returns to the disclosure when the exact capture is gone', async () => {
+    const peer = capturedApplicationPeer();
+    const native = peer.native.getMockImplementation()!;
+    let retiredCapture = false;
+    peer.native.mockImplementation(async (command, args) => {
+      const result = await native(command, args);
+      return command === 'get_goal_browser_listings' && args?.goalId === goal.id && retiredCapture
+        ? [structuredClone(namesake)] : result;
+    });
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    const capture = view.directRow(listing);
+    const prepare = button(capture, resume);
+    const { toggle, body } = view.browserShelf();
+    const packetCalls = () => peer.calls.filter(([name]) => packetCommands.includes(name));
+    expect(view.directRow(namesake)).not.toBe(capture);
+
+    await press(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(prepare.isConnected).toBe(true);
+    expect(visible(prepare)).toBe(false);
+    prepare.click();
+    await settle();
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(packetCalls()).toEqual([]);
+
+    await press(toggle);
+    expect(button(view.directRow(listing), resume)).toBe(prepare);
+    await press(prepare);
+    capturedEvidence(view.panel(), goal, listing);
+    expect(prepare.isConnected).toBe(false);
+    expect(packetCalls()).toEqual([contextRequest]);
+
+    retiredCapture = true;
+    await press(button(view.panel(), 'Back to listing'));
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(view.browserShelf().toggle).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute('aria-label')).toContain('The previously opened Browser listing could not be matched.');
+    const namesakeRow = view.directRow(namesake);
+    expect([...body.querySelectorAll('.browser-observation')]).toEqual([namesakeRow]);
+    expect(namesakeRow.textContent).not.toContain(listing.payload.excerpt!);
+    prepare.click();
+    await settle();
+    expect(document.activeElement).toBe(toggle);
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(packetCalls()).toEqual([contextRequest]);
+    expect(peer.requestsBy('get_goal_browser_listings')).toEqual([{ goalId: goal.id }, { goalId: goal.id }]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+  });
+
   it.each(['Direct', 'Agent'] as const)('keeps each native question paired with only its own answer in %s', async entry => {
     const peer = capturedApplicationPeer();
     const [first, second, ...remaining] = structuredClone(facts);
