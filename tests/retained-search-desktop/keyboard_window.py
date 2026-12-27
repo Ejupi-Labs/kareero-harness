@@ -252,6 +252,7 @@ class KeyboardWindow:
         self._observation_timeout = observation_timeout
         self._tab_limit = tab_limit
         self._confirmation_started = False
+        self._checking_action_scope = False
 
     def _frame(self) -> _Frame:
         return _Frame(self._driver.snapshot())
@@ -313,7 +314,7 @@ class KeyboardWindow:
         )
 
     def observe(self, target: Target, *, require_focus: bool = False) -> str:
-        frame, row = self._observed(target, passive=not require_focus)
+        frame, row = self._observed(target, passive=not require_focus and not self._checking_action_scope)
         if require_focus and not self._ready(frame.focused_leaf(), row):
             raise KeyboardFailure("control", "recheck")
         return frame.value(row, target)
@@ -380,7 +381,14 @@ class KeyboardWindow:
             raise JourneyFailure("control")
         row = self._reach(target)
         if scope_guard is not None:
-            scope_guard()
+            # Positive reads inside this guard are part of authorizing the
+            # pending Return. A lost frame cannot be replaced here.
+            previous = self._checking_action_scope
+            self._checking_action_scope = True
+            try:
+                scope_guard()
+            finally:
+                self._checking_action_scope = previous
         self._recheck(target, row)
         if confirm:
             self.before_confirm()
