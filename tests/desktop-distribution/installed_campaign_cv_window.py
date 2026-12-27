@@ -33,6 +33,10 @@ ARRIVAL_DETAILS = ('binding', 'registration', 'section', 'presentation', 'signal
                    'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')
 SAVE_STRUCTURE_DETAILS = ('editor', 'file-section', 'heading', 'children', 'recheck',
                           'editor-heading', 'file-heading', 'flat-count', 'invalid-child')
+SAVE_CHILD_DETAILS = frozenset('children-' + detail for detail in (
+    'count-invalid', 'count-read', 'count-changed', 'child-missing', 'child-read',
+    'edge-stale', 'edge-read', 'role-invalid', 'role-read', 'state-invalid', 'state-read', 'presentation-read',
+))
 SAVE_HEADING_DETAILS = ('editor-heading', 'file-heading')
 ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage in (
     'heading', 'opportunity', 'revision', 'facts', 'order', 'position',
@@ -40,6 +44,7 @@ ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage i
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
     *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in ARRIVAL_DETAILS),
     *(f'save-arrival-{detail}' for detail in SAVE_STRUCTURE_DETAILS),
+    *(f'save-arrival-{detail}' for detail in SAVE_CHILD_DETAILS),
 ))
 LIVE_INSPECT_REASONS = frozenset('campaign-draft-original-inspect-' + stage for stage in (
     'control', 'focus', 'read', 'position', 'arrival-readiness', 'arrival-first-section', 'arrival-second-section',
@@ -615,10 +620,21 @@ class DraftArrival:
             row = parent
         return tuple(reversed(path))
 
+    def child_read_detail(self, detail, failure):
+        if self.stage == 'save' and detail == 'children':
+            return 'children-' + failure
+        return detail
+
+    def child_read(self, detail, failure):
+        if self.stage == 'save' and detail == 'children':
+            return self.structure_read('children-' + failure)
+        return nullcontext()
+
     def native_count(self, node, detail='signal'):
-        count = node.childCount
+        with self.child_read(detail, 'count-read'):
+            count = node.childCount
         self.need(type(count) is int and 0 <= count <= MAX_NODES,
-                  detail if detail in SAVE_STRUCTURE_DETAILS else 'signal')
+                  self.child_read_detail(detail, 'count-invalid') if detail in SAVE_STRUCTURE_DETAILS else 'signal')
         return count
 
     def native_child(self, parent, position, count, detail='document', *, flat=False, observe_count=None):
@@ -626,19 +642,23 @@ class DraftArrival:
         child_detail = 'invalid-child' if flat else detail
         with self.structure_read(child_detail):
             self.need(0 <= position < count, child_detail)
-            node = parent.getChildAtIndex(position)
+            with self.child_read(child_detail, 'child-read'):
+                node = parent.getChildAtIndex(position)
             if flat:
                 self.check_flat_count(parent, count)
-            self.need(isinstance(node, self.atspi.Accessible), child_detail)
-            node.clear_cache()
-            self.need(node.get_parent() == parent and node.get_index_in_parent() == position, child_detail)
+            self.need(isinstance(node, self.atspi.Accessible), self.child_read_detail(child_detail, 'child-missing'))
+            with self.child_read(child_detail, 'child-read'):
+                node.clear_cache()
+            with self.child_read(child_detail, 'edge-read'):
+                self.need(node.get_parent() == parent and node.get_index_in_parent() == position,
+                          self.child_read_detail(child_detail, 'edge-stale'))
             if flat:
                 self.presented_state(node, child_detail)
                 self.check_flat_count(parent, count)
             else:
                 current_count = self.native_count(parent, detail)
                 if observe_count is None:
-                    self.need(current_count == count, detail)
+                    self.need(current_count == count, self.child_read_detail(detail, 'count-changed'))
                 else:
                     observe_count(current_count)
             self.worker_owns(node)
@@ -665,7 +685,7 @@ class DraftArrival:
         except WindowFailure:
             raise
         except Exception:
-            if detail not in SAVE_STRUCTURE_DETAILS:
+            if detail not in SAVE_STRUCTURE_DETAILS and not (self.stage == 'save' and detail in SAVE_CHILD_DETAILS):
                 raise
             raise campaign_failure(arrival_reason(self.stage, detail)) from None
 
@@ -878,13 +898,15 @@ class DraftArrival:
         self.need(self.registered_application(node) == self.application, 'registration')
 
     def presented_state(self, node, detail='signal'):
-        state = node.getState()
-        self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT),
-                  detail if detail in SAVE_STRUCTURE_DETAILS else 'signal')
+        with self.child_read(detail, 'state-read'):
+            state = node.getState()
+            self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT),
+                      self.child_read_detail(detail, 'state-invalid') if detail in SAVE_STRUCTURE_DETAILS else 'signal')
         return state
 
-    def has_states(self, state, flags):
-        return all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in flags)
+    def has_states(self, state, flags, detail='signal'):
+        with self.child_read(detail, 'state-read'):
+            return all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in flags)
 
     def presented_text(self, node, detail='signal', *, complete=False):
         try:
@@ -900,8 +922,8 @@ class DraftArrival:
             self.need(type(after) is int and after == count == len(value), detail)
         return value
 
-    def presentation(self, node, role, state, *, before):
-        if not self.has_states(state, ('VISIBLE', 'SHOWING')):
+    def presentation(self, node, role, state, *, before, detail='signal'):
+        if not self.has_states(state, ('VISIBLE', 'SHOWING'), detail):
             return None
         name = node.name or ''
         self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
@@ -912,7 +934,7 @@ class DraftArrival:
                 self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
                 if text == ARRIVAL_PROGRESS[self.stage] and self.presentation_timeout == 'no-signal-timeout':
                     self.presentation_timeout = 'progress-timeout'
-        match = match_file_presentation(self.stage, role, name, text, self.has_states(state, AVAILABLE))
+        match = match_file_presentation(self.stage, role, name, text, self.has_states(state, AVAILABLE, detail))
         prefixes = (('Save this document',) if self.stage == 'review'
                     else (FILENAME + ' ', 'Saved file version ', 'Inspect exported CV · '))
         if not before and match is None and name.startswith(prefixes):
@@ -1075,16 +1097,17 @@ class DraftArrival:
                 if role not in PRESENTED_ROLES or not controls and role in BUTTON_ROLES:
                     continue
                 state = self.presented_state(node, 'children')
-                if not self.has_states(state, ('VISIBLE', 'SHOWING')):
+                if not self.has_states(state, ('VISIBLE', 'SHOWING'), 'children'):
                     continue
-                if self.presentation(node, role, state, before=False):
-                    pending = False
-                    break
-                if role in BUTTON_ROLES:
-                    pending |= node.name == 'Check this file save'
-                elif role in PRESENTED_TEXT:
-                    text = node.name or (self.presented_text(node) if self.native_count(node) == 0 else None)
-                    pending |= text == ARRIVAL_PROGRESS['save']
+                with self.structure_read('children-presentation-read'):
+                    if self.presentation(node, role, state, before=False, detail='children'):
+                        pending = False
+                        break
+                    if role in BUTTON_ROLES:
+                        pending |= node.name == 'Check this file save'
+                    elif role in PRESENTED_TEXT:
+                        text = node.name or (self.presented_text(node) if self.native_count(node) == 0 else None)
+                        pending |= text == ARRIVAL_PROGRESS['save']
         if flat:
             self.need(self.native_child(file, position, count, flat=True) == title, 'invalid-child')
         current_editor = self.current_editor()
@@ -1104,14 +1127,16 @@ class DraftArrival:
             self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and len(path) < 14, 'signal')
             visited.add(node)
             child_detail = 'invalid-child' if flat else detail
-            with self.structure_read(child_detail):
+            with self.structure_read(child_detail), self.child_read(child_detail, 'role-read'):
                 role = node.getRoleName()
-                self.need(isinstance(role, str) and role and role not in DOCUMENT_ROLES, child_detail)
+                self.need(isinstance(role, str) and role and role not in DOCUMENT_ROLES,
+                          self.child_read_detail(child_detail, 'role-invalid'))
             next_path = (*path, (position, count, role, node))
             yield node, role, next_path, controls
             if flat:
                 self.check_flat_count(parent, count)
-            branch_controls = self.file_branch_controls(node, role, next_path)
+            with self.child_read(detail, 'presentation-read'):
+                branch_controls = self.file_branch_controls(node, role, next_path)
             if branch_controls is not None:
                 yield from self.file_children(node, 0, visited, detail, next_path, controls and branch_controls)
 
@@ -1143,7 +1168,8 @@ class DraftArrival:
             state = self.presented_state(node, detail)
             match = None
             if role in PRESENTED_ROLES and (controls or role not in BUTTON_ROLES):
-                match = self.presentation(node, role, state, before=before)
+                with self.child_read(detail, 'presentation-read'):
+                    match = self.presentation(node, role, state, before=before, detail=detail)
             relative = self.relative_path(path, title_position)
             if before:
                 baseline[node] = (relative, match)

@@ -2703,6 +2703,7 @@ class OriginalDraftArrival(unittest.TestCase):
 
         cases = (
             ('children-count-invalid', 'count', lambda: None),
+            ('signal', 'text-probe-count', lambda: None),
             ('children-count-read', 'count', unreadable),
             ('children-count-changed', 'changed-count', lambda: 2),
             ('children-child-missing', 'getChildAtIndex', lambda: None),
@@ -2732,7 +2733,7 @@ class OriginalDraftArrival(unittest.TestCase):
                         @property
                         def childCount(self):
                             counts.append(True)
-                            if operation == 'count' and len(counts) == 1:
+                            if operation in ('count', 'text-probe-count') and len(counts) == 1:
                                 return fault()
                             if operation == 'changed-count' and len(counts) == 2:
                                 return fault()
@@ -2751,9 +2752,10 @@ class OriginalDraftArrival(unittest.TestCase):
 
                     def save(_):
                         section = self.replace_section(fixture)
-                        branch = Branch('section', parent=section)
+                        role = 'section' if operation == 'text-probe-count' else 'grouping'
+                        branch = Branch(role, parent=section)
                         child = Result('paragraph', 'Saving this file', branch)
-                        if operation not in ('count', 'changed-count', 'name'):
+                        if operation not in ('count', 'changed-count', 'name', 'text-probe-count'):
                             target = branch if operation == 'getChildAtIndex' else child
                             original = getattr(target, operation)
 
