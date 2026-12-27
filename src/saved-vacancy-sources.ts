@@ -184,9 +184,9 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
         : 'No definitions saved yet. Check a sample below, then choose Save definition.', 'hint'));
       return;
     }
-    for (const entry of matches) {
+    for (const [rank, entry] of matches.entries()) {
       if (displayed.has(entry.id)) continue;
-      let index = 0;
+      let index = rank;
       const source = entry.definition;
       const article = node('article');
       const heading = node('h3', source.name);
@@ -226,10 +226,11 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       displayed.set(entry.id, { key: rulesKey(entry), article, position });
       actions.append(use, remove);
       article.append(title, origin, mapping, actions);
-      items.append(article);
+      items.insertBefore(article, items.children.item(rank));
     }
-    let position = 0;
-    for (const row of displayed.values()) row.position(position++);
+    for (const row of displayed.values()) {
+      row.position(Array.prototype.indexOf.call(items.children, row.article));
+    }
     showAvailability();
   }
 
