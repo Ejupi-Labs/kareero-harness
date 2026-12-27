@@ -719,7 +719,8 @@ class ReaderConfirmation:
         self.journey = journey
         self.deadline = time.monotonic() + 15
         self.path = cv.campaign_document_path(tree)
-        self.need(self.path is not None and self.path == journey.starting_document_path, 'document')
+        self.need(self.path is not None, 'document-initial-absent')
+        self.need(self.path == journey.starting_document_path, 'document-initial-changed')
         self.document, self.document_pid, *_ = self.path[0]
         self.application, self.app_pid, *_ = self.path[-1]
         self.window = journey.app.window
@@ -751,34 +752,34 @@ class ReaderConfirmation:
     def budget(self, detail='read-timeout'):
         self.need(time.monotonic() < self.deadline, detail)
 
-    def current(self):
+    def current(self, edge):
         self.journey.app.active()
         self.need(self.journey.app.window == self.window and self.journey.app.process.pid == self.owner,
-                  'owner')
+                  f'document-{edge}-owner')
         for node, pid, role, forward, parent, position in reversed(self.path):
             node.clear_cache()
-            self.need(node.get_process_id() == pid and cv.belongs(pid, self.owner), 'owner')
-            self.need(node.getRoleName() == role, 'document')
+            self.need(node.get_process_id() == pid and cv.belongs(pid, self.owner), f'document-{edge}-owner')
+            self.need(node.getRoleName() == role, f'document-{edge}-role')
             if role in cv.DOCUMENT_ROLES | {'frame', 'window'}:
                 state = node.getState()
                 self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT)
                           and state.contains(self.at.STATE_VISIBLE) and state.contains(self.at.STATE_SHOWING),
-                          'document')
+                          f'document-{edge}-visibility')
             if forward is not None:
                 count = forward.childCount
                 self.need(type(count) is int and 0 <= position < count <= cv.MAX_NODES
                           and node.get_parent() == parent and node.get_index_in_parent() == position
-                          and forward.getChildAtIndex(position) == node, 'document')
-        self.need(self.application.get_process_id() == self.app_pid, 'owner')
+                          and forward.getChildAtIndex(position) == node, f'document-{edge}-parent')
+        self.need(self.application.get_process_id() == self.app_pid, f'document-{edge}-owner')
         self.need(self.event_application.getRoleName() == 'application'
                   and self.event_application.get_process_id() == self.event_app_pid
-                  and cv.belongs(self.event_app_pid, self.owner), 'owner')
-        self.need(self.document.getApplication() == self.event_application, 'document')
+                  and cv.belongs(self.event_app_pid, self.owner), f'document-{edge}-owner')
+        self.need(self.document.getApplication() == self.event_application, f'document-{edge}-application')
 
     def arm_at_dispatch(self):
         self.budget()
         try:
-            self.current()
+            self.current('before')
             # Prove the existing slots still lead to this exact focused button.
             # Do not walk siblings, project a new tree, or choose another control.
             for node, role, parent, position in reversed(self.reader_path):
@@ -848,19 +849,20 @@ class ReaderConfirmation:
             name = text.getText(0, count) if count else ''
         if name != CONFIRMED:
             return None
-        self.current()
+        self.current('after')
         seen = set()
         for _ in range(56):
             self.budget('event-timeout')
             if node == self.document:
                 return True
-            self.need(node is not None and node not in seen, 'document')
+            self.need(node is not None, 'document-ancestry-detached')
+            self.need(node not in seen, 'document-ancestry-cycle')
             self.need(node.get_process_id() == self.document_pid
                       and node.getApplication() == self.event_application, 'owner')
-            self.need(node.getRoleName() not in cv.DOCUMENT_ROLES, 'document')
+            self.need(node.getRoleName() not in cv.DOCUMENT_ROLES, 'document-ancestry-nested')
             seen.add(node)
             node = node.get_parent()
-        self.need(False, 'document')
+        self.need(False, 'document-ancestry-depth')
 
     def wait(self):
         processed = 0
@@ -892,7 +894,7 @@ class ReaderConfirmation:
                 self.event_application = self.document.getApplication()
                 self.need(self.event_application is not None, 'setup')
                 self.event_app_pid = self.event_application.get_process_id()
-                self.current()
+                self.current('before')
                 listener = atspi.EventListener.new(self.receive, None)
                 self.need(listener is not None, 'setup')
                 registered = bool(listener.register_with_app(self.EVENT, None, self.event_application))
@@ -946,7 +948,7 @@ def expand_reader_details(journey, packet, receipt=None):
         with observe_confirmation(journey, 'read'):
             tree, view = journey.snapshot()
         observation.budget()
-        observation.need(cv.campaign_document_path(tree) == observation.path, 'document')
+        observation.need(cv.campaign_document_path(tree) == observation.path, 'document-final-changed')
         try:
             confirmed = confirmed_reader(tree, packet)
         except CopyFailure:

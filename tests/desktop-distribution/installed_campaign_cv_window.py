@@ -91,10 +91,19 @@ class FirstCopyTreeFailure(WindowFailure):
 CONFIRMATION_TREE_GUARDS = frozenset(FIRST_COPY_TREE_GUARDS) | {
     'roots', 'traversal', 'forward-parent', 'embedding', 'attributes', 'relations', 'selection', 'child-count',
 }
+CONFIRMATION_DOCUMENT_GUARDS = frozenset({
+    'initial-absent', 'initial-changed', 'ancestry-detached', 'ancestry-cycle',
+    'ancestry-nested', 'ancestry-depth', 'final-changed',
+}) | frozenset(f'{edge}-{guard}' for edge in ('before', 'after')
+              for guard in ('role', 'visibility', 'parent', 'application', 'owner'))
 WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail in (
     'setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown',
-)) | frozenset(f'word-copy-confirm-{stage}-{guard}'
-              for stage in ('read', 'navigation') for guard in CONFIRMATION_TREE_GUARDS)
+)) | frozenset(
+    'word-copy-confirm-document-' + guard for guard in CONFIRMATION_DOCUMENT_GUARDS
+) | frozenset(
+    f'word-copy-confirm-{stage}-{guard}'
+    for stage in ('read', 'navigation') for guard in CONFIRMATION_TREE_GUARDS
+)
 
 
 class WordConfirmationFailure(FirstCopyTreeFailure):
