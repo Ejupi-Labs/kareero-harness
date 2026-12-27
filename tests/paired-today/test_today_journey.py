@@ -113,7 +113,7 @@ class TodayControls(unittest.TestCase):
                       "browser-replaced-during-manual", "manual-no-expansion", "manual-crossed-guidance",
                       "browser-no-expansion", "browser-contradiction", "manual-replaced-during-browser",
                       "capture", "duplicate-action", "manual-fact", "manual-action",
-                      "duplicate-fact", "extra-article", "missing-article", "changed-branch",
+                      "duplicate-fact", "extra-article", "missing-article", "changed-branch", "replaced-while-reading",
                       "changed-focused-summary", "unproved-ancestry", "deep-wrapper",
                       "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
             with self.subTest(fault=fault):
@@ -198,7 +198,7 @@ class TodayControls(unittest.TestCase):
                                 rows.append(row("", "section", path=wrapper))
                             article = (*wrapper, 0)
                         if fault != "missing-article":
-                            rows.append(row("", "article", path=article))
+                            rows.append(row("", "article", path=article, native_article=object()))
                         rows.append(row(journey.TITLE, "heading", path=(*article, 0)))
                         action = (0, 2, 2) if fault == "manual-action" else (*article, 1)
                         rows.append(row(name, "push button", ACTION, path=action))
@@ -221,6 +221,12 @@ class TodayControls(unittest.TestCase):
                 window.wait.side_effect = wait
                 window.focus.side_effect = focus
                 window.key.side_effect = key
+                if fault == "replaced-while-reading":
+                    def replace_article(*args, **kwargs):
+                        original, = [item for item in rows if item["role"] == "article"]
+                        original["native_article"] = object()
+
+                    window.observe.side_effect = replace_article
                 expected = (2, None)
                 if fault in (None, "wrapped", "expandable", "mixed-closed-states"):
                     journey.reopen_original_listing(window, STAMP)
@@ -244,9 +250,13 @@ class TodayControls(unittest.TestCase):
                         "browser-contradiction": (2, "today-linked-evidence-state"),
                         "manual-replaced-during-browser": (2, "today-linked-evidence-owner"),
                         "changed-branch": (2, "today-linked-evidence-owner"),
+                        "replaced-while-reading": (2, "today-linked-evidence-owner"),
                     }.get(fault, (2, "today-linked-evidence"))
                     self.assertEqual(raised.exception.reason, expected[1])
-                    window.observe.assert_not_called()
+                    if fault == "replaced-while-reading":
+                        window.observe.assert_called_once()
+                    else:
+                        window.observe.assert_not_called()
                 self.assertEqual(dispatched, [journey.MANUAL_EMPTY, journey.ODOO_GROUP][:expected[0]])
 
 
