@@ -341,8 +341,15 @@ class ResultFrameWindow(KeyboardWindow):
                 # The exact action and acknowledgment exist in every frame.
                 # A lookalike or neighbor's carrier cannot prove their ownership.
                 owner_role = "section" if kind == "wrong-role" else "article"
-                nodes.append(row(path, owner_role, name,
-                                 labelled_by="Another listing" if kind == "unavailable" else None))
+                label = {}
+                if kind in (None, "crossed-label", "nested-action"):
+                    label_path = (0, 1, 2) if kind == "crossed-label" else (*path, 0)
+                    label = dict(labelled_by=title, label_path=label_path)
+                elif kind == "unavailable":
+                    label = dict(labelled_by="Another listing")
+                nodes.append(row(path, owner_role, name, **label))
+                if kind == "crossed-label":
+                    nodes.append(row((0, 1, 2), "heading", title))
                 if kind not in ("missing", "hidden-title"):
                     nodes.append(row((0, 1, 2) if kind == "foreign-title" else (*path, 0), "heading", title))
                 if kind == "hidden-title":
@@ -352,6 +359,9 @@ class ResultFrameWindow(KeyboardWindow):
                     nodes.extend((row(duplicate, "article", title), row((*duplicate, 0), "heading", title)))
                 if kind == "foreign-action":
                     nodes.append(row((0, 1, 3), "button", control, focused=control == action))
+                elif kind == "nested-action":
+                    nodes.append(row((*path, 1), "article", "Another listing"))
+                    nodes.append(row((*path, 1, 0), "button", control, focused=control == action))
                 else:
                     nodes.append(row((*path, 1), "button", control, focused=control == action))
                 nodes.append(row((0, 1, 4) if kind == "foreign-reference" else (*path, 2), "paragraph", status))
@@ -414,6 +424,7 @@ class NativeResultOwnership(unittest.TestCase):
                     for defect, reason in (
                         ("anonymous", "article-owner"), ("wrong-name", "article-owner"),
                         ("wrong-role", "article-owner"), ("foreign-title", "article-owner"),
+                        ("crossed-label", "article-owner"),
                         ("missing", "title-missing"), ("hidden-title", "title-missing"),
                         ("non-page", "non-page"), ("foreign-terminal", "title-missing"),
                         ("duplicate-terminal", "title-missing"), ("hidden-terminal", "title-missing"),
@@ -434,7 +445,8 @@ class NativeResultOwnership(unittest.TestCase):
         for origin in ("opportunities", "agent"):
             for title, task, action in zip(ResultFrameWindow.titles, ("save", "keep"),
                                            ResultFrameWindow.actions, strict=True):
-                for defect, suffix in (("foreign-action", ""), ("foreign-reference", "-reference")):
+                for defect, suffix in (("foreign-action", ""), ("nested-action", ""),
+                                       ("foreign-reference", "-reference")):
                     with self.subTest(origin=origin, task=task, defect=defect):
                         window = ResultFrameWindow(visit="opened", title=title, defect=defect)
                         with self.assertRaises(JourneyFailure) as failure:
