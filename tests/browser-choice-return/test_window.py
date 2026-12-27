@@ -109,6 +109,94 @@ for (const fault of ['none', 'focus', 'missed', 'synthetic', 'other']) check(fau
                          b'{"phase":"startup","reason":"pending"}\n')
 
 
+class PrivateRootTests(unittest.TestCase):
+    def test_require_the_detached_root_and_only_empty_system_mount(self):
+        from window import private_mounts
+        root = '4 3 0:20 / / rw,nosuid,nodev - tmpfs tmpfs rw\n'
+        tree = '6 4 0:21 / /sys ro,nosuid,nodev,noexec - tmpfs tmpfs ro\n'
+        private_mounts(root + tree + '7 4 0:22 / /proc rw,nosuid,nodev,noexec - proc proc rw\n')
+        for change in (root, tree, root + tree * 2, root + tree + 'invalid\n',
+                       root + tree.replace('tmpfs tmpfs', 'sysfs sysfs'),
+                       root + tree.replace('ro,', 'rw,'), root.replace(',nodev', '') + tree,
+                       root + tree + tree.replace('/sys ', '/sys/dev '),
+                       root + tree + tree.replace('/sys ', '/dev/tty '),
+                       root + tree.replace('/ /sys ', '/subtree /sys ')):
+            with self.subTest(change=change), self.assertRaises(Refused):
+                private_mounts(change)
+
+    def test_no_terminal_session_descriptor_or_usable_node(self):
+        import os
+        import stat
+        from types import SimpleNamespace
+        from window import detached_display, sealed_terminal
+        task = f'{os.getpid()} (viewer) check) R 1 1 1 0 0'
+        detached_display(task, (False, False, False))
+        for text, attached in ((task, True), (task[:-3] + '8 0', False), ('', False), ('0 (viewer) R 1 1 1 0', False)):
+            with self.assertRaises(Refused):
+                detached_display(text, (False, attached))
+        expected = dict(st_uid=0, st_gid=0, st_rdev=os.makedev(5, 0), st_mode=stat.S_IFCHR, st_dev=40, st_nlink=1)
+        root = SimpleNamespace(st_dev=40)
+        sealed_terminal(root, SimpleNamespace(**expected), False)
+        with self.assertRaises(Refused):
+            sealed_terminal(root, SimpleNamespace(**expected), True)
+        for key, value in (('st_uid', 1), ('st_gid', 1), ('st_mode', stat.S_IFREG),
+                           ('st_mode', stat.S_IFCHR | 0o400), ('st_rdev', os.makedev(5, 1)),
+                           ('st_dev', 41), ('st_nlink', 2)):
+            with self.assertRaises(Refused):
+                sealed_terminal(root, SimpleNamespace(**(expected | {key: value})), False)
+
+    def test_only_the_five_empty_directories_are_available(self):
+        from pathlib import Path
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from window import SYSTEM_LEAVES, empty_system
+        system = Path('/sys')
+        info = dict(st_dev=2, st_mode=stat.S_IFDIR | 0o555, st_uid=0, st_gid=0)
+        with patch.object(Path, 'lstat', return_value=SimpleNamespace(**info)) as inspect, \
+                patch('os.listdir') as listing:
+            listing.side_effect = lambda path: SYSTEM_LEAVES if path == system else []
+            empty_system(system)
+            for key, value in (('st_uid', 1), ('st_gid', 2), ('st_mode', stat.S_IFLNK | 0o555),
+                               ('st_mode', stat.S_IFDIR | 0o755)):
+                inspect.return_value = SimpleNamespace(**(info | {key: value}))
+                with self.assertRaises(Refused):
+                    empty_system(system)
+            inspect.return_value = SimpleNamespace(**info)
+            for children, contents in ((SYSTEM_LEAVES[:-1], []), ((*SYSTEM_LEAVES, 'host'), []),
+                                       (SYSTEM_LEAVES, ['device'])):
+                listing.side_effect = lambda path: children if path == system else contents
+                with self.assertRaises(Refused):
+                    empty_system(system)
+
+    def test_no_display_after_a_refusal(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from window import sandbox_probe
+        with patch('window.renderer_filesystems', side_effect=Refused('sandbox')), \
+                patch('subprocess.run') as run, self.assertRaises(Refused):
+            sandbox_probe()
+        run.assert_not_called()
+        with patch('window.renderer_filesystems') as validate, \
+                patch('subprocess.run', side_effect=subprocess.TimeoutExpired('probe', 4)) as run, \
+                self.assertRaises(subprocess.TimeoutExpired):
+            sandbox_probe()
+        validate.assert_called_once_with()
+        self.assertEqual(run.call_args.args[0][-2:], ['--', '/usr/bin/true'])
+        self.assertEqual(run.call_args.kwargs['timeout'], 4)
+        self.assertTrue(run.call_args.kwargs['check'])
+        self.assertTrue(run.call_args.kwargs['close_fds'])
+        with patch('window.renderer_filesystems') as validate, patch('subprocess.run') as run:
+            sandbox_probe()
+        self.assertEqual(validate.call_count, 2)
+        run.assert_called_once()
+        shell = Path(__file__).with_name('display.sh').read_text('ascii')
+        self.assertIn("set -Eeuo pipefail", shell)
+        self.assertIn("trap 'exit \"$stage\"' ERR", shell)
+        self.assertLess(shell.index('sandbox_probe()'), shell.index('Xvfb "$DISPLAY"'))
+        self.assertLess(shell.index('sandbox_probe()'), shell.index('/visit/check/window.py'))
+
+
 class RendererEntryTests(unittest.TestCase):
     def test_records_both_request_and_return_orders_without_regression(self):
         from window import RendererLoad, START

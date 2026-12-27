@@ -23,6 +23,20 @@ test -x /usr/bin/bwrap
 test -x /usr/bin/xdg-dbus-proxy
 test -w result/status
 mkdir -p -m700 "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME/.local"
+stage=44
+/usr/bin/python3 -ISB - <<'CHECK'
+import sys
+sys.path.insert(0, '/visit/check')
+from window import renderer_filesystems
+renderer_filesystems()
+CHECK
+stage=45
+/usr/bin/python3 -ISB - <<'CHECK'
+import sys
+sys.path.insert(0, '/visit/check')
+from window import sandbox_probe
+sandbox_probe()
+CHECK
 stage=39
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
 Xvfb "$DISPLAY" -auth "$XAUTHORITY" -nolisten tcp -screen 0 1280x900x24 -noreset &

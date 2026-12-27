@@ -191,6 +191,76 @@ return {width: innerWidth, height: innerHeight, dark: matchMedia('(prefers-color
 """
 
 
+SYSTEM_LEAVES = ('block', 'bus', 'class', 'dev', 'devices')
+
+
+def private_mounts(records):
+    # Only the detached visit root and a second empty, sealed tmpfs are eligible.
+    seen = set()
+    for line in records.splitlines():
+        left, separator, right = line.partition(' - ')
+        fields, device = left.split(), right.split()
+        require(separator and len(fields) >= 6 and len(device) == 3, 'sandbox')
+        path = fields[4]
+        require(not path.startswith('/sys/') and path not in ('/dev', '/dev/tty'), 'sandbox')
+        if path not in ('/', '/sys'):
+            continue
+        required = {'ro', 'nosuid', 'nodev', 'noexec'} if path == '/sys' else {'rw', 'nosuid', 'nodev'}
+        require(path not in seen and fields[3] == '/' and device[:2] == ['tmpfs', 'tmpfs']
+                and required <= set(fields[5].split(',')), 'sandbox')
+        seen.add(path)
+    require(seen == {'/', '/sys'}, 'sandbox')
+
+
+def detached_display(task, descriptors):
+    # The comm field can contain spaces and closing parentheses.
+    name, separator, tail = task.rpartition(') ')
+    fields = tail.split()
+    require(separator and name.startswith(str(os.getpid()) + ' (') and len(fields) >= 5
+            and fields[4] == '0' and not any(descriptors), 'sandbox')
+
+
+def sealed_terminal(root, node, accessible):
+    require(node.st_mode == stat.S_IFCHR and node.st_rdev == os.makedev(5, 0)
+            and node.st_dev == root.st_dev and node.st_nlink == 1
+            and node.st_uid == node.st_gid == 0 and not accessible, 'sandbox')
+
+
+def empty_system(system):
+    parent = system.lstat()
+    require(set(os.listdir(system)) == set(SYSTEM_LEAVES), 'sandbox')
+    for path in (system, *(system / name for name in SYSTEM_LEAVES)):
+        info = path.lstat()
+        require(info.st_mode == stat.S_IFDIR | 0o555 and info.st_uid == info.st_gid == 0
+                and info.st_dev == parent.st_dev and (path == system or not os.listdir(path)), 'sandbox')
+
+
+def renderer_filesystems():
+    require(os.getuid() == os.geteuid() == os.getgid() == os.getegid() == 61004
+            and not os.getgroups(), 'sandbox')
+    private_mounts(Path('/proc/self/mountinfo').read_text(encoding='ascii'))
+    detached_display(Path('/proc/self/stat').read_text(encoding='ascii'),
+                     [os.isatty(int(fd)) for fd in os.listdir('/proc/self/fd')])
+    sealed_terminal(os.lstat('/'), os.lstat('/dev/tty'),
+                    os.access('/dev/tty', os.R_OK) or os.access('/dev/tty', os.W_OK))
+    empty_system(Path('/sys'))
+
+
+def sandbox_probe():
+    renderer_filesystems()
+    command = ['/usr/bin/bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--unshare-ipc',
+               '--unshare-uts', '--new-session', '--die-with-parent', '--ro-bind', '/usr', '/usr',
+               '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--dev', '/dev',
+               '--proc', '/proc']
+    for name in SYSTEM_LEAVES:
+        path = '/sys/' + name
+        command.extend(('--ro-bind', path, path))
+    subprocess.run([*command, '--', '/usr/bin/true'], check=True, timeout=4, close_fds=True,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={'PATH': '/usr/bin', 'LC_ALL': 'C'}, cwd='/')
+    renderer_filesystems()
+
+
 def configure_view(preferences):
     # These are the WebKitGTK properties supported by the production API.
     # A missing property or an ineffective assignment cannot qualify a visit.

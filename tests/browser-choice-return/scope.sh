@@ -25,6 +25,15 @@ mount -t tmpfs -o size=768M,nosuid,nodev,mode=755 tmpfs "$case_root/root"
 mount --make-private "$case_root/root"
 cd "$case_root/root"
 install -d -m755 etc etc/dbus-1 run var/cache var/lib/dbus var/lib/xkb dev proc sys visit
+stage=43
+# These directories belong to this mount namespace. No host system tree is visible.
+mount -t tmpfs -o size=1M,mode=555,nosuid,nodev,noexec tmpfs sys
+install -d -m555 sys/block sys/bus sys/class sys/dev sys/devices
+mount -o remount,ro,nosuid,nodev,noexec tmpfs sys
+# The standard sandbox device list includes a controlling terminal entry.
+# No user has access and the visit root has the nodev mount flag.
+mknod -m 000 dev/tty c 5 0
+stage=32
 install -d -m1777 tmp tmp/.X11-unix dev/shm
 mount -t tmpfs -o size=192M,nosuid,nodev,noexec,mode=1777 tmpfs dev/shm
 mount -t proc -o nosuid,nodev,noexec proc proc

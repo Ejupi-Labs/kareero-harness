@@ -38,7 +38,8 @@ JOBS = ('regular', 'compact')
 VISITS = (('keyboard', 'changed'), ('keyboard', 'same'), ('pointer', 'changed'), ('pointer', 'same'))
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
-          38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement'}
+          38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
+          43: 'private-system-tree', 44: 'private-display-account', 45: 'sandbox-device-setup'}
 
 
 class Stopped(Exception):
