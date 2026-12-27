@@ -607,6 +607,7 @@ class FirefoxTransferTests(unittest.TestCase):
             (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-initial-facts', 1),
             (draft, opened, [earlier, button], 'goal-reopen-final-prepare', 1),
             (draft, [], opened, 'goal-reopen-opened', 1),
+            (draft, opened, [], 'goal-reopen-opened', 1),
             (draft, [draft, opened], opened, None, 1),
             (draft, [draft, check.CheckFailure('goal-reopen-opened')], opened, 'goal-reopen-opened', 1),
             (draft, [opened[0], dict(opened[1], native_button=object()), *opened[2:]],
@@ -655,6 +656,11 @@ class FirefoxTransferTests(unittest.TestCase):
                         self.assertEqual(window.observe.call_args.args,
                                          (visit.TITLE, visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))
                 self.assertEqual(activated.call_args_list, [call('Return')] * returns)
+                if final == []:
+                    window.observe.assert_called_once()
+                    self.assertEqual(window.observe.call_args.args,
+                                     (visit.TITLE, visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))
+                    self.assertEqual(window.snapshot.call_count, 2)
                 if not returns:
                     window.observe.assert_not_called()
                 window.disclose.assert_not_called()
