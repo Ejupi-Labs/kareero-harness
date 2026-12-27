@@ -157,6 +157,65 @@ class TrialControls(unittest.TestCase):
                     "reason": reason if accepted else "driver",
                 })
 
+    def test_agent_label_findings_only_survive_the_agent_entry_and_phase(self):
+        from controlled_build import TrialFailure, read_result
+        from installed_session import _step
+        from journey_protocol import NativeReadFailure, checked_task
+
+        cuts = {("agent", "preview"), ("agent", "kept"),
+                ("opportunities", "forgotten"), ("opportunities", "acknowledged")}
+        for origin in ("agent", "opportunities"):
+            for phase in ("preview", "kept", "forgotten", "acknowledged"):
+                for source, issue, known in (
+                    ("checkbox", "target-binding", True), ("heading", "state", True),
+                    ("article", "child-count", True), ("region", "target-role", True),
+                    ("other", "interface", True), ("control", "relation-duplicate", True),
+                    ("private-source", "target-binding", False), ("checkbox", "private-issue", False),
+                ):
+                    reason = f"agent-heading-native-label-{source}-{issue}"
+                    accepted = known and (origin, phase) in cuts
+                    with self.subTest(origin=origin, phase=phase, reason=reason):
+                        self.assertEqual(trial.accepts_failure(phase, reason, origin=origin), accepted)
+                        self.assertFalse(trial.accepts_failure(phase, reason))
+                        raw = json.dumps({"outcome": "INCOMPLETE", "origin": origin, "phase": phase,
+                                          "reason": reason}).encode() + b"\n"
+                        with self.assertRaises(TrialFailure) as outer:
+                            read_result(raw, origin, 1)
+                        self.assertEqual(outer.exception.args, (phase, reason) if accepted else ("unconfirmed",))
+
+                        def failed_read():
+                            raise NativeReadFailure("native-label", label_detail="conflict",
+                                                    label_issue=issue, label_source=source)
+
+                        def fail(*_):
+                            with _step(phase, "driver", origin=origin):
+                                checked_task("agent-heading", failed_read)
+
+                        output = io.StringIO()
+                        self.assertEqual(trial.main([origin, *PIN_ARGS[1:]], trial=fail, output=output), 1)
+                        self.assertEqual(json.loads(output.getvalue()), {
+                            "origin": origin, "outcome": "INCOMPLETE", "phase": phase,
+                            "reason": (reason if accepted else
+                                       "agent-heading-native-label" if not known and (origin, phase) in cuts
+                                       else "driver"),
+                        })
+
+    def test_label_finding_keeps_historical_search_and_unrelated_failures(self):
+        from journey_protocol import JourneyFailure, NativeReadFailure, checked_task
+
+        def failed_read():
+            raise NativeReadFailure("native-label", label_detail="conflict",
+                                    label_source="checkbox", label_issue="name-mismatch")
+
+        for task, expected in (("search-heading", "search-heading-native-label-conflict"),
+                               ("search-keep", "search-keep-native-label-conflict"),
+                               ("goal-heading", "goal-heading-native-label"),
+                               ("agent-heading", "agent-heading-native-label-checkbox-name-mismatch")):
+            with self.subTest(task=task), self.assertRaises(JourneyFailure) as failure:
+                checked_task(task, failed_read)
+            self.assertEqual(failure.exception.reason, expected)
+        self.assertTrue(trial.accepts_failure("kept", "agent-heading-native-label", origin="agent"))
+
     def test_preserves_only_closed_session_failure_reasons(self):
         class SessionFailure(Exception):
             def __init__(self, phase, reason):

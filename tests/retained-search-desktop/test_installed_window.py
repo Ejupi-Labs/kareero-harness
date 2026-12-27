@@ -263,6 +263,60 @@ class InstalledIdentityTests(unittest.TestCase):
                     self.assertEqual(failure.exception.label_detail, expected)
                 self.assertNotIn("private", str(failure.exception))
 
+    def test_first_native_label_predicate_reports_only_the_fixed_source_and_issue(self):
+        for fault, source, issue, legacy in (
+            ("duplicate", "checkbox", "relation-duplicate", "duplicate"),
+            ("cardinality", "checkbox", "relation-count", "cardinality"),
+            ("off-frame", "checkbox", "target-binding", "conflict"),
+            ("aliased", "checkbox", "target-binding", "conflict"),
+            ("target role", "checkbox", "target-role", "conflict"),
+            ("editable", "checkbox", "target-editable", "conflict"),
+            ("nonliteral", "checkbox", "nonliteral", "literal"),
+            ("name mismatch", "checkbox", "name-mismatch", "conflict"),
+            ("child count", "checkbox", "child-count", "conflict"),
+            ("child shape", "checkbox", "child-shape", "conflict"),
+            ("visibility", "checkbox", "visibility", "conflict"),
+            ("missing text", "checkbox", "missing-text", "literal"),
+            ("bridge", "other", "interface", "bridge"),
+        ):
+            with self.subTest(fault=fault):
+                frame, _, control, keep, wrapper, literal, keep_label = self.search_form()
+                if fault == "duplicate":
+                    control.getRelationSet = Mock(return_value=control.getRelationSet() * 2)
+                elif fault == "cardinality":
+                    control.labels = (wrapper, keep_label)
+                elif fault == "off-frame":
+                    control.labels = (NativeNode("label", "private"),)
+                elif fault == "aliased":
+                    frame.children += (wrapper,)
+                elif fault == "target role":
+                    wrapper.role = "push button"
+                elif fault == "editable":
+                    wrapper.states += ("EDITABLE",)
+                elif fault == "nonliteral":
+                    literal.text = "\ufffc"
+                elif fault == "name mismatch":
+                    control.name = "private"
+                elif fault == "child count":
+                    wrapper.children += (NativeNode("static", "private"),)
+                elif fault == "child shape":
+                    wrapper.children = (control, NativeNode("push button", "private"))
+                elif fault == "visibility":
+                    literal.states = ()
+                elif fault == "missing text":
+                    wrapper.children = (control,)
+                elif fault == "bridge":
+                    control.role = "made up private role"
+                    control.getRelationSet = Mock(side_effect=RuntimeError("private"))
+                library = native_library()
+                library.STATE_EDITABLE = "EDITABLE"
+                with self.assertRaisesRegex(NativeReadFailure, "^native-label$") as failure:
+                    _native_rows(frame, library, lambda pid: pid == _PID)
+                self.assertEqual(failure.exception.label_detail, legacy)
+                self.assertEqual(failure.exception.label_source, source)
+                self.assertEqual(failure.exception.label_issue, issue)
+                self.assertNotIn("private", str(failure.exception))
+
     def test_refuses_equal_count_replacement_of_the_literal_child(self):
         class ChangedLabel(NativeNode):
             def __getitem__(self, index):
