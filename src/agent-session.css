@@ -12,6 +12,7 @@
 .agent-session .button[aria-disabled='true'] { color: var(--muted); background: var(--canvas); border-color: var(--border); cursor: default; }
 .agent-check { display: flex; gap: .65rem; width: fit-content; margin-top: .55rem; font-weight: 400; align-items: baseline; }
 .agent-check input { flex: none; width: auto; accent-color: var(--action); }
+.agent-check > label { min-inline-size: 0; overflow-wrap: anywhere; font-weight: inherit; }
 .agent-history, .agent-record { margin-top: 1rem; }
 .agent-record { padding: .9rem 0 0; border-top: 1px solid var(--border); }
 .agent-record h3, .agent-record h4 { overflow-wrap: anywhere; }

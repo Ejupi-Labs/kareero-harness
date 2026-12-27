@@ -142,6 +142,8 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
 
+let nextAgentChoiceLabel = 0;
+
 export function mountAgentSession(host: HTMLElement, options: Options) {
   const { goal, adapter, view } = options;
   const doc = host.ownerDocument;
@@ -242,11 +244,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     control.dataset.agentFocus = control.id;
     return box;
   }
-  function checkbox(label: string) {
-    const wrap = el('label', undefined, 'agent-check');
+  function checkbox(labelText: string) {
+    const wrap = el('div', undefined, 'agent-check');
     const input = el('input');
     input.type = 'checkbox';
-    wrap.append(input, doc.createTextNode(label));
+    input.id = 'agent-choice-' + ++nextAgentChoiceLabel;
+    const label = el('label', labelText);
+    label.htmlFor = input.id;
+    wrap.append(input, label);
     return { wrap, input };
   }
   function facts(pairs: [string, string][]) {
