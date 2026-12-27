@@ -45,3 +45,9 @@ T001 gates all implementation and test work. After T002, add the native checks b
 
 - [ ] T016 Follow [Review the recorded runs of one saved search](contracts/review-recorded-search-runs.md) after independent review. Bind the read-only run pages to the checked goal and current plan, find an older blocker independently of recent history, and disclose saved title and domain only on an explicit result read.
 - [ ] T017 Verify the native boundaries, renderer, mounted interaction and the installed return to the exact card including a delayed check, a changed plan, cold restart, compact layouts and accessible feedback. Keep worker, provider and delivery actions outside the read.
+
+## Review one scheduled occurrence
+
+- [ ] Independently review the [due search contract](contracts/review-one-due-search.md) before implementation. Protect the passive activity list and the existing Agent and worker paths.
+- [ ] Recheck one scheduled occurrence and display its query, limits, authorization and connection in a separate review. Use one explicit goal-scoped run and preserve uncertainty on return.
+- [ ] Exercise the mounted list, actual native adapters with controlled replies, competing claims, keyboard and delayed feedback. Verify the compact and ordinary running screens, independent code and visual review, repository checks and installed acceptance before integration.
