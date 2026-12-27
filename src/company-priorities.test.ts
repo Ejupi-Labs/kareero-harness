@@ -225,7 +225,7 @@ it('preserves edits on failed review and asks the original departure to keep or 
 it('shows exact scoped accounts and wider context, and treats namesakes and zero balances separately', async () => {
   const original = view(assessed);
   original.comparison.splice(1, 0,
-    { label: 'Alder Lab', authorityUrl: 'https://alder-lab.example', attention: 0, components: assessed.components } });
+    { label: 'Alder Lab', authorityUrl: 'https://alder-lab.example', attention: 0, components: assessed.components });
   const api = port(async () => original);
   await opened(api);
   expect(host.textContent).toContain('Attention balance +1');
