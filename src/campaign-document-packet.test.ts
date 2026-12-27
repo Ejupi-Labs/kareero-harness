@@ -17,7 +17,10 @@ const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve()
 let root: HTMLElement;
 let controller: ReturnType<typeof createCampaignPacket>;
 function button(key: string) { const result = root.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`); if (!result) throw new Error(`Missing ${key}`); return result; }
-function setup(onReviewEmail?: (packet: PacketReceipt) => void) {
+function setup(
+  onReviewEmail?: (packet: PacketReceipt) => void,
+  savedCv?: Parameters<typeof createCampaignPacket>[0]['savedCv'],
+) {
   const service: CampaignPacketService = {
     documents: vi.fn().mockResolvedValue(available({ documents: [file], nextBefore: null })),
     list: vi.fn().mockResolvedValue(available({ packets: [], nextBefore: null })),
@@ -26,13 +29,51 @@ function setup(onReviewEmail?: (packet: PacketReceipt) => void) {
     save: vi.fn().mockResolvedValue(available(receipt('saved'))),
     check: vi.fn().mockResolvedValue({ outcome: 'observed', value: receipt('saved') }),
   };
-  const announce = vi.fn(); controller = createCampaignPacket({ context, service, onBack: vi.fn(), onReviewEmail, announce, deadlineMs: 20 }); controller.mount(root); return { service, announce };
+  const announce = vi.fn(); controller = createCampaignPacket({ context, service, savedCv, onBack: vi.fn(), onReviewEmail, announce, deadlineMs: 20 }); controller.mount(root); return { service, announce };
 }
 function choose() { const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]'); if (!checkbox) throw new Error('Missing document'); checkbox.click(); root.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click(); }
 beforeEach(() => { root = document.createElement('main'); document.body.append(root); });
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it.each(['ordinary', 'local'] as const)('keeps the saved CV caption apart from its reader after an %s review', async kind => {
+    const read = vi.fn(), compare = vi.fn(), onReviewEmail = vi.fn();
+    const { service } = setup(onReviewEmail, { read, compare });
+    const reviewed = receipt();
+    if (kind === 'local') reviewed.binding.localPreparation = 'edited_cv';
+    vi.mocked(service.review).mockResolvedValueOnce(available(reviewed));
+    vi.mocked(service.save).mockResolvedValueOnce(available({ ...reviewed, state: 'saved' }));
+    await flush();
+    choose();
+    button('start').click();
+    await flush();
+    expect(button('review').textContent).toBe('Review your packet');
+    button('save').click();
+    await flush();
+
+    const heading = button('review');
+    const card = heading.closest('section')!;
+    expect(heading.textContent).toBe('Saved packet');
+    expect(heading.id).not.toBe('');
+    expect(card.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(root.querySelectorAll(`[id="${heading.id}"]`)).toHaveLength(1);
+    const members = card.querySelectorAll(':scope > ul > li');
+    expect(members).toHaveLength(1);
+    const caption = members[0].firstElementChild!;
+    expect(caption.matches('p')).toBe(true);
+    expect(caption.textContent).toBe(`${file.filename} · CV · Version ${file.fileVersionId} · ${file.contentDigest}`);
+    expect(caption.matches('[hidden], [aria-hidden], [tabindex]')).toBe(false);
+    expect(caption.childElementCount).toBe(0);
+    const opener = button('read-cv-' + file.fileVersionId);
+    expect(caption.nextElementSibling?.contains(opener)).toBe(true);
+    expect(opener.getAttribute('aria-label')).toBe(`Read saved CV · ${file.filename} · Version ${file.fileVersionId}`);
+    expect(opener.getAttribute('aria-expanded')).toBe('false');
+    expect(opener.disabled).toBe(false);
+    expect(card.querySelector('[data-packet-focus="review-gmail"]') !== null).toBe(kind === 'ordinary');
+    expect(service.save).toHaveBeenCalledExactlyOnceWith(reviewed.operation);
+    for (const action of [read, compare, onReviewEmail]) expect(action).not.toHaveBeenCalled();
+  });
+
   it('reviews a locally assessed Panta source without substituting a campaign ID',async()=>{
     const local:PacketContext={pantaContextId:id(20),assessmentId:context.assessmentId,selection:context.selection};
     const reviewed=receipt(); delete reviewed.binding.campaignId; reviewed.binding.pantaContextId=id(20);
@@ -270,7 +311,10 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
         await press('save');
         const saved = button('review');
         expect(saved.textContent).toBe('Saved packet');
-        expect([...saved.closest('section')!.querySelectorAll('ul > li')].map(item => item.textContent)).toEqual(captions);
+        const savedCard = saved.closest('section')!;
+        expect(savedCard.getAttribute('aria-labelledby')).toBe(saved.id);
+        expect([...savedCard.querySelectorAll('ul > li > p:first-child')].map(item => item.textContent)).toEqual(captions);
+        expect([...savedCard.querySelectorAll('ul > li')].map(item => item.textContent)).toEqual(captions);
         expect(service.save).toHaveBeenCalledExactlyOnceWith(reviewed.operation);
       },
     );

@@ -233,6 +233,39 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaises(actor.CopyFailure):
                     actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
 
+    def test_reads_the_complete_saved_caption_before_its_own_cv_action(self):
+        def saved_with_caption():
+            tree = card(True)
+            tree[0].update(role='landmark', native_role='landmark', name='Saved packet', label_ids=('title',))
+            member, action = tree[-2:]
+            paragraph = row('caption', 'member', 'paragraph', member['name'])
+            member.update(name='', text=paragraph['name'] + ' ' + action['name'], child_count=2)
+            tree.insert(-1, paragraph)
+            return tree
+
+        tree = saved_with_caption()
+        saved = actor.packet_card(tree, FILE, IDENTITY, True, PACKET)
+        self.assertEqual((saved.packet_id, saved.action['id']), (PACKET, 'action'))
+        for fault in ('digest', 'version', 'extra-member', 'crossed-action', 'second-action', 'other-list'):
+            with self.subTest(fault=fault):
+                tree = saved_with_caption()
+                caption, action = tree[-2:]
+                if fault == 'digest':
+                    caption['name'] = caption['name'].replace(FILE.digest, 'b' * 64)
+                elif fault == 'version':
+                    caption['name'] = caption['name'].replace(FILE.version, PACKET)
+                elif fault == 'extra-member':
+                    tree.append(row('unrelated', 'members', 'list item', 'Extra file'))
+                elif fault == 'crossed-action':
+                    action.update(parent='card', actual_parent='card')
+                elif fault == 'second-action':
+                    tree.append(row('other-action', 'member', 'push button', action['name']))
+                else:
+                    tree.extend([row('unrelated', 'card', 'list'), row('other', 'unrelated', 'list item')])
+                    caption.update(parent='other', actual_parent='other')
+                with self.assertRaises(actor.CopyFailure):
+                    actor.packet_card(tree, FILE, IDENTITY, True, PACKET)
+
     def test_native_review_card_can_project_the_member_in_its_own_text_child(self):
         for item_field in (None, 'name', 'text'):
             with self.subTest(item_field=item_field):
