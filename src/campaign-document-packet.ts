@@ -249,6 +249,9 @@ export function createCampaignPacket(options: Options) {
       exactSavedPacketValue(review, reference.packet) && review.binding.members[memberIndex]?.role === 'cv';
     const reader = mountSavedPacketCvReader({ slot, opener, reference, service: options.savedCv!, current, surface, receiptCurrent,
       checkpoint: retainsSelection => reading?.checkpoint(retainsSelection), continues: readerPress?.continues, deadlineMs: options.deadlineMs,
+      onSuspend() {
+        if (letterReader && surface.contains(letterReader.panel)) letterReader.retirePending();
+      },
       onBack() {
         if (cvReader !== reader) return;
         const canReturn = current();

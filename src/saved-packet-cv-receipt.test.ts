@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApplicationDelivery } from './application-delivery';
 import { fixtureId } from './campaign-cv-draft.test-fixture';
+import { emptyLetterWording } from './campaign-letter-draft';
+import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import { mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
 
 const disposals: Array<() => void> = [];
@@ -22,9 +24,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function fixture() {
+function fixture(data = savedPacketCvFixture()) {
   const delivery = vi.fn<ApplicationDelivery>(async context => ({ context, state: { kind: 'ready' } }));
-  const f = mountSavedPacketFixture(disposals, { applicationDelivery: delivery });
+  const f = mountSavedPacketFixture(disposals, { data, applicationDelivery: delivery });
   const original = f.call.getMockImplementation()!;
   const lookup = vi.fn(async (): Promise<unknown> => ({ reviews: [structuredClone(f.review)], nextBefore: null }));
   f.call.mockImplementation(async (command, args) => command === history ? lookup() : original(command, args));
@@ -45,6 +47,151 @@ function fixture() {
   }
   return { ...f, eligible, choose, visible, lookup, view, delivery };
 }
+
+const readLetters = 'read_saved_campaign_packet_letters';
+const findLetters = 'Find saved letters';
+const openLetter = 'Open letter';
+const openingText = 'I recorded the warehouse deliveries before dispatch.';
+
+function oneLetterWithOriginalCv() {
+  const data = savedPacketCvFixture();
+  data.packet.binding.members = data.packet.binding.members.slice(2);
+  data.reference.memberIndex = 0;
+  const originalPacket = structuredClone(data.packet);
+  const reference = structuredClone(data.reference);
+  const original = { operationId: fixtureId(710), reviewDigest: 'a'.repeat(64) };
+  const anchor = { vacancy: { kind: 'campaign', campaignId: data.earlier.campaignId }, assessment: data.earlier.assessmentId,
+    selection: data.earlier.selection, original };
+  const before = emptyLetterWording();
+  const revision = { id: fixtureId(721), original, parent: null, ordinal: 1, author: 'local_person',
+    savedAt: '2026-12-10T12:30:45Z', before, wording: { ...before, opening: openingText }, changedSlots: ['opening'] };
+  const file = { input: { anchor, revisionId: revision.id },
+    contents: { title: data.packet.binding.source.listingTitle, revision, facts: data.review.draft.request.facts, narrative: null },
+    filename: 'Cover letter.docx', byteLength: 3411, contentDigest: '1'.repeat(64), reviewDigest: '4'.repeat(64) };
+  const pin = { original, revisionId: revision.id, ordinal: 1,
+    origin: { operationId: fixtureId(731), reviewDigest: file.reviewDigest },
+    document: { filename: file.filename, byteLength: file.byteLength, contentDigest: file.contentDigest,
+      fileVersionId: fixtureId(741), format: 'docx', interpretation: 'document', parentVersionId: null, duplicateOf: null } };
+  const listed = { state: 'listed', reference, incomplete: false, items: [{ status: 'saved', pin }] };
+  const opened = { state: 'opened', reference, pin, file };
+  const f = fixture(data);
+  const originalCall = f.call.getMockImplementation()!;
+  const lookup = vi.fn(async (_input: unknown): Promise<unknown> => { throw Error('Unexpected letter lookup'); });
+  f.call.mockImplementation(async (command, args) => command === readLetters ? lookup(args?.input) : originalCall(command, args));
+  const listInput = { action: 'list', reference };
+  const openInput = { action: 'open', reference, pin };
+  function pause() {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise<unknown>(resolve => { finish = resolve; });
+    lookup.mockReturnValueOnce(pending);
+    return finish;
+  }
+  async function find() {
+    lookup.mockResolvedValueOnce(listed);
+    await f.choose(findLetters);
+    await vi.waitFor(() => expect(f.visible(openLetter)).toBeTruthy());
+    expect(lookup).toHaveBeenLastCalledWith(listInput);
+  }
+  function unchanged() {
+    expect(data.packet).toEqual(originalPacket);
+    expect(f.delivery).not.toHaveBeenCalled();
+    f.prohibitWrites();
+  }
+  return { ...f, letterLookup: lookup, listed, opened, listInput, openInput, pause, find, unchanged };
+}
+
+describe.each(['Direct', 'Agent'] as const)('saved letters alongside a CV receipt from %s', path => {
+  it.each([findLetters, openLetter].flatMap(action => ['hidden', 'returned', 'retry'].map(when => ({ action, when }))))(
+    'retires $action when its result arrives during $when', async ({ action, when }) => {
+      const f = oneLetterWithOriginalCv();
+      const owner = await f.eligible(path);
+      const opening = action === openLetter;
+      if (opening) await f.find();
+      const stale = f.pause();
+      const button = await f.choose(action);
+      const reply = opening ? f.opened : f.listed;
+      const expected = opening ? f.openInput : f.listInput;
+      await vi.waitFor(() => expect(f.letterLookup).toHaveBeenLastCalledWith(expected));
+      await f.choose(open);
+      await vi.waitFor(() => expect(f.view()).toBeTruthy());
+      const receiptFocus = document.activeElement;
+      const count = opening ? 2 : 1;
+      expect(button.closest('[inert]')).toBeTruthy();
+      if (when === 'hidden') {
+        stale(reply);
+        await tick();
+        expect(document.activeElement).toBe(receiptFocus);
+      }
+      await f.choose(back);
+      expect(document.activeElement).toBe(owner);
+      if (when === 'returned') {
+        stale(reply);
+        await tick();
+      }
+      expect(document.activeElement).toBe(owner);
+      expect(f.visible(action)).toBe(button);
+      expect(f.root.textContent).toContain('Choose ' + action + ' again.');
+      expect(f.root.textContent).not.toContain(openingText);
+      if (!opening) expect(f.visible(openLetter)).toBeUndefined();
+      expect(f.letterLookup).toHaveBeenCalledTimes(count);
+      const retry = f.pause();
+      await f.choose(action);
+      await vi.waitFor(() => expect(f.letterLookup).toHaveBeenCalledTimes(count + 1));
+      if (when === 'retry') {
+        stale(reply);
+        await tick();
+        expect(document.activeElement).toBe(button);
+        expect(f.root.textContent).not.toContain(openingText);
+        if (!opening) expect(f.visible(openLetter)).toBeUndefined();
+        button.click();
+        await tick();
+        expect(f.letterLookup).toHaveBeenCalledTimes(count + 1);
+      }
+      retry(reply);
+      await vi.waitFor(() => {
+        if (opening) expect(f.root.textContent).toContain(openingText);
+        else expect(f.visible(openLetter)).toBeTruthy();
+      });
+      expect(f.letterLookup.mock.calls.slice(-2)).toEqual([[expected], [expected]]);
+      expect(f.letterLookup).toHaveBeenCalledTimes(count + 1);
+      f.unchanged();
+    });
+
+  it('keeps an already opened separate letter available across the original history receipt', async () => {
+    const f = oneLetterWithOriginalCv();
+    const owner = await f.eligible(path);
+    await f.find();
+    f.letterLookup.mockResolvedValueOnce(f.opened);
+    await f.choose(openLetter);
+    await vi.waitFor(() => expect(f.root.textContent).toContain(openingText));
+    const earlier = f.visible('Back to saved letters');
+    expect(earlier).toBeDefined();
+    await f.choose(open);
+    await vi.waitFor(() => expect(f.view()).toBeTruthy());
+    await f.choose(back);
+    expect(document.activeElement).toBe(owner);
+    expect(f.visible('Back to saved letters')).toBe(earlier);
+    expect(f.root.textContent).toContain(openingText);
+    expect(f.letterLookup.mock.calls).toEqual([[f.listInput], [f.openInput]]);
+    f.unchanged();
+  });
+
+  it('keeps Find active when the CV receipt lookup never opens the receipt', async () => {
+    const f = oneLetterWithOriginalCv();
+    await f.eligible(path);
+    const finish = f.pause();
+    await f.choose(findLetters);
+    f.lookup.mockRejectedValueOnce(Error('No history reply'));
+    await f.choose(open);
+    await vi.waitFor(() => expect(f.lookup).toHaveBeenCalledOnce());
+    await tick();
+    expect(f.view()).toBeNull();
+    finish(f.listed);
+    await vi.waitFor(() => expect(f.visible(openLetter)).toBeTruthy());
+    expect(f.letterLookup.mock.calls).toEqual([[f.listInput]]);
+    f.unchanged();
+  });
+});
 
 describe.each(['Direct', 'Agent'] as const)('saved CV receipt from %s', path => {
   it('moves to the original History receipt without starting setup and returns to a fresh check', async () => {
