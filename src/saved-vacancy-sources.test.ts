@@ -252,4 +252,89 @@ describe('saved vacancy source library', () => {
     expect(action('save-source-definition')?.disabled ?? true).toBe(true);
     expect(operations('save')).toHaveLength(0);
   });
+
+  it.each(['open-filter', 'closed'] as const)('reads native ordering after a new earlier save with the library %s', async state => {
+    const later = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Zoology' };
+    await check();
+    call.mockResolvedValueOnce({ state: 'listed', entries: [later] });
+    library(); await flush();
+    if (state === 'open-filter') set('saved-source-search', later.role);
+    else library();
+    set('saved-source-role', entry.role);
+    call.mockResolvedValueOnce({ state: 'saved', entry, created: true });
+    action('save-source-definition').click(); await flush();
+    expect(operations('list')).toHaveLength(1);
+    call.mockResolvedValueOnce({ state: 'listed', entries: [entry, later] });
+    if (state === 'closed') library();
+    else { set('saved-source-search', ''); action('refresh-saved-sources').click(); }
+    await flush();
+    expect(operations('list')).toHaveLength(2);
+    const choices = root.querySelectorAll<HTMLButtonElement>('[data-action="use-saved-source"]');
+    expect(choices).toHaveLength(2);
+    expect(choices[0].getAttribute('aria-label')).toContain(entry.role + ', item 1');
+    expect(choices[1].getAttribute('aria-label')).toContain(later.role + ', item 2');
+  });
+
+  it('keeps the existing mapping and its selection through a delayed refresh after another save', async () => {
+    const later = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Zoology' };
+    await check(); call.mockResolvedValueOnce({ state: 'listed', entries: [later] });
+    library(); await flush(); set('saved-source-role', entry.role);
+    call.mockResolvedValueOnce({ state: 'saved', entry, created: true });
+    action('save-source-definition').click(); await flush();
+    const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    action('refresh-saved-sources').click();
+    const row = root.querySelector<HTMLElement>('.saved-source-items article')!;
+    const mapping = row.querySelector('details')!; mapping.open = true;
+    const summary = mapping.querySelector('summary')!; summary.focus();
+    const selection = document.getSelection()!; const range = document.createRange();
+    range.selectNodeContents(mapping.querySelector('dd')!); selection.removeAllRanges(); selection.addRange(range);
+    const text = selection.toString(); expect(text).toBeTruthy();
+    pending.resolve({ state: 'listed', entries: [entry, later] }); await flush();
+    const rows = root.querySelectorAll<HTMLElement>('.saved-source-items article');
+    expect(rows[1]).toBe(row); expect(mapping.open).toBe(true);
+    expect(document.activeElement).toBe(summary); expect(selection.toString()).toBe(text);
+    expect(rows[1].querySelector('button')!.getAttribute('aria-label')).toContain(later.role + ', item 2');
+    selection.removeAllRanges();
+  });
+
+  it.each(['wheel', 'depart'] as const)('returns focus only when a pending Use is superseded by %s', async gesture => {
+    set('vacancy-source-definition', 'draft rules'); set('vacancy-source-pages', 'draft pages');
+    library(); await flush(); const original = action('use-saved-source'); original.click();
+    const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    action('confirm-source-replacement').click();
+    const editor = field('vacancy-source-pages');
+    if (gesture === 'wheel') editor.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+    else editor.focus();
+    pending.resolve({ state: 'opened', entry }); await flush();
+    expect(operations('open')).toHaveLength(1);
+    expect(editor.value).toBe('draft pages'); expect(field('vacancy-source-definition').value).toBe('draft rules');
+    expect(document.activeElement).toBe(gesture === 'wheel' ? original : editor);
+  });
+
+  it('marks a failed stale refresh and recovers by one explicit read without losing trial', async () => {
+    const later = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Zoology' };
+    await check(); call.mockResolvedValueOnce({ state: 'listed', entries: [later] }); library(); await flush();
+    set('saved-source-role', entry.role); call.mockResolvedValueOnce({ state: 'saved', entry, created: true });
+    action('save-source-definition').click(); await flush();
+    call.mockResolvedValueOnce({ state: 'unavailable' }); action('refresh-saved-sources').click(); await flush();
+    const notice = root.querySelector<HTMLElement>('.saved-source-notice')!;
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toMatch(/unavailable.*refresh/i);
+    expect(action('use-saved-source').getAttribute('aria-disabled')).toBe('true');
+    expect(field('vacancy-source-pages').value).toBe(pages);
+    call.mockResolvedValueOnce({ state: 'listed', entries: [entry, later] });
+    action('refresh-saved-sources').click(); await flush();
+    expect(operations('list')).toHaveLength(3);
+    expect(root.querySelectorAll('.saved-source-items article')).toHaveLength(2);
+    expect(field('vacancy-source-pages').value).toBe(pages);
+  });
+
+  it('does not read again or duplicate an already listed identical save', async () => {
+    await check(); library(); await flush(); set('saved-source-role', entry.role);
+    call.mockResolvedValueOnce({ state: 'saved', entry, created: false });
+    action('save-source-definition').click(); await flush();
+    library(); library(); await flush();
+    expect(operations('list')).toHaveLength(1);
+    expect(root.querySelectorAll('.saved-source-items article')).toHaveLength(1);
+  });
 });
