@@ -1,5 +1,5 @@
 //! Non-replacing first snapshot publication under the witnessed inspection child.
-use super::super::super::bound_publication::Completion;
+use super::super::super::bound_publication::{Completion, LaunchClaim};
 use super::*;
 use crate::saved_cv_inspection::contract::{sha256, valid_hash};
 
@@ -8,6 +8,62 @@ pub(in crate::saved_cv_inspection::native_custody) const WITNESS: &CStr =
 pub(in crate::saved_cv_inspection::native_custody) const SNAPSHOT: &CStr =
     c"saved-cv-inspection.json";
 pub(super) const TEMPORARY: &CStr = c"saved-cv-inspection-first.tmp";
+pub(super) const LAUNCH_WITNESS: &CStr = c"saved-cv-inspection-launch";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum LaunchEvents {
+    Absent,
+    Created,
+    Written,
+    Ready,
+}
+
+impl LaunchEvents {
+    pub(super) fn observe(&mut self, mask: u32, cookie: u32) -> bool {
+        if cookie != 0 {
+            return false;
+        }
+        *self = match (*self, mask) {
+            (Self::Absent, libc::IN_CREATE) => Self::Created,
+            (Self::Created, libc::IN_MODIFY) => Self::Written,
+            (Self::Written, libc::IN_CLOSE_WRITE) => Self::Ready,
+            _ => return false,
+        };
+        true
+    }
+}
+
+fn launch_witness_bytes(id: Uuid, completion: &str, configuration: &str) -> Result<Vec<u8>> {
+    require(v4(id) && valid_hash(completion) && valid_hash(configuration))?;
+    Ok(format!("{id}\n{completion}\n{configuration}\n").into_bytes())
+}
+
+pub(super) fn write_launch_witness(
+    directory: &File,
+    id: Uuid,
+    completion: &str,
+    configuration: &str,
+    intact: &dyn Fn() -> bool,
+) -> Result<ObjectWitness> {
+    require_absent(directory, LAUNCH_WITNESS)?;
+    let bytes = launch_witness_bytes(id, completion, configuration)?;
+    let witness = create(directory, LAUNCH_WITNESS, &bytes, intact)?;
+    require(intact())?;
+    directory.sync_all().checked()?;
+    check_file(directory, LAUNCH_WITNESS, &witness, &bytes)?;
+    require(intact())?;
+    Ok(witness)
+}
+
+pub(super) fn check_launch_witness(
+    directory: &File,
+    claim: &LaunchClaim<ObjectWitness>,
+    observe: &dyn Fn(&File) -> bool,
+) -> Result<()> {
+    let bytes = launch_witness_bytes(claim.id, &claim.completion_digest, &claim.configuration)?;
+    check_file_observed(directory, LAUNCH_WITNESS, &claim.witness, &bytes, observe)
+}
+
 const MAX_FIRST_SNAPSHOT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Eq, PartialEq)]

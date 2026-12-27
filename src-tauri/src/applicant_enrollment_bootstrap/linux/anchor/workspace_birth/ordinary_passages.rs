@@ -9,9 +9,9 @@ use crate::{
     saved_cv_inspection::{
         contract::{AdmissionRequest, Hash, Id, ReservationResult},
         native_custody::{
-            PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
-            append_required_passages, publish_bound_first_child, read_required_passages,
-            reserve_bound_first_child,
+            LaunchConfiguration, PassageAppend, PassageClaim, PassageConfirmation,
+            PassagePositions, append_required_passages, claim_recorded_child,
+            publish_bound_first_child, read_required_passages, reserve_bound_first_child,
         },
     },
 };
@@ -469,6 +469,114 @@ pub(crate) fn publish_confirmed_first(
         }
         _ => Uncertain,
     }
+}
+
+/// A private, non-cloneable permit tied to the exact original admitted request.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
+)]
+pub(crate) struct LaunchPermit(AdmissionReservation);
+
+impl LaunchPermit {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
+    )]
+    pub(crate) fn spend<T>(self, launch: impl FnOnce(AdmissionReservation) -> T) -> T {
+        launch(self.0)
+    }
+}
+
+/// The only issuing path. Cold Check can verify a claimed record but cannot
+/// mint this permit. Any effect followed by a failed reply remains consumed.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
+)]
+pub(crate) fn claim_confirmed_launch(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &Record,
+    configuration: &LaunchConfiguration<'_>,
+    consent: &dyn Consent,
+    #[cfg(test)] observe: &dyn Fn(&str),
+) -> Result<LaunchPermit, Unconfirmed> {
+    let extract = |record: &Record| {
+        let released = record.seal.released.lock().map_err(|_| Unconfirmed)?;
+        let CheckEvidence::Settled(SettledInspection::Recorded(proof)) = &released.evidence else {
+            return Err(Unconfirmed);
+        };
+        Ok((**proof).clone())
+    };
+    require(expected.seal.current() && consent.current())?;
+    let original = extract(expected)?;
+    require(!original.is_launch_claimed() && configuration.confirms(original.reservation()))?;
+    let pending = check(root, lookup, &|| consent.current()).map_err(|_| Unconfirmed)?;
+    require(pending.seal.identity == expected.seal.identity && extract(&pending)? == original)?;
+    let held = Held::open(root, false).map_err(|_| Unconfirmed)?;
+    let mut claimed = None;
+    let prepared = (|| {
+        let identity = &pending.seal.identity;
+        require(
+            identity.workspace == held.verified.binding
+                && identity.endpoint == held.verified.endpoint
+                && identity.lifecycle == held.verified.lifecycle,
+        )?;
+        let source = held.read_source(lookup).map_err(|_| Unconfirmed)?;
+        let result = (|| {
+            let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+                return Err(Unconfirmed);
+            };
+            require(source.version().binding() == &original.reservation().request.binding)?;
+            observe_custody_child(&held, inspection, false)?;
+            let parent = || held.current();
+            let owner = held.owner(&parent);
+            let source_proof = source
+                .prepare_first_reservation(&owner)
+                .map_err(|_| Unconfirmed)?;
+            let matched = compare(&held.verified.binding, &source, setup.generation)
+                .map_err(|_| Unconfirmed)?;
+            let mut once = Some(());
+            consent.reserve(&mut || {
+                once.take().ok_or(Unconfirmed)?;
+                require(consent.current() && pending.seal.current())?;
+                held.source_current(&source, true)?;
+                let intact = || consent.current() && source.physical_current(&owner).is_ok();
+                claimed = Some(
+                    claim_recorded_child(
+                        &owner,
+                        (source.version(), &matched),
+                        &source_proof,
+                        &original,
+                        configuration,
+                        &intact,
+                        #[cfg(test)]
+                        observe,
+                    )
+                    .map_err(|_| Unconfirmed)?,
+                );
+                Ok(())
+            })?;
+            require(once.is_none())
+        })();
+        let released = release_custody(held, &source);
+        result.and(released)
+    })();
+    prepared?;
+    let claimed = claimed.ok_or(Unconfirmed)?;
+    #[cfg(test)]
+    observe("launch-released-before-reply");
+    let cold = check(root, lookup, &|| consent.current()).map_err(|_| Unconfirmed)?;
+    require(
+        cold.seal.identity == expected.seal.identity
+            && extract(&cold)? == claimed
+            && claimed.is_launch_claimed()
+            && configuration.confirms(claimed.reservation())
+            && cold.seal.current()
+            && consent.current(),
+    )?;
+    Ok(LaunchPermit(claimed.reservation().clone()))
 }
 
 #[cfg(test)]

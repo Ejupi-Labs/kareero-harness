@@ -25,6 +25,10 @@ use std::os::unix::fs::FileExt;
 #[path = "recorded_snapshot.rs"]
 pub(in crate::saved_cv_inspection::native_custody) mod publication;
 
+#[path = "recorded_launch.rs"]
+mod launch;
+pub(crate) use launch::{LaunchConfiguration, claim_recorded_child};
+
 const LOCK: &CStr = c"saved-cv-inspection.lock";
 
 struct Child<'a> {
@@ -43,6 +47,8 @@ struct Child<'a> {
     journal_open: Cell<bool>,
     publication_events: Cell<publication::Events>,
     publishing: Cell<bool>,
+    launch_events: Cell<publication::LaunchEvents>,
+    launching: Cell<bool>,
 }
 
 impl Child<'_> {
@@ -62,6 +68,12 @@ impl Child<'_> {
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
             require(manifest(self.provision)? == self.profile.record)?;
             let events = |mask, cookie, name: &[u8]| {
+                if self.launching.get() && name == publication::LAUNCH_WITNESS.to_bytes() {
+                    let mut events = self.launch_events.get();
+                    let accepted = events.observe(mask, cookie);
+                    self.launch_events.set(events);
+                    return accepted;
+                }
                 if self.publishing.get()
                     && [
                         publication::WITNESS,
@@ -124,6 +136,9 @@ impl Child<'_> {
             }
             if publication == publication::Events::Published {
                 leaves.push(publication::SNAPSHOT.to_str().checked()?);
+            }
+            if self.launch_events.get() != publication::LaunchEvents::Absent {
+                leaves.push(publication::LAUNCH_WITNESS.to_str().checked()?);
             }
             exact_names(self.directory, &leaves)?;
             require((self.live)())
@@ -201,6 +216,11 @@ fn with_child_for_read<T>(
                     && record.version == passages::VERSION
                     && !super::super::leaf_absent(&root, publication::WITNESS.to_str().checked()?)
                     && !super::super::leaf_absent(&root, publication::SNAPSHOT.to_str().checked()?);
+                let claimed = published
+                    && !super::super::leaf_absent(
+                        &root,
+                        publication::LAUNCH_WITNESS.to_str().checked()?,
+                    );
                 let child = Child {
                     workspace,
                     path,
@@ -221,6 +241,12 @@ fn with_child_for_read<T>(
                         publication::Events::Empty
                     }),
                     publishing: Cell::new(false),
+                    launching: Cell::new(false),
+                    launch_events: Cell::new(if claimed {
+                        publication::LaunchEvents::Ready
+                    } else {
+                        publication::LaunchEvents::Absent
+                    }),
                 };
                 let result = child.current().and_then(|_| action(&child));
                 let checked = child.current();
@@ -416,18 +442,23 @@ fn read_unpublished_ledger(
     Ok(value)
 }
 
-#[derive(Eq, PartialEq)]
-#[cfg_attr(test, derive(Clone, Debug))]
+#[derive(Clone, Eq, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct RecordedReservation {
     child: ChildWitnesses,
     provision: ProvisionRecord,
     reservation: AdmissionReservation,
     completion: bound_publication::Completion<ObjectWitness>,
+    claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
 }
 
 impl RecordedReservation {
     pub(crate) fn reservation(&self) -> &AdmissionReservation {
         &self.reservation
+    }
+
+    pub(crate) fn is_launch_claimed(&self) -> bool {
+        self.claim.is_some()
     }
 }
 
@@ -476,7 +507,7 @@ fn read_recorded_ledger(
                 && Some(current_commitment(matched, provision.generation, &rows)?)
                     == reservation.passage_commitment,
         )?;
-        let completion = bound_publication::read_completion::<ObjectWitness>(
+        let publication = bound_publication::read_publication::<ObjectWitness>(
             &tx,
             provision.generation,
             &reservation,
@@ -486,12 +517,19 @@ fn read_recorded_ledger(
         let digest = sha256(&serde_json::to_vec(&reservation).checked()?);
         publication::check_first_snapshot_observed(
             child.directory,
-            &completion,
+            &publication.completion,
             reservation.store_witness,
             &digest,
             &snapshot,
             observe,
         )?;
+        match &publication.claim {
+            Some(claim) => {
+                require(child.launch_events.get() == publication::LaunchEvents::Ready)?;
+                publication::check_launch_witness(child.directory, claim, observe)?;
+            }
+            None => require(child.launch_events.get() == publication::LaunchEvents::Absent)?,
+        }
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .checked()?;
@@ -503,7 +541,8 @@ fn read_recorded_ledger(
             child: child.expected.clone(),
             provision: provision.clone(),
             reservation,
-            completion,
+            completion: publication.completion,
+            claim: publication.claim,
         })
     })();
     let closed = bound.db.close().checked();
@@ -1157,7 +1196,8 @@ pub(crate) fn publish_bound_first_child(
                         )? {
                             SettledInspection::Recorded(record)
                                 if record.reservation == *reservation
-                                    && record.completion == completion =>
+                                    && record.completion == completion
+                                    && !record.is_launch_claimed() =>
                             {
                                 #[cfg(test)]
                                 observe("publication-completed", reservation);

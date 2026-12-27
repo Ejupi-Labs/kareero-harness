@@ -1406,6 +1406,62 @@ mod tests {
     }
 
     #[test]
+    fn word_launch_cas_consumes_only_the_original_completed_phase_two_payload() {
+        use super::bound_publication::{
+            Completion, advance, claim_launch, complete, completion_digest, launch_claim,
+            read_publication,
+        };
+
+        let (_temp, mut db, profile, reservation) = first_publication_ledger();
+        let generation = profile.generation;
+        let completion = Completion {
+            witness: 21u64,
+            snapshot: 22u64,
+            reservation_digest: sha256(&serde_json::to_vec(&reservation).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        advance(&tx, generation, &reservation, ReservationPhase::Unpublished).unwrap();
+        advance(
+            &tx,
+            generation,
+            &reservation,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        let claim =
+            launch_claim(generation, &reservation, &completion, (Uuid::new_v4(), 23)).unwrap();
+        assert!(claim_launch(&tx, generation, &reservation, &completion, &claim).is_err());
+        complete(&tx, generation, &reservation, &completion).unwrap();
+        tx.commit().unwrap();
+        let prior = publication_row(&db);
+        assert_eq!(
+            completion_digest(generation, &reservation, &completion).unwrap(),
+            prior.2
+        );
+
+        let tx = db.transaction().unwrap();
+        assert!(claim_launch(&tx, Uuid::new_v4(), &reservation, &completion, &claim).is_err());
+        assert_eq!(publication_row(&tx), prior);
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(publication_row(&db), prior);
+
+        let tx = db.transaction().unwrap();
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        let current = publication_row(&tx);
+        assert!(claim_launch(&tx, generation, &reservation, &completion, &claim).is_err());
+        assert_eq!(publication_row(&tx), current);
+        tx.commit().unwrap();
+        let recorded = read_publication::<u64>(&db, generation, &reservation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recorded.completion, completion);
+        assert_eq!(recorded.claim, Some(claim));
+        assert_eq!(current.0, prior.0);
+    }
+
+    #[test]
     fn legacy_reservation_keeps_its_encoding_and_cannot_enter_the_bound_publication_path() {
         use super::bound_publication::advance;
 
@@ -1611,9 +1667,9 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
-    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
-    publish_bound_first_child, read_required_passages, read_settled_child,
-    reserve_bound_first_child,
+    ChildWitnesses, LaunchConfiguration, SettledInspection, append_required_passages,
+    claim_recorded_child, create_reserved_child, publish_bound_first_child, read_required_passages,
+    read_settled_child, reserve_bound_first_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

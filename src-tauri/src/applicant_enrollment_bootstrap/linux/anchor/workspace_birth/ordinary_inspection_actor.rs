@@ -509,6 +509,159 @@ fn exercise_bound_publication(
     Some(recorded)
 }
 
+fn exercise_recorded_launch(
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+    goal: &str,
+    receipt: &Value,
+) {
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent, check,
+            passages::{claim_confirmed_launch, qualify_recorded_reservation},
+        },
+    };
+    use crate::saved_cv_inspection::native_custody::{LaunchConfiguration, SettledInspection};
+
+    struct LiveConsent;
+    impl Consent for LiveConsent {
+        fn current(&self) -> bool {
+            true
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let child = root.join("saved-cv-inspection");
+    let names = [
+        "saved-cv-inspection-custody.sqlite3",
+        "saved-cv-inspection.json",
+        "saved-cv-inspection-admission",
+        "saved-cv-inspection-launch",
+    ];
+    let bytes = || {
+        names.map(|name| match std::fs::read(child.join(name)) {
+            Ok(raw) => Some(sha256(&raw)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot read retained test evidence: {error}"),
+        })
+    };
+    let before = bytes();
+    assert!(check(root, peer, &|| true).is_err());
+    if mode == "launch-cold-unresolved" {
+        assert!(check(root, original, &|| true).is_err());
+        assert_eq!(before, bytes());
+        pause("launch-unresolved", None);
+        return;
+    }
+    let pending = check(root, original, &|| true).ok().unwrap();
+    let SettledInspection::Recorded(record) =
+        qualify_recorded_reservation(root, original).ok().unwrap()
+    else {
+        panic!("missing exact recorded input");
+    };
+    let reservation = record.reservation();
+    let expected_configuration = sha256(b"confirmed passages reservation configuration");
+    assert_eq!(reservation.requested_configuration, expected_configuration);
+    assert_eq!(reservation.request.binding, pending.binding);
+    assert_eq!(before, bytes());
+    let configuration =
+        LaunchConfiguration::for_controlled_configuration(&expected_configuration, &|| true);
+    trace_bound_reservation("launch-current", reservation);
+    if mode == "launch-cold" {
+        assert!(record.is_launch_claimed());
+        assert_eq!(
+            bound_ordinary_check(root, goal, receipt, "recorded"),
+            json!({"state": "recorded", "binding": &reservation.request.binding})
+        );
+        assert!(
+            claim_confirmed_launch(
+                root,
+                original,
+                &pending,
+                &configuration,
+                &LiveConsent,
+                &|_| panic!("a cold read cannot issue a permit"),
+            )
+            .is_err()
+        );
+        assert_eq!(before, bytes());
+        trace_bound_reservation("launch-cold-claimed", reservation);
+        return;
+    }
+
+    assert!(!record.is_launch_claimed());
+    if mode == "launch-contender" {
+        assert!(
+            claim_confirmed_launch(
+                root,
+                original,
+                &pending,
+                &configuration,
+                &LiveConsent,
+                &|_| panic!("competing caller reached a claim boundary"),
+            )
+            .is_err()
+        );
+        trace_bound_reservation("launch-contender-refused", reservation);
+        return;
+    }
+
+    assert_eq!(mode, "launch-winner");
+    let wrong = LaunchConfiguration::for_controlled_configuration("malformed", &|| true);
+    assert!(
+        claim_confirmed_launch(root, original, &pending, &wrong, &LiveConsent, &|_| panic!(
+            "wrong configuration reached the claim"
+        ),)
+        .is_err()
+    );
+    assert_eq!(before, bytes());
+    let stages = [
+        "launch-before-witness",
+        "launch-witness-synchronized",
+        "launch-before-ledger-commit",
+        "launch-ledger-committed",
+        "launch-released-before-reply",
+    ];
+    let next = std::cell::Cell::new(0);
+    let permit = claim_confirmed_launch(
+        root,
+        original,
+        &pending,
+        &configuration,
+        &LiveConsent,
+        &|point| {
+            assert_eq!(stages.get(next.get()), Some(&point));
+            next.set(next.get() + 1);
+            trace_bound_reservation(point, reservation);
+        },
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(next.get(), stages.len());
+    permit.spend(|granted| assert_eq!(&granted, reservation));
+    let after = bytes();
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1..3], after[1..3]);
+    assert!(before[3].is_none() && after[3].is_some());
+    let SettledInspection::Recorded(cold) =
+        qualify_recorded_reservation(root, original).ok().unwrap()
+    else {
+        panic!("missing cold claim");
+    };
+    assert!(cold.is_launch_claimed() && cold.reservation() == reservation);
+    assert_eq!(after, bytes());
+    trace_bound_reservation("launch-permit-counted-without-a-process", reservation);
+}
+
 fn exercise_bound_reservation(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
@@ -1182,6 +1335,14 @@ fn first_reservation_actor() {
     let peer = reference(2, false);
     let read = |lookup: &Lookup| read_first_reservation(&root, lookup, operation);
     let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
+    if matches!(
+        mode.as_str(),
+        "launch-winner" | "launch-contender" | "launch-cold" | "launch-cold-unresolved"
+    ) {
+        exercise_recorded_launch(&root, &selected, &peer, &mode, goal, &receipts[0]);
+        println!("FIRST RESERVATION COMPLETE");
+        return;
+    }
     let proposal = |binding: &SavedBinding, lock| AdmissionReservation {
         request: AdmissionRequest {
             operation_id: operation.into(),
