@@ -1,0 +1,526 @@
+"""Read and compare saved priorities through the installed company's keyboard route."""
+
+from contextlib import contextmanager
+import re
+
+from installed_applicant_check import CheckFailure, require
+import installed_company_draft_window as draft
+
+
+PRIORITIES = 'Priorities for this goal'
+CURRENT = 'Current priorities and evidence'
+REVIEW = 'Review priority changes'
+COMPARE = 'Compare followed companies'
+GENERAL = 'Publishes company information'
+TEAM = 'Predictable shifts'
+TEAM_LABEL = 'Platform (team)'
+ORIGINAL_URL = 'https://alder.example/works'
+PEER_URL = 'https://other-alder.example/works'
+ORIGINAL_DATE = '2023-11-14'
+OFFICIAL_QUOTE = 'Alder Works company information'
+PEER_REASON = 'I want to learn about the other workshop.'
+COMPONENTS = ('Favorable', 'Contrary', 'Conflicting', 'Unknown')
+WEIGHTS = ('1 · Useful', '2 · Important', '3 · Essential to investigate')
+CURRENT_SCOPE = ('All priorities', 'General', TEAM_LABEL)
+SOURCE_CHOICES = ('Choose evidence source', 'Personal quotation', 'Saved official observation')
+DIRECTIONS = ('Choose direction', 'Supports this priority', 'Works against it')
+EDITABLE = draft.ENTRIES
+TERMS = ('description term', 'term')
+DESCRIPTIONS = ('description value', 'description')
+SOURCE_TEXT = ('blockquote', 'paragraph', 'text', 'static', 'section-text', 'label')
+WINDOW_FOCUS = {'FOCUSED', 'FOCUSABLE'}
+
+WRITE_STEPS = (
+    'priority-company-verified', 'priority-criteria-reviewed', 'priority-criteria-saved',
+    'priority-official-evidence-reviewed', 'priority-assessment-saved', 'priority-scope-verified',
+    'priority-namesake-unassessed', 'priority-source-returned',
+)
+READ_STEPS = (
+    'priority-namesake-reopened', 'priority-original-reopened', 'priority-assessment-reopened',
+    'priority-evidence-reopened', 'priority-passive-returned',
+)
+REASONS = frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
+CONTROL = 'company-priorities-priority-company-verified'
+
+
+@contextmanager
+def stage(step, observe):
+    reason = 'company-priorities-' + step
+    try:
+        yield
+    except CheckFailure:
+        raise CheckFailure(reason) from None
+    observe(step)
+
+
+def _one(items):
+    found = list(items)
+    require(len(found) == 1, CONTROL)
+    return found[0]
+
+
+def _binding(row):
+    require(row.get('identity') is not None and type(row.get('path')) is tuple and row['path'], CONTROL)
+    return row['path'], row['identity']
+
+
+def _visible(tree):
+    return [row for row in tree if 'VISIBLE' in row['states']]
+
+
+def _heading(tree, title):
+    return _one(row for row in _visible(tree) if row['role'] == 'heading' and title in draft.values(row))
+
+
+def _branch(tree, heading):
+    anchor = _heading(tree, heading)
+    parent = _one(row for row in tree if row['path'] == anchor['path'][:-1])
+    require(_binding(parent) and 'VISIBLE' in parent['states'], CONTROL)
+    return [row for row in tree if draft.inside(row, parent['path'])]
+
+
+def _labeled_values(tree, label):
+    values = []
+    terms = [row for row in _visible(tree) if row['role'] in TERMS and label in draft.values(row)]
+    for term in terms:
+        path = (*term['path'][:-1], term['path'][-1] + 1)
+        fields = [row for row in _visible(tree) if row['path'] == path and row['role'] in DESCRIPTIONS]
+        if len(fields) != 1:
+            return []
+        values.append(draft.values(fields[0]))
+    return values
+
+
+def _pairs(tree, expected):
+    return all(_labeled_values(tree, label) == [{value}] for label, value in expected)
+
+
+def _exact(tree, value, roles=None):
+    return [row for row in _visible(tree) if (roles is None or row['role'] in roles)
+            and value in draft.values(row)]
+
+
+def official_passage(tree, *, count=1, raw=None):
+    exact = _exact(tree, OFFICIAL_QUOTE, SOURCE_TEXT)
+    matches = [
+        row for row in exact if not any(other is not row and draft.inside(other, row["path"]) for other in exact)
+    ]
+    if len(matches) != count or _exact(tree, draft.INSTRUCTIONS) or raw and any(raw(row) != OFFICIAL_QUOTE for row in matches):
+        return False
+
+    def owned(quote):
+        # The paragraph may be exposed inside a blockquote. Bind its sibling
+        # description list before accepting any of the provenance values.
+        for depth in (1, 2):
+            container = quote['path'][:-depth]
+            if not container:
+                continue
+            passage = [row for row in tree if draft.inside(row, container)]
+            labels = (
+                ('Attribution', 'Saved official observation'), ('Source description', draft.COMPANY),
+                ('Source type', 'Official company evidence'),
+                ('Citation', ORIGINAL_URL), ('Consulted on', ORIGINAL_DATE),
+                ('Published on', 'Publication date unavailable'), ('Scope', 'General'),
+            )
+            terms = [row for row in _visible(passage) if row['role'] in TERMS and
+                     draft.values(row) & {label for label, _ in labels}]
+            if (len(terms) == len(labels) and len({row['path'][:-1] for row in terms}) == 1
+                    and _pairs(passage, labels)):
+                return terms[0]['path'][:-1]
+        return None
+
+    blocks = [owned(quote) for quote in matches]
+    return None not in blocks and len(set(blocks)) == count
+
+
+def comparison_rows(tree):
+    items = [row for row in _visible(tree) if row['role'] == 'list item']
+    if len(items) != 2 or any(draft.inside(row, other['path']) for row in items for other in items if row is not other):
+        return False
+    ballots = ((ORIGINAL_URL, 'Attention balance +3'), (PEER_URL, 'Unassessed'))
+    for url, rating in ballots:
+        matches = [[row for row in tree if draft.inside(row, item['path'])] for item in items]
+        owned = [branch for branch in matches if len(_exact(branch, url, SOURCE_TEXT)) == 1]
+        if len(owned) != 1:
+            return False
+        branch = owned[0]
+        if (len(_exact(branch, rating, SOURCE_TEXT)) != 1
+                or len(_exact(branch, draft.COMPANY + ' · /works')) != 1
+                or any(_exact(branch, other_url) or _exact(branch, other_rating)
+                       for other_url, other_rating in ballots if other_url != url)):
+            return False
+    return True
+
+
+def selection_inventory(tree, menu, labels, expected):
+    choices = [row for row in tree if draft.inside(row, menu['path']) and row['role'] in draft.OPTIONS]
+    require(tuple(row['name'] for row in choices) == labels and len(set(labels)) == len(labels) and expected in labels,
+            CONTROL)
+    require([row['name'] for row in choices if 'SELECTED' in row['states']] == [expected]
+            and menu['selected'] == {expected} and all('VISIBLE' in row['states'] for row in choices), CONTROL)
+    witnesses = tuple((*_binding(row), row['name']) for row in choices)
+    require(len({record[0] for record in witnesses}) == len(witnesses), CONTROL)
+    return witnesses
+
+
+class KeyboardJourney:
+    def __init__(self, app, domain=draft.ORIGINAL):
+        self.app = app
+        self.domain = domain
+        self.anchor = None
+
+    def guard(self, tree):
+        region = draft.named_region(tree, PRIORITIES, 'company')
+        branch = [row for row in tree if draft.inside(row, region['path'])]
+        original = _binding(region), _binding(_heading(branch, PRIORITIES))
+        require(self.anchor is None or original == self.anchor, CONTROL)
+        expected = draft.company_heading(self.domain)
+        url = ORIGINAL_URL if self.domain == draft.ORIGINAL else PEER_URL
+        other = draft.PEER if self.domain == draft.ORIGINAL else draft.ORIGINAL
+        saved_details = [row for row in _visible(branch) if row['role'] in SOURCE_TEXT and any(
+            re.search(r'(?:^| · )Saved on this device · .+ UTC$', value) for value in draft.values(row))]
+        require(all(draft.present(branch, value) for value in (draft.GOAL, expected, url)) and len(saved_details) == 1
+                and not draft.present(branch, draft.company_heading(other))
+                and not draft.has_private_material(branch) and not draft.present(branch, PEER_REASON), CONTROL)
+        return region, branch
+
+    def acquire(self, label, roles=draft.BUTTONS, *, section=None):
+        def read(tree):
+            _, branch = self.guard(tree)
+            if section:
+                local = _branch(branch, section)
+                require(len([row for row in _visible(local) if row['role'] in roles and row['name'] == label]) == 1,
+                        CONTROL)
+
+        target, _ = draft.focus(self.app, PRIORITIES, label, roles, inspect_tree=read)
+        return target
+
+    def focused(self, tree, original, label, roles, section=None):
+        _, branch = self.guard(tree)
+        if section:
+            branch = _branch(branch, section)
+        target = _one(row for row in _visible(branch) if row['role'] in roles and row['name'] == label)
+        require(_binding(target) == _binding(original) and draft.ENABLED | WINDOW_FOCUS <= target['states'], CONTROL)
+        draft.require_note_focus(tree, target)
+        self.app.visible(target)
+        draft.keyboard(self.app)
+        return target
+
+    def press(self, label, *, section=None, prove=None):
+        original = self.acquire(label, section=section)
+        tree = draft.snapshot(self.app)
+        self.focused(tree, original, label, draft.BUTTONS, section)
+        if prove:
+            _, branch = self.guard(tree)
+            require(prove(_branch(branch, section) if section else branch), CONTROL)
+        self.app.key('Return')
+        return original
+
+    def fill(self, section, label, text):
+        import installed_applicant_window as desktop
+
+        original = self.acquire(label, EDITABLE, section=section)
+        field = self.focused(draft.snapshot(self.app), original, label, EDITABLE, section)
+        require('EDITABLE' in field['states'] and draft.raw_note_value(desktop, field['identity']) == '', CONTROL)
+        desktop.input_command('xdotool', 'type', '--clearmodifiers', text, reason=CONTROL)
+
+        def readback(tree):
+            field = self.focused(tree, original, label, EDITABLE, section)
+            return True if draft.raw_note_value(desktop, field['identity']) == text else None
+
+        draft.wait(self.app, readback, 'control')
+
+    def choose(self, label, labels, selected, target, *, section=None):
+        original = self.acquire(label, draft.SELECTS, section=section)
+        tree = draft.snapshot(self.app)
+        last = self.focused(tree, original, label, draft.SELECTS, section)
+        choices = selection_inventory(tree, last, labels, selected)
+        start, end = labels.index(selected), labels.index(target)
+        direction = 1 if end > start else -1
+        for position in range(start, end, direction):
+            menu = self.focused(tree, original, label, draft.SELECTS, section)
+            require(selection_inventory(tree, menu, labels, labels[position]) == choices, CONTROL)
+            self.app.key('Down' if direction == 1 else 'Up')
+            expected = labels[position + direction]
+
+            def readback(rows):
+                current = self.focused(rows, original, label, draft.SELECTS, section)
+                if current['selected'] == {labels[position]}:
+                    return None
+                require(selection_inventory(rows, current, labels, expected) == choices, CONTROL)
+                return rows
+
+            tree = draft.wait(self.app, readback, 'choice')
+
+    def see(self, section, predicate):
+        def observed(tree):
+            if not _exact(tree, PRIORITIES, ('heading',)):
+                return None
+            _, branch = self.guard(tree)
+            if section:
+                if not _exact(branch, section, ('heading',)):
+                    return None
+                branch = _branch(branch, section)
+            return branch if predicate(branch) else None
+
+        return draft.wait(self.app, observed, 'control')
+
+
+def company_ready(app, domain, *, fresh=False):
+    company = draft.company_heading(domain)
+    expected = ((draft.REASON, draft.ORIGINAL_SOURCE_CONFIRMED, OFFICIAL_QUOTE, ORIGINAL_URL)
+                if domain == draft.ORIGINAL else (PEER_REASON, 'Application channel unknown', PEER_URL))
+    if fresh:
+        draft.press(app, company, 'Read saved company evidence')
+        draft.await_destination(app, company, visit='writer', surface='company-detail')
+    branch = draft.evidence(app, company, 'company', *expected)
+    require(not draft.present(branch, draft.company_heading(draft.PEER if domain == draft.ORIGINAL else draft.ORIGINAL)),
+            CONTROL)
+    return company
+
+
+def enter(app, domain):
+    company = company_ready(app, domain)
+    opener, _ = draft.focus(app, company, PRIORITIES)
+    tree = draft.snapshot(app)
+    target = draft.scoped_control(tree, company, PRIORITIES)
+    require(_binding(target) == _binding(opener), CONTROL)
+    draft.require_note_focus(tree, target)
+    app.visible(target)
+    draft.keyboard(app)
+    app.key('Return')
+    # The comparison deliberately replaces the visible company pane. Its
+    # own named region and owner guard now replace the old draft-tree guard.
+    app._word_draft_company = None
+    journey = KeyboardJourney(app, domain)
+
+    def opened(tree):
+        if not _exact(tree, PRIORITIES, ('heading',)):
+            return None
+        region, branch = journey.guard(tree)
+        heading = _heading(branch, PRIORITIES)
+        draft.require_note_focus(tree, heading)
+        app.visible(heading)
+        journey.anchor = _binding(region), _binding(heading)
+        return True
+
+    draft.wait(app, opened, 'control')
+    return journey, opener
+
+
+def assessment(tree, points, *, attention=None):
+    return (_pairs(tree, tuple(zip(COMPONENTS, map(str, points), strict=True)))
+            and len(_exact(tree, attention or 'Unassessed', SOURCE_TEXT)) == 1
+            and not any(value.startswith('Attention balance ') and value != attention
+                        for row in _visible(tree) for value in draft.values(row)))
+
+
+def question(tree, criterion, group, weight, *, unanswered=True):
+    items = [row for row in _visible(tree) if row['role'] == 'list item']
+    branches = [[row for row in tree if draft.inside(row, item['path'])] for item in items]
+    matches = [branch for branch in branches if len(_exact(branch, criterion, ('heading',))) == 1]
+    if len(matches) != 1:
+        return False
+    result = matches[0]
+    state = 'Unknown' if unanswered else 'Favorable'
+    return (len(_exact(result, f'{group} · {weight} · {state}', SOURCE_TEXT)) == 1
+            and bool(_exact(result, f'Question: What do we know about {criterion}?', SOURCE_TEXT)) == unanswered)
+
+
+def unanswered(tree):
+    return (assessment(tree, (0, 0, 0, 5))
+            and question(tree, GENERAL, 'General', 'Essential to investigate')
+            and question(tree, TEAM, TEAM_LABEL, 'Important'))
+
+
+def supported(tree):
+    return (assessment(tree, (3, 0, 0, 2), attention='Attention balance +3')
+            and question(tree, GENERAL, 'General', 'Essential to investigate', unanswered=False)
+            and question(tree, TEAM, TEAM_LABEL, 'Important'))
+
+
+def literal_passage(tree, *, count=1):
+    import installed_applicant_window as desktop
+
+    def read(row):
+        node = row['identity']
+        text = draft.raw_note_value(desktop, node)
+        if text is not None:
+            return text
+        try:
+            return node.name
+        except desktop.ACCESS_ERRORS:
+            return None
+
+    return official_passage(tree, count=count, raw=read)
+
+
+def official_judgment(tree):
+    return any(len(_exact(branch, GENERAL, ('heading',))) == 1
+               and len(_exact(branch, 'Supports this priority · Active', SOURCE_TEXT)) == 1
+               and literal_passage(branch)
+               for item in _visible(tree) if item['role'] == 'list item'
+               for branch in ([row for row in tree if draft.inside(row, item['path'])],))
+
+
+def editor_fields(tree, *, evidence=False):
+    import installed_applicant_window as desktop
+
+    def field(name, roles):
+        target = _one(row for row in _visible(tree) if row['role'] in roles and row['name'] == name)
+        require(draft.ENABLED <= target['states'] and _binding(target), CONTROL)
+        return target
+
+    def choice(name, options, expected):
+        selection_inventory(tree, field(name, draft.SELECTS), options, expected)
+
+    if evidence:
+        choice('Criterion', ('Choose criterion', f'{GENERAL} · General', f'{TEAM} · {TEAM_LABEL}'), f'{GENERAL} · General')
+        choice('Direction', DIRECTIONS, DIRECTIONS[1])
+        choice('Evidence source', SOURCE_CHOICES, SOURCE_CHOICES[2])
+        return literal_passage(tree)
+    for name, value in (('Priority 1 wording', GENERAL), ('Priority 2 wording', TEAM), ('Team name 2', 'Platform')):
+        row = field(name, EDITABLE)
+        require('EDITABLE' in row['states'] and draft.raw_note_value(desktop, row['identity']) == value, CONTROL)
+    choice('Scope 1', ('General', 'Named team'), 'General')
+    choice('Scope 2', ('General', 'Named team'), 'Named team')
+    choice('Importance 1', WEIGHTS, WEIGHTS[2])
+    choice('Importance 2', WEIGHTS, WEIGHTS[1])
+    return True
+
+
+def criteria_review(rows):
+    return (unanswered(rows)
+            and len(_exact(rows, 'Earlier builds cannot open this company shelf after the first save.', SOURCE_TEXT)) == 1
+            and len(_exact(rows, 'These changes affect all followed companies in this goal.', SOURCE_TEXT)) == 1
+            and not _exact(rows, 'Change saved.', draft.NOTE_STATUSES))
+
+
+def evidence_review(rows):
+    return (supported(rows) and official_judgment(rows) and literal_passage(rows, count=2) and draft.present(rows, f'{GENERAL} · General')
+            and draft.present(rows, 'Record evidence · Supports this priority'))
+
+
+def saved(journey):
+    journey.see(None, lambda rows: len(_exact(rows, 'Change saved.', draft.NOTE_STATUSES)) == 1
+                and not _exact(rows, 'Check save', draft.BUTTONS))
+    journey.press('View saved priorities')
+
+
+def scope_then_compare(journey, scope_step, compare_step, observe):
+    with stage(scope_step, observe):
+        journey.choose('View priorities', CURRENT_SCOPE, 'All priorities', TEAM_LABEL, section=CURRENT)
+
+        def in_team(rows):
+            context = _branch(rows, 'General context') if _exact(rows, 'General context', ('heading',)) else []
+            main = [row for row in rows if row not in context]
+            return (assessment(main, (0, 0, 0, 2))
+                    and question(main, TEAM, TEAM_LABEL, 'Important')
+                    and not _exact(main, GENERAL, ('heading',))
+                    and question(context, GENERAL, 'General', 'Essential to investigate', unanswered=False)
+                    and not _exact(context, TEAM, ('heading',)))
+
+        journey.see(CURRENT, in_team)
+        journey.choose('View priorities', CURRENT_SCOPE, TEAM_LABEL, 'All priorities', section=CURRENT)
+        journey.see(CURRENT, supported)
+    with stage(compare_step, observe):
+        journey.press(COMPARE, section=CURRENT)
+        journey.see(COMPARE, lambda rows: comparison_rows(rows)
+                    and len(_exact(rows, '2 followed companies · 1 of 2 assessed', SOURCE_TEXT)) == 1)
+        journey.press('Back to current priorities', section=COMPARE)
+        journey.see(CURRENT, supported)
+
+
+def return_company(journey, opener, *, passive, documents=None):
+    app = journey.app
+    journey.press('Back to company')
+    company = draft.company_heading(journey.domain)
+    draft.await_destination(app, company, visit='reader' if passive else 'writer', surface='company-detail')
+    company_ready(app, journey.domain)
+    app._word_draft_company = company
+    if passive:
+        tree = draft.snapshot(app)
+        current = draft.scoped_control(tree, company, PRIORITIES)
+        require(_binding(current) == _binding(opener), CONTROL)
+        draft.require_note_focus(tree, current)
+        app.visible(current)
+    if documents is not None:
+        draft.focus(app, (company, draft.APPLICATION_HEADING), 'Prepare an open application')
+        draft.inspect_history(app, company, documents)
+        note = (company, draft.NOTE_REGION)
+        draft.press(app, note, 'Open private note')
+        draft.opened_note_evidence(app, note, 'note', draft.NOTE)
+        draft.press(app, note, 'Close private note')
+
+
+def write_priorities(app, documents, observe):
+    with draft.exact_inventory(app):
+        with stage(WRITE_STEPS[0], observe):
+            draft.validate_documents(documents)
+            company_ready(app, draft.ORIGINAL, fresh=True)
+            journey, opener = enter(app, draft.ORIGINAL)
+            journey.see(CURRENT, lambda rows: draft.present(rows, 'No priorities saved for this goal.')
+                        and assessment(rows, (0, 0, 0, 0)))
+        with stage(WRITE_STEPS[1], observe):
+            journey.press('Set priorities', section=CURRENT)
+            editor = 'Set priorities'
+            journey.fill(editor, 'Priority 1 wording', GENERAL)
+            journey.choose('Importance 1', WEIGHTS, WEIGHTS[0], WEIGHTS[2], section=editor)
+            journey.press('Add priority', section=editor)
+            journey.fill(editor, 'Priority 2 wording', TEAM)
+            journey.choose('Scope 2', ('General', 'Named team'), 'General', 'Named team', section=editor)
+            journey.fill(editor, 'Team name 2', 'Platform')
+            journey.choose('Importance 2', WEIGHTS, WEIGHTS[0], WEIGHTS[1], section=editor)
+            journey.press('Review changes', section=editor, prove=editor_fields)
+            journey.see(REVIEW, criteria_review)
+        with stage(WRITE_STEPS[2], observe):
+            journey.press('Save reviewed change', section=REVIEW, prove=criteria_review)
+            saved(journey)
+            journey.see(CURRENT, lambda rows: unanswered(rows) and draft.present(rows, 'Priority revision 1 · Evidence revision 0'))
+        with stage(WRITE_STEPS[3], observe):
+            journey.press('Record evidence', section=CURRENT)
+            editor = 'Record evidence'
+            journey.choose('Criterion', ('Choose criterion', f'{GENERAL} · General', f'{TEAM} · {TEAM_LABEL}'),
+                           'Choose criterion', f'{GENERAL} · General', section=editor)
+            journey.choose('Direction', DIRECTIONS, DIRECTIONS[0], DIRECTIONS[1], section=editor)
+            journey.choose('Evidence source', SOURCE_CHOICES, 'Personal quotation', SOURCE_CHOICES[2], section=editor)
+            journey.see(editor, literal_passage)
+            journey.press('Review changes', section=editor, prove=lambda rows: editor_fields(rows, evidence=True))
+            journey.see(REVIEW, evidence_review)
+        with stage(WRITE_STEPS[4], observe):
+            journey.press('Save reviewed change', section=REVIEW, prove=evidence_review)
+            saved(journey)
+            journey.see(CURRENT, lambda rows: supported(rows) and official_judgment(rows)
+                        and draft.present(rows, 'Priority revision 1 · Evidence revision 1'))
+        scope_then_compare(journey, WRITE_STEPS[5], WRITE_STEPS[6], observe)
+        with stage(WRITE_STEPS[7], observe):
+            return_company(journey, opener, passive=False, documents=documents)
+
+
+def read_priorities(app, documents, observe):
+    with draft.exact_inventory(app):
+        with stage(READ_STEPS[0], observe):
+            draft.validate_documents(documents)
+            peer = draft.company_heading(draft.PEER)
+            panel = (peer, draft.NOTE_REGION)
+            draft.opened_note_evidence(app, panel, 'peer', 'No private note saved.')
+            draft.press(app, panel, 'Close private note')
+            journey, opener = enter(app, draft.PEER)
+            journey.see(CURRENT, lambda rows: unanswered(rows) and not official_judgment(rows)
+                        and not _exact(rows, ORIGINAL_URL))
+            return_company(journey, opener, passive=True)
+            draft.press(app, peer, 'Go back to the list')
+            app._word_draft_company = None
+        with stage(READ_STEPS[1], observe):
+            require(draft.open_company(app, draft.ORIGINAL) == draft.company_heading(draft.ORIGINAL), CONTROL)
+            journey, opener = enter(app, draft.ORIGINAL)
+        with stage(READ_STEPS[2], observe):
+            journey.see(CURRENT, lambda rows: supported(rows)
+                        and draft.present(rows, 'Priority revision 1 · Evidence revision 1'))
+        with stage(READ_STEPS[3], observe):
+            journey.see(CURRENT, official_judgment)
+            journey.press(COMPARE, section=CURRENT)
+            journey.see(COMPARE, comparison_rows)
+            journey.press('Back to current priorities', section=COMPARE)
+        with stage(READ_STEPS[4], observe):
+            return_company(journey, opener, passive=True, documents=documents)
