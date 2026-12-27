@@ -3141,6 +3141,75 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertEqual(activations.count(('Save draft', 'Return')), 0 if refused_before_save else 1)
                 self.assertEqual(len(reads), 0 if refused_before_save else 1)
 
+    def test_save_follows_only_the_same_application_after_retiring_its_preceding_note(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        review = (company, "Review your draft")
+
+        def frame(prefix, *, wrapped=False, before=False, pending=False, revision=1):
+            application = (0, prefix)
+            result = (*application, 2)
+            result_name = "Review your draft" if before or pending else "Draft result"
+            words = "" if before else "Saving this private draft…" if pending else "Saved on this device. Nothing sent."
+            nodes = [
+                ("company", row((0,), "landmark", driver.COMPANY_REGION)),
+                ("company-heading", row((0, 0), "heading", company)),
+                ("app", row(application, "landmark", driver.APPLICATION_HEADING)),
+                ("heading", row((*application, 0), "heading", driver.APPLICATION_HEADING)),
+                ("status", row((*application, 1), "status bar", text=words)),
+                ("review" if before or pending else "result", row(result, "landmark", result_name)),
+                ("stage-heading", row((*result, 0), "heading", result_name)),
+            ]
+            if before:
+                if wrapped:
+                    nodes += [
+                        ("wrapper", row((0, 1), "section")),
+                        ("note", row((0, 1, 0), "landmark", driver.NOTE_REGION)),
+                        ("note-heading", row((0, 1, 0, 0), "heading", driver.NOTE_REGION)),
+                        ("progress", row((0, 1, 1), "status bar")),
+                    ]
+                else:
+                    nodes += [
+                        ("note", row((0, 1), "landmark", driver.NOTE_REGION)),
+                        ("note-heading", row((0, 1, 0), "heading", driver.NOTE_REGION)),
+                        ("progress", row((0, 2), "status bar")),
+                    ]
+                nodes += [("save", row((*result, 1), "push button", "Save draft"))]
+            elif not pending:
+                nodes += [("revision", row((*result, 1), "paragraph",
+                                           text=f"Revision {revision} · Nov 14, 2023, 10:30 AM UTC"))]
+            return [dict(node, identity=identity) for identity, node in nodes]
+
+        for revision, wrapped, fault in (
+            (1, False, None), (2, True, None), (1, False, "app"), (2, True, "status"),
+            (1, False, "reversal"), (2, True, "surviving-note"), (1, False, "other-loss"),
+        ):
+            with self.subTest(revision=revision, wrapped=wrapped, fault=fault):
+                app = Mock()
+                previous = 2 if wrapped else 3
+                before = frame(previous, wrapped=wrapped, before=True)
+                final = frame(1 if fault != "reversal" else previous, revision=revision)
+                pending = frame(1, pending=True)
+                if fault in ("app", "status"):
+                    for node in final:
+                        if node["identity"] == fault:
+                            node["identity"] = "substitute"
+                if fault == "surviving-note":
+                    final.append(dict(row((0, 2), "landmark", driver.NOTE_REGION), identity="note"))
+                if fault == "other-loss":
+                    before.append(dict(row((0, 2), "section"), identity="unrelated"))
+                proof = (driver.anchor_bindings(driver.application_anchors(before, company, "save"), "save"),
+                         ("status", (0, previous, 1)))
+                frames = [pending, final] if revision == 2 or fault == "reversal" else [final]
+                with (patch.object(driver, "focus", return_value=(next(node for node in before if node["identity"] == "save"), before)),
+                      patch.object(driver, "snapshot", side_effect=frames),
+                      patch.object(driver.time, "sleep")):
+                    if fault:
+                        with self.assertRaises(CheckFailure):
+                            driver.save_verified_draft(app, company, review, revision, proof)
+                    else:
+                        driver.save_verified_draft(app, company, review, revision, proof)
+                app.key.assert_called_once_with("Return")
+
     def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
         one, two = document(1), document(2)
         placeholder = 'Choose a CV version'
