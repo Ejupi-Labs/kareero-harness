@@ -12,10 +12,10 @@ import subprocess
 import sys
 import types
 
-PRODUCT_REVISION = '68b67a1b28b5b8fd290140325d3bf48920d6f43e'
-PRODUCT_TREE = 'c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5'
+PRODUCT_REVISION = '9ad59a9a8096bb68375f125e82878dae915fe491'
+PRODUCT_TREE = 'd0bb0b4aaec9c61c6e50145b980a37d948da3a80'
 BRANCH = 'feature/follow-the-original-browser-disclosure-in-the-selected-goal'
-LOCAL_BRANCH = 'feature/verify-guidance-in-the-earlier-manual-group'
+LOCAL_BRANCH = 'feature/read-the-installed-browser-item-under-its-original-goal'
 REPOSITORY = 'Ejupi-Labs/kareero-harness'
 SHA = re.compile(r'[a-f0-9]{40}')
 MAX_ARCHIVE = 1024 * 1024 * 1024

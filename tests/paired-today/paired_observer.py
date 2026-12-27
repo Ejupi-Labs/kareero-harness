@@ -37,9 +37,9 @@ REVISED = {
     "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
     "installed_inbox_check.py": "5b989b2b3ae8aa2e7264b2243288a96e1963cf30369511feaf9c08101d603549",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
-    "run_installed_inbox.sh": "d9290e9531c5e5e5a1ce980d573010014d9821d12f611a8aa0ebfc2935abe453"
+    "run_installed_inbox.sh": "9635cc40ac3088fb3345591167b04aac1bc78c79b038b0c95e7d5142e41c6388"
 }
-JOURNEY = "38acc102940c9aa92c2ad04e83582f8c2bd2da2e393d94dfd1edf73d493a501b"
+JOURNEY = "af5abded055667ec9b7f1be6b0e67df83c18157e06d2a8ffd57d9bac3c059373"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
 
 # These are the only edits to the private copy of the frozen test sources.
@@ -313,8 +313,8 @@ def describe(node):'''),
          r'''    test "${GITHUB_REF:-}" = refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal
     test "${GITHUB_RUN_ATTEMPT:-}" = 1
     test "${GITHUB_WORKFLOW_SHA:-}" = "${GITHUB_SHA:?}"
-    test "$revision" = 68b67a1b28b5b8fd290140325d3bf48920d6f43e
-    test "$tree" = c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5
+    test "$revision" = 9ad59a9a8096bb68375f125e82878dae915fe491
+    test "$tree" = d0bb0b4aaec9c61c6e50145b980a37d948da3a80
     python3 -EB "${GITHUB_WORKSPACE:?}/comparison/tests/paired-today/paired_observer.py" \
         verify-stage "$6" "$driver" "$archive" "$package_receipt" > /dev/null'''),
         ("installed_firefox_popup.py installed_firefox_visit.py)",

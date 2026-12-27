@@ -51,8 +51,8 @@ archives=("$output/package/"*.tar.gz)
 [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
 driver="$output/driver"
 receipt="$output/package/package.json"
-product_revision=68b67a1b28b5b8fd290140325d3bf48920d6f43e
-product_tree=c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5
+product_revision=9ad59a9a8096bb68375f125e82878dae915fe491
+product_tree=d0bb0b4aaec9c61c6e50145b980a37d948da3a80
 proof=("$output" "$driver" "${archives[0]}" "$receipt")
 python3 -EB tests/paired-today/paired_observer.py stage "${proof[@]}"
 status=0

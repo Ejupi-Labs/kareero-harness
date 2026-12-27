@@ -11,7 +11,7 @@ import installed_inbox_check as installed
 from installed_inbox_check import CheckFailure, PIN_LENGTHS, exact_hex, require
 from local_listing import LOCAL_FAILURES, PRODUCT_REVISION, paired_local, verify_local_closed
 
-PRODUCT_TREE = "c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5"
+PRODUCT_TREE = "d0bb0b4aaec9c61c6e50145b980a37d948da3a80"
 SCHEMA = "installed-local-listing-return-v1"
 STEPS = (
     "ordinary-account", "installed-package", "empty-workspace",

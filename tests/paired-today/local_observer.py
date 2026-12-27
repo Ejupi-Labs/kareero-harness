@@ -13,14 +13,14 @@ from paired_observer import (
 
 ADDITIONS = {
     "today_journey.py": JOURNEY,
-    "local_desktop.py": "b796ee8b87d13c4b50b698ea6a561ed23b50b9747efa034c8f228440e86ecdac",
-    "local_listing.py": "db7773778e6d6d17c30aeccf0803a97e3d4d6c744969b35f70c53b02f792c73d",
+    "local_desktop.py": "ff92cef800369f1738a23c4b43a6772ff185d8150858be6ccc55d52d349bca3e",
+    "local_listing.py": "529e2b2c7dc84048b16d73894e9771a8ffd13bf45e174c2109fd8a2ab0d5abb4",
 }
 RUNNER = "run_installed_inbox.sh"
 EXPECTED = {
     **ORIGINAL, **ADDITIONS,
     "installed_desktop_window.py": REVISED["installed_desktop_window.py"],
-    RUNNER: "076867149ebdd89eace1e84ee3133dcf9fcf07d3a1c07ee40803ea106ce6ceed",
+    RUNNER: "2c9143316863a8dc806a0eabe650eb159b1e2a2a63e0dbdba69ef7a74c2cbb1b",
 }
 
 
@@ -37,7 +37,7 @@ def local_runner(raw):
     section("if [[ $# != 4", "readonly visit_limit", r'''[[ $# == 4 ]]
 test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
 test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
-test "${GITHUB_REF:-}" = refs/heads/feature/verify-guidance-in-the-earlier-manual-group
+test "${GITHUB_REF:-}" = refs/heads/feature/read-the-installed-browser-item-under-its-original-goal
 test "${GITHUB_RUN_ATTEMPT:-}" = 1
 visit_limit=480s
 task_limit=256

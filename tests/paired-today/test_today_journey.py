@@ -127,6 +127,11 @@ class TodayControls(unittest.TestCase):
                       "browser-replaced-during-manual", "manual-no-expansion", "manual-crossed-guidance",
                       "browser-no-expansion", "browser-contradiction", "manual-replaced-during-browser",
                       "capture", "duplicate-action", "manual-fact", "manual-action",
+                      *(f"{kind}-{action}" for kind in ("missing", "duplicate", "hidden", "disabled",
+                         "wrong-owner", "wrong-name", "duplicate-path", "final-loss",
+                         "final-reparent", "final-replace")
+                        for action in ("assess", "prepare")),
+                      "local-positive", "caption-wrong", "caption-duplicate", "caption-unindexed",
                       "duplicate-fact", "extra-article", "missing-article", "changed-branch", "replaced-while-reading",
                       "changed-focused-summary", "unproved-ancestry", "deep-wrapper",
                       "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary",
@@ -134,6 +139,8 @@ class TodayControls(unittest.TestCase):
             with self.subTest(fault=fault):
                 name = (f"{journey.PREPARE} for {journey.TITLE}, from your browser, "
                         f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
+                assess_name = (f"Assess for this goal for {journey.TITLE}, from your browser, "
+                               f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
                 browser = row(journey.ODOO_GROUP, "push button", ACTION | {"COLLAPSED"},
                               native_button=object(), path=(0, 1, 0))
                 manual = row(journey.MANUAL_EMPTY, "toggle button", ACTION | {"COLLAPSED"},
@@ -274,18 +281,41 @@ class TodayControls(unittest.TestCase):
                             rows.append(row("", "article", path=article, native_article=object()))
                         rows.append(row(journey.TITLE, "heading", path=(*article, 0)))
                         action = (0, 2, 2) if fault == "manual-action" else (*article, 1)
-                        rows.append(row(name, "push button", ACTION, path=action))
+                        rows.append(row(name, "push button", set(ACTION), path=action, native_owner=object()))
+                        rows.append(row(assess_name, "push button", set(ACTION), path=(*article, 2), native_owner=object()))
+                        caption = name.split(", from your browser, ", 1)[1]
+                        caption_fields = {} if fault == "caption-unindexed" else {"path": (*article, 11)}
+                        rows.append(row(caption + (" extra" if fault == "caption-wrong" else ""),
+                                        "paragraph", **caption_fields))
+                        if fault == "caption-duplicate":
+                            rows.append(row(caption, "paragraph", path=(*article, 12)))
+                        for action_kind, action_name in (("assess", assess_name), ("prepare", name)):
+                            target = next(item for item in rows if item["name"] == action_name)
+                            if fault == "missing-" + action_kind:
+                                rows.remove(target)
+                            elif fault == "duplicate-" + action_kind:
+                                rows.append(row(action_name, "push button", set(ACTION), path=(*article, 10)))
+                            elif fault == "hidden-" + action_kind:
+                                target["states"].discard("VISIBLE")
+                            elif fault == "disabled-" + action_kind:
+                                target["states"].discard("ENABLED")
+                            elif fault == "wrong-owner-" + action_kind:
+                                target["path"] = (0, 2, 4)
+                            elif fault == "wrong-name-" + action_kind:
+                                target["name"] += " extra"
+                            elif fault == "duplicate-path-" + action_kind:
+                                rows.append(row("Unrelated", "paragraph", path=target["path"]))
                         for index, value in enumerate((
                             journey.EMPLOYER, journey.ADDRESS, journey.EXCERPT, journey.ODOO_SOURCE,
                             STAMP if fault != "capture" else "2026-10-05T12:01:00Z",
-                        ), 2):
-                            path = (0, 2, 3) if fault == "manual-fact" and index == 2 else (*article, index)
-                            fields = {} if fault == "unproved-ancestry" and index == 2 else {"path": path}
+                        ), 3):
+                            path = (0, 2, 3) if fault == "manual-fact" and index == 3 else (*article, index)
+                            fields = {} if fault == "unproved-ancestry" and index == 3 else {"path": path}
                             rows.append(row(value, "paragraph", **fields))
                         if fault == "duplicate-action":
-                            rows.append(row(name, "push button", ACTION, path=(*article, 7)))
+                            rows.append(row(name, "push button", ACTION, path=(*article, 8)))
                         if fault == "duplicate-fact":
-                            rows.append(row(journey.EMPLOYER, "paragraph", path=(*article, 8)))
+                            rows.append(row(journey.EMPLOYER, "paragraph", path=(*article, 9)))
                         if fault == "extra-article":
                             rows.append(row("", "article", path=(0, 1, 2)))
                         if fault == "changed-branch":
@@ -294,6 +324,17 @@ class TodayControls(unittest.TestCase):
                 window.wait.side_effect = wait
                 window.focus.side_effect = focus
                 window.key.side_effect = key
+                if (fault or "").startswith(("final-loss-", "final-reparent-", "final-replace-")):
+                    def lose_action(*args, **kwargs):
+                        target = assess_name if fault.endswith("-assess") else name
+                        selected_action = next(item for item in rows if item["name"] == target)
+                        if fault.startswith("final-loss-"):
+                            rows.remove(selected_action)
+                        elif fault.startswith("final-reparent-"):
+                            selected_action["path"] = (*selected_action["path"][:-1], 13)
+                        else:
+                            selected_action["native_owner"] = object()
+                    window.observe.side_effect = lose_action
                 if fault == "replaced-while-reading":
                     def replace_article(*args, **kwargs):
                         original, = [item for item in rows if item["role"] == "article"]
@@ -301,9 +342,10 @@ class TodayControls(unittest.TestCase):
 
                     window.observe.side_effect = replace_article
                 expected = (2, None)
-                options = {"local_diagnostics": True} if (fault or "").startswith("local-") else {}
+                options = {"local_diagnostics": True} if ((fault or "").startswith(("local-", "caption-"))
+                    or any((fault or "").endswith("-" + action) for action in ("assess", "prepare"))) else {}
                 if fault in (None, "wrapped", "expandable", "mixed-closed-states",
-                             "container-flags", "container-and-summary", "container-expansion", "local-nested"):
+                             "container-flags", "container-and-summary", "container-expansion", "local-nested", "local-positive"):
                     journey.reopen_original_listing(window, STAMP, **options)
                     window.observe.assert_called_once()
                 else:
@@ -337,9 +379,11 @@ class TodayControls(unittest.TestCase):
                         "manual-replaced-during-browser": (2, "today-linked-evidence-owner"),
                         "changed-branch": (2, "today-linked-evidence-owner"),
                         "replaced-while-reading": (2, "today-linked-evidence-owner"),
+                        **{f"final-{kind}-{action}": (2, "today-linked-evidence-owner")
+                           for kind in ("reparent", "replace") for action in ("assess", "prepare")},
                     }.get(fault, (2, "today-linked-evidence"))
                     self.assertEqual(raised.exception.reason, expected[1])
-                    if fault == "replaced-while-reading":
+                    if fault == "replaced-while-reading" or (fault or "").startswith("final-"):
                         window.observe.assert_called_once()
                     else:
                         window.observe.assert_not_called()

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux-desktop:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/verify-guidance-in-the-earlier-manual-group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
@@ -111,7 +111,7 @@ jobs:
           PY
 
   current-linux-release:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/verify-guidance-in-the-earlier-manual-group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 release build
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -157,7 +157,7 @@ jobs:
           PY
 
   current-linux-package:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/verify-guidance-in-the-earlier-manual-group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 package verification
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -194,7 +194,7 @@ jobs:
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
 
   installed-local-listing:
-    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/verify-guidance-in-the-earlier-manual-group' && github.run_attempt == 1
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && github.run_attempt == 1
     name: Installed Today and registered local receiver
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -214,7 +214,7 @@ jobs:
       - name: Check out the original desktop for packaging
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 68b67a1b28b5b8fd290140325d3bf48920d6f43e
+          ref: 9ad59a9a8096bb68375f125e82878dae915fe491
           path: product
           persist-credentials: false
       - name: Check out the original installed observer
@@ -272,7 +272,7 @@ jobs:
       - name: Check out the original desktop for packaging
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 68b67a1b28b5b8fd290140325d3bf48920d6f43e
+          ref: 9ad59a9a8096bb68375f125e82878dae915fe491
           path: product
           persist-credentials: false
       - name: Check out the original installed observer

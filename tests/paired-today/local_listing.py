@@ -26,7 +26,7 @@ LOCAL_FAILURES = frozenset({
     'local-listing-cleanup', 'local-listing-send-spent', 'local-listing-submit',
     'local-listing-status', 'local-listing-records', 'local-listing-record-drift',
 })
-PRODUCT_REVISION = '68b67a1b28b5b8fd290140325d3bf48920d6f43e'
+PRODUCT_REVISION = '9ad59a9a8096bb68375f125e82878dae915fe491'
 HOST_NAME = 'com.ejupilabs.kareero.listing'
 BINARY_LIMIT = 128 * 1024 * 1024
 EFFECT_STORES = (

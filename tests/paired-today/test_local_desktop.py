@@ -17,8 +17,8 @@ with patch.dict(sys.modules, {"pyatspi": ModuleType("pyatspi"),
 
 
 PINS = {key: "1" * width for key, width in installed.PIN_LENGTHS.items()}
-PINS.update(sourceRevision="68b67a1b28b5b8fd290140325d3bf48920d6f43e",
-            tree="c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5")
+PINS.update(sourceRevision="9ad59a9a8096bb68375f125e82878dae915fe491",
+            tree="d0bb0b4aaec9c61c6e50145b980a37d948da3a80")
 
 
 class ReceiverVisit(unittest.TestCase):

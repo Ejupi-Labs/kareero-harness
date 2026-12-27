@@ -7,12 +7,13 @@ from installed_desktop_window import BUTTONS, DISCLOSURES, controls, in_view, te
 from installed_firefox_popup import FirefoxSession
 from installed_firefox_visit import (
     ADDRESS, EMPLOYER, EXCERPT, ODOO_GROUP, ODOO_SOURCE, PREPARE, TITLE, XPI,
-    confirm_earlier_goal, fixture, odoo_listing_ready, paired, return_to_desktop, verify_closed, visible_values, visit,
+    confirm_earlier_goal, fixture, odoo_listing_ready, odoo_saved_action, paired, return_to_desktop, verify_closed, visible_values, visit,
 )
 from installed_inbox_check import CheckFailure, FIREFOX_STEPS, require
 from installed_inbox_receipts import GOAL, OTHER_GOAL
 from installed_inbox_window import create_goal, earlier_goal
 
+ASSESS = "Assess for this goal"
 INBOX = "Browser inbox"
 INBOX_HELP = "Check for a listing sent to this device. You choose whether to link it to a goal."
 MANUAL_HELP = "Enter a vacancy or link one to a goal."
@@ -137,6 +138,12 @@ def scoped_actions(rows):
 
 
 
+def browser_action_rows(rows, label, *, visible_only=False):
+    return [row for row in rows
+            if (not visible_only or "VISIBLE" in row["states"])
+            and (row["name"] == label or row["name"].startswith(label + " for "))]
+
+
 def owning_paths(rows, browser, manual):
     browser_path, manual_path = indexed_path(browser), indexed_path(manual)
     if browser_path is None or manual_path is None:
@@ -173,7 +180,7 @@ def manual_guidance(rows, manual):
     return manual_guidance_issue(rows, manual) is None
 
 
-def evidence_binding(rows, browser, manual, stamp):
+def evidence_binding(rows, browser, manual, stamp, *, both_actions=False):
     owners = owning_paths(rows, browser, manual)
     if owners is None:
         return None
@@ -208,11 +215,35 @@ def evidence_binding(rows, browser, manual, stamp):
                 and all(sum(indexed_path(row) == path[:depth] for row in rows) == 1
                         for depth in range(len(article_path), len(path) + 1)))
 
-    if (owned_once(visible(rows, TITLE, "heading")) and owned_once(scoped_actions(rows))
-            and all(owned_once([row for row in rows if fact in visible_values((row,))])
-                    for fact in (EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE))):
-        return article_path, articles[0].get("native_article")
-    return None
+    if (not owned_once(visible(rows, TITLE, "heading")) or not owned_once(scoped_actions(rows))
+            or not all(owned_once([row for row in rows if fact in visible_values((row,))])
+                       for fact in (EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE))):
+        return None
+
+    article = article_path, articles[0].get("native_article")
+    if not both_actions:
+        return article
+
+    assess = browser_action_rows(rows, ASSESS)
+    prepare = browser_action_rows(rows, PREPARE)
+    if not owned_once(assess) or not owned_once(prepare):
+        return None
+    assess, prepare = assess[0], prepare[0]
+    if (not odoo_saved_action().fullmatch(prepare["name"])
+            or any(control["role"] not in BUTTONS or not {"VISIBLE", "ENABLED", "SENSITIVE"} <= control["states"]
+                   for control in (assess, prepare))):
+        return None
+    # The unchanged Firefox reader checks the captured timestamp independently.
+    # Here the accessible name of each control must use its own visible caption.
+    caption = prepare["name"].removeprefix(f"{PREPARE} for {TITLE}, from your browser, ")
+    if (assess["name"] != f"{ASSESS} for {TITLE}, from your browser, {caption}"
+            or not owned_once(visible(rows, caption))):
+        return None
+    handles = [article[1], assess.get("native_owner"), prepare.get("native_owner")]
+    if any(handle is None or handle in handles[:index] for index, handle in enumerate(handles)):
+        return None
+    return article, tuple((indexed_path(control), control["native_owner"], control["role"], control["name"])
+                          for control in (assess, prepare))
 
 def later_goal_empty(window):
     reason = "goal-other-empty"
@@ -326,7 +357,9 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
         return None
 
     def early_listing(rows):
-        return bool(scoped_actions(rows) or visible(rows, TITLE, "heading"))
+        return bool(scoped_actions(rows) or visible(rows, TITLE, "heading")
+                    or local_diagnostics and any(browser_action_rows(rows, label, visible_only=True)
+                                                 for label in (ASSESS, PREPARE)))
 
     original_rows = wait_for_check(window, initial_check, "today-saved-shelves")
     original_browser, original_manual = goal_shelves(original_rows, earlier=True)
@@ -368,6 +401,9 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
 
     press(window, ODOO_GROUP, DISCLOSURES, "today-browser-shelf", before_browser)
 
+    def linked_binding(rows, browser, manual):
+        return evidence_binding(rows, browser, manual, stamp, both_actions=local_diagnostics)
+
     def linked_check(rows):
         pair = same_shelves(rows)
         if not pair:
@@ -375,17 +411,17 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
         browser, manual = pair
         if disclosure_state(rows, browser) != "open" or disclosure_state(rows, manual) != "open":
             return "today-linked-evidence-state"
-        if not odoo_listing_ready(rows, stamp) or evidence_binding(rows, browser, manual, stamp) is None:
+        if not odoo_listing_ready(rows, stamp) or linked_binding(rows, browser, manual) is None:
             return "today-linked-evidence"
         return None
 
     opened_rows = wait_for_check(window, linked_check, "today-linked-evidence")
-    original_article = evidence_binding(opened_rows, *same_shelves(opened_rows), stamp)
+    original_article = linked_binding(opened_rows, *same_shelves(opened_rows))
     window.observe(TITLE, EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE, reason="today-linked-evidence")
     final_rows = window.snapshot()
     issue = linked_check(final_rows)
     require(issue is None, issue)
-    require(evidence_binding(final_rows, *same_shelves(final_rows), stamp) == original_article,
+    require(linked_binding(final_rows, *same_shelves(final_rows)) == original_article,
             "today-linked-evidence-owner")
 
 
