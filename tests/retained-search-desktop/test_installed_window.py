@@ -18,6 +18,27 @@ _BOX = b"""xwininfo: Window id: 0x480 "Kareero"
 """
 
 
+class DesktopCommandTests(unittest.TestCase):
+    def test_raw_focus_command_reports_closed_outcomes_without_data(self):
+        import subprocess
+        from installed_window import _command
+
+        arguments = ("xdotool", "getwindowfocus", "-f")
+        for cutoff, error, result in (
+            ("timeout", subprocess.TimeoutExpired(arguments, 4, output=b"private"), None),
+            ("launch", OSError("private"), None),
+            ("exit", None, SimpleNamespace(returncode=1, stdout=b"private")),
+            ("output", None, SimpleNamespace(returncode=0, stdout=b"q" * 65537)),
+        ):
+            with self.subTest(cutoff=cutoff), patch("installed_window.subprocess.run", side_effect=error, return_value=result) as run:
+                with self.assertRaises(RuntimeError) as failure:
+                    _command(*arguments)
+                self.assertEqual(failure.exception.reason, f"cmd-raw-focus-{cutoff}")
+                self.assertNotIn("private", str(failure.exception))
+                self.assertEqual(run.call_args.kwargs["timeout"], 4)
+                self.assertEqual(run.call_count, 1)
+
+
 class NativeNode:
     def __init__(self, role, name="", *, pid=_PID, text=None, children=(), states=(), labels=(), xml=""):
         self.role, self.name, self.pid, self.text = role, name, pid, text
@@ -218,6 +239,37 @@ class InstalledWindowTests(unittest.TestCase):
         self.assertFalse(any(args[:2] == ("xdotool", "key") for args in commands))
         window.keyboard_entry_tab(lambda: commands.append(("clock",)))
         self.assertEqual(commands[commands.index(("clock",)) + 1], ("xdotool", "key", "--clearmodifiers", "Tab"))
+
+    def test_goal_tab_distinguishes_the_active_reads_and_never_reissues_input(self):
+        from installed_window import _command
+        from journey_protocol import checked_task
+        import subprocess
+
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        for cutoff, expected_keys in (("active-before-tab", 0), ("tab", 1), ("active-after-tab", 1)):
+            with self.subTest(cutoff=cutoff):
+                sent = []
+                reads = []
+
+                def perform(*args, **kwargs):
+                    command = args[0]
+                    if command[:2] == ("xdotool", "getactivewindow"):
+                        reads.append(command)
+                        if (cutoff == "active-before-tab" and not sent) or (cutoff == "active-after-tab" and sent):
+                            raise subprocess.TimeoutExpired(command, 4)
+                    if command[:2] == ("xdotool", "key"):
+                        sent.append(command)
+                        if cutoff == "tab":
+                            raise subprocess.TimeoutExpired(command, 4)
+                    return SimpleNamespace(returncode=0, stdout=self.run_command(*command))
+
+                with patch("installed_window._command", _command), patch("installed_window.subprocess.run", side_effect=perform):
+                    with self.assertRaises(RuntimeError) as failure:
+                        checked_task("goal-old-start", window.key, "Tab")
+                self.assertEqual(failure.exception.reason, f"goal-old-start-cmd-{cutoff}-timeout")
+                self.assertEqual(len(sent), expected_keys)
+                self.assertEqual(len(reads), 2 if cutoff == "active-after-tab" else 1)
 
     def test_disputes_replaced_generation_and_refuses_unapproved_keyboard_input(self):
         window = InstalledWindow(self.process, self.binary, self.digest)
