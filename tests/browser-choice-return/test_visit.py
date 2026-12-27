@@ -295,7 +295,8 @@ process.stdout.write(JSON.stringify(results));
                             and 'geometry(' in call for call in witnesses))
 
     def test_exact_row_time_marker_and_ring_are_bound_even_when_a_copy_looks_identical(self):
-        probe = expression(saved_version_context('button', [23, 24, 25, 26]))
+        probe = expression(saved_version_context('savedButton', [23, 24, 25, 26]))
+        self.assertNotIn('const button = button;', probe)
         stub = """
 const time = '2026-12-02T11:01:00.000Z';
 const node = (id, text) => ({id, textContent:text, isConnected:true, disabled:false, closest:() => null,
@@ -315,6 +316,7 @@ const document={querySelector:() => ({contains:() => true}),activeElement:button
 const window={choiceVisit:{inspect:()=>({failed:false})},choiceNodes:x => x.id};
 const innerWidth=600,innerHeight=480;
 const getComputedStyle=()=>({display:'block',visibility:'visible',outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px'});
+const savedButton=button;
 const read=()=>EXPRESSION;
 const results=[read()];
 for (const part of [history,row,date,marker]) { part.id+=100; results.push(read()); part.id-=100; }
