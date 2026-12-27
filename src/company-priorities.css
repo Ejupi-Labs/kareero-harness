@@ -50,11 +50,15 @@
   opacity: .7;
 }
 
-.company-priorities label {
+.company-priorities .company-priority-field {
   display: grid;
   gap: .35rem;
   margin-block: .65rem;
   max-inline-size: 34rem;
+}
+
+.company-priorities label {
+  display: block;
 }
 
 .company-priorities :is(fieldset, input, textarea, select) {

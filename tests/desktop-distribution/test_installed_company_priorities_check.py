@@ -92,6 +92,9 @@ class ComparisonEnvelope(unittest.TestCase):
     def test_criteria_diagnostics_require_exact_review_prefix_and_original_evidence(self):
         details = ('set', 'first-wording', 'first-weight', 'add', 'second-wording',
                    'second-scope', 'team-name', 'second-weight', 'submit', 'review-arrival')
+        details += tuple('first-wording-' + reason for reason in (
+            'old-view', 'editor', 'target', 'focus', 'editable', 'value', 'input', 'readback',
+        ))
         prefix = 'company-priorities-priority-criteria-reviewed-'
         before = list(ALL[:ALL.index(WRITE[1])])
         original = envelope()

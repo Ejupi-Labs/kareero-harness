@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createEditor } from './company-priorities/editor';
 import { mountCompanyPriorities, type CompanyPrioritiesPort, type PriorityView, type Assessment, type JudgmentView, type Passage, type PriorityOutcome } from './company-priorities';
 
 const goalTitle = 'Rail systems';
@@ -721,4 +722,85 @@ it('keeps bounded choice lists and their readable selected text synchronized wit
   visibleChoice('Evidence source', 2, personal, '');
   expect(api.review).not.toHaveBeenCalled();
   expect(api.save).not.toHaveBeenCalled();
+});
+
+it('names the focused priorities form and associates each wording and team control outside its label', async () => {
+  const api = port(async () => view());
+  await opened(api);
+  button('Set priorities').click();
+  const form = host.querySelector<HTMLFormElement>('form.company-priority-editor')!;
+  const heading = form.querySelector('h4')!;
+  expect(document.activeElement).toBe(heading);
+  expect(form.getAttribute('aria-labelledby')).toBe(heading.id);
+  expect(heading.textContent).toBe('Set priorities');
+  const first = field('Priority 1 wording');
+  const tabbable = [...form.querySelectorAll<HTMLElement>('input, select, textarea, button')]
+    .filter(node => !node.closest('[hidden]') && !(node as HTMLInputElement).disabled && node.tabIndex >= 0);
+  expect(tabbable[0]).toBe(first);
+  const assertLabel = (name: string) => {
+    const control = field(name);
+    expect(control.id).not.toBe('');
+    const labels = [...(control.labels ?? [])];
+    expect(labels).toHaveLength(1);
+    expect(labels[0].htmlFor).toBe(control.id);
+    expect(labels[0].contains(control)).toBe(false);
+    expect(labels[0].parentElement).toBe(control.parentElement);
+    expect(labels[0].textContent?.trim()).toBe(name);
+    const activated = vi.fn(); control.addEventListener('click', activated, { once: true });
+    labels[0].click(); expect(activated).toHaveBeenCalledOnce();
+    return control;
+  };
+  assertLabel('Priority 1 wording');
+  change('Priority 1 wording', 'Company information');
+  change('Scope 1', 'team');
+  assertLabel('Team name 1');
+  change('Team name 1', 'Platform');
+  button('Add priority').click();
+  assertLabel('Priority 2 wording');
+  change('Priority 2 wording', 'Predictable shifts');
+  button('Move priority 2 earlier').click();
+  expect(field('Priority 1 wording').value).toBe('Predictable shifts');
+  expect(field('Team name 2').value).toBe('Platform');
+  const ids = [...form.querySelectorAll<HTMLElement>('[id]')].map(node => node.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  button('Review changes').click();
+  await vi.waitFor(() => expect(api.review).toHaveBeenCalledTimes(1));
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('keeps evidence labels and the source hint associated with their own fields', async () => {
+  const api = port(async () => view(assessed));
+  await opened(api);
+  button('Record evidence').click();
+  const form = host.querySelector<HTMLFormElement>('form.company-priority-editor')!;
+  const heading = form.querySelector('h4')!;
+  expect(document.activeElement).toBe(heading);
+  expect(form.getAttribute('aria-labelledby')).toBe(heading.id);
+  for (const name of ['Source description', 'Source type', 'Public HTTPS citation', 'Quotation', 'Consulted on', 'Published on (optional)']) {
+    const control = field(name);
+    const labels = [...(control.labels ?? [])];
+    expect(labels).toHaveLength(1);
+    expect(labels[0].htmlFor).toBe(control.id);
+    expect(labels[0].parentElement).toBe(control.parentElement);
+    expect(labels[0].contains(control)).toBe(false);
+  }
+  const source = field('Source type');
+  const hint = document.getElementById(source.getAttribute('aria-describedby')!);
+  expect(hint?.textContent).toBe('Use up to 80 characters.');
+  expect(api.review).not.toHaveBeenCalled();
+});
+
+it('keeps form and field associations distinct across simultaneous editors', () => {
+  const hooks = { review: vi.fn(), cancel: vi.fn(), invalid: vi.fn() };
+  const first = createEditor(document, { kind: 'criteria', criteria: [] }, null, hooks);
+  const second = createEditor(document, { kind: 'criteria', criteria: [] }, null, hooks);
+  host.append(first.element, second.element);
+  const firstInput = first.element.querySelector<HTMLInputElement>('input')!;
+  const secondInput = second.element.querySelector<HTMLInputElement>('input')!;
+  expect(first.heading.id).not.toBe(second.heading.id);
+  expect(first.element.getAttribute('aria-labelledby')).toBe(first.heading.id);
+  expect(second.element.getAttribute('aria-labelledby')).toBe(second.heading.id);
+  expect(firstInput.id).not.toBe(secondInput.id);
+  expect(firstInput.labels?.[0]?.control).toBe(firstInput);
+  expect(secondInput.labels?.[0]?.control).toBe(secondInput);
 });

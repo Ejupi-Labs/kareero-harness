@@ -5,6 +5,7 @@ import type {
 } from './types';
 
 let sourceTypeHintSequence = 0;
+let editorHeadingSequence = 0;
 
 export type EditorIntent =
   | { kind: 'criteria'; criteria: Criterion[] }
@@ -48,6 +49,8 @@ export function createEditor(doc: Document, intent: EditorIntent, official: Offi
     criteria: 'Set priorities', add: 'Record evidence', correct: 'Correct statement', withdraw: 'Withdraw statement',
   }[intent.kind];
   const heading = el(doc, 'h4', name);
+  heading.id = `company-priority-editor-heading-${++editorHeadingSequence}`;
+  form.setAttribute('aria-labelledby', heading.id);
   heading.tabIndex = -1;
   form.append(heading);
   const fields = intent.kind === 'criteria'

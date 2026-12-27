@@ -43,9 +43,15 @@ export function button(doc: Document, text: string, action: () => void, primary 
   return control;
 }
 
+let fieldLabelSequence = 0;
+
 export function label<T extends HTMLElement>(doc: Document, text: string, control: T) {
-  const wrapper = el(doc, 'label');
-  wrapper.append(el(doc, 'span', text), control);
+  const wrapper = el(doc, 'div');
+  wrapper.className = 'company-priority-field';
+  const caption = el(doc, 'label', text);
+  control.id = `company-priority-field-${++fieldLabelSequence}`;
+  caption.htmlFor = control.id;
+  wrapper.append(caption, control);
   return wrapper;
 }
 
