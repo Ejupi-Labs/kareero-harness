@@ -83,7 +83,8 @@ class FirefoxReceiptTests(unittest.TestCase):
         for suffix in ('ready', 'focus', 'activate', 'opened', 'title', 'employer',
                        'address', 'excerpt', 'capture', 'source',
                        *(f'{stage}-{condition}' for stage in ('initial', 'final')
-                         for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts'))):
+                         for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts',
+                                           'title', 'employer', 'address', 'excerpt', 'capture', 'source'))):
             reason = 'goal-reopen-' + suffix
             stopped = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end])
             self.assertEqual(self.verify(stopped), stopped)
@@ -92,6 +93,7 @@ class FirefoxReceiptTests(unittest.TestCase):
             for wrong in (end - 1, end + 1):
                 self.assertIsNone(self.verify(dict(stopped, observations=steps[:wrong])))
             self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
+            self.assertIsNone(self.verify(dict(stopped, reason=reason + '-changed')))
 
     def test_deny_unexpected_data_duplicate_action_and_wrong_view(self):
         for key, value in (('profile', 'private'), ('recordsSha256', None),
@@ -595,6 +597,9 @@ class FirefoxTransferTests(unittest.TestCase):
                     (visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))]
         driver = self.native_driver()
         driver.in_view = lambda row, client: 'SHOWING' in row['states']
+        facts = tuple(zip(('title', 'employer', 'address', 'excerpt', 'capture', 'source'),
+                          (opened[2], *opened[4:])))
+        missing_facts = [(field, [row for row in opened if row is not fact]) for field, fact in facts]
         for before, after, final, refused, returns in (
             (draft, opened, opened, None, 1),
             ([*draft, record(name)], opened, opened, 'goal-reopen-activate', 0),
@@ -604,7 +609,7 @@ class FirefoxTransferTests(unittest.TestCase):
             ([earlier, button, button], opened, opened, 'goal-reopen-activate', 0),
             ([record(visit.OTHER_GOAL, role='heading'), button], opened, opened, 'goal-reopen-activate', 0),
             (draft, draft, opened, 'goal-reopen-initial-prepare', 1),
-            (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-initial-facts', 1),
+            (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-initial-source', 1),
             (draft, opened, [earlier, button], 'goal-reopen-final-prepare', 1),
             (draft, [], opened, 'goal-reopen-opened', 1),
             (draft, opened, [], 'goal-reopen-opened', 1),
@@ -620,8 +625,13 @@ class FirefoxTransferTests(unittest.TestCase):
              'goal-reopen-final-collapsed', 1),
             (draft, opened, [opened[0], dict(opened[1], native_button=object()), *opened[2:]],
              'goal-reopen-final-button', 1),
-            *((draft, [row for row in opened if row is not fact], opened, 'goal-reopen-initial-facts', 1)
-              for fact in (opened[2], *opened[4:])),
+            *((draft, bad, opened, f'goal-reopen-initial-{field}', 1) for field, bad in missing_facts),
+            *((draft, opened, bad, f'goal-reopen-final-{field}', 1) for field, bad in missing_facts),
+            (draft, [*opened, dict(opened[2])], opened, 'goal-reopen-initial-title', 1),
+            (draft, opened, [*opened, dict(opened[2])], 'goal-reopen-final-title', 1),
+            (draft, [*opened, *(dict(fact) for _, fact in facts[1:])], opened, None, 1),
+            (draft, opened, [*opened, *(dict(fact) for _, fact in facts[1:])], None, 1),
+            (draft, opened, [*opened[:4], *opened[6:]], 'goal-reopen-final-employer', 1),
         ):
             with self.subTest(refused=refused):
                 window = Mock()
