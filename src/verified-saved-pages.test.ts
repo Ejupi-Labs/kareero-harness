@@ -254,7 +254,7 @@ it.each(['text', 'imageData', 'width', 'reservationDigest', 'excess'] as const)(
     const data = recordedSpecimen();
     const forged = data.reply(1);
     const changed = field === 'text' ? { ...forged, page: { ...forged.page, text: forged.page.text.normalize('NFC') } }
-      : field === 'imageData' ? { ...forged, page: { ...forged.page, imageData: forged.page.imageData.replace('kSuQmCC', 'kSuQmDC') } }
+      : field === 'imageData' ? { ...forged, page: { ...forged.page, imageData: forged.page.imageData.replace('CAQAAAC1', 'CAQAAAD1') } }
       : field === 'width' ? { ...forged, page: { ...forged.page, width: 2 } }
       : field === 'reservationDigest' ? { ...forged, reservationDigest: digest('a') } : { ...forged, path: 'unexpected' };
     const transport = vi.fn(async (query: RecordedSavedPagesQuery) => query.kind === 'metadata' ? data.metadata : changed);

@@ -67,9 +67,11 @@ function validBinding(value: unknown): value is SavedBinding {
     [observation.authority, observation.tenant, observation.postingId].every(name => displayText(name, 256)) &&
     id(observation.verificationId) && [observation.responseSha256, observation.contentSha256, observation.textSha256].every(digest) &&
     fields(lineage, 'kind', 'claimId', 'draftId', 'root', 'revisionId', 'parentRevisionId', 'exportedReview') &&
-    lineage.kind === 'draft' && id(lineage.draftId) && operation(lineage.root) &&
+    lineage.kind === 'draft' && id(lineage.draftId) && record(lineage.root) && operation(lineage.root) &&
     lineage.claimId === value.review.operationId && lineage.revisionId === value.review.operationId &&
-    (lineage.parentRevisionId === null || id(lineage.parentRevisionId) && lineage.parentRevisionId !== lineage.revisionId) &&
+    (lineage.root.operationId === lineage.revisionId
+      ? same(lineage.root, value.review) && lineage.parentRevisionId === null
+      : id(lineage.parentRevisionId) && lineage.parentRevisionId !== lineage.revisionId) &&
     same(lineage.exportedReview, value.review);
 }
 
@@ -93,14 +95,15 @@ function validReference(value: unknown, binding: SavedBinding): value is Referen
   const selection = { goalId: opportunity.goalId, vacancyId: opportunity.vacancyId,
     postingIndex: opportunity.postingIndex, revision: opportunity.selectionRevision };
   const { authority, tenant, postingId, verificationId, responseSha256, contentSha256, textSha256 } = opportunity.observation;
-  // The original receipt may carry its existing publication presentation fields.
-  // Match its complete reference again at every response, including those fields.
+  const transport = record(publication) && Object.hasOwn(publication, 'transport') ? ['transport'] : [];
   return same(context, { ...idContext, assessmentId: opportunity.assessmentId, selection }) &&
-    record(publication) &&
-    Object.keys(publication).every(key => ['identity', 'verificationId', 'responseSha256', 'contentSha256', 'textSha256',
-      'title', 'organization', 'location', 'sourceUrl', 'apiUrl', 'observedAt', 'transport'].includes(key)) &&
+    fields(publication, 'identity', 'verificationId', 'responseSha256', 'contentSha256', 'textSha256',
+      'title', 'organization', 'location', 'sourceUrl', 'apiUrl', 'observedAt', ...transport) &&
     same(publication.identity, { authority, tenant, postingId }) && publication.verificationId === verificationId &&
-    publication.responseSha256 === responseSha256 && publication.contentSha256 === contentSha256 && publication.textSha256 === textSha256;
+    publication.responseSha256 === responseSha256 && publication.contentSha256 === contentSha256 && publication.textSha256 === textSha256 &&
+    [publication.sourceUrl, publication.apiUrl, publication.title].every(text => typeof text === 'string') &&
+    [publication.organization, publication.location].every(text => text === null || typeof text === 'string') &&
+    Number.isSafeInteger(publication.observedAt) && (!transport.length || publication.transport === 'rendered_browser');
 }
 
 function readback(value: unknown, reference: Reference, binding: SavedBinding) {
