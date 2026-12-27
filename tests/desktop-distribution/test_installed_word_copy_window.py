@@ -1275,7 +1275,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         first = project(packet_tree)
         journey.starting_document_path = actor.cv.campaign_document_path(first)
         constants = SimpleNamespace(**{'STATE_' + flag: flag for flag in (
-            'FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'DEFUNCT', 'ACTIVE', 'EDITABLE',
+            'FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'ACTIVE', 'EDITABLE',
         )})
 
         def factory(receive, _):
