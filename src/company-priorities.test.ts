@@ -1,0 +1,298 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mountCompanyPriorities, type CompanyPrioritiesPort, type PriorityView, type Assessment, type JudgmentView, type Passage, type PriorityOutcome } from './company-priorities';
+
+const goalTitle = 'Rail systems';
+const goalDetail = 'Saved 5 October 2026 · Workshop maintenance';
+const company = 'Alder Works';
+const authority = 'Official source · alder.example';
+let host: HTMLElement;
+let dispose: (() => void) | undefined;
+
+beforeEach(() => {
+  host = document.createElement('main');
+  document.body.append(host);
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+function button(name: string) {
+  const match = [...host.querySelectorAll('button')].filter(candidate => !candidate.closest('[hidden]')
+    && (candidate.getAttribute('aria-label') ?? candidate.textContent?.trim()) === name);
+  expect(match).toHaveLength(1);
+  return match[0]!;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: () => void;
+  const promise = new Promise<T>((accept, refuse) => {
+    resolve = accept;
+    reject = () => refuse(new Error('private native detail'));
+  });
+  return { promise, resolve, reject };
+}
+
+function mount(api: CompanyPrioritiesPort, current = () => true) {
+  const onBack = vi.fn();
+  const panel = mountCompanyPriorities({ host, api, current, onBack, goalTitle, goalDetail, company, authority });
+  dispose = panel.dispose;
+  return { ...panel, onBack };
+}
+
+function port(read: CompanyPrioritiesPort['read']) {
+  return {
+    read: vi.fn(read),
+    review: vi.fn<CompanyPrioritiesPort['review']>().mockRejectedValue(new Error('unexpected review')),
+    save: vi.fn<CompanyPrioritiesPort['save']>().mockRejectedValue(new Error('unexpected save')),
+    check: vi.fn<CompanyPrioritiesPort['check']>().mockRejectedValue(new Error('unexpected check')),
+    history: vi.fn<CompanyPrioritiesPort['history']>().mockRejectedValue(new Error('unexpected history')),
+  };
+}
+
+it('opens the comparison on its heading and keeps the selected goal and company visible on failure', async () => {
+  const load = deferred<PriorityView>();
+  const api = port(() => load.promise);
+  const { onBack } = mount(api);
+  expect(document.activeElement?.textContent).toBe('Priorities for this goal');
+  for (const context of [goalTitle, goalDetail, company, authority]) expect(host.textContent).toContain(context);
+  const back = button('Back to company');
+  back.focus();
+  load.reject();
+  await vi.waitFor(() => expect(host.querySelector('[role=status]')?.textContent).toContain('unavailable'));
+  expect(host.querySelectorAll('[role=status]')).toHaveLength(1);
+  expect(host.textContent).not.toContain('private native detail');
+  expect(host.textContent).not.toContain('Unassessed');
+  expect(document.activeElement).toBe(back);
+  back.click();
+  expect(onBack).toHaveBeenCalledTimes(1);
+  expect(api.read).toHaveBeenCalledTimes(1);
+  expect(api.review).not.toHaveBeenCalled();
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('does not publish a late read after the company visit loses ownership', async () => {
+  const load = deferred<PriorityView>();
+  let current = true;
+  const api = port(() => load.promise);
+  const { onBack } = mount(api, () => current);
+  current = false;
+  const later = document.createElement('button');
+  later.textContent = 'New context';
+  host.after(later);
+  try {
+    later.focus();
+    load.reject();
+    await load.promise.catch(() => undefined);
+    expect(document.activeElement).toBe(later);
+    expect(host.querySelector('[role=status]')?.textContent).not.toContain('unavailable');
+    expect(onBack).not.toHaveBeenCalled();
+  } finally {
+    later.remove();
+  }
+});
+
+const at = 1791190800;
+const requestId = 'c91daa52-79d7-46c1-8c3d-de4f3fa53bf8';
+const timing: Passage = {
+  description: 'Platform shifts briefing', sourceType: 'Interview', url: 'https://alder.example/shifts',
+  quote: '<b>Morning shifts</b>\nare announced on Friday.', accessed: '2026-10-05', published: null, team: 'Platform',
+};
+const official: Passage = {
+  ...timing, team: null, description: 'Alder Works · Official website', sourceType: 'Official website',
+  url: 'https://alder.example/working-here', quote: 'Remote work is agreed with the team.',
+};
+const support: JudgmentView = {
+  id: 's1', criterion: 'shifts', direction: 'supports', passage: timing, official: false,
+  at, status: 'active', statusAt: null,
+};
+const opposed: JudgmentView = {
+  ...support, id: 's2', direction: 'opposes',
+  passage: { ...timing, quote: 'Friday changes usually arrive on Monday.' },
+};
+const general: JudgmentView = {
+  ...support, id: 's3', criterion: 'remote', official: true, passage: official,
+};
+const empty: Assessment = {
+  criteriaRevision: 0, evidenceRevision: 0, attention: null, criteria: [],
+  components: { favorable: 0, contrary: 0, conflicting: 0, unknown: 0 },
+};
+const assessed: Assessment = {
+  criteriaRevision: 1, evidenceRevision: 3, attention: 1,
+  components: { favorable: 3, contrary: 2, conflicting: 1, unknown: 2 },
+  criteria: [
+    { criterion: { id: 'remote', team: null, text: 'Remote work', importance: 3 }, outcome: 'favorable', judgments: [general] },
+    { criterion: { id: 'calls', team: 'Support', text: 'Quiet work', importance: 2 }, outcome: 'contrary',
+      judgments: [{ ...opposed, id: 's4', criterion: 'calls', passage: { ...opposed.passage, team: 'Support' } }] },
+    { criterion: { id: 'shifts', team: 'Platform', text: 'Predictable shifts', importance: 1 },
+      outcome: 'conflicting', judgments: [support, opposed] },
+    { criterion: { id: 'travel', team: 'Platform', text: 'Travel', importance: 2 }, outcome: 'unknown', judgments: [] },
+  ],
+};
+
+function view(assessment = empty): PriorityView {
+  return {
+    assessment, official: { passage: official, outcome: 'confirmed', observedAt: at },
+    comparison: [
+      { label: 'Alder Works', authorityUrl: 'https://alder.example/working-here', assessment },
+      { label: 'Alder Works', authorityUrl: 'https://other-alder.example', assessment: empty },
+    ],
+  };
+}
+
+function field(name: string) {
+  const match = [...host.querySelectorAll('label')].filter(candidate => !candidate.closest('[hidden]')
+    && candidate.textContent?.startsWith(name));
+  expect(match).toHaveLength(1);
+  return match[0]!.control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+}
+
+function change(name: string, value: string) {
+  const input = field(name);
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  return input;
+}
+
+async function opened(api: ReturnType<typeof port>) {
+  const panel = mount(api);
+  await vi.waitFor(() => button('Set priorities'));
+  return panel;
+}
+
+it('previews goal-wide changes, preserves the draft on cancel, and checks a lost save only once per deliberate check', async () => {
+  const api = port(async () => view());
+  api.review.mockResolvedValue({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  const reply = deferred<PriorityOutcome>();
+  api.save.mockReturnValue(reply.promise);
+  api.check.mockResolvedValueOnce({ kind: 'unresolved' }).mockResolvedValueOnce({ kind: 'saved', view: view(assessed) });
+  await opened(api);
+  expect(host.textContent).toContain('Unassessed');
+  button('Set priorities').click();
+  change('Priority 1', 'Predictable shifts');
+  change('Importance 1', '2');
+  button('Review changes').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('Earlier builds cannot open'));
+  expect(host.textContent).toContain('all followed companies in this goal');
+  expect(api.review).toHaveBeenLastCalledWith({
+    kind: 'criteria', criteria: [{ text: 'Predictable shifts', team: null, importance: 2 }],
+  });
+  expect(api.save).not.toHaveBeenCalled();
+  button('Back to editing').click();
+  expect(field('Priority 1').value).toBe('Predictable shifts');
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  button('Save reviewed change').click();
+  expect(button('Save reviewed change').disabled).toBe(true);
+  button('Save reviewed change').click();
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+  reply.reject();
+  await vi.waitFor(() => button('Check save'));
+  button('Check save').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('still unconfirmed'));
+  button('Check save').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('Change saved.'));
+  expect(api.check.mock.calls).toEqual([[requestId], [requestId]]);
+  expect(api.save).toHaveBeenCalledTimes(1);
+});
+
+it('preserves edits on failed review and asks the original departure to keep or discard them', async () => {
+  const api = port(async () => view());
+  const { leave } = await opened(api);
+  button('Set priorities').click();
+  const input = change('Priority 1', 'Predictable shifts');
+  button('Review changes').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('could not review'));
+  expect(field('Priority 1')).toBe(input);
+  const continueLeaving = vi.fn();
+  leave(continueLeaving);
+  button('Keep editing').click();
+  expect(field('Priority 1').value).toBe('Predictable shifts');
+  expect(continueLeaving).not.toHaveBeenCalled();
+  leave(continueLeaving);
+  button('Discard changes').click();
+  expect(continueLeaving).toHaveBeenCalledTimes(1);
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('shows exact scoped accounts and wider context, and treats namesakes and zero balances separately', async () => {
+  const original = view(assessed);
+  original.comparison.splice(1, 0,
+    { label: 'Alder Lab', authorityUrl: 'https://alder-lab.example', assessment: { ...assessed, attention: 0 } });
+  const api = port(async () => original);
+  await opened(api);
+  expect(host.textContent).toContain('Attention balance +1');
+  for (const [label, value] of Object.entries(assessed.components)) {
+    const term = [...host.querySelectorAll('dt')].find(element => element.textContent?.toLowerCase() === label);
+    expect(term?.nextElementSibling?.textContent).toBe(String(value));
+  }
+  change('View priorities', 'team:Platform');
+  expect(host.textContent).toContain('General context');
+  expect(host.textContent).not.toContain('Quiet work');
+  expect(host.textContent).toContain('Question: What do we know about Travel?');
+  expect(host.querySelector('blockquote')?.textContent).toBe(timing.quote);
+  expect(host.querySelector('blockquote b')).toBeNull();
+  expect(host.textContent).toContain('Publication date unavailable');
+  expect(host.querySelector('a[href]')).toBeNull();
+  button('Compare followed companies').click();
+  for (const entry of original.comparison) expect(host.textContent).toContain(entry.authorityUrl);
+  expect(host.textContent).toContain('3 followed companies');
+  expect(host.textContent).toContain('Attention balance 0');
+  expect(host.textContent).toContain('Unassessed');
+  expect(api.read).toHaveBeenCalledTimes(1);
+  expect(api.review).not.toHaveBeenCalled();
+});
+
+it('requires explicit team attribution instead of promoting the official excerpt, then allows a deliberate correction', async () => {
+  const api = port(async () => view(assessed));
+  await opened(api);
+  button('Record evidence').click();
+  change('Criterion', 'shifts');
+  expect(host.querySelector('option[value=official]')).toBeNull();
+  expect(field('Attributed team').value).toBe('');
+  change('Attributed team', 'Platform');
+  change('Source description', timing.description);
+  change('Source type', timing.sourceType);
+  change('Public HTTPS citation', timing.url);
+  change('Quotation', timing.quote);
+  change('Consulted on', timing.accessed);
+  button('Review changes').click();
+  await vi.waitFor(() => expect(api.review).toHaveBeenCalledExactlyOnceWith({
+    kind: 'add', criterion: 'shifts', direction: 'supports', source: { kind: 'personal', ...timing },
+  }));
+  await vi.waitFor(() => expect(host.textContent).toContain('could not review'));
+  button('Cancel editing').click();
+  button('Discard changes').click();
+  button('Correct statement 1 for Predictable shifts').click();
+  expect(field('Quotation').value).toBe(timing.quote);
+  expect(host.querySelector('option[value=official]')).toBeNull();
+});
+
+it('keeps historical passages dated and read-only and can resume the exact pending operation after remount', async () => {
+  const api = port(async () => ({ ...view(assessed), pendingRequestId: requestId }));
+  api.history.mockResolvedValue({ before: null, entries: [{
+    position: 2, at, kind: 'withdraw', assessment: assessed,
+    evidence: [{ ...support, status: 'withdrawn', statusAt: at }],
+  }] });
+  api.check.mockResolvedValue({ kind: 'absent' });
+  mount(api);
+  await vi.waitFor(() => button('Check save'));
+  button('Check save').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('No change was saved'));
+  button('View history').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('Statement withdrawn'));
+  expect(host.textContent).toContain(timing.quote);
+  expect(host.textContent).toContain(timing.accessed);
+  expect(host.textContent).toContain('Withdrawn');
+  expect(host.querySelector('button[aria-label^="Correct statement"]')).toBeNull();
+  button('Back to current priorities').click();
+  expect(host.textContent).toContain('Attention balance +1');
+  expect(api.check).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(api.save).not.toHaveBeenCalled();
+});
