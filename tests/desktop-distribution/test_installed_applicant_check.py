@@ -32,7 +32,7 @@ class RouteReceiptTests(unittest.TestCase):
         end = expected.index('original-note-verified') + 1
         receipt = check.new_receipt(route, pins)
         receipt.update(outcome='FAIL', observations=list(expected[:end]),
-                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       viewports=[{'width': 960, 'height': 700}] * 3,
                        evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals', 'saved')})
         legacy = {**receipt, 'reason': 'company-draft-peer'}
         self.assertEqual(check.valid_receipt(legacy, route, pins, 0), legacy)
