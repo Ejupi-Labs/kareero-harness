@@ -4497,7 +4497,7 @@ it.each(['saved', 'unconfirmed', 'later focus', 'retry'] as const)(
     expect(companyButton('Priorities for this goal')).toBe(opener);
     expect(document.activeElement).toBe(outcome === 'later focus' ? later : opener);
     expect(scroll.scrollTop).toBe(outcome === 'later focus' ? 101 : 42);
-    clickCompany('Prepare open application');
+    clickCompany('Prepare an open application');
     await vi.waitFor(() => expect(application).toHaveBeenCalledTimes(1));
     expect(application).toHaveBeenCalledWith('visit_open_application', {
       request: { operation: 'prepare', entry: id(3), evidence: nextEvidence },
