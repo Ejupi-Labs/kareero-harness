@@ -31,7 +31,7 @@ function specimen(kind: 'campaign' | 'panta' = 'campaign') {
         contentSha256: publication.contentSha256, textSha256: publication.textSha256 } },
     review: earlier, generatedOrigin: earlier, fileVersionId: id(7), filename: 'Synthetic CV.docx',
     format: 'docx', interpretation: 'document', byteLength: 900, contentDigest: digest('8'),
-    lineage: { kind: 'draft', claimId: id(8), draftId: id(9), root: earlier, revisionId: id(5), parentRevisionId: null, exportedReview: earlier },
+    lineage: { kind: 'draft', claimId: earlier.operationId, draftId: id(9), root: earlier, revisionId: earlier.operationId, parentRevisionId: null, exportedReview: earlier },
   };
   const document = { fileVersionId: binding.fileVersionId, filename: binding.filename, format: binding.format,
     interpretation: binding.interpretation, byteLength: binding.byteLength, contentDigest: binding.contentDigest,
@@ -224,6 +224,15 @@ it.each([
   expect(await source.service.readPage(data.binding, { ...position, page: { ...position.page, ordinal: 9 } })).toBeNull();
   expect(transport.mock.calls).toEqual([data.metadataQuery, data.metadataQuery, data.pageQuery(selected), data.metadataQuery]
     .map(query => [query, signal]));
+});
+
+it('rejects a claim copied from an unrelated draft before requesting metadata', async () => {
+  const { binding, reference } = recordedSpecimen();
+  if (binding.lineage.kind !== 'draft') throw new Error('Expected the original draft');
+  binding.lineage.claimId = id(8);
+  const transport = vi.fn();
+  expect(await createRecordedSavedPages(transport)(binding, new AbortController().signal, reference)).toBeNull();
+  expect(transport).not.toHaveBeenCalled();
 });
 
 it('refuses another entry or malformed metadata before revealing a page', async () => {
