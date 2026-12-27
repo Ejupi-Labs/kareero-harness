@@ -3950,7 +3950,8 @@ class InitialWordInputDiagnostics(unittest.TestCase):
             actor = Recorder()
             def profile(journey, words, source, caption):
                 journey.calls.append(('profile_read', (words, source, caption), {}, journey.input_tree_step))
-            with patch.object(cv, 'read_profile_source', side_effect=profile):
+            with (patch.object(cv, 'read_profile_source', side_effect=profile),
+                  patch.object(cv, 'read_saved_profile_fact', side_effect=profile)):
                 if word_copy:
                     cv.create_inputs(actor, word_copy=True)
                 else:
@@ -3972,6 +3973,9 @@ class InitialWordInputDiagnostics(unittest.TestCase):
         ):
             with self.subTest(step=expected):
                 self.assertEqual(stage(name, value, occurrence), expected)
+        for index, phase in enumerate(cv.FACT_READBACK_STEPS):
+            saved = [call for call in checked if call[0] == 'profile_read' and call[1][-1] == 'Source:'][index]
+            self.assertEqual(saved[3], phase)
         facts = [call[1][1] for call in checked if call[0] == 'text' and call[1][0] == 'What did you do?']
         self.assertEqual(facts, [words for words, _ in reversed(cv.FACTS)])
 
@@ -4030,6 +4034,185 @@ class InitialWordInputDiagnostics(unittest.TestCase):
         app.snapshot.assert_called_once()
         sleep.assert_not_called()
         key.assert_not_called()
+
+
+    @staticmethod
+    def saved_fact(words, source, *, split=False):
+        result = [row('profile', None, 'landmark', 'Career profile'),
+                  row('profile-title', 'profile', 'heading', 'Career profile'),
+                  row('record', 'profile', 'article'), row('kind', 'record', 'heading', 'Employment'),
+                  row('words', 'record', 'paragraph', text=words)]
+        if split:
+            result.extend((row('source', 'record', 'paragraph'), row('prefix', 'source', 'static', 'Source:'),
+                           row('citation', 'source', 'text', source)))
+        else:
+            result.append(row('source', 'record', 'paragraph', text='Source: ' + source))
+        result.append(row('confirmed', 'record', 'paragraph', text='Confirmed by you · Saved on this device'))
+        return result
+
+    def test_both_saved_fact_readbacks_are_owned_bounded_and_do_not_activate(self):
+        for index, (words, source) in enumerate(reversed(cv.FACTS)):
+            with self.subTest(index=index):
+                saved = self.saved_fact(words, source, split=index == 1)
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = cv.FACT_READBACK_STEPS[index]
+                journey.owned_keyboard = Mock()
+                journey.snapshot = Mock(return_value=(saved, (0, 0, 100, 100)))
+                with (patch.object(cv.time, 'monotonic', return_value=0),
+                      patch.object(cv.time, 'sleep') as sleep, patch.object(journey, 'key') as key,
+                      patch.object(cv, 'command') as command):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                sleep.assert_called_once_with(cv.FACT_REDRAW_PAUSE)
+                self.assertEqual(journey.owned_keyboard.call_count, 2)
+                journey.snapshot.assert_called_once_with()
+                key.assert_not_called()
+                command.assert_not_called()
+
+    def test_readback_refuses_wrong_source_review_caption_and_crossed_record(self):
+        words, source = cv.FACTS[0]
+        for kind in ('wrong-source', 'review-caption', 'crossed-record', 'malformed-source', 'changed-wording'):
+            with self.subTest(kind=kind):
+                saved = self.saved_fact(words, source)
+                if kind == 'wrong-source':
+                    saved[-2]['text'] = 'Source: Other record'
+                elif kind == 'review-caption':
+                    saved[-2]['text'] = 'Source reference: ' + source
+                elif kind == 'crossed-record':
+                    saved[-2]['parent'] = 'other-record'
+                    saved.append(row('other-record', 'profile', 'article'))
+                elif kind == 'malformed-source':
+                    saved.append(row('contradiction', 'source', 'text', 'Other record'))
+                else:
+                    saved[-3]['text'] = 'Other wording'
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                journey.owned_keyboard = Mock()
+                journey.snapshot = Mock(return_value=(saved, (0, 0, 100, 100)))
+                with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                journey.snapshot.assert_called_once_with()
+                command.assert_not_called()
+
+    def test_pre_dispatch_failure_never_changes_to_readback(self):
+        class Recorder:
+            input_tree_step = None
+            stopped = None
+            def activate(self, label):
+                if label == 'Confirm and save':
+                    self.stopped = self.input_tree_step
+                    raise cv.WindowFailure('campaign-input')
+            def __getattr__(self, _name):
+                return Mock()
+
+        journey = Recorder()
+        with (patch.object(cv, 'read_profile_source'), patch.object(cv, 'read_saved_profile_fact') as result,
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-input$')):
+            cv.create_inputs(journey, word_copy=True)
+        self.assertEqual(journey.stopped, 'fact-two-save')
+        self.assertIsNone(journey.input_tree_step)
+        result.assert_not_called()
+
+    def test_passive_pause_failure_and_first_structure_refusal_never_retry(self):
+        words, source = cv.FACTS[0]
+        for case in ('owner', 'deadline', 'structure'):
+            with self.subTest(case=case):
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                expired = [0]
+                journey.owned_keyboard = Mock(side_effect=[None, cv.WindowFailure('campaign-keyboard')]
+                                              if case == 'owner' else None)
+                journey.snapshot = Mock(side_effect=cv.InputTreeFailure('fact-one-readback', 'recheck-structure'))
+                expected = {'owner': 'campaign-keyboard', 'deadline': 'word-copy-input-fact-one-readback-deadline',
+                            'structure': 'word-copy-input-fact-one-readback-recheck-structure'}[case]
+
+                def sleep(seconds):
+                    expired[0] += 15 if case == 'deadline' else seconds
+
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: expired[0]),
+                      patch.object(cv.time, 'sleep', side_effect=sleep) as pause,
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.WindowFailure, '^' + expected + '$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                pause.assert_called_once()
+                self.assertEqual(journey.snapshot.call_count, int(case == 'structure'))
+                command.assert_not_called()
+
+    def test_unchanged_pending_review_never_satisfies_saved_readback(self):
+        words, source = cv.FACTS[0]
+        pending = [row('review', None, 'section'), row('title', 'review', 'heading', 'Review fact'),
+                   row('words', 'review', 'paragraph', text=words),
+                   row('source', 'review', 'paragraph', text='Source reference: ' + source),
+                   row('save', 'review', 'push button', 'Saving…')]
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(return_value=(pending, (0, 0, 100, 100)))
+        clock = [0]
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with (patch.object(cv.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(cv.time, 'sleep', side_effect=sleep),
+              patch.object(journey, 'scan') as scan,
+              self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-deadline$')):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        scan.assert_not_called()
+        self.assertGreater(journey.snapshot.call_count, 1)
+
+
+    def test_returned_record_positioning_shares_deadline_and_retains_native_leaves(self):
+        words, source = cv.FACTS[0]
+        original = self.saved_fact(words, source)
+        original[-2]['rect'] = (10, 160, 50, 20)
+        moved = [dict(item) for item in original]
+        moved[-2]['id'] = 'another-source'
+        moved[-2]['rect'] = (5, 5, 50, 20)
+        for variant in ('deadline', 'replaced-source'):
+            with self.subTest(variant=variant):
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                clock = [0]
+                journey.snapshot = Mock(side_effect=[(original, (0, 0, 100, 100)), (moved, (0, 0, 100, 100))])
+                journey.owned_keyboard = Mock(side_effect=lambda: None)
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                def owner():
+                    if variant == 'deadline' and journey.owned_keyboard.call_count == 3:
+                        clock[0] = 15
+
+                journey.owned_keyboard.side_effect = owner
+                expected = 'deadline' if variant == 'deadline' else 'binding'
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: clock[0]),
+                      patch.object(cv.time, 'sleep', side_effect=sleep),
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-' + expected + '$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                if variant == 'deadline':
+                    command.assert_not_called()
+                    journey.snapshot.assert_called_once_with()
+                else:
+                    command.assert_called_once()
+                    self.assertEqual(journey.snapshot.call_count, 2)
+
+
+    def test_returned_profile_refresh_is_pending_until_one_exact_complete_record(self):
+        words, source = cv.FACTS[0]
+        ready = self.saved_fact(words, source)
+        refreshing = [*ready, row('refresh', 'profile', 'paragraph', text='Refreshing confirmed facts…')]
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(side_effect=[(refreshing, (0, 0, 100, 100)), (ready, (0, 0, 100, 100))])
+        with (patch.object(cv.time, 'monotonic', return_value=0),
+              patch.object(cv.time, 'sleep'), patch.object(journey, 'key') as key, patch.object(cv, 'command') as command):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        self.assertEqual(journey.snapshot.call_count, 2)
+        key.assert_not_called()
+        command.assert_not_called()
 
 
 if __name__ == '__main__':

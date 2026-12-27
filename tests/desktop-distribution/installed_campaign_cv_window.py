@@ -87,9 +87,13 @@ INPUT_TREE_GUARDS = frozenset({
     'recheck-state', 'recheck-content', 'recheck-relations', 'recheck-selection',
     'root-change', 'embedding-recheck', 'projection', 'ancestry', 'document', 'binding',
 })
-INPUT_TREE_REASONS = frozenset(f'word-copy-input-{step}-{guard}'
-                               for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS
-                               if step == 'create' or guard not in ('document', 'binding'))
+FACT_READBACK_STEPS = ('fact-two-readback', 'fact-one-readback')
+FACT_REDRAW_PAUSE = .24
+INPUT_TREE_REASONS = (frozenset(f'word-copy-input-{step}-{guard}'
+                                for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS
+                                if step == 'create' or guard not in ('document', 'binding'))
+                      | frozenset(f'word-copy-input-{step}-{guard}'
+                                  for step in FACT_READBACK_STEPS for guard in INPUT_TREE_GUARDS | {'deadline'}))
 
 
 class InputTreeFailure(WindowFailure):
@@ -1973,30 +1977,41 @@ class Journey:
             tree, view = self.arrival_snapshot(deadline, 'inspect', positioning=True)
         raise campaign_failure(reason)
 
-    def scan(self, groups, reason, *, settle_last=False, preserve=(), first=None, arrival=None):
+    def scan(self, groups, reason, *, settle_last=False, preserve=(), first=None, arrival=None, input_budget=None):
         if self.after_draft == 'inspect' and reason == inspect_reason('position') and first is not None and arrival is not None:
             return self.scan_inspect_receipt(groups, reason, first, arrival)
+        if input_budget is not None:
+            input_budget()
         initial = (self.wait(lambda tree, view: groups(tree), reason, preserve=preserve)
                    if first is None else groups(first[0]))
         expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)
         seen = set()
-        deadline = arrival if arrival is not None else time.monotonic() + 35
+        deadline = arrival if arrival is not None else time.monotonic() + 35 if input_budget is None else None
         deadline_reason = arrival_reason(self.after_draft, 'position-timeout') if arrival is not None else reason
         for index in range(25):
-            require(time.monotonic() < deadline, deadline_reason)
+            if input_budget is not None:
+                input_budget()
+            else:
+                require(time.monotonic() < deadline, deadline_reason)
             if first is not None and index == 0:
                 tree, view = first
             elif arrival is not None:
                 tree, view = self.arrival_snapshot(deadline, self.after_draft, positioning=True)
             else:
                 tree, view = self.snapshot()
+            if input_budget is not None:
+                input_budget()
             actual = groups(tree)
+            if input_budget is not None:
+                input_budget()
             if arrival is not None:
                 require(time.monotonic() < deadline, deadline_reason)
             require(tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in actual) == expected, reason)
             seen.update(i for i, group in enumerate(actual) if all(in_view(row, view) for row in group))
             complete = len(seen) == len(initial)
             if complete and (not settle_last or all(in_view(row, view) for row in actual[-1])):
+                if input_budget is not None:
+                    input_budget()
                 return
             last = actual[-1][-1] if settle_last else None
             above = complete and last is not None and last['rect'] and last['rect'][1] < view[1]
@@ -2005,9 +2020,14 @@ class Journey:
             self.owned_keyboard()
             staged_reason = reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS | LIVE_INSPECT_REASONS
             with draft_refusal(reason) if staged_reason else nullcontext():
+                if input_budget is not None:
+                    input_budget()
                 command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count,
                         direction, reason='campaign-input' if staged_reason else reason)
-            time.sleep(.15)
+            if input_budget is not None:
+                time.sleep(min(.15, input_budget()))
+            else:
+                time.sleep(.15)
         raise campaign_failure(reason)
 
     def read(self, *expected, reason='campaign-control', roles=VALUES):
@@ -2025,13 +2045,13 @@ def create_inputs(journey, *, word_copy=False):
             journey.input_tree_step = name
 
     try:
-        enter_goal_and_facts(journey, step)
+        enter_goal_and_facts(journey, step, word_copy=word_copy)
     finally:
         if word_copy:
             journey.input_tree_step = None
 
 
-def enter_goal_and_facts(journey, step):
+def enter_goal_and_facts(journey, step, *, word_copy=False):
     step('create')
     journey.activate('Create a goal')
     step('goal-title')
@@ -2058,7 +2078,11 @@ def enter_goal_and_facts(journey, step):
         read_profile_source(journey, words, source, 'Source reference:')
         step(fact + '-save')
         journey.activate('Confirm and save')
-        read_profile_source(journey, words, source, 'Source:')
+        if word_copy:
+            step(fact + '-readback')
+            read_saved_profile_fact(journey, words, source, 'Source:')
+        else:
+            read_profile_source(journey, words, source, 'Source:')
     step('today')
     journey.activate('Back to Today')
     journey.read('Today', roles={'heading'})
@@ -2083,6 +2107,106 @@ def read_profile_source(journey, words, source, caption):
                 return [[content], source_rows]
         raise WindowFailure(reason)
     journey.scan(groups, reason)
+
+
+def saved_fact_groups(tree, words, source):
+    reason = 'campaign-input'
+    index = index_nodes(tree)
+    profile = leaf_projection(tree, 'Career profile', reason, {'heading'})
+    owner = unique([index[key] for key in ancestors(index, profile)
+                    if index[key]['role'] in REGION_ROLES and index[key]['name'] == 'Career profile'
+                    and visible_readonly(index[key])], reason)
+    content = leaf_projection(tree, words, reason, within=children(tree, owner))
+    record = unique([index[key] for key in ancestors(index, content)
+                     if index[key]['role'] == index[key]['native_role'] == 'article'
+                     and owner['id'] in ancestors(index, index[key]) and visible_readonly(index[key])], reason)
+    local = children(tree, record)
+    category = leaf_projection(tree, 'Employment', reason, {'heading'}, within=local)
+    confirmed = leaf_projection(tree, 'Confirmed by you · Saved on this device', reason, within=local)
+    cue = 'Source:'
+    complete = cue + ' ' + source
+    carriers = [row for row in local if row['role'] in VALUES and visible_readonly(row)
+                and any(value.startswith(('Source:', 'Source reference:')) for value in values(row))]
+    require(carriers and all(values(row) in ({cue}, {complete}) for row in carriers), reason)
+    if any(values(row) == {complete} for row in carriers):
+        whole = leaf_projection(tree, complete, reason, within=local)
+        branch = next((index[key] for key in [whole['id'], *ancestors(index, whole)]
+                       if index[key]['role'] == 'paragraph' and record['id'] in ancestors(index, index[key])), whole)
+        require(all(row is branch or branch['id'] in ancestors(index, row) for row in carriers), reason)
+        reference = [whole]
+    else:
+        label = leaf_projection(tree, cue, reason, within=local)
+        citation = leaf_projection(tree, source, reason, within=local)
+        branch = next((index[key] for key in ancestors(index, label)
+                       if index[key]['role'] == 'paragraph' and record['id'] in ancestors(index, index[key])), None)
+        require(branch is not None and branch['id'] in ancestors(index, citation), reason)
+        reference = [label, citation]
+    require(all(not values(row) or values(row) in ({cue}, {source}, {complete})
+                for row in children(tree, branch) if row['role'] in VALUES and visible_readonly(row)), reason)
+    ordered = [category, content, *reference, confirmed]
+    require(all(tree.index(left) < tree.index(right) for left, right in zip(ordered, ordered[1:])), reason)
+    return [[profile], [category], [content, *reference], [confirmed]], record
+
+
+def read_saved_profile_fact(journey, words, source, caption):
+    require(journey.input_tree_step in FACT_READBACK_STEPS and caption == 'Source:', 'campaign-input')
+    deadline = time.monotonic() + 15
+
+    def budget():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise InputTreeFailure(journey.input_tree_step, 'deadline')
+        return remaining
+
+    def saved_projection(tree):
+        try:
+            groups, record = saved_fact_groups(tree, words, source)
+            return groups, (record['id'], record['parent'], record['role'], values(record))
+        except WindowFailure as error:
+            if error.reason == 'campaign-input':
+                raise InputTreeFailure(journey.input_tree_step, 'binding') from None
+            if error.reason == 'campaign-tree':
+                raise InputTreeFailure(journey.input_tree_step, 'projection') from None
+            raise
+
+    journey.owned_keyboard()
+    time.sleep(min(FACT_REDRAW_PAUSE, budget()))
+    budget()
+    journey.owned_keyboard()
+    budget()
+    while True:
+        first = journey.snapshot()
+        budget()
+        tree, _ = first
+        headings = [row for row in tree if row['role'] == 'heading' and visible_readonly(row)]
+        profile = any(values(row) == {'Career profile'} for row in headings)
+        review = any(values(row) == {'Review fact'} for row in headings)
+        texts = [values(row) for row in tree if row['role'] in VALUES and visible_readonly(row)]
+        actions = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == 'Saving…'
+                   and visible_readonly(row)]
+        original_review = ({words} in texts and ({f'Source reference: {source}'} in texts
+                                                  or {'Source reference:'} in texts and {source} in texts))
+        waiting = (review and not profile and original_review and len(actions) == 1
+                   or profile and not review and {'Refreshing confirmed facts…'} in texts)
+        if not waiting:
+            break
+        time.sleep(min(.12, budget()))
+        budget()
+
+    initial, binding = saved_projection(first[0])
+
+    def bindings(groups):
+        return tuple(tuple((row['id'], row['parent'], row['role'], values(row)) for row in group) for group in groups)
+
+    expected = bindings(initial)
+
+    def groups(tree):
+        rows, current = saved_projection(tree)
+        if current != binding or bindings(rows) != expected:
+            raise InputTreeFailure(journey.input_tree_step, 'binding')
+        return rows
+
+    journey.scan(groups, 'campaign-input', first=first, input_budget=budget)
 
 
 def publication_reason(shortlist, detail):

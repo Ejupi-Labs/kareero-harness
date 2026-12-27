@@ -154,12 +154,15 @@ class VisitControls(unittest.TestCase):
 
     def test_input_tree_detail_is_only_admitted_for_word_copy_at_birth(self):
         reasons = ('word-copy-input-create-binding', 'word-copy-input-fact-two-review-projection',
-                   'word-copy-input-create-document', 'word-copy-input-today-ancestry')
+                   'word-copy-input-create-document', 'word-copy-input-today-ancestry',
+                   'word-copy-input-fact-two-readback-recheck-structure',
+                   'word-copy-input-fact-one-readback-binding', 'word-copy-input-fact-one-readback-deadline')
         for mode in (None, 'word-copy'):
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
             for reason in (*reasons, 'word-copy-input-create-private-content',
                            'word-copy-input-today-document', 'word-copy-input-fact-two-review-binding',
-                           'word-copy-input-startup-binding', 'word-copy-input-create-binding extra'):
+                           'word-copy-input-startup-binding', 'word-copy-input-create-binding extra',
+                           'word-copy-input-fact-two-save-deadline', 'word-copy-input-fact-three-readback-binding'):
                 for length in (0, 1, 2):
                     with self.subTest(mode=mode, reason=reason, length=length):
                         progress = visit.Progress(mode)
