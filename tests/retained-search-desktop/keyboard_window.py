@@ -169,7 +169,8 @@ class _Frame:
     def unfocused_entry(self, document: AccessibleRow) -> tuple[tuple[int, ...], ...]:
         chain = self._chain(document)
         if (
-            chain is None or not self.owns_focus(document) or "FOCUSED" in document["states"]
+            chain is None or "ACTIVE" not in chain[0]["states"]
+            or not self.owns_focus(document) or "FOCUSED" in document["states"]
             or any({"EDITABLE", "DEFUNCT"} & row["states"] or not self.visible(row) for row in chain)
         ):
             raise KeyboardFailure("control", "document-owner")
