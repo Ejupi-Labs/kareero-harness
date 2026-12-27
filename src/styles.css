@@ -336,6 +336,14 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
+/* Review or Save can move focus after the initiating button disappears. */
+.campaign-cv-file :is([data-cv-focus="save-file"], [data-cv-focus="file-check"], [data-cv-focus="file-saved"]):focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+@media (forced-colors: active) {
+  .campaign-cv-file :is([data-cv-focus="save-file"], [data-cv-focus="file-check"], [data-cv-focus="file-saved"]):focus { outline-color: Highlight; }
+}
 .campaign-cv-draft > [data-cv-focus="back"] + [data-cv-focus="result"] { margin-block-start: max(8px, .75rem); }
 .campaign-cv-draft > [data-cv-focus="refresh"] { margin-block: max(8px, .75rem); }
 .campaign-cv-file [data-cv-focus="file-saved"] { border-radius: .2rem; }
