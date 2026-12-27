@@ -194,9 +194,20 @@ impl Selected {
 
     // Only physical witnesses are retained over the worker boundary. No store or lock.
     fn release(&self, record: &Record) -> Result<(), Reason> {
-        (self.live() && record.seal.current() && self.live())
-            .then_some(())
-            .ok_or(Reason::Workspace)
+        (self.live()
+            && {
+                #[cfg(test)]
+                {
+                    inspection::released_read_tests::at_release(record)
+                }
+                #[cfg(not(test))]
+                {
+                    record.seal.current()
+                }
+            }
+            && self.live())
+        .then_some(())
+        .ok_or(Reason::Workspace)
     }
 
     async fn check(self: Arc<Self>) -> Result<Reply, Reason> {

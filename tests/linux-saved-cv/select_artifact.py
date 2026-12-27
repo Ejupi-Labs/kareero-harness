@@ -49,7 +49,15 @@ def select_arm64_artifact(metadata, records, manifest: Path, target_dir: Path):
     return _select_artifact(metadata, records, manifest, target_dir, arm64=True)
 
 
-def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool):
+def select_v9_artifact(metadata, records, manifest: Path, target_dir: Path):
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_opt_level="2")
+
+
+def select_confirmed_artifact(metadata, records, manifest: Path, target_dir: Path):
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_opt_level="1")
+
+
+def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool, checked_opt_level: str | None = None):
     manifest = manifest.resolve()
     target_dir = target_dir.resolve()
     expected_dir = target_dir / "debug/deps"
@@ -101,6 +109,11 @@ def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm
                       or entry["profile"].get("debuginfo") not in (0, None)
                       or path.lstat().st_nlink != 1):
             raise ValueError("unexpected hosted build profile or linked test file")
+        if checked_opt_level is not None and (
+            entry["profile"].get("opt_level") != checked_opt_level
+            or entry["profile"].get("debug_assertions") is not True
+        ):
+            raise ValueError("unexpected checked Cargo test profile")
         candidates.append(path)
     if not finished or len(candidates) != 1:
         raise ValueError("a unique successful Cargo test build is required")
@@ -109,11 +122,17 @@ def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) == 5:
+        select = select_artifact
+    elif len(sys.argv) == 6 and sys.argv[5] == "--v9-current":
+        select = select_v9_artifact
+    elif len(sys.argv) == 6 and sys.argv[5] == "--confirmed-passages":
+        select = select_confirmed_artifact
+    else:
         return 1
     try:
         with open(sys.argv[1], encoding="utf-8") as metadata, open(sys.argv[2], encoding="utf-8") as messages:
-            artifact, digest = select_artifact(json.load(metadata), messages, Path(sys.argv[3]), Path(sys.argv[4]))
+            artifact, digest = select(json.load(metadata), messages, Path(sys.argv[3]), Path(sys.argv[4]))
     except (ValueError, KeyError, TypeError, OSError):
         return 1
     print(artifact)

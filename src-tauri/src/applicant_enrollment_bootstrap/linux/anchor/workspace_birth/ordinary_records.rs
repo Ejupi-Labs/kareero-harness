@@ -193,6 +193,12 @@ impl Publication {
     }
 
     pub fn reserve(originals: &Originals<'_>, operation_id: Uuid) -> Result<Self, Unconfirmed> {
+        #[cfg(test)]
+        RESERVATIONS.with(|count| {
+            if let Some(value) = count.get() {
+                count.set(Some(value + 1));
+            }
+        });
         if !valid_id(operation_id)
             || originals.account_uid == 0
             || !valid_path(originals.path)
@@ -306,6 +312,19 @@ impl Publication {
     ) -> Result<(), Unconfirmed> {
         if self.ordinal != 1
             || self.origin != Self::reserve(originals, self.original.operation_id)?.origin
+        {
+            return Err(Unconfirmed);
+        }
+        self.append_prepared(originals, workspace, origin)
+    }
+
+    fn append_prepared(
+        &mut self,
+        originals: &Originals<'_>,
+        workspace: &ObjectWitness,
+        origin: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
+        if self.ordinal != 1
             || !distinct_witnesses(&[
                 originals.config,
                 originals.control,
@@ -494,7 +513,8 @@ impl Publication {
         if expected.origin != origin_bytes {
             return Err(Unconfirmed);
         }
-        expected.prepare(originals, workspace, origin_file)?;
+        // This fresh reservation already matches the supplied origin bytes.
+        expected.append_prepared(originals, workspace, origin_file)?;
         Ok(expected)
     }
 
@@ -592,4 +612,25 @@ impl Publication {
 fn field<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Result<T, Unconfirmed> {
     let value = value.get(key).ok_or(Unconfirmed)?;
     serde_json::from_value(value.clone()).map_err(|_| Unconfirmed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESERVATIONS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn count_reservations<T>(visit: impl FnOnce() -> T) -> (T, usize) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RESERVATIONS.with(|count| count.set(None));
+        }
+    }
+
+    RESERVATIONS.with(|count| assert!(count.get().is_none()));
+    let _reset = Reset;
+    RESERVATIONS.with(|count| count.set(Some(0)));
+    let result = visit();
+    (result, RESERVATIONS.with(|count| count.get().unwrap()))
 }

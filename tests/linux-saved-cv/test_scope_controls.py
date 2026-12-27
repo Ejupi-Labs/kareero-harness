@@ -51,7 +51,7 @@ class RuntimeLayoutTests(unittest.TestCase):
         self.assertEqual(workflow.count("timeout-minutes: 50"), 2)
         bound = HELPERS.with_name("qualify_bound.sh").read_text().splitlines()
         self.assertEqual([line.split()[:7] for line in bound if line.startswith("timeout ")], [
-            ["timeout", "--signal=TERM", "--kill-after=5s", "14m", "sudo", "-n", "/usr/bin/unshare"]
+            ["timeout", "--signal=TERM", "--kill-after=5s", "26m", "sudo", "-n", "/usr/bin/unshare"]
         ])
 
     def test_merged_runtime_aliases_are_compared_by_canonical_target(self):

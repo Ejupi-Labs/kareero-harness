@@ -1342,6 +1342,332 @@ mod tests {
     }
 
     #[test]
+    fn cold_claim_keeps_the_exact_completed_reservation_without_a_new_attempt() {
+        use super::bound_publication::{Completion, advance, complete, recorded_reservation};
+
+        let (_temp, mut db, profile, original) = first_publication_ledger();
+        let proof = Completion {
+            witness: 11u64,
+            snapshot: 12u64,
+            reservation_digest: sha256(&serde_json::to_vec(&original).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::Unpublished,
+        )
+        .unwrap();
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        complete(&tx, profile.generation, &original, &proof).unwrap();
+        tx.commit().unwrap();
+        let (phase, completed, digest) = publication_row(&db);
+        let id = Uuid::new_v4();
+        let claimed = format!(
+            r#"{},"launchClaim":{{"id":"{id}","completionDigest":"{digest}","configuration":"{}","witness":13}}}}"#,
+            completed.strip_suffix('}').unwrap(),
+            original.requested_configuration,
+        );
+        let install = |payload: &str| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE inspection_reservations SET payload=?1,digest=?2 WHERE ordinal=1",
+                    params![payload, sha256(payload.as_bytes())],
+                )
+                .unwrap(),
+                1
+            );
+        };
+        install(&claimed);
+        let operation = &original.request.operation_id;
+        assert_eq!(recorded_reservation(&db, operation).unwrap(), original);
+        assert_eq!(
+            publication_row(&db),
+            (phase, claimed.clone(), sha256(claimed.as_bytes()))
+        );
+        assert!(recorded_reservation(&db, "another-operation").is_err());
+        for malformed in [
+            claimed.replace(&digest, &"a".repeat(64)),
+            claimed.replace(&original.requested_configuration, &"e".repeat(64)),
+            claimed.replace(r#""witness":13"#, r#""witness":11"#),
+            claimed.replace(&id.to_string(), &Uuid::nil().to_string()),
+        ] {
+            install(&malformed);
+            assert!(recorded_reservation(&db, operation).is_err());
+        }
+    }
+
+    #[test]
+    fn word_launch_cas_consumes_only_the_original_completed_phase_two_payload() {
+        use super::bound_publication::{
+            Completion, advance, claim_launch, complete, completion_digest, launch_claim,
+            read_publication,
+        };
+
+        let (_temp, mut db, profile, reservation) = first_publication_ledger();
+        let generation = profile.generation;
+        let completion = Completion {
+            witness: 21u64,
+            snapshot: 22u64,
+            reservation_digest: sha256(&serde_json::to_vec(&reservation).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        advance(&tx, generation, &reservation, ReservationPhase::Unpublished).unwrap();
+        advance(
+            &tx,
+            generation,
+            &reservation,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        let claim =
+            launch_claim(generation, &reservation, &completion, (Uuid::new_v4(), 23)).unwrap();
+        assert!(claim_launch(&tx, generation, &reservation, &completion, &claim).is_err());
+        complete(&tx, generation, &reservation, &completion).unwrap();
+        tx.commit().unwrap();
+        let prior = publication_row(&db);
+        assert_eq!(
+            completion_digest(generation, &reservation, &completion).unwrap(),
+            prior.2
+        );
+
+        let tx = db.transaction().unwrap();
+        assert!(claim_launch(&tx, Uuid::new_v4(), &reservation, &completion, &claim).is_err());
+        assert_eq!(publication_row(&tx), prior);
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(publication_row(&db), prior);
+
+        let tx = db.transaction().unwrap();
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        let current = publication_row(&tx);
+        assert!(claim_launch(&tx, generation, &reservation, &completion, &claim).is_err());
+        assert_eq!(publication_row(&tx), current);
+        tx.commit().unwrap();
+        let recorded = read_publication::<u64>(&db, generation, &reservation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recorded.completion, completion);
+        assert_eq!(recorded.claim, Some(claim));
+        assert_eq!(current.0, prior.0);
+    }
+
+    #[test]
+    fn cold_verified_result_retains_the_exact_original_claim() {
+        use super::bound_publication::{
+            Completion, advance, claim_launch, complete, launch_claim, recorded_reservation,
+        };
+
+        let (_temp, mut db, profile, reservation) = first_publication_ledger();
+        let generation = profile.generation;
+        let completion = Completion {
+            witness: 21u64,
+            snapshot: 22u64,
+            reservation_digest: sha256(&serde_json::to_vec(&reservation).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        advance(&tx, generation, &reservation, ReservationPhase::Unpublished).unwrap();
+        advance(
+            &tx,
+            generation,
+            &reservation,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        complete(&tx, generation, &reservation, &completion).unwrap();
+        let claim =
+            launch_claim(generation, &reservation, &completion, (Uuid::new_v4(), 23)).unwrap();
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        tx.commit().unwrap();
+        let (phase, predecessor, _) = publication_row(&db);
+        let digest = "f".repeat(64);
+        let raw = format!(
+            r#"{},"verifiedResult":{{"witness":24,"digest":"{digest}"}}}}"#,
+            predecessor.strip_suffix('}').unwrap()
+        );
+        let set = |payload: &str| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE inspection_reservations SET payload=?1,digest=?2",
+                    params![payload, sha256(payload.as_bytes())]
+                )
+                .unwrap(),
+                1
+            );
+        };
+        set(&raw);
+        let operation = &reservation.request.operation_id;
+        assert_eq!(recorded_reservation(&db, operation).unwrap(), reservation);
+        assert_eq!(
+            publication_row(&db),
+            (phase, raw.clone(), sha256(raw.as_bytes()))
+        );
+        for invalid in [
+            raw.replace(r#""witness":24"#, r#""witness":23"#),
+            raw.replace(&digest, "short"),
+        ] {
+            set(&invalid);
+            assert!(recorded_reservation(&db, operation).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_result_cas_refuses_other_writers_and_recovers_only_a_committed_successor() {
+        use super::bound_publication::{
+            Completion, VerifiedResult, advance, claim_digest, claim_launch, complete,
+            launch_claim, publish_result, read_publication,
+        };
+
+        let (temp, _, profile, reservation) = first_publication_ledger();
+        let path = temp.path().join("result-cas.sqlite3");
+        let mut first = Connection::open(&path).unwrap();
+        let mut second = Connection::open(&path).unwrap();
+        second.busy_timeout(std::time::Duration::ZERO).unwrap();
+        first
+            .execute_batch(&format!("{PROFILE_SCHEMA};{RESERVATION_SCHEMA};"))
+            .unwrap();
+        let generation = profile.generation;
+        first
+            .execute(
+                "INSERT INTO inspection_profile VALUES(1,?1,0,NULL)",
+                [generation.to_string()],
+            )
+            .unwrap();
+        let completion = Completion {
+            witness: 21u64,
+            snapshot: 22u64,
+            reservation_digest: sha256(&serde_json::to_vec(&reservation).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let claim =
+            launch_claim(generation, &reservation, &completion, (Uuid::new_v4(), 23)).unwrap();
+        let result = VerifiedResult {
+            witness: 24u64,
+            digest: "a".repeat(64),
+        };
+        let tx = first.transaction().unwrap();
+        assert!(insert_reservation(&tx, &profile, 0, &reservation, None::<()>).unwrap());
+        advance(&tx, generation, &reservation, ReservationPhase::Unpublished).unwrap();
+        advance(
+            &tx,
+            generation,
+            &reservation,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
+        complete(&tx, generation, &reservation, &completion).unwrap();
+        assert!(
+            publish_result(&tx, generation, &reservation, &completion, &claim, &result).is_err()
+        );
+        claim_launch(&tx, generation, &reservation, &completion, &claim).unwrap();
+        tx.commit().unwrap();
+        let predecessor = publication_row(&first);
+        assert_eq!(
+            claim_digest(generation, &reservation, &completion, &claim).unwrap(),
+            predecessor.2
+        );
+
+        let tx = first
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(
+            second
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .is_err()
+        );
+        let crossed =
+            launch_claim(generation, &reservation, &completion, (Uuid::new_v4(), 25)).unwrap();
+        assert!(
+            publish_result(
+                &tx,
+                generation,
+                &reservation,
+                &completion,
+                &crossed,
+                &result
+            )
+            .is_err()
+        );
+        assert!(
+            publish_result(
+                &tx,
+                Uuid::new_v4(),
+                &reservation,
+                &completion,
+                &claim,
+                &result
+            )
+            .is_err()
+        );
+        assert!(
+            publish_result(
+                &tx,
+                generation,
+                &reservation,
+                &completion,
+                &claim,
+                &VerifiedResult {
+                    witness: claim.witness,
+                    ..result.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(publication_row(&tx), predecessor);
+        publish_result(&tx, generation, &reservation, &completion, &claim, &result).unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(publication_row(&second), predecessor);
+
+        let tx = second
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        publish_result(&tx, generation, &reservation, &completion, &claim, &result).unwrap();
+        tx.commit().unwrap();
+        drop(second);
+        let fresh =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let evidence = read_publication::<u64>(&fresh, generation, &reservation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(evidence.claim, Some(claim.clone()));
+        assert_eq!(evidence.result, Some(result.clone()));
+        assert_eq!(evidence.completion, completion);
+        drop(fresh);
+        let committed = publication_row(&first);
+        let tx = first.transaction().unwrap();
+        assert!(
+            publish_result(&tx, generation, &reservation, &completion, &claim, &result).is_err()
+        );
+        assert_eq!(publication_row(&tx), committed);
+        tx.rollback().unwrap();
+
+        let (phase, payload, _) = committed;
+        for malformed in [
+            format!("{payload} "),
+            payload.replace(&result.digest, "not-a-digest"),
+        ] {
+            first
+                .execute(
+                    "UPDATE inspection_reservations SET payload=?1,digest=?2",
+                    params![malformed, sha256(malformed.as_bytes())],
+                )
+                .unwrap();
+            assert!(read_publication::<u64>(&first, generation, &reservation).is_err());
+            assert_eq!(publication_row(&first).0, phase);
+        }
+    }
+
+    #[test]
     fn legacy_reservation_keeps_its_encoding_and_cannot_enter_the_bound_publication_path() {
         use super::bound_publication::advance;
 
@@ -1547,9 +1873,13 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
-    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
-    publish_bound_first_child, read_required_passages, read_settled_child,
-    reserve_bound_first_child,
+    ChildWitnesses, LaunchConfiguration, SettledInspection, append_required_passages,
+    claim_recorded_child, create_reserved_child, publish_bound_first_child, read_required_passages,
+    read_settled_child, reserve_bound_first_child,
+};
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+pub(crate) use ordinary::{
+    PagePublication, RecordedReservation, publish_recorded_pages_child, read_recorded_page_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

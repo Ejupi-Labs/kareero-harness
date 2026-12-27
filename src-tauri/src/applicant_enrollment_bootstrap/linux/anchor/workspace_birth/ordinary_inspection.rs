@@ -628,6 +628,8 @@ impl Released {
     }
     fn current(&self) -> Result<(), Unconfirmed> {
         self.parent_current()?;
+        #[cfg(test)]
+        released_read_tests::observe(released_read_tests::Cut::ParentBefore);
         let workspace = open_child(self.account.parents.data.path.last(), WORKSPACE, DIRECTORY)?;
         require(ObjectWitness::original(&workspace, true)? == self.verified.binding.workspace)?;
         let guard = || self.parent_current();
@@ -642,23 +644,43 @@ impl Released {
             refused: Cell::new(false),
         };
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
+        #[cfg(test)]
+        released_read_tests::observe(released_read_tests::Cut::SourceBefore);
+        let original_is_current = || self.source.physical_current(&owner).is_ok();
+        #[cfg(test)]
+        let original_is_current = || released_read_tests::child(self, &owner, original_is_current);
         let current = verify_child(
             &workspace,
             &self.verified.lifecycle,
             (&self.source, &self.verified.binding),
             owner.workspace(),
-            &|| self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok(),
+            &original_is_current,
             &|lock| self.account.parents.continuity.observe(lock, true).is_ok(),
         )?;
         require(current == self.evidence)?;
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
+        #[cfg(test)]
+        released_read_tests::observe(released_read_tests::Cut::SourceAfter);
         if self.verified.lifecycle == Lifecycle::Published {
             self.access_for_setup(&workspace)?;
         }
         checked_close(workspace)?;
-        self.parent_current()
+        #[cfg(test)]
+        {
+            let current = self.parent_current();
+            released_read_tests::observe(released_read_tests::Cut::ParentAfter);
+            current
+        }
+        #[cfg(not(test))]
+        {
+            self.parent_current()
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "ordinary_inspection_released_read_tests.rs"]
+pub(crate) mod released_read_tests;
 
 // Check effective access on the already identified objects. The kernel also
 // accounts for mount permissions. No speculative directory, log open for

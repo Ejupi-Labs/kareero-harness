@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { createRecordedSavedPages, type RecordedSavedPagesQuery } from '../tests/retained-cv/recorded-saved-pages';
 import { verifiedSavedPages } from '../tests/retained-cv/verified-saved-pages';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 
@@ -30,7 +31,7 @@ function specimen(kind: 'campaign' | 'panta' = 'campaign') {
         contentSha256: publication.contentSha256, textSha256: publication.textSha256 } },
     review: earlier, generatedOrigin: earlier, fileVersionId: id(7), filename: 'Synthetic CV.docx',
     format: 'docx', interpretation: 'document', byteLength: 900, contentDigest: digest('8'),
-    lineage: { kind: 'draft', claimId: id(8), draftId: id(9), root: earlier, revisionId: id(5), parentRevisionId: null, exportedReview: earlier },
+    lineage: { kind: 'draft', claimId: earlier.operationId, draftId: id(9), root: earlier, revisionId: earlier.operationId, parentRevisionId: null, exportedReview: earlier },
   };
   const document = { fileVersionId: binding.fileVersionId, filename: binding.filename, format: binding.format,
     interpretation: binding.interpretation, byteLength: binding.byteLength, contentDigest: binding.contentDigest,
@@ -177,4 +178,122 @@ it('cannot deliver a delayed valid read once another observation has rejected th
   expect(await source.service.check(query)).toMatchObject({ outcome: 'unconfirmed' });
   release(projection);
   expect(await pending).toBeNull();
+});
+
+
+function recordedSpecimen(entry: 'history' | 'draft_receipt' = 'history', multiple = true) {
+  const { binding, projection, query } = specimen();
+  const original = projection.historyReference;
+  const draft = projection.currentDraft.binding;
+  const reference = entry === 'history' ? { ...original, kind: 'history' as const }
+    : { kind: 'draft_receipt' as const, goalId: original.goalId, receipt: {
+        binding: draft, revision: original.operation, document: original.document,
+        origin: { kind: 'generated' as const, review: original.operation },
+      } };
+  const { request, attemptId, requestedConfiguration, reservationDigest, textEvidence, pages } = projection.readback.attempt;
+  const displays = multiple ? projection.pages : projection.pages.slice(0, 1);
+  const metadata = { reference, binding, request, attemptId, requestedConfiguration, reservationDigest,
+    textEvidence: { ...textEvidence, orderedTextDigest: hash(JSON.stringify(displays.map(page => page.text))) },
+    pages: { ...pages, pages: multiple ? pages.pages : pages.pages.slice(0, 1) } };
+  const metadataQuery = { kind: 'metadata', reference, binding };
+  const pageQuery = (index: number) => ({
+    kind: 'page', reference, binding, reservationDigest, evidence: pages.key, page: displays[index].key,
+  });
+  const reply = (index: number) => ({ reference, binding, reservationDigest, page: displays[index] });
+  return { binding, reference, query, metadata, metadataQuery, pageQuery, reply, displays };
+}
+
+it.each([
+  { entry: 'draft_receipt', multiple: false },
+  { entry: 'history', multiple: true },
+] as const)('reads only the selected page of the original $entry', async ({ entry, multiple }) => {
+  const data = recordedSpecimen(entry, multiple);
+  const signal = new AbortController().signal;
+  const transport = vi.fn(async (query: RecordedSavedPagesQuery, _signal: AbortSignal) =>
+    structuredClone(query.kind === 'metadata' ? data.metadata : data.reply(query.page.ordinal - 1)));
+  const source = (await createRecordedSavedPages(transport)(data.binding, signal, data.reference))!;
+  expect(Object.keys(source.service).sort()).toEqual(['check', 'readPage']);
+  expect(source.readOnly.request).toEqual(data.metadata.request);
+  expect(await source.service.check(data.query)).toMatchObject({
+    outcome: 'confirmed', attempt: { attemptId: data.metadata.attemptId, decision: null, position: null },
+  });
+  const selected = multiple ? 1 : 0;
+  const position = { page: data.displays[selected].key, evidence: data.metadata.pages.key };
+  expect(await source.service.readPage(data.binding, position)).toEqual(data.displays[selected]);
+  expect(await source.service.readPage({ ...data.binding, fileVersionId: id(90) }, position)).toBeNull();
+  expect(await source.service.readPage(data.binding, { ...position, page: { ...position.page, ordinal: 9 } })).toBeNull();
+  expect(transport.mock.calls).toEqual([data.metadataQuery, data.metadataQuery, data.pageQuery(selected), data.metadataQuery]
+    .map(query => [query, signal]));
+});
+
+it('rejects a claim copied from an unrelated draft before requesting metadata', async () => {
+  const { binding, reference } = recordedSpecimen();
+  if (binding.lineage.kind !== 'draft') throw new Error('Expected the original draft');
+  binding.lineage.claimId = id(8);
+  const transport = vi.fn();
+  expect(await createRecordedSavedPages(transport)(binding, new AbortController().signal, reference)).toBeNull();
+  expect(transport).not.toHaveBeenCalled();
+});
+
+it('refuses another entry or malformed metadata before revealing a page', async () => {
+  const data = recordedSpecimen();
+  const transport = vi.fn<(_query: RecordedSavedPagesQuery, _signal: AbortSignal) => Promise<unknown>>();
+  const read = createRecordedSavedPages(transport);
+  const signal = new AbortController().signal;
+  if (data.reference.kind !== 'history') throw new Error('Expected History reference');
+  expect(await read(data.binding, signal, { ...data.reference, kind: 'material_receipt' })).toBeNull();
+  expect(await read(data.binding, signal, { ...data.reference, document: { ...data.reference.document, fileVersionId: id(90) } })).toBeNull();
+  expect(transport).not.toHaveBeenCalled();
+  for (const bad of [
+    { ...data.metadata, image: data.displays[0] },
+    { ...data.metadata, reservationDigest: '' },
+    { ...data.metadata, reference: { ...data.reference, goalId: id(90) } },
+    { ...data.metadata, textEvidence: { ...data.metadata.textEvidence, artifactManifestDigest: digest('0') } },
+    { ...data.metadata, pages: { ...data.metadata.pages, coverageComplete: false } },
+    { ...data.metadata, pages: { ...data.metadata.pages, render: { ...data.metadata.pages.render, effectiveFonts: [] } } },
+  ]) {
+    transport.mockResolvedValueOnce(bad);
+    expect(await read(data.binding, signal, data.reference)).toBeNull();
+  }
+  expect(transport.mock.calls.every(([query]) => query.kind === 'metadata')).toBe(true);
+});
+
+it.each(['text', 'imageData', 'width', 'reservationDigest', 'excess'] as const)(
+  'withholds a selected page with changed %s', async field => {
+    const data = recordedSpecimen();
+    const forged = data.reply(1);
+    const changed = field === 'text' ? { ...forged, page: { ...forged.page, text: forged.page.text.normalize('NFC') } }
+      : field === 'imageData' ? { ...forged, page: { ...forged.page, imageData: forged.page.imageData.replace('CAQAAAC1', 'CAQAAAD1') } }
+      : field === 'width' ? { ...forged, page: { ...forged.page, width: 2 } }
+      : field === 'reservationDigest' ? { ...forged, reservationDigest: digest('a') } : { ...forged, path: 'unexpected' };
+    const transport = vi.fn(async (query: RecordedSavedPagesQuery) => query.kind === 'metadata' ? data.metadata : changed);
+    const source = (await createRecordedSavedPages(transport)(data.binding, new AbortController().signal, data.reference))!;
+    expect(await source.service.readPage(data.binding, { evidence: data.metadata.pages.key, page: forged.page.key })).toBeNull();
+    expect(transport.mock.calls.filter(([query]) => query.kind === 'page')).toHaveLength(1);
+  },
+);
+
+it.each(['navigation', 'revoked metadata'] as const)('drops a delayed original page after %s', async cause => {
+  const data = recordedSpecimen();
+  const controller = new AbortController();
+  let resolve!: (value: unknown) => void;
+  let started!: () => void;
+  const entered = new Promise<void>(ready => { started = ready; });
+  let metadata: unknown = data.metadata;
+  const transport = vi.fn(async (query: RecordedSavedPagesQuery) => {
+    if (query.kind === 'metadata') return metadata;
+    return new Promise(ready => { resolve = ready; started(); });
+  });
+  const source = (await createRecordedSavedPages(transport)(data.binding, controller.signal, data.reference))!;
+  const pending = source.service.readPage(data.binding, { evidence: data.metadata.pages.key, page: data.displays[0].key });
+  await entered;
+  if (cause === 'navigation') controller.abort();
+  else {
+    metadata = { ...data.metadata, reservationDigest: digest('a') };
+    expect(await source.service.check(data.query)).toMatchObject({ outcome: 'unconfirmed' });
+    metadata = data.metadata;
+  }
+  resolve(data.reply(0));
+  expect(await pending).toBeNull();
+  expect(await source.service.check(data.query)).toMatchObject({ outcome: 'unconfirmed' });
 });

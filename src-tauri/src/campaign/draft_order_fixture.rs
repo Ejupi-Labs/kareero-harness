@@ -5,10 +5,14 @@ use crate::{
     vacancy_assessment::{Selection, matching::ObservationVersion},
 };
 
+const DEFAULT_SOURCE_LIFETIME: i64 = 600;
+
 pub(crate) struct Adoption {
     pub scope: Scope,
     pub assessment: Uuid,
     pub selection: Selection,
+    #[cfg(target_os = "linux")]
+    source_created_at: i64,
 }
 
 fn matching(title: &str) -> Value {
@@ -43,11 +47,27 @@ pub(crate) async fn assessment_only_for_title(
     posting_id: &str,
     title: &str,
 ) -> Adoption {
-    campaign_adoption(root, goal, posting_id, false, title).await
+    campaign_adoption(
+        root,
+        goal,
+        posting_id,
+        false,
+        title,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await
 }
 
 pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
-    campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE).await
+    campaign_adoption(
+        root,
+        goal,
+        posting_id,
+        true,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await
 }
 
 pub(crate) fn read_current_campaign_packet_candidate(
@@ -260,6 +280,7 @@ async fn discover_campaign(
     current: bool,
     other_posting: Option<&str>,
     title: &str,
+    source_lifetime: i64,
 ) -> CampaignDiscovery {
     let at = now();
     let campaign_id = Uuid::new_v4();
@@ -280,7 +301,11 @@ async fn discover_campaign(
             max_candidates: 2,
             interval_minutes: 15,
             max_runs: 1,
-            expires_at: if current { at + 600 } else { at - 1 },
+            expires_at: if current {
+                at + source_lifetime
+            } else {
+                at - 1
+            },
             matching: current.then(|| serde_json::from_value(matching(title)).unwrap()),
             source_policy: None,
             search_budget: None,
@@ -361,7 +386,16 @@ where
 }
 
 pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid, posting_id: &str) {
-    let discovery = discover_campaign(root, goal, posting_id, true, None, WAREHOUSE_TITLE).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        posting_id,
+        true,
+        None,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await;
     let input = serde_json::from_value(json!({
         "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,
         "sourceUrl":discovery.url,"allowedHosts":[GREENHOUSE_HOST,"boards-api.greenhouse.io"]
@@ -436,7 +470,16 @@ pub(crate) async fn retain_campaign_competitor_pair(
     copy_foreign_producer: bool,
     edit: impl FnOnce(&mut Value, &Value),
 ) {
-    let discovery = discover_campaign(root, goal, "42", true, Some("43"), WAREHOUSE_TITLE).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        "42",
+        true,
+        Some("43"),
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await;
     let same =
         verify_campaign_posting(root, &discovery, "42", &discovery.url, true, observed_at).await;
     let foreign_url = format!("https://{GREENHOUSE_HOST}/synthetic/jobs/43");
@@ -486,8 +529,18 @@ async fn campaign_adoption(
     posting_id: &str,
     current: bool,
     title: &str,
+    source_lifetime: i64,
 ) -> Adoption {
-    let discovery = discover_campaign(root, goal, posting_id, current, None, title).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        posting_id,
+        current,
+        None,
+        title,
+        source_lifetime,
+    )
+    .await;
     let verified = verify_campaign_posting(
         root,
         &discovery,
@@ -526,6 +579,8 @@ async fn campaign_adoption(
         assert_eq!(adopted["status"], "adopted");
         return Adoption {
             scope: Scope::Campaign(campaign_id),
+            #[cfg(target_os = "linux")]
+            source_created_at: at,
             assessment,
             selection: serde_json::from_value(adopted["selection"].clone()).unwrap(),
         };
@@ -563,6 +618,8 @@ async fn campaign_adoption(
     assert_eq!(adopted["status"], "adopted");
     Adoption {
         scope: Scope::Campaign(campaign_id),
+        #[cfg(target_os = "linux")]
+        source_created_at: at,
         assessment,
         selection: serde_json::from_value(adopted["selection"].clone()).unwrap(),
     }
@@ -640,7 +697,17 @@ pub(crate) async fn retained_panta_with_content(
     goal: Uuid,
     content: &str,
 ) -> Adoption {
-    let expires = now() + 600;
+    retained_panta_with_lifetime(root, goal, content, DEFAULT_SOURCE_LIFETIME).await
+}
+
+async fn retained_panta_with_lifetime(
+    root: &Path,
+    goal: Uuid,
+    content: &str,
+    source_lifetime: i64,
+) -> Adoption {
+    let at = now();
+    let expires = at + source_lifetime;
     let context = new_panta_context(root, goal, expires).await;
     let read = prepare_panta_verification(root, goal, context).await;
     let operation = read["operationId"].clone();
@@ -684,6 +751,8 @@ pub(crate) async fn retained_panta_with_content(
     assert_eq!(adopted["status"], "adopted");
     Adoption {
         scope: Scope::Panta { goal, context },
+        #[cfg(target_os = "linux")]
+        source_created_at: at,
         assessment,
         selection: serde_json::from_value(adopted["selection"].clone()).unwrap(),
     }
@@ -801,4 +870,107 @@ pub(crate) fn malform_panta_verification(root: &Path, verification: &Value) {
         "UPDATE requests SET receipt=json_set(receipt,'$.observation.contentSha256','invalid') WHERE id=?",
         [verification.as_str().unwrap()],
     ).unwrap(), 1);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn published_original(root: &Path, goal: Uuid, panta: bool) -> Adoption {
+    // The published qualification has a fixed 74-minute outer limit.
+    const PUBLISHED_SOURCE_LIFETIME: i64 = 4_500;
+    if panta {
+        retained_panta_with_lifetime(root, goal, PANTA_CONTENT, PUBLISHED_SOURCE_LIFETIME).await
+    } else {
+        campaign_adoption(
+            root,
+            goal,
+            "42",
+            true,
+            WAREHOUSE_TITLE,
+            PUBLISHED_SOURCE_LIFETIME,
+        )
+        .await
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn published_original_source_covers_the_visit_and_expires_at_its_original_boundary() {
+    check_original_source_lifetimes(true, 4_440, 4_500).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ordinary_original_source_keeps_its_ten_minute_expiration() {
+    check_original_source_lifetimes(false, 599, 600).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn check_original_source_lifetimes(published: bool, accepted: i64, expired: i64) {
+    for panta in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic warehouse goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let adoption = if published {
+            published_original(root, goal, panta).await
+        } else if panta {
+            retained_panta(root, goal).await
+        } else {
+            current_campaign(root, goal, "42").await
+        };
+        let (mut db, witness) =
+            crate::career_document_db::open_initialized_read(root, FILE).unwrap();
+        let tx = db.transaction().unwrap();
+        validate_campaign_store(&tx).unwrap();
+        let original_evidence = |offset| {
+            let at = adoption.source_created_at + offset;
+            match adoption.scope {
+                Scope::Campaign(id) => {
+                    matching::draft_evidence(root, &tx, id, adoption.assessment, at)
+                }
+                Scope::Panta { goal, context } => panta_assessment::draft_evidence(
+                    root,
+                    &tx,
+                    goal,
+                    context,
+                    adoption.assessment,
+                    at,
+                ),
+            }
+        };
+        let evidence = original_evidence(accepted).unwrap_or_else(|error| {
+            panic!("original draft evidence refused: published={published} panta={panta} error={error:?}")
+        });
+        let choices = crate::assessment_store::choices(
+            root,
+            crate::vacancies::GetInput {
+                goal_id: goal.to_string(),
+                vacancy_id: adoption.selection.vacancy_id.clone(),
+            },
+        )
+        .unwrap();
+        let [choice] = choices.as_slice() else {
+            panic!("expected exactly the original adopted choice");
+        };
+        assert_eq!(choice.selection, adoption.selection);
+        if panta {
+            assert_eq!(evidence.adopted_selection.as_ref(), Some(&choice.selection));
+        } else {
+            assert!(evidence.adopted_selection.is_none());
+        }
+        let eligible = (evidence.certify)(&evidence.observation, &[]).unwrap();
+        assert_eq!(eligible.goal_id, goal);
+        assert_eq!(eligible.assessment_id, adoption.assessment);
+        assert_eq!(evidence.expires_at, adoption.source_created_at + expired);
+        assert!(matches!(
+            original_evidence(expired),
+            Err(Error::StaleRevision)
+        ));
+        crate::career_document_db::check_read_snapshot(&witness, root, FILE).unwrap();
+    }
 }

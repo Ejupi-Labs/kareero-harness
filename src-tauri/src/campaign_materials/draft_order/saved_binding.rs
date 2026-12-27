@@ -398,6 +398,18 @@ impl OriginalObservation {
         &self.saved.version
     }
 
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn controlled_input(
+        &self,
+    ) -> Option<crate::saved_cv_inspection::controlled_render::Input<'_>> {
+        let content = self.saved.content.as_ref()?;
+        Some(crate::saved_cv_inspection::controlled_render::Input {
+            original: &self.saved.version,
+            bytes: &content.bytes,
+            review: &content.review,
+        })
+    }
+
     pub(crate) fn physical_current(
         &self,
         owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,

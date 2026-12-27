@@ -1,5 +1,5 @@
 use super::ordinary_records::{
-    Inspection, Lifecycle, MAX_LOG, MaterialsEvidence, Publication, Setup,
+    Inspection, Lifecycle, MAX_LOG, MaterialsEvidence, Publication, Setup, count_reservations,
 };
 use super::records::{Originals, Publication as ControlledPublication};
 use super::*;
@@ -902,4 +902,104 @@ fn a_cold_verified_publication_can_append_one_setup_without_changing_materials_i
         )
         .is_err()
     );
+}
+
+#[test]
+fn each_independent_prepared_read_calculates_its_origin_once() {
+    let objects = witnesses();
+    let owner = originals(&objects);
+    let mut public = Publication::reserve(&owner, id(1)).unwrap();
+    let (result, calls) = count_reservations(|| public.prepare(&owner, &objects[5], &objects[6]));
+    result.unwrap();
+    assert_eq!(calls, 1);
+    let mut expected = ExpectedLogs::default();
+    expected.append("birth_reserved", "");
+    expected.append("workspace_prepared", "");
+    expected.compare(&public);
+
+    let read =
+        |o: &Originals<'_>, origin: &[u8], chain: &[u8], terminal: &[u8], file: &ObjectWitness| {
+            count_reservations(|| {
+                Publication::verify_prepared(o, origin, chain, terminal, &objects[5], file)
+            })
+        };
+    for _ in 0..2 {
+        let (proof, calls) = read(
+            &owner,
+            &public.origin,
+            &public.chain,
+            &public.terminal,
+            &objects[6],
+        );
+        assert_eq!(proof.unwrap(), expected.prepared_binding(&objects));
+        assert_eq!(calls, 1);
+    }
+
+    let mut other_owner = originals(&objects);
+    other_owner.account_uid += 1;
+    let mut other_parent = originals(&objects);
+    other_parent.data = &objects[7];
+    let mut changed_origin = public.origin.clone();
+    changed_origin.push(b' ');
+    let reserved = Publication::reserve(&owner, id(1)).unwrap();
+    for (o, origin, chain, terminal, file) in [
+        (
+            &owner,
+            changed_origin.as_slice(),
+            public.chain.as_slice(),
+            public.terminal.as_slice(),
+            &objects[6],
+        ),
+        (
+            &other_owner,
+            &public.origin,
+            &public.chain,
+            &public.terminal,
+            &objects[6],
+        ),
+        (
+            &other_parent,
+            &public.origin,
+            &public.chain,
+            &public.terminal,
+            &objects[6],
+        ),
+        (
+            &owner,
+            &public.origin,
+            &public.chain,
+            &public.terminal,
+            &objects[5],
+        ),
+        (
+            &owner,
+            &public.origin,
+            &reserved.chain,
+            &reserved.terminal,
+            &objects[6],
+        ),
+        (
+            &owner,
+            &public.origin,
+            &reserved.chain,
+            &public.terminal,
+            &objects[6],
+        ),
+        (
+            &owner,
+            &public.origin,
+            &public.chain,
+            &reserved.terminal,
+            &objects[6],
+        ),
+    ] {
+        let (proof, calls) = read(o, origin, chain, terminal, file);
+        assert!(proof.is_err());
+        assert!(calls <= 1);
+    }
+
+    let (result, calls) = count_reservations(|| public.prepare(&owner, &objects[5], &objects[6]));
+    assert!(result.is_err());
+    assert_eq!(calls, 0);
+    expected.compare(&public);
 }

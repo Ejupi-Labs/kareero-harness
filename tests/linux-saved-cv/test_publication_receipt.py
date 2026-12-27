@@ -126,6 +126,81 @@ class PublicationReceiptTests(unittest.TestCase):
             result = receipt.main()
         return result, json.loads(output.getvalue())
 
+    def test_guard_first_sequence_label_needs_exact_ordinal_and_confirmed_cleanup(self):
+        stop = STEPS.index(("first-reservation", 2)) + 1
+        exact = wire(STEPS[:stop])
+        label = "RESERVATION_SEQUENCE_WRITER_BLOCKED"
+        failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label)
+        result, record = self.publish_supervised(failure, exact, status=1)
+        self.assertEqual((result, record["refusal"], record["cleanup"]), (1, label, "confirmed"))
+        self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+        for progress, status, cleanup in (
+            (wire(STEPS[:stop - 1]), 1, "confirmed"),
+            (wire(STEPS[:stop + 1]), 1, "confirmed"),
+            (wire(STEPS[:stop], EARLIER), 1, "confirmed"),
+            (exact, 0, "confirmed"),
+            (exact, 1, "unconfirmed"),
+        ):
+            with self.subTest(progress=progress[-100:], status=status, cleanup=cleanup):
+                result, record = self.publish_supervised(failure, progress, status=status, cleanup=cleanup)
+                self.assertEqual((result, record["refusal"], record["cleanup"]),
+                                 (1, "RESERVATION_SEQUENCE", cleanup))
+                self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+        result, record = self.publish_supervised(failure, exact, phase="LIMIT", status=124)
+        self.assertEqual((result, record["refusal"]), (1, "LIMIT"))
+        for invalid in (
+            dict(failure, case="LATER_WORD_SAVE"),
+            dict(failure, outcome="PASS"),
+            dict(failure, refusal=label + "_PRIVATE"),
+            dict(failure, executableSha256=EARLIER),
+            dict(self.reservation, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label),
+        ):
+            result, record = self.publish_supervised(invalid, exact, status=1)
+            self.assertEqual((result, record["refusal"]), (1, "REPORT"))
+
+    def test_panta_guard_first_label_needs_exact_fourth_prefix_and_supervision(self):
+        stop = STEPS.index(("first-reservation", 4)) + 1
+        exact = wire(STEPS[:stop])
+        label = "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN"
+        failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label)
+        result, record = self.publish_supervised(failure, exact, status=1)
+        self.assertEqual((result, record["refusal"], record["cleanup"]), (1, label, "confirmed"))
+        self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+        for progress, status, cleanup in (
+            (wire(STEPS[:stop - 1]), 1, "confirmed"), (wire(STEPS[:stop + 1]), 1, "confirmed"),
+            (wire(STEPS[:stop], EARLIER), 1, "confirmed"), (exact, 0, "confirmed"), (exact, 1, "unconfirmed"),
+        ):
+            with self.subTest(status=status, cleanup=cleanup, progress=progress[-100:]):
+                result, record = self.publish_supervised(failure, progress, status=status, cleanup=cleanup)
+                self.assertEqual((result, record["refusal"], record["cleanup"]),
+                                 (1, "RESERVATION_SEQUENCE", cleanup))
+
+    def test_choice_deadline_detail_requires_current_guard_first_prefix_and_cleanup(self):
+        generic = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
+        for ordinal in (2, 4):
+            stop = STEPS.index(("first-reservation", ordinal)) + 1
+            exact = wire(STEPS[:stop])
+            for point in ("FIRST_PROOF", "CORRECTION", "CORRECTED"):
+                label = f"{generic}_{point}"
+                failure = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal=label)
+                with self.subTest(ordinal=ordinal, point=point):
+                    result, record = self.publish_supervised(failure, exact, status=1)
+                    self.assertEqual((result, record["refusal"], record["cleanup"]), (1, label, "confirmed"))
+                    self.assertTrue(all(record[key] == 0 for key in receipt.CURRENT_COUNTS))
+                    for invalid, status, expected in (
+                        (wire(STEPS[:stop - 1]), 1, generic),
+                        (wire(STEPS[:stop], EARLIER), 1, "REPORT"),
+                        (exact, 0, "REPORT"),
+                    ):
+                        _, record = self.publish_supervised(failure, invalid, status=status)
+                        self.assertEqual(record["refusal"], expected)
+                    _, record = self.publish_supervised(failure, exact, status=1, cleanup="unconfirmed")
+                    self.assertEqual(record["refusal"], generic)
+                    _, record = self.publish_supervised(failure, exact, phase="LIMIT", status=124)
+                    self.assertEqual(record["refusal"], "LIMIT")
+                    _, record = self.publish_supervised(dict(failure, refusal=label + "_extra"), exact, status=1)
+                    self.assertEqual(record["refusal"], "REPORT")
+
     def test_reservation_process_refusals_require_current_matching_supervised_progress(self):
         prefix = wire(STEPS[:TRANSITION])
         refusal = "RESERVATION_PROCESS_WINNER_CHECKPOINT_EOF"

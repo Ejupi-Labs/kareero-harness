@@ -753,8 +753,13 @@ pub(crate) fn check_settled_child(
 #[path = "ordinary_reservation.rs"]
 pub(super) mod reservation;
 pub(crate) use reservation::{
-    append_required_passages, publish_bound_first_child, read_required_passages,
-    reserve_bound_first_child,
+    LaunchConfiguration, append_required_passages, claim_recorded_child, publish_bound_first_child,
+    read_required_passages, reserve_bound_first_child,
+};
+
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) use reservation::{
+    PagePublication, RecordedReservation, publish_recorded_pages_child, read_recorded_page_child,
 };
 
 #[derive(Eq, PartialEq)]

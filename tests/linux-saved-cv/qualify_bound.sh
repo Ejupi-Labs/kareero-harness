@@ -7,7 +7,15 @@ verifier=$(realpath "$(dirname "$0")" 2>/dev/null)
 repository=Ejupi-Labs/kareero-harness
 ref=refs/heads/feature/verify-original-saved-cv
 revision= tree= executable= scope= entered=no
-fallback='{"schema":"linux-confirmed-passages-v1","outcome":"INCOMPLETE","revision":null,"tree":null,"executableSha256":null,"lastStep":"none","cleanup":false}'
+fallback='{"schema":"linux-confirmed-passages-v2","outcome":"INCOMPLETE","revision":null,"tree":null,"executableSha256":null,"lastStep":"none","cleanup":false}'
+selector=()
+if [[ $# == 1 && $1 == --recorded-launch ]]; then
+  selector=(--recorded-launch)
+  fallback=${fallback/linux-confirmed-passages-v2/linux-recorded-word-launch-v1}
+elif [[ $# != 0 ]]; then
+  printf '%s\n' "$fallback" >&3
+  exit 1
+fi
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-bound-logs.XXXXXXXX" 2>/dev/null); then
   printf '%s\n' "$fallback" >&3
   exit 1
@@ -38,12 +46,12 @@ finish() {
     fi
   fi
   if report=$(python3 -B -E -s "$verifier/finish_bound_visit.py" "$logs" \
-      "$revision" "$tree" "$executable" "$status" "$cleanup"); then
+      "$revision" "$tree" "$executable" "$status" "$cleanup" "${selector[@]}"); then
     report_status=0
   fi
   # Prepare a refusal before removing the two private evidence streams.
   refused=$(python3 -B -E -s "$verifier/finish_bound_visit.py" "$logs" \
-      "$revision" "$tree" "$executable" "$status" unconfirmed) || true
+      "$revision" "$tree" "$executable" "$status" unconfirmed "${selector[@]}") || true
   if ! rm -rf -- "$logs" || [[ -e "$logs" ]]; then
     report_status=1
     report=$refused
@@ -58,7 +66,8 @@ finish() {
 trap finish EXIT
 exec >"$logs/private.log" 2>&1
 
-[[ $# == 0 && $(id -u) != 0 && $(uname -m) == x86_64 ]]
+[[ $# == 0 || ${#selector[@]} == 1 ]]
+[[ $(id -u) != 0 && $(uname -m) == x86_64 ]]
 [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REPOSITORY:-} == "$repository" ]]
 [[ ${GITHUB_REF:-} == "$ref" && ${GITHUB_REF_TYPE:-} == branch && ${GITHUB_RUN_ATTEMPT:-} == 1 ]]
 [[ ${GITHUB_WORKFLOW:-} == Checks && ${GITHUB_WORKFLOW_REF:-} == "$repository/.github/workflows/check.yml@$ref" ]]
@@ -88,20 +97,29 @@ require_source
 [[ $revision =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]]
 (
   cd "$verifier"
-  python3 -B -E -s -m unittest -q test_bound_qualification test_bound_reservation test_bound_receipt \
+  python3 -B -E -s -m unittest -q test_bound_qualification test_bound_reservation test_bound_recorded_snapshot test_bound_receipt \
     test_scope_controls test_first_reservation test_interrupted_reservation test_runner
 )
 export RUSTUP_TOOLCHAIN=1.96.0 CARGO_TARGET_DIR="$root/src-tauri/target"
 cargo metadata --manifest-path "$root/src-tauri/Cargo.toml" --locked --no-deps --format-version 1 >"$logs/metadata.json"
+# The verified executable uses this invocation's package-specific test profile.
+# Overflow checks are explicit here because Cargo omits them from the artifact record.
+build_start=$SECONDS
 cargo test --manifest-path "$root/src-tauri/Cargo.toml" --locked --package kareero --lib --no-run \
+  --config 'profile.test.package.kareero.opt-level=1' \
+  --config 'profile.test.package.kareero.debug-assertions=true' \
+  --config 'profile.test.package.kareero.overflow-checks=true' \
   --message-format=json >"$logs/cargo.jsonl" 2>"$logs/cargo.log"
+build_seconds=$((SECONDS - build_start))
 require_source
 
 python3 -B -E -s "$verifier/select_artifact.py" "$logs/metadata.json" "$logs/cargo.jsonl" \
-  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" >"$logs/selected"
+  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" --confirmed-passages >"$logs/selected"
 mapfile -t selection <"$logs/selected"
 [[ ${#selection[@]} == 2 && ${selection[1]} =~ ^[0-9a-f]{64}$ ]]
 artifact=${selection[0]}; executable=${selection[1]}
+# Keep timing outside the single closed observation receipt.
+printf 'Confirmed passage library build took %d seconds.\n' "$build_seconds" >>"${GITHUB_STEP_SUMMARY:?}"
 
 uid=61001; gid=61001; account=kareero-cv-fixture
 for database in passwd group; do
@@ -132,9 +150,12 @@ stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 fixed="$scope/jail/kareero-cv-scope"
 for helper in account_bootstrap.py native_scope.py observe.py case_results.py ordinary_publication.py \
     ordinary_publication_records.py published_save_records.py first_reservation.py interrupted_reservation.py \
-    visit_progress.py bound_reservation.py bound_receipt.py; do
+    visit_progress.py bound_reservation.py bound_recorded_snapshot.py bound_receipt.py; do
   stage_helper "$helper" "$fixed/helpers/$helper" 0444
 done
+if [[ ${#selector[@]} == 1 ]]; then
+  stage_helper bound_launch_claim.py "$fixed/helpers/bound_launch_claim.py" 0444
+fi
 printf 'revision %s\ntree %s\n' "$revision" "$tree" >"$logs/bound-source"
 sudo -n install -o root -g root -m 0444 -- "$logs/bound-source" "$fixed/helpers/bound-source"
 sudo -n cmp -s -- "$logs/bound-source" "$fixed/helpers/bound-source"
@@ -153,7 +174,7 @@ for namespace in mnt net pid ipc; do
 done
 status=0
 entered=yes
-timeout --signal=TERM --kill-after=5s 14m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
+timeout --signal=TERM --kill-after=5s 26m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
   --propagation private /bin/bash "$scope/scope.sh" "$scope" "$executable" "$uid" "$gid" "${outer[@]}" \
   3>&- >"$logs/observer.json" 2>"$logs/scope.log" || status=$?
 check_image

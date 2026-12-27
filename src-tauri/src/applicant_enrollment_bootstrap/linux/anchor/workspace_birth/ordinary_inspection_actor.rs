@@ -387,6 +387,659 @@ fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str
     result
 }
 
+fn recorded_word_configuration() -> String {
+    if std::env::var_os("KAREERO_CONTROLLED_RECORDED_WORD").is_some() {
+        #[cfg(target_arch = "aarch64")]
+        {
+            controlled_recorded_case();
+            return crate::saved_cv_inspection::controlled_render::Artifacts {
+                root: Path::new("/"),
+            }
+            .configuration()
+            .expect("exact controlled Word tools");
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        panic!("controlled recorded Word needs the pinned ARM64 worker");
+    }
+    sha256(b"confirmed passages reservation configuration")
+}
+
+#[cfg(target_arch = "aarch64")]
+fn controlled_recorded_case() -> bool {
+    match std::env::var("KAREERO_CONTROLLED_RECORDED_WORD").as_deref() {
+        Ok("short") => false,
+        Ok("multipage") => true,
+        _ => panic!("a closed controlled recorded Word selector is required"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn verify_saved_page_entries(
+    root: &Path,
+    history: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    receipt: &Value,
+    goal: &str,
+    reservation: &crate::saved_cv_inspection::contract::AdmissionReservation,
+) {
+    use super::ordinary::inspection::passages::{SavedPages, read_selected_page};
+    use crate::{
+        campaign_materials::draft_order::saved_binding::Lookup,
+        saved_cv_inspection::{controlled_render::Artifacts, native_custody::LaunchConfiguration},
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let selected = Lookup::parse(
+        "main",
+        &json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt}),
+    )
+    .unwrap();
+    let expected = recorded_word_configuration();
+    let artifacts = Artifacts { root };
+    let verify = || artifacts.configuration().is_ok_and(|hash| hash == expected);
+    let configuration = LaunchConfiguration::for_controlled_configuration(&expected, &verify);
+    let mut from_receipt = None;
+    let direct = json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt});
+    let earlier = json!({"kind":"history","goalId":goal,
+        "operation":receipt["revision"],"document":receipt["document"]});
+    let binding = &reservation.request.binding;
+    let digest = sha256(&serde_json::to_vec(reservation).unwrap());
+    for (entry, reference, crossed) in
+        [(&selected, &direct, &earlier), (history, &earlier, &direct)]
+    {
+        let pages = SavedPages::open(
+            root,
+            entry,
+            &reservation.request.binding,
+            &configuration,
+            &|| true,
+        )
+        .expect("exact recorded pages");
+        let (original, text, verified) = pages.metadata(&|| true).unwrap();
+        assert_eq!(original, reservation);
+        assert!(text.matches && verified.coverage_complete && verified.text_matches);
+        assert_eq!(text.attempt_id, original.attempt_id);
+        assert_eq!(verified.key.attempt_id, original.attempt_id);
+        assert_eq!(verified.pages.len() > 1, controlled_recorded_case());
+        let exact = (text.clone(), verified.clone());
+        if let Some(first) = &from_receipt {
+            assert_eq!(first, &exact);
+        } else {
+            from_receipt = Some(exact);
+        }
+        let mut other = verified.pages[0].key.clone();
+        other.text_digest = sha256(b"crossed selected page");
+        assert!(pages.page(&other, &configuration, &|| true).is_err());
+        assert!(
+            pages
+                .page(&verified.pages[0].key, &configuration, &|| false)
+                .is_err()
+        );
+        let query = |message: &Value, current: &dyn Fn() -> bool| {
+            read_selected_page(root, entry, message, &configuration, current)
+        };
+        let request = json!({"kind":"metadata","reference":reference,"binding":binding});
+        let metadata = query(&request, &|| true).expect("cold receipt metadata");
+        assert_eq!(
+            metadata,
+            json!({"reference":reference,"binding":binding,
+                "request":reservation.request,"attemptId":reservation.attempt_id,
+                "requestedConfiguration":reservation.requested_configuration,
+                "reservationDigest":digest,"textEvidence":text,"pages":verified})
+        );
+        let mut unexpected = request.clone();
+        unexpected["path"] = json!("not-an-input");
+        assert!(query(&unexpected, &|| true).is_none());
+        let mut replacement = request.clone();
+        replacement["reference"] = crossed.clone();
+        assert!(query(&replacement, &|| true).is_none());
+        let mut different = request.clone();
+        different["binding"]["contentDigest"] = json!(sha256(b"another document"));
+        assert!(query(&different, &|| true).is_none());
+        assert!(query(&request, &|| false).is_none());
+        for page in &verified.pages {
+            let read = json!({"kind":"page","reference":reference,"binding":binding,
+                "reservationDigest":digest,"evidence":verified.key,"page":page.key});
+            let mut changed = read.clone();
+            changed["page"]["ordinal"] = json!(0);
+            assert!(query(&changed, &|| true).is_none());
+            let mut foreign = read.clone();
+            foreign["reference"] = crossed.clone();
+            assert!(query(&foreign, &|| true).is_none());
+            let mut stale = read.clone();
+            stale["reservationDigest"] = json!(sha256(b"another claim"));
+            assert!(query(&stale, &|| true).is_none());
+            let mut other_result = read.clone();
+            other_result["evidence"]["pageSetDigest"] = json!(sha256(b"another set"));
+            assert!(query(&other_result, &|| true).is_none());
+            let visible = query(&read, &|| true).expect("verified selected page");
+            let display = &visible["page"];
+            let data = display["imageData"].as_str().unwrap();
+            let image = STANDARD
+                .decode(data.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+            let ordered = display["text"].as_str().unwrap();
+            assert!(!image.is_empty() && !ordered.trim().is_empty());
+            assert_eq!(sha256(&image), page.key.image_digest);
+            assert_eq!(sha256(ordered.as_bytes()), page.key.text_digest);
+            assert_eq!(
+                visible,
+                json!({"reference":reference,"binding":binding,
+                "reservationDigest":digest, "page":{"key":page.key,"width":page.width,
+                "height":page.height,"evidence":verified.key,"imageData":data,"text":ordered}})
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn exercise_recorded_render(
+    permit: super::ordinary::inspection::passages::LaunchPermit,
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+) {
+    use crate::saved_cv_inspection::controlled_render::{
+        Artifacts, Observation, RecordedRendering,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        sync::atomic::AtomicBool,
+    };
+
+    let multipage = controlled_recorded_case();
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    };
+    let private = || {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("private disposable Word staging")
+    };
+    let isolated = private();
+    let storage = private();
+    let staging = fs::File::open(storage.path()).unwrap();
+    assert_eq!(
+        staging.metadata().unwrap().dev(),
+        fs::metadata(root).unwrap().dev()
+    );
+    let name = storage.path().join("attempt");
+    fs::DirBuilder::new().mode(0o700).create(&name).unwrap();
+    let attempt = fs::File::open(&name).unwrap();
+    attempt.sync_all().unwrap();
+    staging.sync_all().unwrap();
+    let artifacts = Artifacts {
+        root: isolated.path(),
+    };
+    let expected = permit.reservation().continuation().unwrap();
+    let passages = permit.controlled_passages().ok().unwrap();
+    let source = permit.controlled_source(root, original).ok().unwrap();
+    let launches = Cell::new(0);
+    let handoffs = Cell::new(0);
+    let publications = Cell::new(0);
+    let cut = Cell::new(false);
+    let active = Cell::new(true);
+    let first_font = RefCell::new(None::<std::path::PathBuf>);
+    let observe = |directory: &Path, event: Observation<'_>| {
+        match event {
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-replace"
+                    && leaf.starts_with("fonts/")
+                    && !cut.replace(true) =>
+            {
+                let staged = directory.join("saved.docx");
+                let retired = directory.join("retired-original.docx");
+                std::fs::rename(&staged, &retired).unwrap();
+                std::fs::copy(&retired, &staged).unwrap();
+                std::fs::remove_file(retired).unwrap();
+            }
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-font-config"
+                    && leaf.starts_with("fonts/")
+                    && !cut.replace(true) =>
+            {
+                std::fs::write(directory.join("fonts.conf"), b"replacement configuration").unwrap();
+            }
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-font" && leaf.starts_with("fonts/") =>
+            {
+                let previous = first_font.borrow_mut().replace(directory.join(leaf));
+                if let Some(staged) = previous {
+                    let retired = directory.join("retired-original-font");
+                    std::fs::rename(&staged, &retired).unwrap();
+                    std::fs::copy(&retired, &staged).unwrap();
+                    std::fs::remove_file(retired).unwrap();
+                    cut.set(true);
+                }
+            }
+            Observation::BeforeStagePublication {
+                stage: crate::contract::Stage::PagesReady,
+                ..
+            } if mode == "launch-controlled-revoke" => {
+                cut.set(true);
+                active.set(false);
+            }
+            _ => {}
+        }
+        if let Observation::WorkerRunning {
+            label: "writer", ..
+        } = event
+        {
+            launches.set(launches.get() + 1);
+        }
+    };
+    let renderer = RecordedRendering {
+        staging_directory: &staging,
+        attempt_directory: &attempt,
+        artifacts: &artifacts,
+        root,
+        lookup: original,
+        interrupted: &AtomicBool::new(false),
+        current: &|| active.get(),
+        observer: Some(&observe),
+    };
+    let input = source.controlled_input().unwrap();
+    let binding = input.original.binding();
+    let result = renderer.render(
+        permit,
+        &expected,
+        input,
+        &passages,
+        Box::new(|text, pages, retained, fence| {
+            handoffs.set(handoffs.get() + 1);
+            fence()?;
+            assert_eq!(launches.get(), 1);
+            assert!(text.matches && pages.text_matches && pages.coverage_complete);
+            assert!(if multipage {
+                pages.pages.len() > 1
+            } else {
+                pages.pages.len() == 1
+            });
+            for ordinal in 1..=pages.pages.len().try_into().unwrap() {
+                let (image, ordered_text) = retained
+                    .page(&attempt, binding, pages, ordinal)
+                    .expect("verified page");
+                assert!(!image.is_empty() && !ordered_text.trim().is_empty());
+            }
+            fence()?;
+            publications.set(publications.get() + 1);
+            Ok(())
+        }),
+    );
+    if mode != "launch-controlled-render" {
+        assert!(cut.get());
+        assert_eq!(
+            result.unwrap_err().reason,
+            if matches!(
+                mode,
+                "launch-controlled-font" | "launch-controlled-font-config"
+            ) {
+                crate::contract::EndReason::EvidenceUnavailable
+            } else {
+                crate::contract::EndReason::CustodyUnconfirmed
+            }
+        );
+        assert_eq!(handoffs.get(), 0);
+        assert_eq!(publications.get(), 0);
+        assert_eq!(
+            launches.get(),
+            u32::from(mode == "launch-controlled-revoke")
+        );
+        return;
+    }
+    assert!(result.unwrap().coverage_complete);
+    assert!(!name.try_exists().unwrap());
+    assert_eq!(fs::read_dir(storage.path()).unwrap().count(), 0);
+    drop(attempt);
+    drop(staging);
+    storage.close().unwrap();
+    isolated.close().unwrap();
+    assert_eq!(launches.get(), 1);
+    assert_eq!(handoffs.get(), 1);
+    assert_eq!(publications.get(), 1);
+    println!("CONTROLLED RECORDED WORD COMPLETE");
+}
+
+fn exercise_bound_publication(
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+    goal: &str,
+    receipt: &Value,
+) -> Option<crate::saved_cv_inspection::native_custody::SettledInspection> {
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent, check, check_bound_reservation,
+            passages::{qualify_bound_publication, qualify_recorded_reservation},
+        },
+    };
+    use crate::saved_cv_inspection::native_custody::SettledInspection;
+
+    struct LiveConsent;
+    impl Consent for LiveConsent {
+        fn current(&self) -> bool {
+            true
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let journey = std::env::var("KAREERO_BOUND_JOURNEY").unwrap();
+    let (operation, attempt) = match journey.as_str() {
+        "campaign" => ("campaign-confirmed-first", "campaign-confirmed-attempt"),
+        "panta" => ("panta-confirmed-first", "panta-confirmed-attempt"),
+        _ => panic!("unsupported bound publication journey"),
+    };
+    let verify_claim =
+        |reservation: &crate::saved_cv_inspection::contract::AdmissionReservation| {
+            assert_eq!(reservation.request.operation_id, operation);
+            assert_eq!(reservation.attempt_id, attempt);
+            assert_eq!(
+                reservation.requested_configuration,
+                recorded_word_configuration()
+            );
+            assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
+        };
+    if mode == "bound-cold-recorded" {
+        let public = bound_ordinary_check(root, goal, receipt, "recorded");
+        let recorded = qualify_recorded_reservation(root, original).ok().unwrap();
+        let SettledInspection::Recorded(proof) = &recorded else {
+            panic!("the original has no recorded proof");
+        };
+        let reservation = proof.reservation();
+        verify_claim(reservation);
+        assert!(
+            public == json!({"state": "recorded", "binding": &reservation.request.binding}),
+            "ordinary recorded answer must expose only the original saved binding"
+        );
+        assert!(qualify_recorded_reservation(root, peer).is_err());
+        trace_bound_reservation("cold-recorded", reservation);
+        return Some(recorded);
+    }
+
+    let pending = check(root, original, &|| true).ok().unwrap();
+    let reservation = pending.unpublished_reservation().unwrap();
+    verify_claim(&reservation);
+    assert_eq!(pending.binding, reservation.request.binding);
+    let continuation = reservation.continuation().unwrap();
+    assert!(check_bound_reservation(root, peer, &continuation, &|| true).is_err());
+    trace_bound_reservation("publication-current", &reservation);
+
+    if mode == "bound-publication-contender" {
+        let refused =
+            qualify_bound_publication(root, original, &continuation, &LiveConsent, &|_, _| {
+                panic!("competing claimant reached the publication boundary")
+            });
+        assert_eq!(refused, ReservationResult::Refused);
+        pause("publication-refused", None);
+        return None;
+    }
+
+    assert_eq!(mode, "bound-publication");
+    let stages = [
+        "publication-held",
+        "publication-fenced",
+        "publication-witnessed",
+        "publication-claimed",
+        "publication-completed",
+        "publication-before-reply",
+    ];
+    let next = std::cell::Cell::new(0);
+    let result = qualify_bound_publication(
+        root,
+        original,
+        &continuation,
+        &LiveConsent,
+        &|point, held| {
+            assert_eq!(stages.get(next.get()), Some(&point));
+            assert!(
+                held == &reservation,
+                "publication changed the independently recovered claim"
+            );
+            next.set(next.get() + 1);
+            trace_bound_reservation(point, held);
+            if point == "publication-before-reply" {
+                assert_eq!(
+                    journey, "campaign",
+                    "Panta producer must be interrupted before reply"
+                );
+            }
+        },
+    );
+    assert_eq!(next.get(), stages.len());
+    assert_eq!(result, ReservationResult::Confirmed);
+    let recorded = qualify_recorded_reservation(root, original).ok().unwrap();
+    assert!(matches!(&recorded, SettledInspection::Recorded(proof)
+        if proof.reservation() == &reservation));
+    trace_bound_reservation("publication-answered", &reservation);
+    Some(recorded)
+}
+
+fn exercise_recorded_launch(
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+    goal: &str,
+    receipt: &Value,
+) {
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent, check,
+            passages::{claim_confirmed_launch, qualify_recorded_reservation},
+        },
+    };
+    use crate::saved_cv_inspection::native_custody::{LaunchConfiguration, SettledInspection};
+
+    struct LiveConsent;
+    impl Consent for LiveConsent {
+        fn current(&self) -> bool {
+            true
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let child = root.join("saved-cv-inspection");
+    let names = [
+        "saved-cv-inspection-custody.sqlite3",
+        "saved-cv-inspection.json",
+        "saved-cv-inspection-admission",
+        "saved-cv-inspection-launch",
+    ];
+    let bytes = || {
+        names.map(|name| match std::fs::read(child.join(name)) {
+            Ok(raw) => Some(sha256(&raw)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot read retained test evidence: {error}"),
+        })
+    };
+    let before = bytes();
+    assert!(check(root, peer, &|| true).is_err());
+    if mode == "launch-cold-unresolved" {
+        assert!(check(root, original, &|| true).is_err());
+        assert_eq!(before, bytes());
+        pause("launch-unresolved", None);
+        return;
+    }
+    let pending = check(root, original, &|| true).ok().unwrap();
+    let SettledInspection::Recorded(record) =
+        qualify_recorded_reservation(root, original).ok().unwrap()
+    else {
+        panic!("missing exact recorded input");
+    };
+    let reservation = record.reservation();
+    let expected_configuration = recorded_word_configuration();
+    assert_eq!(reservation.requested_configuration, expected_configuration);
+    assert_eq!(reservation.request.binding, pending.binding);
+    assert_eq!(before, bytes());
+    let configuration =
+        LaunchConfiguration::for_controlled_configuration(&expected_configuration, &|| true);
+    trace_bound_reservation("launch-current", reservation);
+    if matches!(mode, "launch-cold" | "launch-controlled-pages") {
+        assert!(record.is_launch_claimed());
+        if mode == "launch-controlled-pages" {
+            #[cfg(target_arch = "aarch64")]
+            {
+                controlled_recorded_case();
+                verify_saved_page_entries(root, original, receipt, goal, reservation);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            panic!("controlled saved pages need the original ARM64 verifier");
+        }
+        assert_eq!(
+            bound_ordinary_check(root, goal, receipt, "recorded"),
+            json!({"state": "recorded", "binding": &reservation.request.binding})
+        );
+        assert!(
+            claim_confirmed_launch(
+                root,
+                original,
+                &pending,
+                &configuration,
+                &LiveConsent,
+                &|_| panic!("a cold read cannot issue a permit"),
+            )
+            .is_err()
+        );
+        assert_eq!(before, bytes());
+        trace_bound_reservation("launch-cold-claimed", reservation);
+        return;
+    }
+
+    assert!(!record.is_launch_claimed());
+    if mode == "launch-contender" {
+        assert!(
+            claim_confirmed_launch(
+                root,
+                original,
+                &pending,
+                &configuration,
+                &LiveConsent,
+                &|_| panic!("competing caller reached a claim boundary"),
+            )
+            .is_err()
+        );
+        trace_bound_reservation("launch-contender-refused", reservation);
+        return;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if matches!(
+        mode,
+        "launch-controlled-render"
+            | "launch-controlled-replace"
+            | "launch-controlled-revoke"
+            | "launch-controlled-font"
+            | "launch-controlled-font-config"
+    ) {
+        controlled_recorded_case();
+        let artifacts = crate::saved_cv_inspection::controlled_render::Artifacts { root };
+        let recheck = || {
+            artifacts
+                .configuration()
+                .is_ok_and(|hash| hash == expected_configuration)
+        };
+        let configuration =
+            LaunchConfiguration::for_controlled_configuration(&expected_configuration, &recheck);
+        let permit = claim_confirmed_launch(
+            root,
+            original,
+            &pending,
+            &configuration,
+            &LiveConsent,
+            &|point| trace_bound_reservation(point, reservation),
+        )
+        .ok()
+        .unwrap();
+        exercise_recorded_render(permit, root, original, mode);
+        if mode == "launch-controlled-render" {
+            let released = bytes();
+            verify_saved_page_entries(root, original, receipt, goal, reservation);
+            assert_eq!(bytes(), released);
+        }
+        let after = bytes();
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..3], after[1..3]);
+        assert!(before[3].is_none() && after[3].is_some());
+        let outcome = if mode == "launch-controlled-render" {
+            "launch-controlled-rendered"
+        } else {
+            "launch-controlled-refused"
+        };
+        trace_bound_reservation(outcome, reservation);
+        return;
+    }
+    assert_eq!(mode, "launch-winner");
+    let wrong = LaunchConfiguration::for_controlled_configuration("malformed", &|| true);
+    assert!(
+        claim_confirmed_launch(root, original, &pending, &wrong, &LiveConsent, &|_| panic!(
+            "wrong configuration reached the claim"
+        ),)
+        .is_err()
+    );
+    assert_eq!(before, bytes());
+    let stages = [
+        "launch-before-witness",
+        "launch-witness-synchronized",
+        "launch-before-ledger-commit",
+        "launch-ledger-committed",
+        "launch-released-before-reply",
+    ];
+    let next = std::cell::Cell::new(0);
+    let permit = claim_confirmed_launch(
+        root,
+        original,
+        &pending,
+        &configuration,
+        &LiveConsent,
+        &|point| {
+            assert_eq!(stages.get(next.get()), Some(&point));
+            next.set(next.get() + 1);
+            trace_bound_reservation(point, reservation);
+        },
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(next.get(), stages.len());
+    permit
+        .spend(|granted| {
+            assert!(
+                std::any::type_name_of_val(&granted).starts_with('&'),
+                "consuming the permit must never export an owned reservation"
+            );
+            assert_eq!(granted, reservation);
+        })
+        .ok()
+        .unwrap();
+    let after = bytes();
+    assert_ne!(before[0], after[0]);
+    assert_eq!(before[1..3], after[1..3]);
+    assert!(before[3].is_none() && after[3].is_some());
+    let SettledInspection::Recorded(cold) =
+        qualify_recorded_reservation(root, original).ok().unwrap()
+    else {
+        panic!("missing cold claim");
+    };
+    assert!(cold.is_launch_claimed() && cold.reservation() == reservation);
+    assert_eq!(after, bytes());
+    trace_bound_reservation("launch-permit-counted-without-a-process", reservation);
+}
+
 fn exercise_bound_reservation(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
@@ -443,7 +1096,7 @@ fn exercise_bound_reservation(
         ),
         _ => unreachable!("unsupported bound reservation actor"),
     };
-    let configuration = sha256(b"confirmed passages reservation configuration");
+    let configuration = recorded_word_configuration();
     let pause_current = |intent: &passages::FirstPassageReservation| {
         assert!(matches!(&intent.request.intent, AdmissionIntent::Start {}));
         let payload = (
@@ -667,6 +1320,7 @@ fn exercise_bound_reservation(
             current.record.binding.byte_length
         );
         assert!(!stale.record.seal.current());
+        super::ordinary::inspection::released_read_tests::require_lost_seal(&stale.record.seal);
         let unchanged = || {
             assert!(current.record.seal.current());
             assert_eq!(before, bytes());
@@ -705,6 +1359,86 @@ fn exercise_bound_reservation(
     }
     if let Some(journey) = journey.as_deref() {
         let intent = intent();
+        let current = if mode == "bound-inspection-first" {
+            use crate::saved_cv_inspection::native_custody::bound_reservation_actor::observing_stale;
+
+            let earlier = stale.inspection.as_ref().unwrap().commitment().unwrap();
+            assert_ne!(earlier, exact);
+            let fresh = read(original);
+            assert_eq!(fresh.record.binding, current.record.binding);
+            assert_eq!(fresh.confirmation, current.confirmation);
+            assert_eq!(
+                fresh.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
+            let stale_intent = passages::FirstPassageReservation {
+                request: AdmissionRequest {
+                    operation_id: format!("{journey}-stale-first"),
+                    binding: fresh.record.binding.clone(),
+                    intent: AdmissionIntent::Start {},
+                },
+                attempt_id: format!("{journey}-stale-attempt"),
+                requested_configuration: configuration.clone(),
+            };
+            let refused = observing(
+                |point, proposal| match point {
+                    "BEGIN" | "HELD" => assert!(proposal.is_none()),
+                    "stale-comparison-released" => pause(
+                        point,
+                        Some(&serde_json::to_value(&proposal.unwrap().request.binding).unwrap()),
+                    ),
+                    _ => panic!("unexpected stale comparison boundary"),
+                },
+                || {
+                    observing_stale(
+                        earlier,
+                        |proposal, latest| {
+                            let binding = &proposal.request.binding;
+                            let request_digest = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-current-request-v1",
+                                    &proposal.request.operation_id,
+                                    &proposal.attempt_id,
+                                    &proposal.requested_configuration,
+                                    binding,
+                                ))
+                                .unwrap(),
+                            );
+                            let evidence = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-stale-comparison-v1",
+                                    request_digest,
+                                    proposal.lock,
+                                    proposal.passage_commitment.as_ref().unwrap(),
+                                    latest,
+                                ))
+                                .unwrap(),
+                            );
+                            println!("RESERVATION STALE {evidence}");
+                            std::io::stdout().flush().unwrap();
+                            pause(
+                                "stale-comparison-held",
+                                Some(&serde_json::to_value(binding).unwrap()),
+                            );
+                        },
+                        || passages::reserve_confirmed(root, original, &fresh, stale_intent, &live),
+                    )
+                },
+            );
+            assert_eq!(refused, ReservationResult::Refused);
+            assert_eq!(ordered, confirmations());
+            assert_eq!(before, bytes());
+            let reopened = read(original);
+            assert_eq!(reopened.record.binding, current.record.binding);
+            assert_eq!(reopened.confirmation, current.confirmation);
+            assert_eq!(
+                reopened.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
+            reopened
+        } else {
+            current
+        };
         pause_current(&intent);
         let reserve = || passages::reserve_confirmed(root, original, &current, intent, &live);
         if mode == "bound-writer-first" {
@@ -808,6 +1542,8 @@ fn after_confirmation(
 #[test]
 #[ignore = "requires the independently admitted disposable ordinary publication account"]
 fn inspection_actor() {
+    use super::ordinary::inspection::{Status, released_read_tests::measure};
+
     require_disposable_publication_account().unwrap();
     pause("ready", None);
     let root = dirs::data_local_dir()
@@ -852,7 +1588,12 @@ fn inspection_actor() {
     let action = std::env::var("KAREERO_INSPECTION_CASE").unwrap();
     if action == "cold" {
         for (index, point) in [(2, "selected"), (0, "peer"), (1, "different")] {
-            let reply = check(history(index), "uninspected");
+            let read = || check(history(index), "uninspected");
+            let reply = if index == 2 {
+                measure(Status::Uninspected, read)
+            } else {
+                read()
+            };
             pause(point, Some(&reply["binding"]));
         }
         check(history(3), "unconfirmed");
@@ -861,7 +1602,9 @@ fn inspection_actor() {
         pause("settled-preparation-refused", None);
     } else {
         assert!(matches!(action.as_str(), "campaign" | "panta"));
-        let reply = check(selected.clone(), "setup_available");
+        let reply = measure(Status::SetupAvailable, || {
+            check(selected.clone(), "setup_available")
+        });
         pause("initial", Some(&reply["binding"]));
         check(history(3), "unconfirmed");
         pause("ordinary", None);
@@ -896,6 +1639,39 @@ fn inspection_actor() {
     println!("INSPECTION COMPLETE");
 }
 
+#[derive(Clone, Copy)]
+enum FirstReservationCompletion {
+    Recorded,
+    Unpublished,
+}
+
+impl FirstReservationCompletion {
+    fn for_mode(mode: &str) -> Self {
+        match mode {
+            "bound-publication" | "bound-cold-recorded" => Self::Recorded,
+            _ => Self::Unpublished,
+        }
+    }
+}
+
+fn verify_reservation_completion(
+    child: &Path,
+    mode: FirstReservationCompletion,
+    verify_recorded: impl FnOnce() -> bool,
+) -> bool {
+    match mode {
+        FirstReservationCompletion::Recorded => verify_recorded(),
+        FirstReservationCompletion::Unpublished => {
+            ["saved-cv-inspection.json", "saved-cv-inspection-admission"]
+                .iter()
+                .all(|leaf| {
+                    std::fs::symlink_metadata(child.join(leaf))
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                })
+        }
+    }
+}
+
 // Independently selected after the existing actor has settled ordinary setup.
 // A cold observer starts a separate process and resolves the original again.
 #[test]
@@ -922,6 +1698,25 @@ fn first_reservation_actor() {
     let goal = receipts[0]["binding"]["scope"]["context"]["selection"]["goalId"]
         .as_str()
         .unwrap();
+    if std::env::var_os("KAREERO_CONTROLLED_RECORDED_WORD").is_some() {
+        let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
+        assert!(matches!(
+            mode.as_str(),
+            "bound-inspection-first"
+                | "bound-contender"
+                | "bound-cold-reserved"
+                | "bound-publication"
+                | "bound-publication-contender"
+                | "bound-cold-recorded"
+                | "launch-controlled-render"
+                | "launch-controlled-replace"
+                | "launch-controlled-revoke"
+                | "launch-controlled-font"
+                | "launch-controlled-font-config"
+                | "launch-controlled-pages"
+                | "launch-cold"
+        ));
+    }
     let reference = |index: usize, cold: bool| {
         let input = if cold {
             json!({"kind":"history", "goalId":goal,
@@ -937,6 +1732,23 @@ fn first_reservation_actor() {
     let peer = reference(2, false);
     let read = |lookup: &Lookup| read_first_reservation(&root, lookup, operation);
     let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
+    if matches!(
+        mode.as_str(),
+        "launch-winner"
+            | "launch-contender"
+            | "launch-cold"
+            | "launch-cold-unresolved"
+            | "launch-controlled-pages"
+            | "launch-controlled-render"
+            | "launch-controlled-replace"
+            | "launch-controlled-revoke"
+            | "launch-controlled-font"
+            | "launch-controlled-font-config"
+    ) {
+        exercise_recorded_launch(&root, &selected, &peer, &mode, goal, &receipts[0]);
+        println!("FIRST RESERVATION COMPLETE");
+        return;
+    }
     let proposal = |binding: &SavedBinding, lock| AdmissionReservation {
         request: AdmissionRequest {
             operation_id: operation.into(),
@@ -955,7 +1767,13 @@ fn first_reservation_actor() {
         println!("RESERVATION PAYLOAD {point} {digest}");
         std::io::stdout().flush().unwrap();
     };
+    let mut recorded = None;
     if matches!(
+        mode.as_str(),
+        "bound-publication" | "bound-publication-contender" | "bound-cold-recorded"
+    ) {
+        recorded = exercise_bound_publication(&root, &selected, &peer, &mode, goal, &receipts[0]);
+    } else if matches!(
         mode.as_str(),
         "bound-writer-first"
             | "bound-inspection-first"
@@ -1230,9 +2048,19 @@ fn first_reservation_actor() {
         );
     }
     let child = root.join("saved-cv-inspection");
-    for leaf in ["saved-cv-inspection.json", "saved-cv-inspection-admission"] {
-        assert!(!child.join(leaf).exists());
-    }
+    assert!(verify_reservation_completion(
+        &child,
+        FirstReservationCompletion::for_mode(&mode),
+        || {
+            use super::ordinary::inspection::passages::qualify_recorded_reservation;
+            // Keep the original value across the pause, without retaining its
+            // descriptors. Reopen through the ordinary owner and compare the
+            // whole provision, reservation and both completed file witnesses.
+            recorded.as_ref().is_some_and(|expected| {
+                qualify_recorded_reservation(&root, &selected).ok().as_ref() == Some(expected)
+            })
+        },
+    ));
     println!("FIRST RESERVATION COMPLETE");
 }
 

@@ -231,3 +231,7 @@ export async function verifiedSavedPages(binding: SavedBinding, readProjection: 
     return { readOnly: structuredClone({ request, evidence: pages.key, textEvidence }), service };
   } catch { return null; }
 }
+
+// Shared structural and byte checks for the separate selected-page transport.
+export { checkedAttempt, counter, digest, documentMatches, fields, id, operation, pngBytes,
+  record, same, sha256 };

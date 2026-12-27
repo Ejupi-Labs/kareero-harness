@@ -1,17 +1,101 @@
 """Refusal controls for the independent native first-reservation observer."""
 
-from contextlib import closing, nullcontext
+from collections import defaultdict
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
+import re
+import shutil
 import sqlite3
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import Mock, patch
 
+import account_bootstrap
 import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
+
+
+class StagedObserverImports(unittest.TestCase):
+    def test_observers_import_reservation_with_only_their_staged_helpers(self):
+        source = Path(__file__).resolve().parent
+        claim = "bound_launch_claim.py"
+        self.assertEqual(account_bootstrap.CLAIM_BOUND - account_bootstrap.BOUND, {claim})
+        self.assertLess(account_bootstrap.BOUND, account_bootstrap.CLAIM_BOUND)
+        for runner, inventory, entry, extension in (
+            ("qualify.sh", account_bootstrap.ORIGINAL, "observe", False),
+            ("qualify_bound.sh", account_bootstrap.BOUND, "bound_reservation", False),
+            ("qualify_bound.sh", account_bootstrap.CLAIM_BOUND, "bound_reservation", True),
+        ):
+            with self.subTest(runner=runner, extension=extension), tempfile.TemporaryDirectory() as directory:
+                script = (source / runner).read_text(encoding="utf-8")
+                loop = re.search(r"^for helper in ([^;]+); do$", script, re.MULTILINE)
+                self.assertIsNotNone(loop)
+                names = set(loop.group(1).replace(chr(92), "").split())
+                self.assertNotIn(claim, names)
+                if extension:
+                    self.assertIn('if [[ ${#selector[@]} == 1 ]]; then\n', script)
+                    self.assertIn('stage_helper bound_launch_claim.py "$fixed/helpers/bound_launch_claim.py" 0444', script)
+                    names.add(claim)
+                staged = Path(directory)
+                self.assertEqual(names, {name for name in inventory if name.endswith(".py")})
+                for name in names:
+                    shutil.copyfile(source / name, staged / name)
+                if "bound-source" in inventory:
+                    (staged / "bound-source").touch()
+                self.assertEqual({path.name for path in staged.iterdir()}, inventory)
+
+                modules = [entry, "first_reservation"]
+                if entry == "bound_reservation":
+                    modules.extend(("bound_recorded_snapshot", "bound_receipt"))
+                if extension:
+                    modules.append("bound_launch_claim")
+                forbidden = ((account_bootstrap.ORIGINAL | account_bootstrap.CLAIM_BOUND) - inventory)
+                command = (
+                    "import importlib, importlib.util, sys; sys.path.append(sys.argv[1]); "
+                    "modules, forbidden = sys.argv[2:]; "
+                    "[importlib.import_module(name) for name in modules.split(',')]; "
+                    "assert all(importlib.util.find_spec(name) is None for name in forbidden.split(','))"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", "-c", command, directory, ",".join(modules),
+                     ",".join(sorted(Path(name).stem for name in forbidden if name.endswith(".py")))],
+                    cwd=directory, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_inventory_refuses_mixed_missing_or_unexpected_helpers(self):
+        clean = SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100444, st_nlink=1)
+        for inventory, expected in (
+            (account_bootstrap.ORIGINAL, "original"), (account_bootstrap.BOUND, "bound"),
+            (account_bootstrap.CLAIM_BOUND, "recorded-launch"),
+            (account_bootstrap.ORIGINAL | {"bound_launch_claim.py"}, None),
+            (account_bootstrap.BOUND | {"later_word_save.py"}, None),
+            (account_bootstrap.CLAIM_BOUND - {"bound_receipt.py"}, None),
+            (account_bootstrap.CLAIM_BOUND | {"extra.py"}, None),
+        ):
+            with (self.subTest(expected=expected),
+                patch.object(account_bootstrap.os, "listdir", return_value=inventory),
+                patch.object(account_bootstrap.os, "lstat", return_value=clean),
+                patch.object(account_bootstrap.os.path, "lexists", return_value=False),
+            ):
+                self.assertEqual(account_bootstrap.observer_inventory(), expected)
+
+    def test_extended_inventory_refuses_links_and_reorder_images(self):
+        with patch.object(account_bootstrap.os, "listdir", return_value=account_bootstrap.CLAIM_BOUND):
+            for mode, links, images in ((0o120777, 1, False), (0o100444, 2, False), (0o100444, 1, True)):
+                with (self.subTest(mode=mode, links=links, images=images),
+                    patch.object(account_bootstrap.os, "lstat", return_value=SimpleNamespace(
+                        st_uid=0, st_gid=0, st_mode=mode, st_nlink=links,
+                    )),
+                    patch.object(account_bootstrap.os.path, "lexists", return_value=images),
+                ):
+                    self.assertIsNone(account_bootstrap.observer_inventory())
 
 
 class ReservationProcessDiagnostics(unittest.TestCase):
@@ -140,6 +224,67 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
             actor.grant_choice_correction("campaign")
         self.assertEqual(actor.deadline, 220)
 
+    def test_only_the_actual_guard_first_chooser_cutoff_gets_a_precise_checkpoint(self):
+        import first_reservation as first
+        from visit_progress import STEPS
+
+        base = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
+        for route, ordinal in (("campaign", 2), ("panta", 4)):
+            for stage in ("FIRST_PROOF", "CORRECTION", "CORRECTED"):
+                with self.subTest(route=route, stage=stage):
+                    actor = self.launch()
+                    actor.run.progress.position = STEPS.index(("first-reservation", ordinal)) + 1
+                    with self.assertRaisesRegex(observe.Refusal, f"^{base}_{stage}$"), \
+                            first.guard_sequence(actor.run.report, route, ordinal):
+                        actor.bind_choice_progress(route)
+                        self.first_marker(actor, 139)
+                        if stage == "FIRST_PROOF":
+                            with patch.object(publication.time, "monotonic", return_value=220):
+                                actor.grant_choice_correction(route)
+                        with patch.object(publication.time, "monotonic", return_value=150):
+                            actor.grant_choice_correction(route)
+                        if stage == "CORRECTED":
+                            self.first_marker(actor, 230, point="passages-corrected")
+                        actor.buffer.clear()
+                        selector = Mock()
+                        selector.__enter__ = Mock(return_value=selector)
+                        selector.__exit__ = Mock(return_value=False)
+                        selector.select.return_value = []
+                        with patch.object(publication.time, "monotonic", return_value=279), \
+                                patch.object(publication.selectors, "DefaultSelector", return_value=selector):
+                            actor.line()
+
+    def test_wrong_progress_and_non_deadline_keep_existing_refusal(self):
+        import first_reservation as first
+        from visit_progress import STEPS
+
+        actor = self.launch()
+        actor.run.progress.position = STEPS.index(("first-reservation", 4)) + 1
+        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE$"), \
+                first.guard_sequence(actor.run.report, "campaign", 2):
+            actor.bind_choice_progress("campaign")
+            self.first_marker(actor, 139)
+            with patch.object(publication.time, "monotonic", return_value=220):
+                actor.grant_choice_correction("campaign")
+
+    def test_original_choice_cutoff_survives_teardown_but_not_a_visit_timeout(self):
+        import first_reservation as first
+        from visit_progress import STEPS, VisitTimeout
+
+        for teardown in (observe.Refusal("ORDINARY_RETIREMENT"), VisitTimeout()):
+            actor = self.launch()
+            actor.run.progress.position = STEPS.index(("first-reservation", 2)) + 1
+            expected = (self.assertRaises(VisitTimeout) if isinstance(teardown, VisitTimeout) else
+                        self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE_FIRST_PROOF$"))
+            with expected, first.guard_sequence(actor.run.report, "campaign", 2):
+                actor.bind_choice_progress("campaign")
+                self.first_marker(actor, 139)
+                try:
+                    with patch.object(publication.time, "monotonic", return_value=220):
+                        actor.grant_choice_correction("campaign")
+                finally:
+                    raise teardown
+
     def test_wrong_role_route_scope_or_first_marker_never_grants(self):
         for mode, scope, route, point in (
             ("choose-passages", {}, "unknown", "passages-confirmed"),
@@ -221,7 +366,8 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
                 case = SimpleNamespace(root=Path("/fixture/case"), unchanged=Mock(),
                                        snapshot=Mock(side_effect=(confirmed, corrected)))
                 actor = SimpleNamespace(reply=trace.permit, materials=trace.materials, paused=trace.pause,
-                                        grant_choice_correction=trace.grant, finish=trace.finish)
+                                        grant_choice_correction=trace.grant, finish=trace.finish,
+                                        bind_choice_progress=Mock())
                 movement = SimpleNamespace(watch_passive=Mock(), quiet=Mock())
                 trace.records.side_effect = ((("first-row",), ("first-row", "second-row")) if verified
                                              else observe.Refusal("RESERVATION_RECORDS"))
@@ -444,6 +590,252 @@ class FirstReservationControls(unittest.TestCase):
             with self.subTest(sequence=sequence), patch.object(actor, 'nonempty', side_effect=iter(sequence)):
                 with self.assertRaises(observe.Refusal):
                     actor.begin('WRITER HELD store-begin')
+
+
+class GuardFirstSchedule(unittest.TestCase):
+    def exercise(self, route, fault=None):
+        import first_reservation as first
+
+        events = []
+        run = SimpleNamespace(report=defaultdict(int, schema="linux-saved-cv-v9"), no_actors=Mock())
+        held = {first.ORIGINAL: "original", first.LOCK: "lock", first.LEDGER: "uncommitted"}
+        committed = {**held, first.LEDGER: "committed"}
+        case = SimpleNamespace(root=Path("/fixture"),
+                               unchanged=Mock(side_effect=lambda *_: events.append("inventory-read")),
+                               snapshot=Mock(side_effect=(held, committed)))
+        material = ["original review"]
+        movement = Mock()
+        movement.add.return_value = 17
+
+        def drain_movement():
+            events.append("movement-drain")
+            # The separate inode watch saw CLOSE_NOWRITE. This queue admits
+            # write-capable closes and changes, and has none in the fixture.
+            return []
+
+        movement.drain.side_effect = drain_movement
+
+        @contextmanager
+        def close_watch(_, __):
+            def check():
+                events.append("reopen-close-read")
+                # This simulates the observer's own snapshot read producing a
+                # close. It cannot satisfy the check before the snapshot runs.
+                if fault == "close" and "inventory-read" not in events:
+                    raise observe.Refusal("RESERVATION_RECORDS")
+            yield check
+
+        @contextmanager
+        def actor(owner, specimen, mode):
+            events.append(("enter", mode))
+            target = Mock(run=owner, case=specimen, mode=mode)
+            if fault == "substitution" and mode == "reserve-recorded":
+                target.case = object()
+            def pause(point, *_):
+                events.append((mode, point))
+                if fault == "reopen" and point == "passages-reopened":
+                    raise observe.Refusal("RESERVATION_SEQUENCE")
+            target.paused.side_effect = pause
+            target.reply.side_effect = lambda: events.append((mode, "reply"))
+            target.payload.return_value = "proof"
+            target.prepared.side_effect = lambda: events.append("writer-prepared")
+            target.begin.side_effect = lambda outcome: events.append(("writer", outcome))
+            try:
+                yield target
+            finally:
+                events.append(("exit", mode))
+
+        def ledger(*args, **kwargs):
+            events.append("ledger")
+            return None
+
+        with ExitStack() as patches:
+            patches.enter_context(patch.object(publication, "Movement", return_value=nullcontext(movement)))
+            for name, options in (
+                ("prepared_original", {"return_value": (held, material, {}, "generation")}),
+                ("choose_passages", {"return_value": (held, ("claim", "positions", "rows"))}),
+                ("ReservationActor", {"side_effect": actor}), ("WriterActor", {"side_effect": actor}),
+                ("ledger", {"side_effect": ledger}), ("unchanged_files", {}),
+                ("materials_rows", {"return_value": material}), ("require_actor_inode", {}),
+                ("reserved_owner", {"return_value": None}), ("verify_writer_result", {"return_value": (committed, material)}),
+                ("settle_case", {}),
+            ):
+                patches.enter_context(patch.object(first, name, **options))
+            patches.enter_context(patch.object(first, "watch_reopened_lock", side_effect=close_watch, create=True))
+            patches.enter_context(patch.object(first, "require_guard_processes", create=True))
+            if fault is None:
+                first.guard_first(run, case, route, None)
+            else:
+                with self.assertRaises(observe.Refusal):
+                    first.guard_first(run, case, route, None)
+        return events, run.report
+
+    def test_writer_prepares_after_verified_reopen_and_resumes_after_both_reservation_actors(self):
+        for route, first_role in (("campaign", "reserve-recorded"), ("panta", "race-lose")):
+            with self.subTest(route=route):
+                events, report = self.exercise(route)
+                self.assertEqual(events[0], ("enter", first_role))
+                self.assertLess(events.index(("reserve-recorded", "passages-reopened")), events.index("reopen-close-read"))
+                self.assertLess(events.index("reopen-close-read"), events.index("inventory-read"))
+                self.assertLess(events.index("inventory-read"), events.index("ledger"))
+                self.assertLess(events.index("ledger"), events.index("movement-drain"))
+                self.assertLess(events.index("movement-drain"), events.index(("enter", "guard-first")))
+                self.assertEqual(events.count("movement-drain"), 6)
+                self.assertEqual(events.count("writer-prepared"), 1)
+                self.assertLess(events.index("writer-prepared"), events.index(("race-lose", "reservation-refused")))
+                self.assertLess(events.index(("race-lose", "reservation-refused")), events.index(("writer", "WRITER BLOCKED")))
+                resume = events.index(("writer", "WRITER HELD store-begin"))
+                self.assertLess(events.index(("exit", "reserve-recorded")), resume)
+                self.assertLess(events.index(("exit", "race-lose")), resume)
+                self.assertLess(resume, events.index(("exit", "guard-first")))
+                self.assertEqual(report["reservationColdReads"], 2)
+
+    def test_unverified_reopen_close_or_actor_context_never_starts_writer(self):
+        for fault in ("reopen", "close", "substitution"):
+            with self.subTest(fault=fault):
+                events, report = self.exercise("panta", fault)
+                self.assertNotIn(("enter", "guard-first"), events)
+                self.assertEqual(report["reservationWriterGuardFirstBlocks"], 0)
+
+
+    def test_exact_lock_close_watch_rejects_missing_extra_and_replaced_evidence(self):
+        import first_reservation as first
+
+        for fault in (None, "missing", "foreign-event", "replacement", "wrong-inode"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                case = SimpleNamespace(root=Path(directory))
+                lock = case.root / first.LOCK
+                lock.parent.mkdir(parents=True)
+                lock.write_bytes(b"fixture")
+                lock.chmod(0o600)
+                info = lock.lstat()
+                expected = observe.Entry(False, info.st_dev, info.st_ino + (fault == "wrong-inode"),
+                                         0o600, 1, info.st_size, "")
+                watch = Mock()
+                watch.add.return_value = 17
+                event = (17, 0x10, 0, b"")
+                watch.drain.return_value = ([] if fault == "missing" else
+                                            [event, (17, 0x10, 0, b"other")] if fault == "foreign-event" else [event])
+
+                def check():
+                    with first.watch_reopened_lock(case, expected) as confirm:
+                        if fault == "replacement":
+                            lock.rename(lock.with_suffix(".before"))
+                            lock.write_bytes(b"fixture")
+                        confirm()
+
+                with patch.object(publication, "Movement", return_value=nullcontext(watch)):
+                    if fault is None:
+                        check()
+                    else:
+                        with self.assertRaises(observe.Refusal):
+                            check()
+                if fault != "wrong-inode":
+                    self.assertRegex(str(watch.add.call_args.args[0]), r"^/proc/self/fd/[0-9]+$")
+
+class GuardFirstSequenceDiagnostics(unittest.TestCase):
+    def writer_failure(self, lines, label, *, ordinal=2, route="campaign",
+                       schema="linux-saved-cv-v9", teardown=False):
+        from first_reservation import WriterActor, guard_sequence
+
+        actor = object.__new__(WriterActor)
+        actor.attest = lambda: None
+        actor.reply = lambda: None
+        report = {"schema": schema, "case": "FIRST_RESERVATION"}
+        with patch.object(actor, "nonempty", side_effect=iter(lines)):
+            with self.assertRaisesRegex(observe.Refusal, f"^{label}$"):
+                with guard_sequence(report, route, ordinal):
+                    if teardown:
+                        try:
+                            actor.begin("WRITER BLOCKED")
+                        finally:
+                            raise observe.Refusal("ORDINARY_RETIREMENT")
+                    else:
+                        actor.begin("WRITER BLOCKED")
+
+    def test_actual_writer_markers_identify_the_first_failed_boundary_before_teardown(self):
+        for lines, label in (
+            (["unexpected"], "RESERVATION_SEQUENCE_WRITER_STORE_OPEN"),
+            (["WRITER BEFORE store-open", "unexpected"], "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN"),
+            (["WRITER BEFORE store-open", "WRITER BEFORE store-begin", "unexpected"],
+             "RESERVATION_SEQUENCE_WRITER_BLOCKED"),
+        ):
+            with self.subTest(label=label):
+                self.writer_failure(lines, label, teardown=True)
+
+    def test_panta_requires_actual_begin_and_preserves_marker_through_teardown(self):
+        self.writer_failure(["WRITER BEFORE store-open", "WRITER BLOCKED"],
+                            "RESERVATION_SEQUENCE_WRITER_STORE_BEGIN",
+                            route="panta", ordinal=4, teardown=True)
+        self.writer_failure(["WRITER BEFORE store-open", "WRITER BLOCKED"],
+                            "RESERVATION_SEQUENCE", route="campaign", ordinal=4)
+
+    def test_fixed_vocabulary_at_the_actual_actor_predicates(self):
+        from first_reservation import ReservationActor, WriterActor, guard_sequence
+        from receipt import GUARD_FIRST_SEQUENCE_REFUSALS
+
+        def completing(actor):
+            actor.finish()
+        cases = (
+            ("CHOICE_CONFIRMATION", "choose-passages", None, lambda actor: actor.materials("HELD"), ["unexpected"]),
+            ("CHOICE_CORRECTION", "choose-passages", None, lambda actor: actor.paused("passages-corrected"), ["unexpected"]),
+            ("CHOICE_COMPLETION", "choose-passages", None, completing, ["unexpected"]),
+            ("WINNER_REOPEN", "reserve-recorded", None, lambda actor: actor.paused("passages-reopened"), ["unexpected"]),
+            ("WINNER_PROPOSAL", "reserve-recorded", None,
+             lambda actor: actor.payload("reservation-before-commit", "a" * 64), ["unexpected"]),
+            ("WINNER_COMMITMENT", "reserve-recorded", None,
+             lambda actor: actor.payload("reservation-after-commit", "a" * 64), ["unexpected"]),
+            ("WINNER_REPLY", "reserve-recorded", None, lambda actor: actor.paused("reservation-confirmed"), ["unexpected"]),
+            ("WINNER_COMPLETION", "reserve-recorded", None, completing, ["unexpected"]),
+            ("COMPETITOR_REFUSAL", "race-lose", None, lambda actor: actor.paused("reservation-refused"), ["unexpected"]),
+            ("COMPETITOR_COMPLETION", "race-lose", None, completing, ["unexpected"]),
+            ("WRITER_READY", None, None, lambda actor: actor.accept("unexpected"), []),
+            ("WRITER_COMPLETION", None, None, completing, ["unexpected"]),
+            ("COLD_FIRST_READ", "cold", 1, lambda actor: actor.payload("reservation-cold", "a" * 64), ["unexpected"]),
+            ("COLD_FIRST_COMPLETION", "cold", 1, completing, ["unexpected"]),
+            ("COLD_SECOND_READ", "cold", 2, lambda actor: actor.paused("reservation-cold"), ["unexpected"]),
+            ("COLD_SECOND_COMPLETION", "cold", 2, completing, ["unexpected"]),
+        )
+        store_open = "WRITER BEFORE store-open"
+        store_begin = "WRITER BEFORE store-begin"
+        for outcome, stages in (
+            ("WRITER BLOCKED", (
+                ("WRITER_STORE_OPEN", []), ("WRITER_STORE_BEGIN", [store_open]),
+                ("WRITER_BLOCKED", [store_open, store_begin]),
+            )),
+            ("WRITER HELD store-begin", (
+                ("WRITER_RESUME_STORE_OPEN", []), ("WRITER_RESUME_STORE_BEGIN", [store_open]),
+                (None, [store_open, store_begin]),
+            )),
+        ):
+            cases += tuple((edge, None, None, lambda actor, outcome=outcome: actor.begin(outcome),
+                            [*lines, "unexpected"]) for edge, lines in stages)
+
+        covered = set()
+        for edge, mode, cold_ordinal, fail, lines in cases:
+            label = "RESERVATION_SEQUENCE" if edge is None else f"RESERVATION_SEQUENCE_{edge}"
+            with self.subTest(label=label):
+                actor = object.__new__(WriterActor if mode is None else ReservationActor)
+                actor.mode = mode
+                actor._guard_sequence_read = cold_ordinal
+                actor.reply = Mock()
+                actor.attest = Mock()
+                with patch.object(actor, "nonempty", side_effect=lines):
+                    report = {"schema": "linux-saved-cv-v9", "case": "FIRST_RESERVATION"}
+                    with self.assertRaises(observe.Refusal) as failure:
+                        with guard_sequence(report, "campaign", 2):
+                            fail(actor)
+                    self.assertEqual(failure.exception.args, (label,))
+            if edge is not None:
+                covered.add(label)
+        self.assertEqual(covered, GUARD_FIRST_SEQUENCE_REFUSALS)
+
+    def test_wrong_ordinal_route_schema_and_no_line_failure_retain_original_refusal(self):
+        for options in ({"ordinal": 1}, {"route": "panta"}, {"schema": "linux-confirmed-passages-v2"}):
+            with self.subTest(options=options):
+                self.writer_failure(["unexpected"], "RESERVATION_SEQUENCE", **options)
+        self.writer_failure([observe.Refusal("RESERVATION_PROCESS_WRITER_CHECKPOINT_EOF")],
+                            "RESERVATION_PROCESS_WRITER_CHECKPOINT_EOF")
 
 
 if __name__ == '__main__':

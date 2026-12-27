@@ -1364,6 +1364,7 @@ class Run:
         require(all(self.report[key] == count for key, count in later_word_save.COUNTS.items())
                 and len(earlier_journeys) == 12, "RESERVATION_COUNTS")
         require(all(self.report[key] == 0 for key in reorder_during_inspection.COUNTS), "RESERVATION_COUNTS")
+        self.no_actors()
         for route in ("campaign", "panta"):
             for writer in ("earlier", "current"):
                 for order in ("baseline", "writer-first", "guard-first"):
@@ -1381,6 +1382,7 @@ class Run:
             "RESERVATION_COUNTS")
         require(interrupted_reservation.BOUNDARIES == ("before-commit", "after-commit", "before-reply", "force-loss")
                 and all(self.report[key] == 0 for key in interrupted_reservation.COUNTS), "RESERVATION_COUNTS")
+        self.no_actors()
         for route in ("campaign", "panta"):
             for cut in interrupted_reservation.BOUNDARIES:
                 ordinal = self.report["interruptedReservationCases"] + 1
@@ -1461,8 +1463,11 @@ class Run:
         self.report["case"] = "FIRST_RESERVATION"
         for ordinal, (route, writer_first, case, journey) in enumerate(journeys, 1):
             self.progress.mark("first-reservation", ordinal)
-            qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
-            qualify(self, case, route, journey)
+            if writer_first:
+                first_reservation.writer_first(self, case, route, journey)
+            else:
+                with first_reservation.guard_sequence(self.report, route, ordinal):
+                    first_reservation.guard_first(self, case, route, journey)
         import later_word_save
         require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
         self.no_actors()

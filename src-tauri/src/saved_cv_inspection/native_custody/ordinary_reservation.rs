@@ -14,7 +14,7 @@ use crate::{
 use crate::{
     campaign_materials::draft_order::{
         original_export::reservation_guard::FirstReservationProof,
-        saved_binding::required_passages::MatchedPassages,
+        saved_binding::required_passages::{InspectionPassageEvidence, MatchedPassages},
     },
     saved_cv_inspection::contract::{
         AdmissionReservation, PassageCommitment, ReservationResult, sha256,
@@ -24,6 +24,16 @@ use std::os::unix::fs::FileExt;
 
 #[path = "recorded_snapshot.rs"]
 pub(in crate::saved_cv_inspection::native_custody) mod publication;
+
+#[path = "recorded_launch.rs"]
+mod launch;
+pub(crate) use launch::{LaunchConfiguration, claim_recorded_child};
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[path = "recorded_result.rs"]
+mod pages;
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) use pages::{PagePublication, publish_recorded_pages_child, read_recorded_page_child};
 
 const LOCK: &CStr = c"saved-cv-inspection.lock";
 
@@ -43,6 +53,14 @@ struct Child<'a> {
     journal_open: Cell<bool>,
     publication_events: Cell<publication::Events>,
     publishing: Cell<bool>,
+    launch_events: Cell<publication::LaunchEvents>,
+    launching: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_present: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_moving: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_cookie: Cell<Option<u32>>,
 }
 
 impl Child<'_> {
@@ -62,6 +80,21 @@ impl Child<'_> {
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
             require(manifest(self.provision)? == self.profile.record)?;
             let events = |mask, cookie, name: &[u8]| {
+                #[cfg(all(test, target_arch = "aarch64"))]
+                if name == pages::RESULT_LEAF.to_bytes() && self.result_moving.get() {
+                    if self.result_present.get() || !pages::arrival(mask, cookie) {
+                        return false;
+                    }
+                    self.result_present.set(true);
+                    self.result_cookie.set(Some(cookie));
+                    return true;
+                }
+                if self.launching.get() && name == publication::LAUNCH_WITNESS.to_bytes() {
+                    let mut events = self.launch_events.get();
+                    let accepted = events.observe(mask, cookie);
+                    self.launch_events.set(events);
+                    return accepted;
+                }
                 if self.publishing.get()
                     && [
                         publication::WITNESS,
@@ -124,6 +157,13 @@ impl Child<'_> {
             }
             if publication == publication::Events::Published {
                 leaves.push(publication::SNAPSHOT.to_str().checked()?);
+            }
+            if self.launch_events.get() != publication::LaunchEvents::Absent {
+                leaves.push(publication::LAUNCH_WITNESS.to_str().checked()?);
+            }
+            #[cfg(all(test, target_arch = "aarch64"))]
+            if self.result_present.get() {
+                leaves.push(pages::RESULT_LEAF.to_str().checked()?);
             }
             exact_names(self.directory, &leaves)?;
             require((self.live)())
@@ -201,6 +241,14 @@ fn with_child_for_read<T>(
                     && record.version == passages::VERSION
                     && !super::super::leaf_absent(&root, publication::WITNESS.to_str().checked()?)
                     && !super::super::leaf_absent(&root, publication::SNAPSHOT.to_str().checked()?);
+                let claimed = published
+                    && !super::super::leaf_absent(
+                        &root,
+                        publication::LAUNCH_WITNESS.to_str().checked()?,
+                    );
+                #[cfg(all(test, target_arch = "aarch64"))]
+                let result = claimed
+                    && !super::super::leaf_absent(&root, pages::RESULT_LEAF.to_str().checked()?);
                 let child = Child {
                     workspace,
                     path,
@@ -221,6 +269,18 @@ fn with_child_for_read<T>(
                         publication::Events::Empty
                     }),
                     publishing: Cell::new(false),
+                    launching: Cell::new(false),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_present: Cell::new(result),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_moving: Cell::new(false),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_cookie: Cell::new(None),
+                    launch_events: Cell::new(if claimed {
+                        publication::LaunchEvents::Ready
+                    } else {
+                        publication::LaunchEvents::Absent
+                    }),
                 };
                 let result = child.current().and_then(|_| action(&child));
                 let checked = child.current();
@@ -416,18 +476,44 @@ fn read_unpublished_ledger(
     Ok(value)
 }
 
-#[derive(Eq, PartialEq)]
-#[cfg_attr(test, derive(Clone, Debug))]
+#[derive(Clone, Eq, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct RecordedReservation {
     child: ChildWitnesses,
     provision: ProvisionRecord,
     reservation: AdmissionReservation,
     completion: bound_publication::Completion<ObjectWitness>,
+    claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) passages: InspectionPassageEvidence,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result: Option<pages::ResultEnvelope>,
 }
 
 impl RecordedReservation {
     pub(crate) fn reservation(&self) -> &AdmissionReservation {
         &self.reservation
+    }
+
+    pub(crate) fn is_launch_claimed(&self) -> bool {
+        self.claim.is_some()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn has_verified_result(&self) -> bool {
+        self.result.is_some()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn verified_text(
+        &self,
+    ) -> Option<&crate::saved_cv_inspection::contract::TextEvidence> {
+        self.result.as_ref().map(|result| &result.text)
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn verified_pages(&self) -> Option<&crate::saved_cv_inspection::contract::PageSet> {
+        self.result.as_ref().map(|result| &result.pages)
     }
 }
 
@@ -471,12 +557,10 @@ fn read_recorded_ledger(
                 && reservation.lock == lock,
         )?;
         let rows = passages::read_ledger(&tx, provision.generation)?;
-        require(
-            rows.iter().all(|row| row.lock == lock)
-                && Some(current_commitment(matched, provision.generation, &rows)?)
-                    == reservation.passage_commitment,
-        )?;
-        let completion = bound_publication::read_completion::<ObjectWitness>(
+        require(rows.iter().all(|row| row.lock == lock))?;
+        let evidence = current_passage_evidence(matched, provision.generation, &rows)?;
+        require(Some(evidence.commitment().checked()?) == reservation.passage_commitment)?;
+        let publication = bound_publication::read_publication::<ObjectWitness>(
             &tx,
             provision.generation,
             &reservation,
@@ -486,12 +570,40 @@ fn read_recorded_ledger(
         let digest = sha256(&serde_json::to_vec(&reservation).checked()?);
         publication::check_first_snapshot_observed(
             child.directory,
-            &completion,
+            &publication.completion,
             reservation.store_witness,
             &digest,
             &snapshot,
             observe,
         )?;
+        match &publication.claim {
+            Some(claim) => {
+                require(child.launch_events.get() == publication::LaunchEvents::Ready)?;
+                publication::check_launch_witness(child.directory, claim, observe)?;
+            }
+            None => require(child.launch_events.get() == publication::LaunchEvents::Absent)?,
+        }
+        #[cfg(not(all(test, target_arch = "aarch64")))]
+        require(publication.result.is_none())?;
+        #[cfg(all(test, target_arch = "aarch64"))]
+        let result = match &publication.result {
+            Some(result) => {
+                require(child.result_present.get())?;
+                Some(pages::read_result(
+                    child,
+                    provision.generation,
+                    &reservation,
+                    &publication.completion,
+                    publication.claim.as_ref().ok_or(CustodyUnavailable)?,
+                    result,
+                    observe,
+                )?)
+            }
+            None => {
+                require(!child.result_present.get())?;
+                None
+            }
+        };
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .checked()?;
@@ -503,7 +615,12 @@ fn read_recorded_ledger(
             child: child.expected.clone(),
             provision: provision.clone(),
             reservation,
-            completion,
+            completion: publication.completion,
+            claim: publication.claim,
+            #[cfg(all(test, target_arch = "aarch64"))]
+            passages: evidence,
+            #[cfg(all(test, target_arch = "aarch64"))]
+            result,
         })
     })();
     let closed = bound.db.close().checked();
@@ -888,13 +1005,21 @@ fn current_commitment(
     generation: Uuid,
     rows: &[passages::StoredPassage],
 ) -> Result<PassageCommitment> {
+    current_passage_evidence(matched, generation, rows)?
+        .commitment()
+        .checked()
+}
+
+fn current_passage_evidence(
+    matched: &MatchedPassages,
+    generation: Uuid,
+    rows: &[passages::StoredPassage],
+) -> Result<InspectionPassageEvidence> {
     let confirmation = passages::exact_record(rows, &matched.claim, None)?;
     matched
         .current_inspection_evidence(generation, None, confirmation)
         .checked()?
-        .ok_or(CustodyUnavailable)?
-        .commitment()
-        .checked()
+        .ok_or(CustodyUnavailable)
 }
 
 fn commit_bound_first(
@@ -923,9 +1048,16 @@ fn commit_bound_first(
     let written = write_passage_ledger(child, intact, |tx, reserved| {
         require(reserved())?;
         let (attempts, before) = passage_state(tx, child, Some(lock), false)?;
-        require(
-            attempts == 0 && current_commitment(matched, profile.generation, &before)? == *expected,
-        )?;
+        require(attempts == 0)?;
+        let current = current_commitment(matched, profile.generation, &before)?;
+        #[cfg(test)]
+        if current != *expected {
+            require(reserved())?;
+            super::super::bound_reservation_actor::compared_stale(proposed, &current);
+            require(reserved())?;
+            super::super::bound_reservation_actor::rechecked_stale();
+        }
+        require(current == *expected)?;
         require(super::super::insert_reservation::<()>(
             tx, profile, 0, proposed, None,
         )?)?;
@@ -1010,6 +1142,7 @@ pub(crate) fn publish_bound_first_child(
     proof: &FirstReservationProof,
     reservation: &AdmissionReservation,
     current: &dyn Fn() -> bool,
+    #[cfg(test)] observe: &dyn Fn(&str, &AdmissionReservation),
 ) -> ReservationResult {
     use ReservationResult::*;
     if !matched.binds_saved(saved)
@@ -1061,6 +1194,11 @@ pub(crate) fn publish_bound_first_child(
                         let (count, rows) = passage_state(tx, child, Some(lock), false)?;
                         require(count == 1)?;
                         held_commitment(&rows)?;
+                        #[cfg(test)]
+                        {
+                            observe("publication-held", reservation);
+                            require(reserved())?;
+                        }
                         bound_publication::advance(
                             tx,
                             generation,
@@ -1073,6 +1211,8 @@ pub(crate) fn publish_bound_first_child(
                         Ok(rows) => rows,
                         Err(outcome) => return outcome,
                     };
+                    #[cfg(test)]
+                    observe("publication-fenced", reservation);
                     let retained_current = |tx: &Transaction<'_>| {
                         let rows = passages::read_ledger(tx, generation)?;
                         require(rows == retained)?;
@@ -1089,6 +1229,8 @@ pub(crate) fn publish_bound_first_child(
                             child.publication_events.get() == publication::Events::WitnessReady
                                 && intact(),
                         )?;
+                        #[cfg(test)]
+                        observe("publication-witnessed", reservation);
                         write_passage_ledger(child, intact, |tx, reserved| {
                             require(reserved())?;
                             retained_current(tx)?;
@@ -1101,6 +1243,8 @@ pub(crate) fn publish_bound_first_child(
                             require(reserved())
                         })
                         .map_err(|_| CustodyUnavailable)?;
+                        #[cfg(test)]
+                        observe("publication-claimed", reservation);
                         let digest = sha256(&serde_json::to_vec(reservation).checked()?);
                         let completion = publication::publish_first_snapshot(
                             child.directory,
@@ -1138,8 +1282,11 @@ pub(crate) fn publish_bound_first_child(
                         )? {
                             SettledInspection::Recorded(record)
                                 if record.reservation == *reservation
-                                    && record.completion == completion =>
+                                    && record.completion == completion
+                                    && !record.is_launch_claimed() =>
                             {
+                                #[cfg(test)]
+                                observe("publication-completed", reservation);
                                 Ok(())
                             }
                             _ => Err(CustodyUnavailable),

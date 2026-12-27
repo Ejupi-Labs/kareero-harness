@@ -6,7 +6,9 @@ import re
 import sys
 
 from case_results import CASES as PARENT_CASES
-from visit_progress import STEPS as VISIT_STEPS, last_progress
+from visit_progress import (CHOICE_CHECKPOINT_DEADLINE, CHOICE_DEADLINE_REFUSALS,
+                            GUARD_FIRST_SEQUENCE_REFUSALS, GUARD_FIRST_SEQUENCE_STEPS,
+                            STEPS as VISIT_STEPS, last_progress)
 
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
@@ -95,7 +97,7 @@ RESERVATION_PROCESS_REFUSALS = frozenset(
     for role in ("CHOICE", "WINNER", "COMPETITOR", "WRITER", "COLD")
     for boundary in ("STARTUP", "READY", "CHECKPOINT", "COMPLETION")
     for failure in ("DEADLINE", "EOF", "OUTPUT", "IDENTITY", "HARNESS")
-)
+) | CHOICE_DEADLINE_REFUSALS
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
 PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
                            "PUBLISHED_SAVE_COUNTS"}
@@ -202,7 +204,7 @@ def observed(path: Path, executable):
     if current:
         cases = cases | {"INTERRUPTED_RESERVATION"}
         if result["case"] == "FIRST_RESERVATION" and result["outcome"] == "INCOMPLETE":
-            refusals = refusals | RESERVATION_PROCESS_REFUSALS
+            refusals = refusals | RESERVATION_PROCESS_REFUSALS | GUARD_FIRST_SEQUENCE_REFUSALS
     if reorder:
         cases = cases | {"REORDER"}
         identity = identity | set(WRITER_FIELDS)
@@ -268,6 +270,8 @@ def primary_result(raw, executable, phase, status, writers, instrumentation):
                 raise ValueError("reorder writer images do not match the supervised build")
             if result["refusal"] in RESERVATION_PROCESS_REFUSALS and status != "1":
                 raise ValueError("reservation process refusal has no matching observer exit")
+            if result["refusal"] in GUARD_FIRST_SEQUENCE_REFUSALS and status != "1":
+                result["refusal"] = "RESERVATION_SEQUENCE"
             if result["outcome"] == "PASS":
                 if not instrumentation:
                     raise ValueError("reorder instrumentation is unavailable")
@@ -288,6 +292,11 @@ def supervised_result(result, executable, phase, trace, cleanup):
         result = fallback("REPORT", executable)
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
+    if phase != "OBSERVATION" or last not in GUARD_FIRST_SEQUENCE_STEPS or cleanup != "confirmed":
+        if result["refusal"] in GUARD_FIRST_SEQUENCE_REFUSALS:
+            result = {**result, "refusal": "RESERVATION_SEQUENCE"}
+        if result["refusal"] in CHOICE_DEADLINE_REFUSALS:
+            result = {**result, "refusal": CHOICE_CHECKPOINT_DEADLINE}
     if result["outcome"] == "PASS":
         if VISIT_STEPS != EXPECTED_VISIT_STEPS or last != EXPECTED_VISIT_STEPS[-1]:
             result = fallback("REPORT", executable)
