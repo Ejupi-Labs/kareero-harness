@@ -248,6 +248,17 @@ def native_source(home, inputs, pins):
                 raise RuntimeError('Source process did not retire.')
 
 
+class InitialTreeFailure(windows.WindowFailure):
+    def __init__(self, *, word_copy, startup):
+        route = 'word-copy' if word_copy else 'campaign'
+        phase = 'startup' if startup else 'input'
+        # This is visit vocabulary. The common constructor deliberately
+        # normalizes reasons it does not recognize to window-identity.
+        self.reason = f'{route}-{phase}-tree'
+        self.identity_guard = None
+        Exception.__init__(self, self.reason)
+
+
 class InitialWordWindowFailure(windows.WindowFailure):
     def __init__(self, phase, guard):
         self.reason = WORD_INITIAL_WINDOW_REASONS[phase, guard]
@@ -264,10 +275,8 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
             try:
                 app.ready_ordinary(empty_today=empty_today)
             except windows.WindowFailure as error:
-                if word_inputs and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('word-copy-startup-tree') from None
                 if empty_today and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('campaign-startup-tree') from None
+                    raise InitialTreeFailure(word_copy=word_inputs, startup=True) from None
                 raise
             phase = 'inputs'
             try:
@@ -276,10 +285,8 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
                 first_copy_tree_failure = error
                 raise
             except windows.WindowFailure as error:
-                if word_inputs and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('word-copy-input-tree') from None
                 if empty_today and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('campaign-input-tree') from None
+                    raise InitialTreeFailure(word_copy=word_inputs, startup=False) from None
                 raise
             phase = None
             app.close()
