@@ -227,14 +227,21 @@ def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
              guard=both(f'!!{SETTINGS_HEADING}', pending))
 
 
-def result_probe(button, target, correct, control_id, result_id=None):
-    return expression(f"""(() => {{
+def result_context(button, target, correct, control_id):
+    return f"""
       const button = {button}, result = {target};
       if (!({both('!peer.failed', correct)})) return {{state:'settle-session-changed'}};
       if (!button || identify(button) !== {control_id}) return {{state:'settle-target-changed'}};
       if (!focused(button) || !ready(button)) return {{state:'settle-focus-lost'}};
-      if (!result || ({str(result_id is not None).lower()} && identify(result) !== {json.dumps(result_id)}))
-        return {{state:'settle-result-changed'}};
+      const originalResult = identify(result);
+      if (originalResult === null) return {{state:'settle-result-changed'}};
+    """
+
+
+def result_probe(context, result_id):
+    return expression(f"""(() => {{
+      {context}
+      if (originalResult !== {result_id}) return {{state:'settle-result-changed'}};
       const state = edge(button);
       if (state !== 'ready') return {{state}};
       const box = geometry(button), resultBox = geometry(result);
@@ -254,10 +261,13 @@ def result_probe(button, target, correct, control_id, result_id=None):
 
 
 def reveal_result(ui, button, target, correct, control_id):
-    first = ui.settle(result_probe(button, target, correct, control_id))
-    result_id = first['identity']
-    probe = result_probe(button, target, correct, control_id, result_id)
-    current = first
+    context = result_context(button, target, correct, control_id)
+    seed = control(ui, expression("(() => {" + context + "return {state:'ready', resultId:originalResult};})()"))
+    ui.require(seed['state'] == 'ready', seed['state'])
+    result_id = seed.get('resultId')
+    ui.require(type(result_id) is int and result_id > 0, 'settle-result-changed')
+    probe = result_probe(context, result_id)
+    current = ui.settle(probe)
     for count in range(5):
         arrow = current['arrow']
         if arrow is None:

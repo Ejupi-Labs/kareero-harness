@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from visit import (FRAMES, PHASES, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
-                   absent, activate, control_probe, enter_settings, exact, expression, reveal_result, visit)
+                   absent, activate, control_probe, enter_settings, exact, expression, result_context, result_probe, reveal_result, visit)
 
 
 class Refused(Exception):
@@ -32,6 +32,8 @@ class RecordingWindow:
             if '!!active?.closest' in expression and 'if (false && owner' in expression:
                 state = 'traverse'
             return {'state': state, 'identity': 19, 'owner': 17}
+        if 'resultId:originalResult' in expression:
+            return {'state': 'ready', 'resultId': 31}
         if ' ? identify(' in expression:
             return 19
         return True
@@ -173,7 +175,7 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
                 with self.assertRaisesRegex(Refused, '^' + reason + '$'):
                     reveal_result(ui, 'control', 'result', 'peer.updateCount === 0 && peer.earlierReleased', 19)
                 self.assertEqual(ui.keys, ['Down'])
-                self.assertIn('identify(result) !== 31', ui.calls[-1])
+                self.assertIn('originalResult !== 31', ui.calls[-1])
                 self.assertIn('peer.updateCount === 0 && peer.earlierReleased', ui.calls[-1])
 
     def test_live_probe_distinguishes_replaced_control_prior_focus_and_state(self):
@@ -203,3 +205,49 @@ process.stdout.write(JSON.stringify(results));
         outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
         self.assertEqual(json.loads(outcome.stdout),
                          ['ready', 'settle-target-changed', 'settle-focus-lost', 'settle-session-changed'])
+
+
+    def test_replaced_result_before_stable_geometry_sends_no_arrow_or_result_capture(self):
+        class ReplacedResult(RecordingWindow):
+            def settle(self, expression, **kwargs):
+                if 'const originalResult' not in expression:
+                    return super().settle(expression, **kwargs)
+                self.calls.append(expression)
+                self.observed_pinned_seed = 'originalResult !== 31' in expression
+                if self.observed_pinned_seed:
+                    raise Refused('settle-result-changed')
+                return {'identity': 32, 'arrow': 'Down'}
+
+        ui = ReplacedResult()
+        with self.assertRaisesRegex(Refused, '^settle-result-changed$'):
+            visit(ui, True, False, False)
+        self.assertTrue(ui.observed_pinned_seed)
+        self.assertFalse(any(key in ('Up', 'Down') for key in ui.keys))
+        self.assertNotIn('current-result', ui.frames)
+        self.assertNotIn('settings-second', ui.phases)
+
+    def test_live_result_probe_refuses_same_rectangle_replacement_while_geometry_is_pending(self):
+        probe = result_probe(result_context('reader', 'target', 'true', 19), 31)
+        stub = '''
+function element(top, bottom) {
+  const box = {left:20,top,right:200,bottom,width:180,height:bottom-top};
+  return {isConnected:true, disabled:false, closest:() => null, getAttribute:() => null,
+    getClientRects:() => [box], getBoundingClientRect:() => box, contains:e => e === reader};
+}
+const reader = element(450, 490);
+const original = element(410, 440), replacement = element(410, 440);
+let target = original;
+const document = {querySelector:() => ({contains:() => true}), activeElement:reader,
+  body:{}, hasFocus:() => true, elementFromPoint:() => reader};
+const window = {choiceVisit:{inspect:() => ({failed:false})},
+  choiceNodes:node => node === original ? 31 : node === replacement ? 32 : 19};
+const getComputedStyle = () => ({visibility:'visible',display:'block'});
+const innerWidth=600, innerHeight=480, scrollX=0, scrollY=0;
+const observe=() => EXPRESSION;
+const results = [observe().state];
+target = replacement; results.push(observe().state, observe().state);
+process.stdout.write(JSON.stringify(results));
+'''.replace('EXPRESSION', probe)
+        outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(outcome.stdout),
+                         ['settle-hidden-edge', 'settle-result-changed', 'settle-result-changed'])
