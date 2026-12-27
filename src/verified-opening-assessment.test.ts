@@ -1675,7 +1675,7 @@ it.each([
       .find(button => button.textContent?.startsWith('Open saved version ' + version2.version))!;
     expect(version).toBeDefined();
     version.focus(); version.click(); await ready();
-    const use = find(panel, 'Use this version in agent session');
+    const use = find(host, 'Use this version in agent session');
     expect(use).toBeDefined();
     readAfterPacket = true;
     use.focus(); use.click();
