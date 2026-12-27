@@ -209,6 +209,42 @@ describe('saved vacancy source library', () => {
     expect(operations('remove')).toHaveLength(1);
   });
 
+  it('restores the original list order and item numbers after repeated local filtering', async () => {
+    const other = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Second company' };
+    call.mockResolvedValueOnce({ state: 'listed', entries: [entry, other] });
+    library(); await flush();
+    for (const role of [other.role, entry.role, other.role]) {
+      set('saved-source-search', role); set('saved-source-search', '');
+      const choices = root.querySelectorAll<HTMLButtonElement>('[data-action="use-saved-source"]');
+      expect(choices[0].getAttribute('aria-label')).toContain(entry.role + ', item 1');
+      expect(choices[1].getAttribute('aria-label')).toContain(other.role + ', item 2');
+    }
+    expect(operations('list')).toHaveLength(1);
+  });
+
+  it('saves a generated mapping and reopens its exact rules for a fresh sample without regenerating', async () => {
+    const generated = { ...definition, platform: definition.name, publisher: 'Kareero' };
+    const created = { ...entry, mode: 'create', definition: generated };
+    const trial = { mode: 'create', name: generated.name, pages };
+    call.mockResolvedValueOnce({ ...complete, mode: 'create', definition: generated, generatedDefinition: JSON.stringify(generated) })
+      .mockResolvedValueOnce({ state: 'saved', entry: created, created: true })
+      .mockResolvedValueOnce({ state: 'listed', entries: [created] })
+      .mockResolvedValueOnce({ state: 'opened', entry: created });
+    root.querySelector<HTMLInputElement>('input[value="create"]')!.click();
+    set('vacancy-source-name', generated.name); set('vacancy-source-pages', pages);
+    action('check-vacancy-source').click(); await flush();
+    set('saved-source-role', created.role); action('save-source-definition').click(); await flush();
+    expect(operations('save')[0][1]).toEqual({ input: { operation: 'save', trial, expected: generated, role: created.role } });
+    library(); await flush();
+    expect(root.querySelector('.saved-source-origin')!.textContent).toContain('Created on this device');
+    action('use-saved-source').click(); action('confirm-source-replacement').click(); await flush();
+    expect(operations('open')[0][1]).toEqual({ input: { operation: 'open', entry: created } });
+    expect(root.querySelector<HTMLInputElement>('input[value="supplied"]')!.checked).toBe(true);
+    expect(JSON.parse(field('vacancy-source-definition').value)).toEqual(generated);
+    expect(field('vacancy-source-pages').value).toBe('');
+    expect(call.mock.calls.filter(([command]) => command === 'preview_vacancy_source')).toHaveLength(1);
+  });
+
   it.each(['partial', 'empty'] as const)('does not offer Save for a %s check', async kind => {
     call.mockResolvedValueOnce(kind === 'partial' ? { ...complete, coverage: 'partial' } :
       { ...complete, counts: { ...complete.counts, openings: 0 }, openings: [] });
