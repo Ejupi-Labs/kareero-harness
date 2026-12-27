@@ -145,3 +145,91 @@ class ComparisonControls(unittest.TestCase):
             other = today.MANUAL_EMPTY + " other"
             self.assertFalse(desktop.controls([{**row, "name": other}], other, desktop.DISCLOSURES))
             self.assertFalse(desktop.controls([row], today.MANUAL_EMPTY, desktop.BUTTONS))
+
+def test_paired_xpi_cannot_be_substituted_after_staging(self):
+        output = Path(self.temp)
+        addon = output / "paired"
+        addon.mkdir()
+        package = addon / "kareero-firefox-paired.xpi"
+        package.write_bytes(b"synthetic-paired-build")
+        with self.assertRaises(PackageFailure):
+            compare.bind_extension(output, create=False)
+        pin = compare.bind_extension(output, create=True)
+        self.assertEqual(compare.bind_extension(output, create=False), pin)
+        with self.assertRaises(PackageFailure):
+            compare.bind_extension(output, create=True)
+        package.write_bytes(b"synthetic-paired-other")
+        with self.assertRaises(PackageFailure):
+            compare.bind_extension(output, create=False)
+
+    def test_retirement_keeps_the_first_refusal_and_never_qualifies_an_incomplete_close(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (check, _, desktop, _):
+            application = Path(self.temp) / "application"
+            application.write_bytes(b"ordinary desktop")
+
+            def manager():
+                owner = desktop.Desktop(application, desktop.sha(application.read_bytes()))
+                owner.manager = object()
+                return owner
+
+            for problem in (False, RuntimeError("unavailable")):
+                for place in ("manager", "process", "startup"):
+                    with self.subTest(problem=problem, place=place):
+                        owner = manager()
+                        failed = check.CheckFailure("window-identity")
+                        stopped = lambda process: problem
+                        if isinstance(problem, Exception):
+                            def stopped(process):
+                                raise RuntimeError("retirement")
+                        with patch.object(desktop, "force_group", side_effect=stopped):
+                            with self.assertRaises(check.CheckFailure) as result:
+                                if place == "manager":
+                                    try:
+                                        raise failed
+                                    finally:
+                                        owner.__exit__(*sys.exc_info())
+                                elif place == "startup":
+                                    with patch.object(desktop, "require", side_effect=failed):
+                                        owner.__enter__()
+                                else:
+                                    with (patch.object(desktop.subprocess, "Popen", return_value=SimpleNamespace(pid=45)),
+                                          patch.object(desktop, "process_start", side_effect=failed)):
+                                        with owner.launch():
+                                            self.fail("unavailable desktop opened")
+                            self.assertIs(result.exception, failed)
+                            self.assertIs(owner.cleanup_incomplete, True)
+            owner = manager()
+            with (patch.object(desktop, "force_group", return_value=False),
+                  self.assertRaises(check.CheckFailure) as result):
+                owner.__exit__(None, None, None)
+            self.assertEqual(result.exception.reason, "scope-retirement")
+            self.assertIs(owner.cleanup_incomplete, True)
+
+    def test_projection_preserves_every_index_and_drops_incomplete_walks(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (_, _, desktop, _):
+            def node(*children):
+                return SimpleNamespace(childCount=len(children), getChildAtIndex=children.__getitem__,
+                                       get_process_id=lambda: 17)
+            leaf = node()
+            root = node(node(), node(leaf))
+            registry = SimpleNamespace(getDesktop=lambda _: node(root))
+            with (patch.object(desktop.pyatspi, "Registry", registry, create=True),
+                  patch.object(desktop, "belongs", return_value=True),
+                  patch.object(desktop, "describe", side_effect=lambda n: {"role": "paragraph"})):
+                observed = desktop.accessibility(17)
+                self.assertEqual([row["path"] for row in observed], [(0,), (0, 0), (0, 1), (0, 1, 0)])
+                root.getChildAtIndex(1).getChildAtIndex = lambda _: (_ for _ in ()).throw(RuntimeError("lost row"))
+                self.assertEqual(desktop.accessibility(17), [])
+
+    def test_anonymous_panel_requires_explicit_article_semantics(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (_, _, desktop, _):
+            for attributes, expected in (([], False), (["tag:section"], False), (["tag:article"], True),
+                                         (["xml-roles:article"], True), (["xml-roles:article other"], False),
+                                         (["tag:article", "xml-roles:button"], False),
+                                         (["tag:article", "tag:other"], False)):
+                with self.subTest(attributes=attributes):
+                    node = SimpleNamespace(getAttributes=lambda: attributes)
+                    self.assertIs(desktop.exact_article(node, "section"), expected)
