@@ -37,6 +37,7 @@ export function presentPacketHistoryReceipt({ reader, surface, suspended, check,
   back.dataset.packetCvAction = 'close-receipt';
   back.className = 'button button-secondary';
   let closed = false, suspendedHere = false;
+  const roles = new Map<HTMLInputElement, { name: string; selected: boolean }>();
   function active() {
     return !closed && suspended() && surface.nextElementSibling === view &&
       view.isConnected && !view.closest('[hidden], [inert], [aria-hidden=true]');
@@ -51,6 +52,12 @@ export function presentPacketHistoryReceipt({ reader, surface, suspended, check,
     control.close();
     view.remove();
     if (suspendedHere) {
+      for (const [radio, saved] of roles) {
+        if (!surface.contains(radio)) continue;
+        radio.checked = saved.selected;
+        radio.name = saved.name;
+      }
+      roles.clear();
       surface.hidden = false;
       surface.removeAttribute('inert');
     }
@@ -74,6 +81,12 @@ export function presentPacketHistoryReceipt({ reader, surface, suspended, check,
       suspendedHere = true;
       surface.hidden = true;
       surface.setAttribute('inert', '');
+      // A retained radio can clear its sibling before a cancelled click reaches
+      // the packet handler. Suspend native grouping with the hidden controls.
+      for (const radio of surface.querySelectorAll<HTMLInputElement>('.packet-file-roles input[type=radio][name]')) {
+        roles.set(radio, { name: radio.name, selected: radio.checked });
+        radio.removeAttribute('name');
+      }
       if (!active()) { close(); return; }
       focusWithoutMovingReadingPosition(heading);
       if (active() && doc.activeElement === heading) revealSavedCvControl(heading);
