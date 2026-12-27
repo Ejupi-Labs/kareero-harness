@@ -157,5 +157,90 @@ class PackageComparison(unittest.TestCase):
         self.assertFalse((self.output / 'comparison-package.json').exists())
 
 
+
+    def test_observer_binds_generated_proof_to_exact_receipt_and_archive_bytes(self):
+        import paired_observer
+
+        outer = self.output
+        self.output = outer / 'package'
+        self.output.mkdir()
+        self.run_package()
+        archive = self.output / self.archive_name
+        receipt = self.output / 'package.json'
+        proof = self.output / 'comparison-package.json'
+        original = {path: path.read_bytes() for path in (archive, receipt, proof)}
+        identity = (self.comparison_revision, self.comparison_tree)
+
+        def verify(expected=identity):
+            return paired_observer.verify_package(outer, archive, receipt, expected)
+
+        with (patch.object(paired_observer, 'PRODUCT_REVISION', self.product_revision),
+              patch.object(paired_observer, 'PRODUCT_TREE', self.product_tree)):
+            self.assertEqual(verify(), json.loads(original[proof]))
+            with self.assertRaisesRegex(package.PackageFailure, '^comparison-package$'):
+                verify((self.product_revision, self.comparison_tree))
+            for fault, reason in (
+                ('wrong product', 'comparison-package'), ('changed receipt bytes', 'comparison-package'),
+                ('crossed receipt with new digest', 'product-package'), ('extra output', 'package-paths'),
+                ('swapped archive', 'comparison-package'),
+            ):
+                with self.subTest(fault=fault):
+                    extra = self.output / 'unclaimed'
+                    if fault == 'wrong product':
+                        proof.write_text(json.dumps(json.loads(original[proof]) |
+                                                    {'productRevision': self.comparison_revision}))
+                    elif fault == 'changed receipt bytes':
+                        receipt.write_bytes(original[receipt] + b' ')
+                    elif fault == 'crossed receipt with new digest':
+                        raw = json.dumps(json.loads(original[receipt]) | {'tree': self.comparison_tree}).encode()
+                        receipt.write_bytes(raw)
+                        proof.write_text(json.dumps(json.loads(original[proof]) |
+                                                    {'packageSha256': hashlib.sha256(raw).hexdigest()}))
+                    elif fault == 'extra output':
+                        extra.touch()
+                    elif fault == 'swapped archive':
+                        archive.write_bytes(b'!' + original[archive][1:])
+                    try:
+                        with self.assertRaisesRegex(package.PackageFailure, '^' + reason + '$'):
+                            verify()
+                    finally:
+                        extra.unlink(missing_ok=True)
+                        for path, data in original.items():
+                            path.write_bytes(data)
+
+    def test_refuses_wrong_control_dispositions_and_checkout_changed_after_smoke(self):
+        for fault in ('missing disposition', 'failed disposition', 'extra disposition', 'late dirty product',
+                      'late dirty comparison'):
+            with self.subTest(fault=fault):
+                def incomplete(arguments):
+                    code, receipt = self.verify_original(arguments)
+                    if arguments.archive is None:
+                        return code, receipt
+                    controls = receipt['negativeControls']
+                    if fault == 'missing disposition':
+                        del controls['positive-control']
+                    elif fault == 'failed disposition':
+                        controls['wrong-variant'] = 'FAIL'
+                    elif fault == 'extra disposition':
+                        controls['unsupported'] = 'PASS'
+                    elif fault == 'late dirty product':
+                        (self.product / 'late').touch()
+                    else:
+                        (self.comparison / 'late').touch()
+                    return code, receipt
+
+                self.smoke.run_verification = incomplete
+                try:
+                    expected = 'dirty-checkout' if fault.startswith('late') else 'smoke-controls'
+                    with self.assertRaisesRegex(package.PackageFailure, '^' + expected + '$'):
+                        self.run_package()
+                    self.assertFalse((self.output / 'comparison-package.json').exists())
+                    self.assertFalse((self.output / 'package.json').exists())
+                finally:
+                    (self.product / 'late').unlink(missing_ok=True)
+                    (self.comparison / 'late').unlink(missing_ok=True)
+                    for child in self.output.iterdir():
+                        child.unlink()
+
 if __name__ == '__main__':
     unittest.main()
