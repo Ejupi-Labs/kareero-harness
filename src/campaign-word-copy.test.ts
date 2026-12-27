@@ -512,3 +512,48 @@ it.each(['Back', 'changed owner'] as const)('cannot revive the recheck after %s'
   expect(f.button(save)?.getAttribute('aria-disabled')).not.toBe('false');
   if (departure === 'Back') expect(f.root.querySelector('[data-packet-word-copy]')).toBeNull();
 });
+
+it.each([save, check])('requires a new pointer press on %s after checking the original', async name => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let reviews = 0, release!: (value: unknown) => void;
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) {
+      if (++reviews === 1) return { state: 'unavailable' };
+      return new Promise(resolve => { release = resolve; });
+    }
+    if (command === choose) return { state: 'cancelled' };
+    throw new Error('No copy should be made');
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  const retry = await f.press('Check original files again');
+  const target = f.button(name)!;
+  const pointer = (kind: string) => target.dispatchEvent(new MouseEvent(kind, {
+    bubbles: true, cancelable: true, button: 0, detail: 1,
+  }));
+  expect(target.getAttribute('aria-disabled')).toBe('true');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  pointer('pointerdown');
+  target.focus();
+  release({ state: 'ready', reference, letterIndex: 1 });
+  await vi.waitFor(() => expect(target.getAttribute('aria-disabled')).toBe('false'));
+  pointer('pointerup');
+  pointer('click');
+  expect(document.activeElement).toBe(target);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+  const letter = f.root.querySelector<HTMLInputElement>('[data-packet-word-copy] input[type=checkbox]')!;
+  for (const control of [letter, f.button(save)!, f.button(check)!]) {
+    control.focus();
+    expect(retry.isConnected).toBe(true);
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    expect(retry.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  pointer('pointerdown');
+  target.focus();
+  pointer('pointerup');
+  pointer('click');
+  await vi.waitFor(() => expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review, choose]));
+  expect(wordCopy.mock.calls[2][1]).toEqual({ input: { reference, letterIndex: null, action: name === save ? 'save' : 'check' } });
+});
