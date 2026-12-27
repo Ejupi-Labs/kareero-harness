@@ -261,8 +261,15 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (pending !== request) return false;
     // The range can change before the browser delivers selectionchange.
     if (request.retainsSelection && !request.retainsSelection()) { retire(); return false; }
+    const owned = current() && request.owns();
+    // Scroll or selection may have changed before its event reaches the
+    // pending read. End the cue without taking focus or replacing selected text.
+    if (!owned && (request.action === opener || request.action === retry)) {
+      retire();
+      return false;
+    }
     clearTimeout(request.timer); pending = undefined;
-    return current() && request.owns();
+    return owned;
   }
   function closeComparison(returnFocus = false) {
     comparison.replaceChildren();
