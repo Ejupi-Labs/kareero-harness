@@ -175,7 +175,7 @@ def released(case, actor, inventory):
     interrupted.verify_released(case, inventory)
     bound.require_parent_release(case, inventory, actor)
     bound.require_stale_released_descriptors(case, inventory, actor)
-    publication.require_retired_descriptors(actor, case, "after-release")
+    publication.require_retired_descriptors(actor, case, "before-reply")
 
 
 def expect_claim_hold(actor, binding, proof, sample):
