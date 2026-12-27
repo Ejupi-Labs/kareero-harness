@@ -308,3 +308,90 @@ fn correction_withdrawal_and_recreation_never_inherit_old_judgments() {
     assert_eq!(page.len(), 1);
     assert_eq!(next, None);
 }
+
+#[test]
+fn goal_and_association_are_independent_even_with_identical_company_text() {
+    let mut first_goal = GoalHistory::replay(id(1), &[]).unwrap();
+    let mut second_goal = GoalHistory::replay(id(99), &[]).unwrap();
+    let original = company();
+    let namesake = CompanyEvidence {
+        association: id(93),
+        company: id(94),
+        follow_request: id(95),
+        ..company()
+    };
+    let companies = [namesake.clone(), original.clone()];
+    let draft = |request, change: serde_json::Value| Draft {
+        association: id(2),
+        request: id(request),
+        at: 1_798_329_600 + request as i64,
+        today: today(),
+        change: Change::decode(&change.to_string()).unwrap(),
+        first_save: false,
+    };
+    let initial = first_goal
+        .preview(
+            draft(
+                3,
+                json!({"kind":"criteria","criteria":[
+        {"text":"Remote","team":null,"importance":3}]}),
+            ),
+            &companies,
+        )
+        .unwrap();
+    let criterion = initial.assessment.criteria[0].criterion.id;
+    first_goal.apply(initial.event).unwrap();
+    let second = second_goal
+        .preview(
+            draft(
+                3,
+                json!({"kind":"criteria","criteria":[
+        {"text":"Short commute","team":null,"importance":2}]}),
+            ),
+            &companies,
+        )
+        .unwrap();
+    second_goal.apply(second.event).unwrap();
+    let change = draft(
+        4,
+        json!({"kind":"add","criterion":criterion,"direction":"supports","source":personal(None)}),
+    );
+    let preview = first_goal.preview(change, &companies).unwrap();
+    assert_eq!(
+        preview
+            .comparison
+            .iter()
+            .map(|item| item.attention)
+            .collect::<Vec<_>>(),
+        [Some(3), None]
+    );
+    assert!(
+        first_goal
+            .validate_review(&preview.event, &[original.clone(), namesake.clone()])
+            .is_err()
+    );
+    first_goal.apply(preview.event).unwrap();
+    let replacement = CompanyEvidence {
+        company: id(96),
+        ..original
+    };
+    assert!(
+        first_goal
+            .assessment(id(2), &[replacement], 1_798_329_612)
+            .is_err()
+    );
+    assert_eq!(
+        second_goal
+            .assessment(id(2), &companies, 1_798_329_612)
+            .unwrap()
+            .attention,
+        None
+    );
+    assert_eq!(
+        first_goal
+            .assessment(namesake.association, &companies, 1_798_329_612)
+            .unwrap()
+            .attention,
+        None
+    );
+}
