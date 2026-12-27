@@ -412,8 +412,8 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_new_caption_case_refuses_missing_agreement_wrong_initial_focus_or_changed_registration_before_any_key(self):
         registration = object()
         for change, category in (("missing-x", "caption-missing"), ("missing-window", "caption-missing"),
-                                 ("outer-conflict", "caption-outer-conflict"), ("initial-entry", "focus"),
-                                 ("hidden-table", "focus"), ("registration", "registry"), ("siblings", "shape"),
+                                 ("outer-conflict", "caption-outer-conflict"), ("initial-entry", "focus-dialog-initial"),
+                                 ("hidden-table", "focus-dialog-hidden"), ("registration", "registry"), ("siblings", "shape"),
                                  ("wrong-owner", "dialog-owner"),
                                  ("web", "shape")):
             with self.subTest(change=change):
@@ -1258,7 +1258,9 @@ class FirefoxPopupControls(unittest.TestCase):
                 partial = firefox.PickerIncomplete(firefox.PICKER_INCOMPLETE)
                 partial.rows = observed
                 with patch.object(firefox, "firefox_tree", side_effect=[partial, healthy]) as tree, \
-                        patch.object(firefox, "input_command") as native_input, self.assertRaises(CheckFailure):
+                        patch.object(firefox, "input_command") as native_input, \
+                        (self.failure("firefox-file-picker-focus-dialog-partial") if change == "sibling-focus"
+                         else self.assertRaises(CheckFailure)):
                     session.load_file()
                 tree.assert_called_once()
                 native_input.assert_not_called()
@@ -1450,6 +1452,23 @@ class FirefoxPopupControls(unittest.TestCase):
                         with self.failure(f"firefox-file-picker-focus-{phase}-{predicate}"):
                             session.load_file()
                     self.assertEqual([item.args[1] for item in inputs.call_args_list], expected_inputs)
+
+    def test_picker_focus_dialog_timeout_preserves_the_single_attempt(self):
+        rows = picker_rows(FILE_TITLE)
+        rows[-1]["states"].discard("FOCUSED")
+        choice = firefox.accessible_picker(rows, (FILE_TITLE,), VIEW)
+        session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+        session.wait_for_picker = Mock(return_value=PICKER)
+        session.observe_picker = Mock(return_value=(choice, VIEW))
+        now = [0]
+        with patch.object(firefox.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(firefox.time, "sleep", side_effect=lambda _: now.__setitem__(0, 15)), \
+             patch.object(firefox, "input_command") as inputs, \
+             self.failure("firefox-file-picker-focus-dialog-missing"):
+            session.load_file()
+        session.wait_for_picker.assert_called_once()
+        session.observe_picker.assert_called_once()
+        inputs.assert_not_called()
 
     def test_picker_focus_missing_on_repeated_location_read_stops_input(self):
         good = firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW)
