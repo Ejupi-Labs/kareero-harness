@@ -3383,3 +3383,71 @@ class CompanyDraftWindowTests(unittest.TestCase):
         with self.assertRaises(CheckFailure):
             driver.write_drafts(app, [item, item], Mock())
         self.assertEqual(app.mock_calls, [])
+
+
+class RefreshSavedCompanyControls(unittest.TestCase):
+    def test_requires_the_focused_original_heading_and_complete_replacement_after_one_return(self):
+        company = driver.company_heading(driver.ORIGINAL)
+
+        def item(path, role, name, identity, *, focused=False):
+            result = dict(row(path, role, name), identity=identity)
+            if focused:
+                result['states'].add('FOCUSED')
+            return result
+
+        for fault in (None, 'unfocused opener', 'prior heading', 'wrong company', 'stale action',
+                      'missing evidence', 'duplicate prepare', 'weak prepare', 'wrong application', 'history open'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                opened = item((0, 3), 'push button', 'Read saved company evidence', 'opener',
+                              focused=fault != 'unfocused opener')
+                before = [
+                    item((0,), 'landmark', driver.COMPANY_REGION, 'company'),
+                    item((0, 0), 'heading', company, 'heading', focused=fault == 'prior heading'),
+                    item((0, 1), 'landmark', driver.APPLICATION_HEADING, 'application'),
+                    item((0, 1, 0), 'heading', driver.APPLICATION_HEADING, 'application-heading'),
+                    opened,
+                ]
+                cues = [
+                    item((0,), 'landmark', driver.COMPANY_REGION, 'peer' if fault == 'wrong company' else 'company'),
+                    item((0, 0), 'heading', company, 'heading', focused=True),
+                ]
+                ready = cues + [
+                    item((0, 1), 'landmark', driver.APPLICATION_HEADING, 'updated application'),
+                    item((0, 1, 0), 'heading', driver.APPLICATION_HEADING, 'updated application heading'),
+                    item((0, 1, 1), 'push button', 'Prepare an open application', 'prepare'),
+                    item((0, 2), 'paragraph', driver.REASON, 'reason'),
+                    item((0, 4), 'paragraph', driver.ORIGINAL_SOURCE_CONFIRMED, 'source'),
+                    item((0, 5), 'status', f'Saved company evidence refreshed for {company}.', 'status'),
+                ]
+                if fault == 'stale action':
+                    ready.append(opened)
+                if fault == 'missing evidence':
+                    ready = [node for node in ready if node['identity'] != 'reason']
+                if fault == 'duplicate prepare':
+                    ready.append(item((0, 1, 2), 'push button', 'Prepare an open application', 'another'))
+                if fault == 'weak prepare':
+                    next(node for node in ready if node['identity'] == 'prepare')['states'].discard('ENABLED')
+                if fault == 'wrong application':
+                    next(node for node in ready if node['identity'] == 'prepare')['path'] = (0, 6)
+                if fault == 'history open':
+                    ready.append(item((0, 7), 'landmark', 'Saved drafts', 'history'))
+                with (patch.object(driver, 'focus', return_value=(opened, before)),
+                      patch.object(driver, 'destination_tree', return_value=cues) as observe,
+                      patch.object(driver, 'snapshot', return_value=ready) as final,
+                      patch.object(driver, 'keyboard'),
+                      patch.object(driver.time, 'monotonic', return_value=100)):
+                    if fault:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-company$'):
+                            driver.refresh_company_after_draft(app, company)
+                    else:
+                        driver.refresh_company_after_draft(app, company)
+                        observe.assert_called_once()
+                        self.assertEqual(observe.call_args.kwargs['deadline'], 115)
+                        final.assert_called_once()
+                if fault in ('unfocused opener', 'prior heading'):
+                    app.key.assert_not_called()
+                    observe.assert_not_called()
+                    final.assert_not_called()
+                else:
+                    app.key.assert_called_once_with('Return')

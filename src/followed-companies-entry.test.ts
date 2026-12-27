@@ -3271,6 +3271,90 @@ it('protects dirty review and requires a fresh company detail before preparing t
   }]);
 });
 
+it.each(['completed', 'refused', 'late'] as const)('reports a %s saved company refresh as a local read', async completion => {
+  const localRead = deferred<unknown>();
+  const fresh = { ...beforeOfficialCheck, evidence: id(27) };
+  let details = 0;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') {
+      details += 1;
+      return details === 1 ? beforeOfficialCheck : details === 2 ? localRead.promise : fresh;
+    }
+    if (command === 'retire_company_evidence') return null;
+    return nativeCompanyRoute(command);
+  });
+  const first = provided(31), second = provided(32), firstWords = 'Original private introduction.';
+  const visit = vi.fn<Invoke>(async (_command, args) => {
+    const req = args?.request as { operation: string };
+    if (req.operation === 'prepare') return { status: 'ready', requestId: details === 1 ? id(33) : id(34),
+      head: details === 1 ? 0 : 1, documents: [first, second] };
+    if (req.operation === 'save') return { status: 'saved', revision: 1, savedAt: 1_700_000_101 };
+    if (req.operation === 'history') return { status: 'history', drafts: [{ revision: 1, savedAt: 1_700_000_101,
+      introduction: firstWords, document: first, source }], more: null };
+    throw new Error('Unsupported request');
+  });
+  await openCompanyDetail(call, railCompany, true, true, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  clickCompany('Prepare an open application');
+  async function pick(file: typeof first) {
+    await vi.waitFor(() => expect(root.querySelector('[data-open-application] select')?.closest('[hidden]')).toBeNull());
+    const select = root.querySelector<HTMLSelectElement>('[data-open-application] select')!;
+    select.value = file.fileVersionId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  await pick(first);
+  companyField<HTMLTextAreaElement>('Your introduction', firstWords);
+  clickCompany('Review draft');
+  clickCompany('Save draft');
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved on this device. Nothing sent.'));
+  clickCompany('Back to company');
+  const heading = root.querySelector('#company-detail-heading');
+  const status = root.querySelector('[data-company-note]');
+  const sourceNotice = root.querySelector('[data-company-source-note]');
+  const sourceBefore = sourceNotice?.textContent;
+  const refresh = companyButton('Read saved company evidence');
+  clickCompany('Read saved company evidence');
+  expect(status?.textContent).toBe('Reading saved company evidence…');
+  expect(refresh.getAttribute('aria-disabled')).toBe('true');
+  companyButton('Prepare an open application').click();
+  expect(visit.mock.calls).toHaveLength(2);
+  if (completion === 'late') {
+    clickCompany('Go back to the list');
+    const focus = document.activeElement;
+    localRead.resolve(fresh);
+    await vi.waitFor(() => expect(call.mock.calls.some(([name, args]) =>
+      name === 'retire_company_evidence' && JSON.stringify(args).includes(fresh.evidence))).toBe(true));
+    expect(document.activeElement).toBe(focus);
+    expect(root.querySelector('#company-detail-heading')).toBeNull();
+    return;
+  }
+  localRead.resolve(completion === 'refused' ? null : fresh);
+  if (completion === 'refused') {
+    await vi.waitFor(() => expect(status?.textContent).toMatch(/could not read the saved company evidence/i));
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.getAttribute('aria-disabled')).toBe('false');
+    expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
+    clickCompany('Read saved company evidence');
+  }
+  await vi.waitFor(() => expect(status?.textContent).toContain('Saved company evidence refreshed for'));
+  expect(root.querySelector('[data-company-note]')).toBe(status);
+  expect(status?.textContent).toContain(railCompany.qualifier);
+  expect(sourceNotice?.textContent).toBe(sourceBefore);
+  expect(refresh.isConnected).toBe(false);
+  expect(document.activeElement).toBe(heading);
+  expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false');
+  clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(root.textContent).toContain(firstWords));
+  expect(root.textContent).toContain(first.fileVersionId);
+  clickCompany('Back to company');
+  clickCompany('Prepare an open application');
+  await pick(second);
+  expect(root.querySelector<HTMLSelectElement>('[data-open-application] select')?.value).toBe(second.fileVersionId);
+  expect(visit.mock.calls.filter(([, args]) => (args?.request as { operation: string }).operation === 'save')).toHaveLength(1);
+  expect(call.mock.calls.some(([name]) => name === 'check_company_official_source' || name === 'visit_company_note')).toBe(false);
+});
+
 async function openNoteWhileReturnIsHeld(text: string | null, code: 'Enter' | 'NumpadEnter') {
   enableCompanyNotes();
   const call = vi.fn<Invoke>(async command => {
