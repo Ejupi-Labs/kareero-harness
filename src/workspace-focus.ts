@@ -1,5 +1,5 @@
 /** Keep the entire ring and, when it fits, the associated label or decision in view. */
-export function revealWorkspaceControl(control: HTMLElement, context?: HTMLElement | null) {
+export function revealWorkspaceControl(control: HTMLElement, context?: HTMLElement | null, clearance = 10) {
   const view = control.ownerDocument.defaultView;
   if (!view || !control.isConnected) return;
   const target = control.getBoundingClientRect();
@@ -7,7 +7,6 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
   const viewport = view.visualViewport;
   const min = viewport?.offsetTop ?? 0;
   const max = min + (viewport?.height ?? view.innerHeight);
-  const clearance = 10;
   let top = target.top - clearance, bottom = target.bottom + clearance;
   function include(element?: Element | null) {
     const related = element?.getBoundingClientRect();

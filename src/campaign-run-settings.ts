@@ -2,6 +2,7 @@ import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
   type WorkerState, type WorkerReview, type WorkerAction, workerRecoveryMessage,
 } from './local-campaign-run-settings';
+import { focusWorkspaceControl } from './workspace-focus';
 
 type CampaignSummary = { campaignId: string; revision: number; plan: {
   goalId: string; query: string; expiresAt: number; maxRuns?: number;
@@ -20,6 +21,20 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   };
   const root = element('section');
   root.className = 'detail agent-session';
+  const activityGoal = options.activityGoal;
+  let focusVersion = 0;
+  let focusTracking: AbortController | undefined;
+  if (activityGoal) {
+    root.classList.add('campaign-activity-settings');
+    focusTracking = new AbortController();
+    const settingsEvents = { signal: focusTracking.signal };
+    const moved = () => { focusVersion++; };
+    doc.addEventListener('focusin', moved, settingsEvents);
+    doc.defaultView?.addEventListener('blur', moved, settingsEvents);
+    root.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    }, settingsEvents);
+  }
   const heading = element('h1', 'Campaign run settings');
   heading.tabIndex = -1;
   const notice = element('p');
@@ -32,51 +47,76 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   let confirmRevoke = false;
   let busy = false;
   let active = true;
+  let campaignToggle: HTMLButtonElement | undefined;
 
-  function button(label: string, handler: () => void) {
+  function button(label: string, handler: (control: HTMLButtonElement) => void) {
     const control = element('button', label);
     control.type = 'button';
     control.className = 'button button-secondary';
     control.disabled = busy;
-    control.addEventListener('click', () => { if (active && !busy && root.contains(control)) handler(); });
+    control.addEventListener('click', () => { if (active && !busy && root.contains(control)) handler(control); });
     return control;
   }
   const refresh = button('Check run settings', reload);
   const back = button(options.backLabel ?? 'Back to search', options.back);
   const runLimit = campaign.plan.maxRuns === undefined ? '' : ` · ${campaign.plan.maxRuns} maximum runs`;
   let expires = new Date(campaign.plan.expiresAt * 1000).toLocaleString();
+  const query = element('p', campaign.plan.query);
   root.append(heading);
-  if (options.activityGoal) {
-    const goal = options.activityGoal;
+  if (activityGoal) {
+    const goal = activityGoal;
     const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric',
       hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
     expires = date.format(campaign.plan.expiresAt * 1000);
-    const identity = element('div');
+    const identity = element('details');
     identity.className = 'campaign-activity-references';
-    identity.append(element('p', `${goal.title} · Goal saved ${date.format(new Date(goal.createdAt))}`),
+    identity.append(element('summary', 'Full goal and campaign references'),
       element('p', 'Goal ' + scope.goalId), element('p', 'Campaign ' + scope.campaignId));
-    root.append(identity);
+    query.className = 'campaign-search-name';
+    root.append(element('p', `${goal.title} · Goal saved ${date.format(new Date(goal.createdAt))}`), query, identity);
+    body.className = 'campaign-controls';
+    back.classList.add('campaign-back');
+  } else {
+    root.append(query);
   }
-  root.append(element('p', campaign.plan.query),
-    element('p', `Revision ${scope.revision}${runLimit} · expires ${expires}`),
-    notice, refresh, body, back);
+  const policy = element('p', `Revision ${scope.revision}${runLimit} · expires ${expires}`);
+  if (activityGoal) policy.className = 'campaign-policy';
+  root.append(policy, notice, refresh, body, back);
   host.replaceChildren(root);
   heading.focus();
 
-  async function perform(task: () => Promise<string>, errorText: string) {
+  async function perform(task: () => Promise<string>, errorText: string, pause?: HTMLButtonElement) {
     if (busy || !active) return;
+    const version = focusVersion;
+    const owned = pause !== undefined && doc.hasFocus() && doc.activeElement === pause;
     busy = true;
-    draw();
+    if (pause) {
+      // Retain the focused control while the native write and reread settle.
+      for (const control of root.querySelectorAll('button')) {
+        if (control !== pause) control.disabled = true;
+      }
+      pause.setAttribute('aria-disabled', 'true');
+    } else {
+      draw();
+    }
+    let completed = false;
     try {
       const message = await task();
+      completed = true;
       if (active) notice.textContent = message;
     } catch {
       if (active) notice.textContent = errorText;
     } finally {
       busy = false;
       if (active) {
+        const handBack = owned && doc.hasFocus() && doc.activeElement === pause && version === focusVersion;
         draw();
-        if (doc.activeElement === doc.body) refresh.focus();
+        if (handBack && doc.hasFocus() && doc.activeElement === doc.body && version === focusVersion) {
+          const resume = completed && campaignState?.paused && !campaignState.revoked ? campaignToggle : undefined;
+          focusWorkspaceControl(resume ?? refresh);
+        } else if (!pause && doc.activeElement === doc.body) {
+          refresh.focus();
+        }
       }
     }
   }
@@ -92,7 +132,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       return campaignState ? '' : 'The campaign revision has changed or could not be read. Return and refresh to check its current settings.';
     }, 'Run settings could not be read.');
   }
-  function change(action: CampaignAction) {
+  function change(action: CampaignAction, control?: HTMLButtonElement) {
     const previous = campaignState;
     if (!previous) return;
     void perform(async () => {
@@ -101,7 +141,8 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       await service.change(scope, previous, action, options.makeId());
       campaignState = await service.read(scope);
       return 'Campaign settings updated.';
-    }, 'The campaign change could not be confirmed. Check run settings.');
+    }, 'The campaign change could not be confirmed. Check run settings.',
+    activityGoal && action === 'pause' ? control : undefined);
   }
   function workerAction(action: WorkerAction) {
     const previous = device;
@@ -141,6 +182,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     refresh.disabled = busy;
     back.disabled = busy;
     body.replaceChildren();
+    campaignToggle = undefined;
     const plan = element('section');
     plan.append(element('h2', 'This campaign'));
     if (campaignState) {
@@ -148,8 +190,9 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       plan.append(element('p', current.revoked ? 'Authorization revoked.' : current.paused ? 'Paused.' : 'Authorized.'));
       if (current.unsettled) plan.append(element('p', 'An existing search is in progress or its outcome is uncertain.'));
       if (!current.revoked) {
-        plan.append(button(current.paused ? 'Resume campaign' : 'Pause campaign',
-          () => change(current.paused ? 'resume' : 'pause')));
+        campaignToggle = button(current.paused ? 'Resume campaign' : 'Pause campaign',
+          control => change(current.paused ? 'resume' : 'pause', control));
+        plan.append(campaignToggle);
         plan.append(element('p', current.backgroundEnabled ? 'Background search is allowed.' : 'Background search is off.'));
         if (current.backgroundEnabled || device) {
           plan.append(button(current.backgroundEnabled ? 'Turn off background search' : 'Allow background search',
@@ -207,5 +250,5 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     body.append(worker);
   }
   reload();
-  return () => { active = false; root.remove(); };
+  return () => { active = false; focusTracking?.abort(); root.remove(); };
 }

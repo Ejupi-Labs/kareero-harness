@@ -41,12 +41,14 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   const announce = el('p'), checked = el('p');
   announce.setAttribute('role', 'status'); announce.setAttribute('aria-atomic', 'true');
   const collection = el('div'), actions = el('div');
-  actions.className = 'actions';
+  collection.className = 'campaign-schedules';
+  actions.className = 'actions campaign-pages';
+  checked.className = 'campaign-checked';
   const lifetime = new AbortController();
   let live = true, read = 0, focusVersion = 0, busy = false, confirmed = false;
   let cursor: ActivityCursor = first;
   let page: ActivityPage | undefined, closeSettings: (() => void) | undefined;
-  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; row: ActivityRow }>();
+  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; values: HTMLDListElement; row: ActivityRow }>();
   const active = () => live && root.isConnected && !root.hidden;
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
   const button = (label: string, handler: (target: HTMLButtonElement) => void) => {
@@ -74,8 +76,13 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   refresh.dataset.focus = 'campaign-activity-refresh';
   const back = button('Back to Today', options.back);
   actions.append(refresh, restart, previous, next);
-  root.append(heading, el('p', 'Saved online searches. An eligible time does not establish worker or connection readiness. Each goal’s Local search schedule is managed separately.'),
-    back, announce, checked, actions, collection);
+  const intro = el('p', 'An online search needs a worker and a connection, even when its scheduled time arrives. Manage local searches in each goal.');
+  intro.className = 'intro';
+  const checks = el('div');
+  checks.className = 'campaign-checks';
+  checks.append(announce, checked);
+  back.classList.add('campaign-back');
+  root.append(heading, intro, back, checks, actions, collection);
   host.replaceChildren(root);
   focusWorkspaceControl(heading);
 
@@ -107,12 +114,20 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
           const current = cards.get(row.campaignId);
           if (current?.settings === control) void openSettings(current.row, control);
         });
-        section.append(facts, settings);
-        card = { section, facts, settings, row };
+        facts.className = 'campaign-summary';
+        settings.classList.add('campaign-settings-action');
+        const values = el('dl');
+        const refs = el('details');
+        refs.className = 'campaign-activity-references';
+        refs.append(el('summary', 'Full goal and campaign references'),
+          el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
+        // A refresh of this same plan keeps the original opener and open disclosure in place.
+        section.append(facts, settings, values, refs);
+        card = { section, facts, settings, values, row };
         cards.set(row.campaignId, card);
       }
       card.row = row;
-      const { section, facts, settings } = card;
+      const { section, facts, settings, values } = card;
       const goalReference = data.rows.some(other => other.goal.id !== row.goal.id &&
         reference(other.goal.id) === reference(row.goal.id)) ? row.goal.id : reference(row.goal.id);
       const campaignReference = data.rows.some(other => other.campaignId !== row.campaignId &&
@@ -124,11 +139,13 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       settings.setAttribute('aria-label', `Run settings · ${row.goal.title} · ${row.query} · ${campaignReference}`);
       const blocked = blockers(row, data.checkedAt);
       const state = el('p', blocked.length ? blocked.join(' · ') : row.nextDue <= data.checkedAt ? 'Eligible time reached' : 'Authorized');
-      const refs = el('details');
-      refs.className = 'campaign-activity-references';
-      refs.append(el('summary', 'Full goal and campaign references'), el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
+      state.className = blocked.length ? 'campaign-state needs-attention' : 'campaign-state';
+      const query = el('p', row.query);
+      query.className = 'campaign-search-name';
       const identity = el('p', `Goal saved ${formatter.format(new Date(row.goal.createdAt))} · Goal ${goalReference} · Campaign ${campaignReference}`);
-      const values = el('dl');
+      identity.className = 'campaign-identity';
+      facts.replaceChildren(title, query, state, identity);
+      const schedule = doc.createDocumentFragment();
       for (const [term, value] of [
         ['Plan revision', String(row.revision)], ['Background search', row.backgroundEnabled ? 'Allowed' : 'Off'],
         ['Interval', `${row.intervalMinutes} ${row.intervalMinutes === 1 ? 'minute' : 'minutes'}`],
@@ -137,19 +154,12 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
         ['Last attempt', row.last.kind === 'attempt'
           ? `${attemptStates[row.last.outcome]} · Revision ${row.last.revision} · ${seconds(row.last.startedAt)}`
           : row.last.kind === 'none' ? 'No attempts recorded' : 'Attempt summary unavailable'],
-      ]) values.append(el('dt', term), el('dd', value));
-      if (facts.querySelector('details')?.open) refs.open = true;
-      const focusedReferences = facts.querySelector('summary') === doc.activeElement;
-      if (focusedReferences) {
-        const existing = facts.querySelector('details')!;
-        existing.querySelectorAll('p').forEach(node => node.remove());
-        existing.append(el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
-        facts.querySelectorAll(':scope > :not(details)').forEach(node => node.remove());
-        existing.before(title, el('p', row.query), state, identity);
-        existing.after(values);
-      } else {
-        facts.replaceChildren(title, el('p', row.query), state, identity, refs, values);
+      ]) {
+        const pair = el('div');
+        pair.append(el('dt', term), el('dd', value));
+        schedule.append(pair);
       }
+      values.replaceChildren(schedule);
       const position = collection.children[index] ?? null;
       if (position !== section) collection.insertBefore(section, position);
     });

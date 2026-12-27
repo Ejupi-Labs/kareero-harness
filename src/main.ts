@@ -1323,12 +1323,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   root.addEventListener('click', onClick);
   function onFocusIn(event: FocusEvent) {
     const target = event.target;
+    const campaignControl = target instanceof HTMLElement &&
+      target.matches(':is(.campaign-activity, .campaign-activity-settings) :is(button, summary)');
     const tracked = target instanceof HTMLElement && root.contains(target) &&
-      target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
+      (campaignControl || target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
-        '.agent-heading, .agent-saved');
+        '.agent-heading, .agent-saved'));
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
@@ -1338,7 +1340,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!tracked) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
-      revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+      if (campaignControl && !doc.hasFocus()) return;
+      // The campaign controls need only the three pixel outline and its three pixel offset.
+      revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'), campaignControl ? 6 : undefined);
       reading.revealed();
     });
   }
