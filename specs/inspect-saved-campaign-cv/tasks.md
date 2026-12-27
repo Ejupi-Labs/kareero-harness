@@ -133,3 +133,5 @@ Apply the [ordinary inspection sequence](contracts/inspect-the-confirmed-passage
 ## Existing verified pages in the inspection workspace
 
 - [ ] Follow [View the original saved Word pages](contracts/view-the-original-saved-word-pages.md) for the read-only part of T009. Separate native verification of existing results from conversion and publication. Verify both original entry points, passive command authority and renderer ownership, default isolation, the cold reader and installed interaction before closing this task.
+
+- [ ] Under T008 follow [Verify the installed Word worker on the saved original](contracts/verify-the-installed-word-worker-on-the-original-file.md). Bind the live launch and resulting pages to the installed profile and reopen each real synthetic result with the passive reader. Keep ordinary Start closed until runtime, independent review and installed checks pass.
