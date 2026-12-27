@@ -86,6 +86,12 @@ _DIAGNOSTICS = {
 _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
 })
+_LABEL_DETAILS = frozenset({"bridge", "cardinality", "duplicate", "literal", "conflict"})
+_LABEL_TASKS = frozenset({"search-heading", "search-terms", "search-internship", "search-keep"})
+_DIAGNOSTICS.update({
+    f"{task}-native-label-{detail}": frozenset((origin, phase) for origin in _ORIGINS for phase in _REVIEW)
+    for task in _LABEL_TASKS for detail in _LABEL_DETAILS
+})
 _DIAGNOSTICS.update({reason: _ALL_CUTS for reason in _command_failures(COMMAND_OPERATIONS)})
 _DIAGNOSTICS.update({f"ready-{reason}": _ALL_CUTS for reason in
                      _command_failures(_COMMAND_READS | {"activate", "resize"})})
@@ -115,6 +121,8 @@ def checked_task(task, check, *args, **kwargs):
         return check(*args, **kwargs)
     except (CommandFailure, NativeReadFailure) as error:
         reason = f"{task}-{error.reason}"
+        if task in _LABEL_TASKS and isinstance(error, NativeReadFailure) and error.label_detail:
+            reason += f"-{error.label_detail}"
         if reason not in _DIAGNOSTICS:
             raise
         raise JourneyFailure(reason) from None
@@ -142,7 +150,8 @@ class CommandFailure(JourneyFailure):
 
 
 class NativeReadFailure(JourneyFailure):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, *, label_detail: str | None = None):
+        self.label_detail = label_detail if reason == "native-label" and label_detail in _LABEL_DETAILS else None
         super().__init__(reason if reason in NATIVE_FAILURES else "native-read")
 
     @property
