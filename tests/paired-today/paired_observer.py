@@ -35,9 +35,9 @@ ORIGINAL = {
 }
 REVISED = {
     "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
-    "installed_inbox_check.py": "4b593febaa1c249cb0a77612e65778979370317e24dc5ea76d9fa2c1daaeb552",
-    "installed_desktop_window.py": "7391699f817e588d96d43c4b7bc9381d6f59511cd791b7e84899145548552e06",
-    "run_installed_inbox.sh": "1c5f787dffd8589dfd5a0265baccfb6f1f76567f5e59db385f4252c11178d3aa"
+    "installed_inbox_check.py": "db9c963f2fa5147b72fe0fbce304e31b20c252428391ad81fd09e6bb9fb19ffe",
+    "installed_desktop_window.py": "958ff7cdaf8e17edb170a9b97e7e49dc03521c22a3f6b54220204131a4fcf6c8",
+    "run_installed_inbox.sh": "ad7b31a49aefc7ff3daf6a72628a73ad8510ad9a7f1c5b6dba9aae674bcd5f74"
 }
 JOURNEY = "31facbc6b07bff5e213182d961d33a41b96894792076621218f5d9220cc4e2f6"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
@@ -46,7 +46,7 @@ EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
 # Keep the original browser session, physical input and cold record checks intact.
 CHANGES = {
     "installed_firefox_assets.py": (
-        ('''    'extensionRevision': '404e88f8a337a01f96660f40023ce29679185070',
+        (r'''    'extensionRevision': '404e88f8a337a01f96660f40023ce29679185070',
     'extensionTree': '88d3969e03661c763cf335928b0911155a9c3929',
     'xpiContentsSha256': 'a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961',
     'xpiSourceSha256': 'd76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb',
@@ -72,7 +72,7 @@ TODAY_FAILURE_AT = {
     'today-browser-shelf': {'newer-goal-empty'},
     'today-linked-evidence': {'newer-goal-empty'},
 }'''),
-        ('''    'firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned',
+        (r'''    'firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned',
 ''',
          ""),
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
@@ -89,9 +89,21 @@ TODAY_FAILURE_AT = {
         ("        from installed_firefox_visit import prove_firefox",
          r'''        from today_journey import prove_firefox, STEPS, EXTRA_FAILURES
         require(FIREFOX_VISIT[4:-1] == STEPS and set(TODAY_FAILURE_AT) == EXTRA_FAILURES)'''),
+        (r'''        with Desktop(launcher, pins['desktopSha256']) as desktop:
+            prove_firefox(desktop, stage, args.firefox, home, workspace, receipt)
+        observed.append('scope-retired')''',
+         r'''        desktop = Desktop(launcher, pins['desktopSha256'])
+        try:
+            with desktop:
+                prove_firefox(desktop, stage, args.firefox, home, workspace, receipt)
+        finally:
+            if desktop.cleanup_incomplete:
+                receipt['cleanupIncomplete'] = True
+        require(not receipt['cleanupIncomplete'], 'scope-retirement')
+        observed.append('scope-retired')'''),
     ),
     "installed_desktop_window.py": (
-        ('''    if role in BUTTONS and result["name"] == "From your browser, 1 linked":
+        (r'''    if role in BUTTONS and result["name"] == "From your browser, 1 linked":
         result["native_button"] = node
 ''',
          ""),
@@ -107,14 +119,116 @@ TODAY_FAILURE_AT = {
         ("                    \"From your browser, No browser listings linked to this goal.\"):",
          r'''                    "From your browser, No browser listings linked to this goal.",
                     "Entered manually, No manually entered listings linked to this goal."):'''),
+        ("def describe(node):",
+         r'''def exact_article(node, role):
+    if role == "article":
+        return True
+    if role not in ("panel", "group", "grouping", "section", "unknown"):
+        return False
+    # Some GTK builds project a neutral container with explicit web semantics.
+    attributes = node.getAttributes()
+    roles = [v for v in attributes if v.startswith("xml-roles:")]
+    tags = [v for v in attributes if v.startswith("tag:")]
+    return bool(roles or tags) and roles in ([], ["xml-roles:article"]) and tags in ([], ["tag:article"])
+
+
+def describe(node):'''),
+        ("            result[\"description\"] = normalize((node.description or \"\") + \" \" + relations(node, pyatspi.RELATION_DESCRIBED_BY))",
+         r'''            native = normalize(node.description or "")
+            related = normalize(relations(node, pyatspi.RELATION_DESCRIBED_BY))
+            result["description_channels"] = (native, related)
+            result["description"] = normalize(native + " " + related)'''),
+        (r'''    records = []
+    visited = 0
+
+    def walk(node, depth):
+        nonlocal visited
+        visited += 1
+        require(visited <= 2200 and depth <= 55, "accessibility-unavailable")
+        try:
+            records.append(describe(node))
+            for index in range(node.childCount):
+                walk(node.getChildAtIndex(index), depth + 1)
+        except ACCESS_ERRORS:
+            return
+
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        for index in range(desktop.childCount):
+            child = desktop.getChildAtIndex(index)
+            if belongs(child.get_process_id(), pid):
+                walk(child, 0)
+    except ACCESS_ERRORS:
+        return []
+    return records
+''',
+         r'''    records = []
+
+    def walk(node, path):
+        require(len(records) < 2200 and len(path) <= 56, "accessibility-unavailable")
+        row = describe(node)
+        row["path"] = path
+        row["article"] = exact_article(node, row["role"])
+        records.append(row)
+        count = node.childCount
+        require(type(count) is int and 0 <= count <= 2200, "accessibility-unavailable")
+        for index in range(count):
+            walk(node.getChildAtIndex(index), (*path, index))
+
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        for index in range(desktop.childCount):
+            child = desktop.getChildAtIndex(index)
+            if belongs(child.get_process_id(), pid):
+                walk(child, (index,))
+    except ACCESS_ERRORS:
+        return []
+    return records
+'''),
+        ("        self.past_processes = set()",
+         r'''        self.past_processes = set()
+        self.cleanup_incomplete = False
+
+    def retire_owned(self, process, prior):
+        try:
+            if force_group(process):
+                return
+        except Exception:
+            pass
+        self.cleanup_incomplete = True
+        if prior is None:
+            raise CheckFailure("scope-retirement")'''),
+        (r'''        except Exception:
+            if self.manager:
+                force_group(self.manager)
+            raise
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.manager and not force_group(self.manager) and exc_type is None:
+            raise CheckFailure("scope-retirement")''',
+         r'''        except Exception as failure:
+            if self.manager:
+                self.retire_owned(self.manager, failure)
+            raise
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.manager:
+            self.retire_owned(self.manager, exc_value)'''),
+        (r'''        finally:
+            if not app or not app.closed:
+                force_group(process)''',
+         r'''        except BaseException as failure:
+            if not app or not app.closed:
+                self.retire_owned(process, failure)
+            raise'''),
     ),
     "run_installed_inbox.sh": (
-        ('''umask 077
+        (r'''umask 077
 ''',
          r'''umask 077
 [[ $# == 6 && "$5" == firefox && "$6" == /* ]] || exit 2
 '''),
-        ('''    test "${GITHUB_REF:-}" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal
+        (r'''    test "${GITHUB_REF:-}" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal
     test "${GITHUB_RUN_ATTEMPT:-}" = 1
     test "${GITHUB_SHA:-}" = "$revision"
     test "$(git -C "$driver" rev-parse HEAD)" = "$revision"
@@ -127,7 +241,7 @@ TODAY_FAILURE_AT = {
     test "$revision" = 68b67a1b28b5b8fd290140325d3bf48920d6f43e
     test "$tree" = c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5
     python3 -EB "${GITHUB_WORKSPACE:?}/comparison/tests/paired-today/paired_observer.py" \
-        verify-stage "$6" "$driver" "$archive" "$package_receipt"'''),
+        verify-stage "$6" "$driver" "$archive" "$package_receipt" > /dev/null'''),
         ("installed_firefox_popup.py installed_firefox_visit.py)",
          "installed_firefox_popup.py installed_firefox_visit.py today_journey.py)"),
     ),
@@ -237,6 +351,21 @@ def verify_package(output, archive, receipt, identity):
     return proof
 
 
+def bind_extension(output, *, create):
+    package = output / "paired" / "kareero-firefox-paired.xpi"
+    need(package.resolve() == package, "paired-package")
+    raw = read_file(package, 16 * 1024 * 1024)
+    pin = digest(raw)
+    origin = output / "original-xpi.sha256"
+    if create:
+        need(not os.path.lexists(origin), "paired-origin")
+        with origin.open("xb") as file:
+            file.write(pin.encode("ascii"))
+        origin.chmod(0o400)
+    need(origin.is_file() and read_file(origin, 64) == pin.encode("ascii"), "paired-origin")
+    return pin
+
+
 def qualify(action, arguments):
     identity = sources()
     if action == "admit":
@@ -249,6 +378,7 @@ def qualify(action, arguments):
          and stage == output / "driver", "comparison-paths")
     need(checkout(output / "addon") == EXTENSION, "extension-checkout")
     proof = verify_package(output, archive, receipt, identity)
+    xpi = bind_extension(output, create=action == "stage")
     if action == "stage":
         source = Path(os.environ["GITHUB_WORKSPACE"]) / "observer" / "tests" / "desktop-distribution"
         stage_sources(source, stage)
@@ -256,7 +386,7 @@ def qualify(action, arguments):
     need(sources() == identity, "final-checkouts")
     return {**proof, "schema": "paired-today-sources-v1", "observerRevision": OBSERVER[0],
             "observerTree": OBSERVER[1], "extensionRevision": EXTENSION[0], "extensionTree": EXTENSION[1],
-            "run": os.environ["GITHUB_RUN_ID"],
+            "run": os.environ["GITHUB_RUN_ID"], "xpiSha256": xpi,
             "stagedSha256": digest(json.dumps(EXPECTED, sort_keys=True, separators=(",", ":")).encode())}
 
 
