@@ -139,12 +139,12 @@ def verify_run(product, appearance, scope, folder, revision):
     with tempfile.TemporaryDirectory(dir=folder) as case:
         report, files = run_private(Path(case), app, (product, appearance, scope))
         require(report.get('product') == product and report.get('appearance') == appearance
-                and report.get('schema') == 'saved-listing-window-v2' and report.get('scope') == scope
+                and report.get('schema') == 'saved-listing-window-v3' and report.get('scope') == scope
                 and report.get('inventory') == inventory and report.get('outcome') == 'observed')
         require(files.keys() == receipt.files_for(scope) - {'status', 'result.json'} and len(files) == SCOPES[scope])
         check_app(app, inventory)
     proof = {
-        'schema': 'compact-listing-actions-v2', 'scope': scope, 'subject': source, 'tree': tree, 'verifier': revision,
+        'schema': 'compact-listing-actions-v3', 'scope': scope, 'subject': source, 'tree': tree, 'verifier': revision,
         'product': product, 'appearance': appearance, 'renderer': inventory, 'lock': LOCK,
         'visit': report, 'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }

@@ -74,6 +74,7 @@ class ListingVisitTests(unittest.TestCase):
                  edge('keyup', 'shift-tab', 'Tab', after, shift=True),
                  edge('keyup', 'shift', 'ShiftLeft', after)]
         self.assertTrue(check(edges, 'shift+Tab', before, after))
+        self.assertTrue(check([*edges[:3], {**edges[3], 'shift': True}], 'shift+Tab', before, after))
         for logical_name in ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab'):
             qualified = [edges[0], {**edges[1], 'key': logical_name},
                          {**edges[2], 'key': logical_name}, edges[-1]]
@@ -85,7 +86,7 @@ class ListingVisitTests(unittest.TestCase):
         for index, changed in ((0, {'code': 'ShiftRight'}), (0, {'keyCode': 9}), (1, {'code': 'other'}),
                                (1, {'keyCode': 0}), (1, {'shift': False}), (2, {'focused': False}),
                                (2, {'altGraph': True}), (2, {'repeat': True}), (2, {'trusted': False}),
-                               (2, {'observedAt': 1999}), (2, {'observedAt': 4001}), (3, {'shift': True})):
+                               (2, {'observedAt': 1999}), (2, {'observedAt': 4001}), (3, {'shift': 1})):
             with self.subTest(index=index, changed=changed):
                 variant = deepcopy(edges)
                 variant[index].update(changed)
@@ -113,12 +114,14 @@ class ListingVisitTests(unittest.TestCase):
         self.assertEqual(issue([*edges, edge('click', None, '', after)]), 'reverse-activation')
         changes = (
             (0, {'code': 'ShiftRight'}, 'physical-code'), (0, {'keyCode': 9}, 'key-code'),
-            (1, {'key': 'private'}, 'key-name'), (1, {'shift': False}, 'modifiers'),
-            (2, {'altGraph': True}, 'modifiers'), (2, {'repeat': True}, 'modifiers'),
+            (1, {'key': 'private'}, 'key-name'), (1, {'shift': False}, 'shift'),
+            (2, {'altGraph': True}, 'alt-graph'), (2, {'repeat': True}, 'repeat'),
             (2, {'focused': False}, 'trust-focus'), (2, {'trusted': False}, 'trust-focus'),
             (2, {'observedAt': 1999}, 'time'), (2, {'observedAt': 4001}, 'time'),
             (3, {'identity': 77}, 'owner'), (3, {'kind': 'keydown'}, 'edge-order'),
         )
+        changes += tuple((3, {flag: True, 'shift': True}, reason) for flag, reason in visit.REVERSE_FLAGS)
+        changes += ((3, {'control': True, 'alt': True}, 'control'), (3, {'shift': None}, 'shift'))
         for index, fields, reason in changes:
             with self.subTest(fields=fields):
                 variant = deepcopy(edges)
@@ -136,8 +139,31 @@ class ListingVisitTests(unittest.TestCase):
                          'reverse-event-count')
 
     def test_bad_reverse_prefix_stops_the_real_dispatcher_before_later_edges(self):
+        for bad_at in (0, 1, 2, 3):
+            with self.subTest(bad_at=bad_at):
+                self.exercise_physical_release(bad_at=bad_at, error=f'reverse-key-code-{bad_at + 1}')
+
+    def test_both_fourth_edge_conventions_require_one_native_release_sample(self):
+        for shift in (False, True):
+            with self.subTest(shift=shift):
+                self.exercise_physical_release(shift=shift)
+                self.exercise_physical_release(shift=shift, native='keys', error='reverse-release-keys-4')
+        for native, error in (('mask', 'reverse-release-mask-4'), ('unavailable', 'reverse-release-unavailable-4'),
+                              ('deadline', 'reverse-time-4')):
+            with self.subTest(native=native):
+                self.exercise_physical_release(native=native, error=error)
+
+    def test_release_requires_unchanged_owned_assess_and_full_edge_timestamps(self):
+        for changed, error in (('focus', 'reverse-owner-4'), ('time', 'reverse-release-trace-4'),
+                               ('field-type', 'reverse-release-trace-4'),
+                               ('calls', 'reverse-changed-call-4'), ('extra', 'reverse-event-count'),
+                               ('late', 'reverse-time-4')):
+            with self.subTest(changed=changed):
+                self.exercise_physical_release(changed=changed, error=error)
+
+    def exercise_physical_release(self, *, bad_at=None, shift=False, native='released', changed=None, error=None):
         import time
-        from unittest.mock import Mock, call
+        from unittest.mock import Mock, call, patch
 
         import window
 
@@ -145,51 +171,121 @@ class ListingVisitTests(unittest.TestCase):
         edges = [edge('keydown', 'shift', 'ShiftLeft', before, shift=True),
                  edge('keydown', 'x11-reverse-tab', 'Tab', before, shift=True),
                  edge('keyup', 'unidentified', 'Tab', after, shift=True),
-                 edge('keyup', 'shift', 'ShiftLeft', after)]
+                 edge('keyup', 'shift', 'ShiftLeft', after, shift=shift)]
         identity = [21, 22, 23, 30, 24, 25, 26, 27, 31, 32]
         controls = {'prepare': {'id': 32, 'visible': True}, 'assess': {'id': 31, 'visible': True}}
+        now = [1]
+        sampled = []
 
         def state_for(role, identifier):
+            if changed == 'focus' and sampled:
+                role, identifier = before
             return {'route': 'earlier', 'group': 'linked', 'count': 1, 'listing': True, 'expanded': True,
                     'identity': identity, 'controls': controls, 'focus': role, 'focused': identifier}
 
-        def insist(ok, reason):
-            if not ok:
-                raise window.Refused(reason)
+        viewer = object.__new__(window.Window)
+        viewer.scope, viewer.keys, viewer.deadline = 'complete', 0, 43
+        viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+        ui = Mock(key=viewer.key, require=window.require, owner=viewer.owner, deadline=viewer.deadline)
+        traveler = visit.Journey(ui, 'complete')
+        traveler.original, traveler.calls = identity, calls()
+        traveler.state = Mock(side_effect=lambda *_: state_for(*(after if viewer.xdo.call_count >= 2 else before)))
 
-        for bad_at in (None, 0, 1, 2, 3):
-            with self.subTest(bad_at=bad_at):
-                viewer = object.__new__(window.Window)
-                viewer.scope, viewer.keys, viewer.deadline = 'complete', 0, time.monotonic() + 42
-                viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
-                ui = Mock(key=viewer.key, require=insist)
-                traveler = visit.Journey(ui, 'complete')
-                traveler.original, traveler.calls = identity, calls()
-                traveler.state = Mock(side_effect=lambda *_: state_for(*(after if viewer.xdo.call_count >= 2 else before)))
+        def ledger(**_):
+            observed = deepcopy(edges[:viewer.xdo.call_count])
+            current_calls = traveler.calls
+            if bad_at is not None and len(observed) > bad_at:
+                observed[bad_at]['keyCode'] = 0
+            if sampled and changed == 'time':
+                observed[3]['observedAt'] += 1
+            if sampled and changed == 'field-type':
+                observed[3]['detail'] = False
+            if sampled and changed == 'extra':
+                observed.append(deepcopy(observed[3]))
+            if sampled and changed == 'calls':
+                current_calls = [*traveler.calls, ['unknown', None]]
+            return {'events': observed, 'calls': current_calls, 'count': len(observed),
+                    'observedAt': (4100 + len(sampled)) if observed else 2000}
 
-                def ledger(**_):
-                    observed = deepcopy(edges[:viewer.xdo.call_count])
-                    if bad_at is not None and len(observed) > bad_at:
-                        observed[bad_at]['keyCode'] = 0
-                    if bad_at is not None and len(observed) > bad_at + 1:
-                        observed.append(edge('click', None, '', after))
-                    return {'events': observed, 'calls': traveler.calls, 'count': len(observed),
-                            'observedAt': 4000 if observed else 2000}
+        def release(deadline):
+            self.assertEqual(deadline, viewer.deadline)
+            self.assertEqual(viewer.xdo.call_count, 4)
+            self.assertGreater(viewer.owner.call_count, 1)
+            sampled.append(True)
+            if changed == 'late':
+                now[0] = deadline
+            return native
 
-                traveler.trace = Mock(side_effect=ledger)
-                if bad_at is None:
-                    self.assertEqual(traveler.send('shift+Tab', state_for(*before), expect='assess'), state_for(*after))
-                    self.assertEqual(traveler.trace.call_count, 7)
-                    self.assertEqual(traveler.offset, 4)
+        traveler.trace = Mock(side_effect=ledger)
+        with patch.object(time, 'monotonic', side_effect=lambda: now[0]), patch.object(visit, 'native_release', release):
+            if error is None:
+                self.assertEqual(traveler.send('shift+Tab', state_for(*before), expect='assess'), state_for(*after))
+                self.assertEqual(traveler.trace.call_count, 8)
+                self.assertEqual(traveler.offset, 4)
+                self.assertEqual(traveler.shift_release, 'reported-shift' if shift else 'reported-up')
+            else:
+                with self.assertRaisesRegex(window.Refused, '^' + error + '$'):
+                    traveler.send('shift+Tab', state_for(*before), expect='assess')
+                self.assertEqual(traveler.offset, 0)
+                self.assertEqual(traveler.gestures, [])
+                self.assertEqual(traveler.shift_release, 'not-requested')
+        self.assertEqual(sampled, [True] if bad_at is None else [])
+        sequence = [call('keydown', 'Shift_L', reason='input'), call('keydown', 'Tab', reason='input'),
+                    call('keyup', 'Tab', reason='input'), call('keyup', 'Shift_L', reason='input')]
+        self.assertEqual(viewer.xdo.call_args_list, sequence if bad_at is None else sequence[:bad_at + 1])
+
+    def test_x11_reader_requires_zero_keys_and_zero_pointer_mask(self):
+        import ctypes
+        from unittest.mock import Mock, patch
+
+        for keys, mask, valid, expected in ((0, 0, True, 0), (1, 0, True, 81),
+                                             (0, 256, True, 82), (0, 0, False, 83)):
+            with self.subTest(keys=keys, mask=mask, valid=valid):
+                lib = Mock()
+                lib.XOpenDisplay.return_value = 22
+                lib.XDefaultRootWindow.return_value = 99
+                def keymap(_, data):
+                    data[31] = keys
+                    return 1
+                def pointer(_display, _root, returned_root, _child, *position_and_mask):
+                    ctypes.cast(returned_root, ctypes.POINTER(ctypes.c_ulong))[0] = 99
+                    ctypes.cast(position_and_mask[-1], ctypes.POINTER(ctypes.c_uint))[0] = mask
+                    return int(valid)
+                lib.XQueryKeymap.side_effect = keymap
+                lib.XQueryPointer.side_effect = pointer
+                with (patch.dict(visit.os.environ, {'DISPLAY': ':86', 'XAUTHORITY': visit.XAUTHORITY}, clear=True),
+                      patch.object(visit.os, 'getuid', return_value=61004),
+                      patch.object(visit.os, 'getgid', return_value=61004),
+                      patch.object(ctypes, 'CDLL', return_value=lib) as library):
+                    self.assertEqual(visit.x11_release_code(), expected)
+                library.assert_called_once_with(visit.X11_LIBRARY)
+                lib.XOpenDisplay.assert_called_once_with(b':86')
+                lib.XQueryKeymap.assert_called_once()
+                lib.XQueryPointer.assert_called_once()
+                lib.XCloseDisplay.assert_called_once_with(22)
+
+    def test_x11_child_cannot_inherit_a_foreign_display_or_input_and_is_deadline_bound(self):
+        from unittest.mock import Mock, patch
+
+        for display, expected in ((':12', 'unavailable'), (':86', 'released')):
+            with (patch.dict(visit.os.environ, {'DISPLAY': display, 'XAUTHORITY': visit.XAUTHORITY,
+                                               'DBUS_SESSION_BUS_ADDRESS': 'foreign'}, clear=True),
+                  patch.object(visit.time, 'monotonic', return_value=1),
+                  patch.object(visit.subprocess, 'run', return_value=Mock(returncode=0)) as run):
+                self.assertEqual(visit.native_release(4), expected)
+                if display != ':86':
+                    run.assert_not_called()
                 else:
-                    with self.assertRaisesRegex(window.Refused, f'^reverse-key-code-{bad_at + 1}$'):
-                        traveler.send('shift+Tab', state_for(*before), expect='assess')
-                    self.assertEqual(traveler.trace.call_count, 3 + bad_at)
-                    self.assertEqual(traveler.offset, 0)
-                    self.assertEqual(traveler.gestures, [])
-                sequence = [call('keydown', 'Shift_L', reason='input'), call('keydown', 'Tab', reason='input'),
-                            call('keyup', 'Tab', reason='input'), call('keyup', 'Shift_L', reason='input')]
-                self.assertEqual(viewer.xdo.call_args_list, sequence if bad_at is None else sequence[:bad_at + 1])
+                    self.assertEqual(run.call_args.args[0],
+                                     ('/usr/bin/python3', '-ISB', '/visit/check/visit.py', '--read-shift-release'))
+                    self.assertEqual(run.call_args.kwargs['timeout'], 3)
+                    self.assertEqual(run.call_args.kwargs['env'],
+                                     {'DISPLAY': ':86', 'XAUTHORITY': visit.XAUTHORITY, 'LC_ALL': 'C.UTF-8'})
+                    self.assertEqual(run.call_args.kwargs['stdin'], visit.subprocess.DEVNULL)
+        with (patch.dict(visit.os.environ, {'DISPLAY': ':86', 'XAUTHORITY': visit.XAUTHORITY}, clear=True),
+              patch.object(visit.time, 'monotonic', side_effect=[1, 4]),
+              patch.object(visit.subprocess, 'run', return_value=Mock(returncode=0))):
+            self.assertEqual(visit.native_release(4), 'deadline')
 
     def test_forward_run_never_dispatches_the_reverse_or_captures_its_frame(self):
         from unittest.mock import Mock, call
@@ -205,7 +301,9 @@ class ListingVisitTests(unittest.TestCase):
             traveler.send = Mock()
             traveler.capture = Mock()
             traveler.gestures = gestures() if scope == 'complete' else gestures()[:-1]
+            traveler.shift_release = 'reported-up' if scope == 'complete' else 'not-requested'
             result = traveler.run()
+            self.assertEqual(result['shiftRelease'], traveler.shift_release)
             self.assertEqual([row.args[0] for row in traveler.send.call_args_list],
                              ['Return'] * 5 + ['Tab', 'Tab'] + (['shift+Tab'] if scope == 'complete' else []))
             self.assertEqual(traveler.capture.call_args_list, [call('group', 'group'), call('assess', 'assess'),

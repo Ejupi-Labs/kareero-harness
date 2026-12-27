@@ -272,9 +272,14 @@ def valid_box(box, *, empty=False):
             and (box[0] <= box[2] and box[1] <= box[3] if empty else box[0] < box[2] and box[1] < box[3]))
 
 
+def valid_hits(hits):
+    return type(hits) is list and len(hits) == 9 and all(type(hit) is bool for hit in hits)
+
+
 def valid_measure(value):
     return (type(value) is dict and value.keys() == {'box', 'lines', 'clip', 'scroll', 'outline',
-                                                     'focusVisible', 'unobscured'}
+                                                     'focusVisible', 'unobscured',
+                                                     'rectangleHits', 'paintedHits'}
             and valid_box(value['box']) and valid_box(value['clip'], empty=True) and type(value['lines']) is list
             and 1 <= len(value['lines']) <= 24 and all(valid_box(line) for line in value['lines'])
             and type(value['scroll']) is list and len(value['scroll']) <= 12
@@ -284,7 +289,9 @@ def valid_measure(value):
             and type(value['outline']) is list and len(value['outline']) == 2
             and journey.integer(value['outline'][0], 0, 6400)
             and journey.integer(value['outline'][1], -6400, 6400)
-            and type(value['focusVisible']) is bool and type(value['unobscured']) is bool)
+            and type(value['focusVisible']) is bool
+            and valid_hits(value['rectangleHits']) and valid_hits(value['paintedHits'])
+            and value['unobscured'] is all(value['paintedHits']))
 
 
 def valid_appearance(value, appearance):
@@ -304,7 +311,9 @@ def valid_geometry(value, appearance):
             and type(value['scroll']) is list and len(value['scroll']) == 6
             and all(journey.integer(x, 0, 100000) for x in value['scroll'][:4])
             and all(coordinate(x) for x in value['scroll'][4:])
-            and all(valid_measure(value[label]) for label in ('title', 'caption', 'group', 'assess', 'prepare')))
+            and all(valid_measure(value[label]) for label in ('title', 'caption', 'group', 'assess', 'prepare'))
+            and all(value[label]['rectangleHits'] == value[label]['paintedHits']
+                    for label in ('title', 'caption', 'group')))
 
 
 def inside(box, clip):
@@ -326,6 +335,8 @@ def layout(value, focus):
         return ring[2] <= x1 or x2 <= ring[0] or ring[3] <= y1 or y2 <= ring[1]
 
     return {'titleWhole': whole(value['title']), 'captionWhole': whole(value['caption']),
+            'actionLinesInside': whole(target), 'actionBoxInside': inside(target['box'], target['clip']),
+            'actionHitsInside': all(target['paintedHits']),
             'actionWhole': whole(target) and inside(target['box'], target['clip']) and target['unobscured'],
             'focusOutline': target['focusVisible'] and width > 0 and inside(ring, target['clip']),
             'clearSeparation': all(separated(item) for item in adjacent),
@@ -718,7 +729,7 @@ def main(args):
         require('index.html' in window.served and any(name.endswith('.js') for name in window.served)
                 and any(name.endswith('.css') for name in window.served)
                 and all(inventory.get(name) == digest for name, digest in window.served.items()), 'assets')
-        value = {'schema': 'saved-listing-window-v2', 'product': product, 'appearance': appearance, 'scope': scope,
+        value = {'schema': 'saved-listing-window-v3', 'product': product, 'appearance': appearance, 'scope': scope,
                  'outcome': 'observed', 'viewport': {'width': WIDTH, 'height': HEIGHT}, 'dark': window.dark,
                  'defaultFont': window.font, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
                  'inventory': inventory, 'served': window.served, 'frames': window.frames,

@@ -12,7 +12,8 @@ import window
 
 def measurement(box, *, edge=True):
     return {'box': box, 'lines': [box], 'clip': [0, 0, 38400, 30720], 'scroll': [],
-            'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True}
+            'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True,
+            'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
 
 
 def geometry(appearance='light'):
@@ -93,6 +94,47 @@ class ListingWindowTests(unittest.TestCase):
                     window.verify_inventory(fd, expected)
             finally:
                 os.close(fd)
+
+    def test_rounded_corners_and_occlusions_have_independent_results(self):
+        for appearance in ('light', 'doubled-dark'):
+            for focus in ('assess', 'prepare'):
+                with self.subTest(appearance=appearance, focus=focus):
+                    value = geometry(appearance)
+                    action = value[focus]
+                    action['rectangleHits'][0] = False
+                    self.assertTrue(window.valid_geometry(value, appearance))
+                    self.assertTrue(window.layout(value, focus)['actionWhole'])
+                    action['paintedHits'][4] = False
+                    self.assertFalse(window.valid_geometry(value, appearance))
+                    action['unobscured'] = False
+                    self.assertTrue(window.valid_geometry(value, appearance))
+                    result = window.layout(value, focus)
+                    self.assertTrue(result['actionBoxInside'] and result['actionLinesInside'])
+                    self.assertFalse(result['actionHitsInside'])
+                    self.assertFalse(result['actionWhole'])
+
+    def test_action_clip_is_checked_for_text_and_border_independently(self):
+        for part in ('box', 'lines'):
+            value = geometry()
+            target = value['prepare']
+            box = list(target['box'])
+            box[2] = target['clip'][2] + 1
+            target[part] = box if part == 'box' else [box]
+            self.assertTrue(window.valid_geometry(value, 'light'))
+            result = window.layout(value, 'prepare')
+            self.assertIs(result['actionLinesInside'], part == 'box')
+            self.assertIs(result['actionBoxInside'], part == 'lines')
+            self.assertFalse(result['actionWhole'])
+
+    def test_refuse_non_boolean_truncated_or_reassigned_measurements(self):
+        for key in ('rectangleHits', 'paintedHits'):
+            for invalid in ([True] * 8, [True] * 10, [True] * 8 + [1], None, 'visible'):
+                value = geometry()
+                value['assess'][key] = invalid
+                self.assertFalse(window.valid_geometry(value, 'light'))
+        value = geometry()
+        value['caption']['rectangleHits'][0] = False
+        self.assertFalse(window.valid_geometry(value, 'light'))
 
     def test_adverse_layout_remains_a_valid_measurement(self):
         value = geometry('doubled-dark')

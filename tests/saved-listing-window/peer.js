@@ -209,7 +209,56 @@
 
   const unit = number => Math.round(number * 64);
   const box = rect => [rect.left, rect.top, rect.right, rect.bottom].map(unit);
-  function measure(node) {
+  // Nine fixed probes; adjust only points outside a computed rounded corner.
+  function probePoints(bounds, style, rounded) {
+    const { left, top, right, bottom } = bounds;
+    const width = right - left, height = bottom - top;
+    if (![left, top, right, bottom].every(Number.isFinite) || width <= 2 || height <= 2) return null;
+    const xs = [left + 1, (left + right) / 2, right - 1];
+    const ys = [top + 1, (top + bottom) / 2, bottom - 1];
+    const original = xs.flatMap(x => ys.map(y => [x, y]));
+    if (!rounded) return { original, adjusted: original.map(point => [...point]) };
+    if (style.transform !== 'none' || style.clipPath !== 'none') return null;
+    const radius = value => {
+      if (typeof value !== 'string') return null;
+      const parts = value.trim().split(/\s+/u);
+      if (parts.length < 1 || parts.length > 2 || !parts.every(part => /^(?:0|(?:\d+(?:\.\d+)?|\.\d+)px)$/u.test(part))) return null;
+      const values = parts.map(parseFloat);
+      if (!values.every(Number.isFinite)) return null;
+      return [values[0], values[1] ?? values[0]];
+    };
+    const corners = [style.borderTopLeftRadius, style.borderTopRightRadius,
+      style.borderBottomLeftRadius, style.borderBottomRightRadius].map(radius);
+    if (corners.some(value => value === null)) return null;
+    const [tl, tr, bl, br] = corners;
+    const factor = Math.min(1, width / (tl[0] + tr[0] || width), width / (bl[0] + br[0] || width),
+      height / (tl[1] + bl[1] || height), height / (tr[1] + br[1] || height));
+    for (const corner of corners) { corner[0] *= factor; corner[1] *= factor; }
+    const specs = [[left, top, 1, 1, tl], [right, top, -1, 1, tr],
+      [left, bottom, 1, -1, bl], [right, bottom, -1, -1, br]];
+    const adjusted = original.map(([x, y]) => {
+      for (const [edgeX, edgeY, signX, signY, [rx, ry]] of specs) {
+        if (!rx || !ry) continue;
+        const dx = (x - edgeX) * signX, dy = (y - edgeY) * signY;
+        if (dx >= rx || dy >= ry) continue;
+        const nx = (dx - rx) / rx, ny = (dy - ry) / ry;
+        if (nx * nx + ny * ny <= 1) continue;
+        // Leave up to sqrt(2) CSS pixels of radial interior margin so
+        // integer-coordinate hit testing cannot move the point off the arc.
+        const radial = Math.max(0, 1 - Math.SQRT2 / Math.min(rx, ry));
+        const fraction = 1 - Math.SQRT1_2 * radial;
+        return [edgeX + signX * rx * fraction, edgeY + signY * ry * fraction];
+      }
+      return [x, y];
+    });
+    return { original, adjusted };
+  }
+
+  function probeHits(node, points, elementAt) {
+    return points.map(([x, y]) => node.contains(elementAt(x, y)));
+  }
+
+  function measure(node, rounded = false) {
     if (!visible(node)) return null;
     const bounds = node.getBoundingClientRect();
     const range = document.createRange();
@@ -238,12 +287,13 @@
     const style = getComputedStyle(node);
     const outline = style.outlineStyle === 'none' ? 0
       : Math.max(0, unit(parseFloat(style.outlineWidth)));
-    const unobscured = [bounds.left + 1, (bounds.left + bounds.right) / 2, bounds.right - 1].every(x =>
-      [bounds.top + 1, (bounds.top + bounds.bottom) / 2, bounds.bottom - 1].every(y =>
-        node.contains(document.elementFromPoint(x, y))));
+    const points = probePoints(bounds, style, rounded);
+    if (!points) return null;
+    const rectangleHits = probeHits(node, points.original, (x, y) => document.elementFromPoint(x, y));
+    const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
     return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
       outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
-      unobscured };
+      unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
   }
 
   function geometry() {
@@ -258,7 +308,7 @@
       dark: matchMedia('(prefers-color-scheme: dark)').matches,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
       title: measure(v.title), caption: measure(v.caption),
-      assess: measure(v.controls.assess), prepare: measure(v.controls.prepare), group: measure(v.summary),
+      assess: measure(v.controls.assess, true), prepare: measure(v.controls.prepare, true), group: measure(v.summary),
     };
   }
   Object.defineProperty(window, 'listingVisit', { value: Object.freeze({

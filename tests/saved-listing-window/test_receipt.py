@@ -30,14 +30,39 @@ def observation(scope='complete'):
     rows = [{'name': name, 'focus': focus, 'measurements': deepcopy(data),
              'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()}
             for name, focus in zip(names, ('group', 'assess', 'prepare', 'assess')[:len(names)], strict=True)]
-    return {'schema': 'saved-listing-window-v2', 'product': 'original', 'appearance': 'light', 'scope': scope,
+    return {'schema': 'saved-listing-window-v3', 'product': 'original', 'appearance': 'light', 'scope': scope,
             'outcome': 'observed', 'viewport': {'width': 600, 'height': 480}, 'dark': False,
             'defaultFont': 16, 'versions': {'gtk': '3.24.0', 'webkit': '2.48.0'}, 'inventory': inventory,
             'served': inventory, 'frames': rows, 'keyCount': len(sequence),
-            'ledger': {'calls': calls(), 'keys': sequence, 'focusIds': [30, 31, 32]}}, image
+            'ledger': {'calls': calls(), 'keys': sequence, 'focusIds': [30, 31, 32],
+                       'shiftRelease': 'not-requested' if scope == 'forward' else 'reported-up'}}, image
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_only_the_complete_visit_can_record_a_qualified_shift_release(self):
+        for scope in ('complete', 'forward'):
+            original, _ = observation(scope)
+            for convention in ('reported-up', 'reported-shift', 'not-requested', 'missing', True, {}):
+                with self.subTest(scope=scope, convention=convention):
+                    current = deepcopy(original)
+                    if convention == 'missing':
+                        del current['ledger']['shiftRelease']
+                    else:
+                        current['ledger']['shiftRelease'] = convention
+                    valid = ('not-requested',) if scope == 'forward' else ('reported-up', 'reported-shift')
+                    if convention in valid:
+                        receipt.checked_report(current, 'original', 'light', scope)
+                    else:
+                        with self.assertRaises(receipt.ReceiptError):
+                            receipt.checked_report(current, 'original', 'light', scope)
+
+    def test_layout_flags_are_recomputed_for_the_same_painted_action(self):
+        current, _ = observation('complete')
+        action = current['frames'][2]['measurements']['prepare']
+        action['paintedHits'][0] = action['unobscured'] = False
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_report(current, 'original', 'light', 'complete')
+
     def test_canonical_case_keeps_the_clipped_title_and_rejects_swapped_png(self):
         with tempfile.TemporaryDirectory() as path:
             folder = Path(path)
@@ -78,7 +103,7 @@ class ReceiptTests(unittest.TestCase):
             for change in ('schema', 'scope', 'missing-scope', 'key'):
                 modified = deepcopy(report)
                 if change == 'schema':
-                    modified['schema'] = 'saved-listing-window-v1'
+                    modified['schema'] = 'saved-listing-window-v2'
                 elif change == 'scope':
                     modified['scope'] = 'complete'
                 elif change == 'missing-scope':

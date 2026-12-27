@@ -125,7 +125,7 @@ FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256'})
 
 
 def checked_report(value, product, appearance, scope):
-    insist(value.keys() == CASE_FIELDS and value['schema'] == 'saved-listing-window-v2'
+    insist(value.keys() == CASE_FIELDS and value['schema'] == 'saved-listing-window-v3'
            and (value['product'], value['appearance'], value['scope']) == (product, appearance, scope)
            and value['outcome'] == 'observed' and value['dark'] is (appearance == 'doubled-dark')
            and type(value['defaultFont']) is int and value['defaultFont'] == visit.FONTS[appearance])
@@ -146,7 +146,10 @@ def checked_report(value, product, appearance, scope):
            and any(name.endswith('.js') for name in served) and any(name.endswith('.css') for name in served)
            and all(name in expected and digest == expected[name] for name, digest in served.items()))
     ledger = value['ledger']
-    insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds'}
+    insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds', 'shiftRelease'}
+           and type(ledger['shiftRelease']) is str
+           and ((scope == 'forward' and ledger['shiftRelease'] == 'not-requested')
+                or (scope == 'complete' and ledger['shiftRelease'] in ('reported-up', 'reported-shift')))
            and visit.check_calls(ledger['calls']) and type(ledger['focusIds']) is list
            and len(ledger['focusIds']) == 3 and all(visit.integer(item) for item in ledger['focusIds'])
            and len(set(ledger['focusIds'])) == 3 and visit.check_gestures(ledger['keys'], ledger['focusIds'], scope)

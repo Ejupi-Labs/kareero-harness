@@ -129,7 +129,7 @@ class ComparisonTests(unittest.TestCase):
             for appearance, scope in combinations(compare.APPEARANCES, compare.SCOPES):
                 with self.subTest(product=product, appearance=appearance, scope=scope), tempfile.TemporaryDirectory() as work:
                     folder = Path(work)
-                    visit = {'schema': 'saved-listing-window-v2', 'scope': scope,
+                    visit = {'schema': 'saved-listing-window-v3', 'scope': scope,
                              'product': product, 'appearance': appearance,
                              'inventory': inventory, 'outcome': 'observed'}
                     frames = {name: name.encode() for name in compare.receipt.files_for(scope) if name.endswith('.png')}
@@ -152,12 +152,12 @@ class ComparisonTests(unittest.TestCase):
 
     def test_never_mix_the_other_title_appearance_or_incomplete_views(self):
         inventory = compare.SUBJECTS['changed'][2]
-        visit = {'schema': 'saved-listing-window-v2', 'scope': 'complete',
+        visit = {'schema': 'saved-listing-window-v3', 'scope': 'complete',
                  'product': 'changed', 'appearance': 'light', 'inventory': inventory, 'outcome': 'observed'}
         frames = {name: name.encode() for name in compare.receipt.files_for('complete') if name.endswith('.png')}
         for changes, files in (({'product': 'original'}, frames),
                                ({'scope': 'forward'}, frames),
-                               ({'schema': 'saved-listing-window-v1'}, frames),
+                               ({'schema': 'saved-listing-window-v2'}, frames),
                                ({'appearance': 'doubled-dark'}, frames),
                                ({'inventory': compare.SUBJECTS['original'][2]}, frames),
                                ({'outcome': 'failed'}, frames),
@@ -171,7 +171,7 @@ class ComparisonTests(unittest.TestCase):
 
 
     def test_require_the_exact_forward_end_even_with_a_valid_longer_visit(self):
-        visit = {'schema': 'saved-listing-window-v2', 'scope': 'forward', 'product': 'changed',
+        visit = {'schema': 'saved-listing-window-v3', 'scope': 'forward', 'product': 'changed',
                  'appearance': 'light', 'inventory': compare.SUBJECTS['changed'][2], 'outcome': 'observed'}
         completed = {name: b'frame' for name in compare.receipt.files_for('complete') if name.endswith('.png')}
         for scope in ('forward', 'unexpected'):

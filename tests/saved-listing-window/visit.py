@@ -1,5 +1,11 @@
 """Visit a linked listing using only physical keys in its original window."""
 from collections import Counter
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import time
 
 FRAMES = ('group', 'assess', 'prepare', 'reverse-assess')
 SCOPES = {'forward': FRAMES[:3], 'complete': FRAMES}
@@ -13,10 +19,19 @@ ACTIONS = (('Return', 'group', 'group'), ('Tab', 'group', 'assess'),
 REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
 REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
                     'post-capture-trace', 'final-gestures')
+REVERSE_FLAGS = (('control', 'control'), ('alt', 'alt'), ('meta', 'meta'), ('altGraph', 'alt-graph'),
+                 ('repeat', 'repeat'), ('composing', 'composing'))
 POSITIONAL_REVERSE_FAILURES = ('changed-call', 'time', 'trust-focus', 'modifiers', 'key-name',
-                               'physical-code', 'key-code', 'edge-order', 'owner')
+                               'physical-code', 'key-code', 'edge-order', 'owner', 'shift',
+                               *(reason for _, reason in REVERSE_FLAGS))
+RELEASE_CODES = {0: 'released', 81: 'keys', 82: 'mask', 83: 'unavailable'}
+RELEASE_REASONS = tuple(f'reverse-release-{reason}-4' for reason in ('unavailable', 'keys', 'mask', 'trace'))
 REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
-    f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5))
+    f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5)
+) + RELEASE_REASONS
+DISPLAY = ':86'
+XAUTHORITY = '/visit/home/display.auth'
+X11_LIBRARY = '/usr/lib/x86_64-linux-gnu/libX11.so.6'
 GOAL_READS = ('list_goal_campaign_shortlist', 'get_goal_browser_listings', 'list_goal_manual_listings',
               'list_goal_vacancies', 'get_goal_search', 'return_to_goal_search')
 FONTS = {'light': 16, 'doubled-dark': 32}
@@ -94,9 +109,12 @@ def reverse_issue(edges, before, after, *, start, end, through=4):
         latest = edge['observedAt']
         if edge.get('trusted') is not True or edge.get('focused') is not True:
             return f'reverse-trust-focus-{position}'
-        if edge.get('shift') is not shift or any(edge.get(flag) is not False
-                for flag in ('control', 'alt', 'meta', 'altGraph', 'repeat', 'composing')):
-            return f'reverse-modifiers-{position}'
+        reported_shift = edge.get('shift')
+        if type(reported_shift) is not bool or position != 4 and reported_shift is not shift:
+            return f'reverse-shift-{position}'
+        for flag, reason in REVERSE_FLAGS:
+            if edge.get(flag) is not False:
+                return f'reverse-{reason}-{position}'
         # A browser can omit the logical name when a physical field is wrong.
         # Preserve the physical cause before classifying its logical name.
         if edge.get('code') != code:
@@ -110,8 +128,89 @@ def reverse_issue(edges, before, after, *, start, end, through=4):
     return None if len(edges) == through else 'reverse-event-count'
 
 
+def x11_release_code():
+    """Sample only the private display. Only a fixed exit category leaves this process."""
+    if (os.getuid() != 61004 or os.getgid() != 61004 or os.environ.get('DISPLAY') != DISPLAY
+            or os.environ.get('XAUTHORITY') != XAUTHORITY):
+        return 83
+    x11 = ctypes.CDLL(X11_LIBRARY)
+    display_t = ctypes.c_void_p
+    window_t = ctypes.c_ulong
+    point_t = ctypes.c_int
+    mask_t = ctypes.c_uint
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = display_t
+    x11.XDefaultRootWindow.argtypes = [display_t]
+    x11.XDefaultRootWindow.restype = window_t
+    x11.XQueryKeymap.argtypes = [display_t, ctypes.POINTER(ctypes.c_ubyte)]
+    x11.XQueryKeymap.restype = ctypes.c_int
+    x11.XQueryPointer.argtypes = [display_t, window_t, *([ctypes.POINTER(window_t)] * 2),
+                                  *([ctypes.POINTER(point_t)] * 4), ctypes.POINTER(mask_t)]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XCloseDisplay.argtypes = [display_t]
+    x11.XCloseDisplay.restype = ctypes.c_int
+
+    display = x11.XOpenDisplay(DISPLAY.encode('ascii'))
+    if not display:
+        return 83
+    try:
+        keys = (ctypes.c_ubyte * 32)()
+        root = x11.XDefaultRootWindow(display)
+        returned_root, child = window_t(), window_t()
+        root_x, root_y, local_x, local_y = point_t(), point_t(), point_t(), point_t()
+        mask = mask_t()
+        if x11.XQueryKeymap(display, keys) != 1:
+            return 83
+        if x11.XQueryPointer(display, root, ctypes.byref(returned_root), ctypes.byref(child),
+                             ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(local_x),
+                             ctypes.byref(local_y), ctypes.byref(mask)) != 1 or returned_root.value != root:
+            return 83
+        if any(keys):
+            return 81
+        return 82 if mask.value else 0
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def native_release(deadline):
+    if os.environ.get('DISPLAY') != DISPLAY or os.environ.get('XAUTHORITY') != XAUTHORITY:
+        return 'unavailable'
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 'deadline'
+    try:
+        result = subprocess.run(
+            ('/usr/bin/python3', '-ISB', '/visit/check/visit.py', '--read-shift-release'),
+            env={'DISPLAY': DISPLAY, 'XAUTHORITY': XAUTHORITY, 'LC_ALL': 'C.UTF-8'},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=remaining, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 'deadline'
+    except OSError:
+        return 'unavailable'
+    if time.monotonic() >= deadline:
+        return 'deadline'
+    return RELEASE_CODES.get(result.returncode, 'unavailable')
+
+
+def unchanged_reverse_trace(before, after):
+    if before['observedAt'] > after['observedAt']:
+        return False
+
+    def evidence(ledger):
+        return json.dumps([ledger[field] for field in ('calls', 'count', 'events')],
+                          sort_keys=True, separators=(',', ':'), allow_nan=False)
+    try:
+        # Distinguish true from 1 even in event fields that the edge predicate
+        # does not interpret. The sample clock itself may advance.
+        return evidence(before) == evidence(after)
+    except (TypeError, ValueError):
+        return False
+
+
 def check_edges(edges, key, before, after, *, start, end):
-    """Check all product events of a physical gesture, including original owners."""
+    """Check the product events, independently of the required live release sample."""
     if key == 'shift+Tab':
         return reverse_issue(edges, before, after, start=start, end=end) is None
     if type(edges) is not list or not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
@@ -186,6 +285,7 @@ class Journey:
         self.gestures = []
         self.original = None
         self.calls = None
+        self.shift_release = 'not-requested'
 
     def state(self, reason='document'):
         value = self.ui.read('window.listingVisit?.inspect()')
@@ -254,7 +354,10 @@ class Journey:
             self.ui.require(not ledger['events'], 'reverse-event-count' if reverse else 'ledger')
             start = ledger['observedAt']
 
+        released_trace = None
+
         def reverse_edge(role, position):
+            nonlocal released_trace
             state = self.state(f'reverse-trust-focus-{position}')
             self.shelf(state, role, True, f'reverse-owner-{position}')
             ledger = self.trace(reverse=True, position=position)
@@ -262,6 +365,24 @@ class Journey:
             issue = reverse_issue(ledger['events'], *reverse_owners,
                                   start=start, end=ledger['observedAt'], through=position)
             self.ui.require(issue is None, issue or 'reverse-event-count')
+            if position != 4:
+                return
+            self.ui.owner()
+            result = native_release(self.ui.deadline)
+            self.ui.require(result != 'deadline', 'reverse-time-4')
+            failures = {'keys': 'reverse-release-keys-4', 'mask': 'reverse-release-mask-4'}
+            self.ui.require(result == 'released', failures.get(result, 'reverse-release-unavailable-4'))
+            self.ui.owner()
+            current = self.state('reverse-trust-focus-4')
+            self.shelf(current, 'assess', True, 'reverse-owner-4')
+            self.ui.require(current == state, 'reverse-owner-4')
+            repeated = self.trace(reverse=True, position=4)
+            self.ui.require(repeated['calls'] == self.calls, 'reverse-changed-call-4')
+            issue = reverse_issue(repeated['events'], *reverse_owners, start=start, end=repeated['observedAt'])
+            self.ui.require(issue is None, issue or 'reverse-event-count')
+            self.ui.require(unchanged_reverse_trace(ledger, repeated), 'reverse-release-trace-4')
+            self.ui.require(time.monotonic() < self.ui.deadline, 'reverse-time-4')
+            released_trace = repeated
 
         preflight()
         self.ui.key(key, preflight, reverse_edge if reverse else None)
@@ -279,6 +400,10 @@ class Journey:
             self.ui.require(trace['calls'] == self.calls, 'reverse-changed-call')
             issue = reverse_issue(trace['events'], *reverse_owners, **bounds)
             self.ui.require(issue is None, issue or 'reverse-event-count')
+            self.ui.require(released_trace is not None and unchanged_reverse_trace(released_trace, trace),
+                            'reverse-release-trace-4')
+            self.ui.require(time.monotonic() < self.ui.deadline, 'reverse-time-4')
+            self.shift_release = 'reported-shift' if trace['events'][3]['shift'] else 'reported-up'
         else:
             allowed = check_edges(trace['events'], key, *owners, **bounds)
             if expect is None:
@@ -367,9 +492,20 @@ class Journey:
         focus_ids = [self.original[index] for index in (3, 8, 9)]
         self.ui.require(check_gestures(self.gestures, focus_ids, self.scope),
                         'reverse-final-gestures' if complete else 'ledger')
-        return {'calls': self.calls, 'keys': self.gestures, 'focusIds': focus_ids}
+        self.ui.require(self.shift_release in (('reported-up', 'reported-shift') if complete else ('not-requested',)),
+                        'reverse-final-gestures' if complete else 'ledger')
+        return {'calls': self.calls, 'keys': self.gestures, 'focusIds': focus_ids, 'shiftRelease': self.shift_release}
 
 
 def visit(ui, scope):
     ui.require(type(scope) is str and scope in SCOPES, 'environment')
     return Journey(ui, scope).run()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['--read-shift-release']:
+        sys.exit(83)
+    try:
+        sys.exit(x11_release_code())
+    except (OSError, AttributeError, ValueError):
+        sys.exit(83)
