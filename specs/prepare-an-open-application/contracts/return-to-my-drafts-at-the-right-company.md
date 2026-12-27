@@ -398,3 +398,11 @@ An installed first visit saved the private note and two different drafts. A cold
 On that same keyboard route retain four distinct closed reasons for the existing checks. Use `peer-channel` for the unknown application channel, `peer-history` for the empty drafts cue in the scoped history, `peer-content` for detecting private material or either original introduction there, and `peer-note` for the empty private note on the exact opened region. Keep previous `peer` reports readable. Retain all lower-level refusals and require every check before recording `namesake-empty`.
 
 Keep the same two identities, normal actions, order, bounded reads, deadlines, matching rules and success criteria. Add no observation of private text, identity, tree data, counts, timings or additional screenshots to the result. Test each refusal at its own call site, valid and historical reports, nearby invalid spellings and the unchanged complete path. A more precise reason supplies no evidence for the missing company check.
+
+## Identify whose empty history is on screen
+
+When I open Saved drafts for one company in one goal, I need to know that its own history has finished loading. The existing message can appear outside the named Saved drafts section. A reader entering that section can then miss the difference between a verified empty history and an unverified list.
+
+Place the confirmed empty result visibly inside the active Saved drafts region with the current company and goal. Announce **No drafts saved for this company and goal.** once through one atomic status. Preserve the region heading as the first successful return focus, the current focus rules on paging, and Back to company. Avoid duplicate live updates or a second visible copy. Keep reading, unavailable, interrupted and stale states distinct from a confirmed empty history. Clear any earlier empty result when the person leaves or starts a new read. Keep populated history, pending edits and all writes unchanged.
+
+First exercise the ordinary mounted entry with namesakes and a real empty response. Check the message, status, scope, keyboard return, repeated reads, a populated next visit, unavailability and a late previous reply. Verify no carryover of either the empty result or private details. Keep the installed reader strict and record a new installed result before accepting the end of the visit.
