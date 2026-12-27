@@ -146,6 +146,7 @@ fn save_note_while_dispatch_stays_live(
     const DISPATCH_LIMIT: Duration = Duration::from_secs(3);
     const WORK_LIMIT: Duration = Duration::from_secs(15);
     let (entered, entered_rx) = mpsc::channel();
+    let (permit_probe, permit_probe_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     let (returned, returned_rx) = mpsc::channel();
     let (saved, saved_rx) = mpsc::channel();
@@ -155,7 +156,7 @@ fn save_note_while_dispatch_stays_live(
     experience_store::with_write_pause(
         company,
         move || {
-            if entered.send(()).is_ok() {
+            if entered.send(()).is_ok() && permit_probe.send(()).is_ok() {
                 let _ = release_rx.recv_timeout(WORK_LIMIT);
             }
         },
@@ -170,6 +171,11 @@ fn save_note_while_dispatch_stays_live(
                     }),
                 );
                 let _ = returned.send(());
+                // Only the writer inside the verified store can enable this probe.
+                if permit_probe_rx.recv_timeout(WORK_LIMIT).is_err() {
+                    let _ = finished.send(());
+                    return;
+                }
                 let mut probe = native_request(DISPATCH_PROBE, Value::Null);
                 probe.callback = CallbackFn(2);
                 probe.error = CallbackFn(3);

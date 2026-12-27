@@ -20,11 +20,12 @@ pub(crate) fn with_write_pause<T>(
 ) -> T {
     {
         let mut pauses = PAUSES.lock().unwrap();
-        if pauses.contains_key(&company) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = pauses.entry(company) {
+            slot.insert(Some(Box::new(pause)));
+        } else {
             drop(pauses);
             panic!("a pause is already reserved for this company");
         }
-        pauses.insert(company, Some(Box::new(pause)));
     }
     let _reservation = Reservation(company);
     run()
@@ -33,12 +34,10 @@ pub(crate) fn with_write_pause<T>(
 pub(super) fn before_commit(company: Uuid) {
     // Keep the reservation until the test scope ends, but consume the pause
     // once and never wait for the test while holding the registry lock.
-    let pause = PAUSES
-        .lock()
-        .unwrap()
-        .get_mut(&company)
-        .and_then(Option::take);
-    if let Some(pause) = pause {
-        pause();
+    let pause = PAUSES.lock().unwrap().get_mut(&company).map(Option::take);
+    match pause {
+        Some(Some(wait)) => wait(),
+        Some(None) => panic!("the same note reached the write step twice"),
+        None => (),
     }
 }
