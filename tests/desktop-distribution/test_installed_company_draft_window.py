@@ -1988,7 +1988,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         title = driver.company_heading(driver.ORIGINAL)
         panel = (title, driver.NOTE_REGION)
         inner_fault = fault == 'ancestor observation' and slot_case[1] == 'inner'
-        note_path = (0, 0, 1, 0) if inner_fault else (0, 0, 1)
+        company_path = (0, 0, 0) if fault in ('ancestor observation', 'equal proxies') else (0, 0)
+        note_path = (*company_path, 1, 0) if inner_fault else (*company_path, 1)
         slot_path = (*note_path, 3)
         form_path = (*slot_path, 0) if wrapped else slot_path
         rows = []
@@ -2016,8 +2017,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 child.getIndexInParent.return_value = index
 
         root, _ = native((0,), 'application')
-        company, _ = native((0, 0), 'landmark', driver.COMPANY_REGION)
-        heading, _ = native((0, 0, 0), 'heading', title)
+        frame = native((0, 0), 'frame')[0] if len(company_path) == 3 else None
+        company, _ = native(company_path, 'landmark', driver.COMPANY_REGION)
+        heading, _ = native((*company_path, 0), 'heading', title)
         intermediate = native(note_path[:-1], 'panel')[0] if inner_fault else None
         note, _ = native(note_path, 'landmark', driver.NOTE_REGION)
         note_heading, _ = native((*note_path, 0), 'heading', driver.NOTE_REGION)
@@ -2032,7 +2034,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         field, current = native((*form_path, 1), 'entry', 'Your private note', editable=True)
         save, save_row = native((*form_path, 2), 'push button', 'Save note')
         cancel, _ = native((*form_path, 3), 'push button', 'Cancel')
-        progress, _ = native((0, 0, 2), 'status')
+        progress, _ = native((*company_path, 2), 'status')
         targets = ((employer, (*note_path, 1)), (privacy, (*note_path, 2)))
         if route == 'described':
             current['note_description_targets'] = tuple(identity for identity, _ in targets)
@@ -2055,7 +2057,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
             rows[-1]['path'] = (*note_path[:-1], 1)
         else:
             children(company, heading, note, progress)
-        children(root, company)
+        if frame is None:
+            children(root, company)
+        else:
+            children(root, frame)
+            children(frame, company)
         children(display, root)
         replacement = node(owner=8 if fault == 'foreign replacement' else 7)
         replacement.name = ''
@@ -2232,13 +2238,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         if fault == 'ancestor observation':
             phase, boundary, defect = slot_case
-            target = intermediate if inner_fault else root
+            target = intermediate if inner_fault else frame
 
             def at_boundary():
                 return bool(keys) == (phase == 'after')
 
             if defect in ('replaced', 'skipped'):
-                parent, index = (company, 1) if inner_fault else (display, 0)
+                parent, index = (company, 1) if inner_fault else (root, 0)
                 original = parent.getChildAtIndex.side_effect
                 parent.getChildAtIndex.side_effect = lambda position: (
                     replacement if defect == 'replaced' else None
@@ -2276,7 +2282,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 def __getattr__(self, name):
                     raise AssertionError(f'cached handle was dereferenced for {name}')
 
+            # Start with the captured application. Each descendant must come from its live parent.
             aliases = {record['identity']: Captured(record['identity']) for record in rows}
+            aliases[root] = root
             for record in rows:
                 record['identity'] = aliases[record['identity']]
             for field_name in ('note_description_targets', 'note_form_targets'):
@@ -2310,6 +2318,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'read group state before', 'role before', 'name before')
         before_input |= fault == 'ancestor observation' and slot_case[0] == 'before'
         self.assertEqual(keys, [] if before_input else ['Return'])
+        desktop.pyatspi.Registry.getDesktop.assert_not_called()
+        display.getChildAtIndex.assert_not_called()
+        if fault in ('ancestor observation', 'equal proxies'):
+            inspections = 1 + len(keys)
+            self.assertEqual(root.getChildAtIndex.call_count, inspections)
+            stopped_at_frame = fault == 'ancestor observation' and boundary == 'outer'
+            self.assertEqual(frame.getChildAtIndex.call_count, inspections - int(stopped_at_frame))
         if fault == 'ancestor observation':
             self.assertEqual(waits, [])
             self.assertEqual(target.getState.call_count,
