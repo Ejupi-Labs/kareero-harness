@@ -344,7 +344,7 @@ fn accepted_receipt_time(receipt: &DeliveryReceipt, attempt: &str) -> Result<Off
         || text(&receipt.provider_ref, 256, false, false).as_deref()
             != Ok(receipt.provider_ref.as_str())
         || settled.offset() != UtcOffset::UTC
-        || settled.format(&Rfc3339).as_deref() != Ok(receipt.settled_at.as_str())
+        || settled.format(&Rfc3339).map_err(|_| unavailable())? != receipt.settled_at
     {
         return Err(unavailable());
     }
