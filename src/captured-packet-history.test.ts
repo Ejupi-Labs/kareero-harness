@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApplicationPacket } from './application-packet';
 import { browserAssessmentId, type BrowserListing } from './browser-listings';
 import type { PostingChoice } from './local-assessments';
+import type { AgentPacket } from './local-agent-session';
 import { packetAdapter, type Operation, type PacketContext, type PacketDraft, type Reviewed, type Saved } from './local-packets';
 import type { Fact } from './local-profile-facts';
 
@@ -101,12 +102,12 @@ function fixture() {
   const used = vi.fn<(item: Saved) => void>();
   const back = vi.fn();
   let visit: ReturnType<typeof mountApplicationPacket>;
-  const mount = (origin?: 'direct' | 'agent') => {
+  const mount = (origin?: 'direct' | 'agent', packet: AgentPacket | null = null) => {
     const entry = origin === 'direct' ? { origin: 'goal' as const, listing: capture }
       : origin === 'agent' ? { origin: 'agent' as const, vacancy: {
         id: scope.vacancyId, provider: 'Browser' as const, title: capture.payload.title,
         employer: capture.payload.employer, observedAt: capturedAt,
-      }, packet: null } : undefined;
+      }, packet } : undefined;
     visit = mountApplicationPacket(host, scope, () => { back(); visit.dispose(); },
       packetAdapter(calls), origin === 'direct' ? undefined : used, entry);
     return visit;
@@ -872,6 +873,164 @@ describe('Reading a packet without losing newer work', () => {
     expect(status()).toMatch(/could not|unavailable|failed/i);
     expect(f.inputs('export_application_packet')).toHaveLength(2);
     expect(f.inputs('save_application_packet')).toHaveLength(0);
+  });
+});
+
+describe('Descriptions of saved Browser versions', () => {
+  function agentChoice(saved: Saved): AgentPacket {
+    return {
+      vacancyId: scope.vacancyId,
+      operationId: saved.operation.operationId,
+      version: saved.version,
+      facts: saved.reviewed.facts.map(({ id, revision }) => ({ id, revision })),
+    };
+  }
+
+  function localDescription(f: ReturnType<typeof fixture>, saved: Saved, selected = false) {
+    const name = `Open saved version ${saved.version}`;
+    const action = f.button(name)!;
+    expect(action).toBeDefined();
+    expect(action.textContent).toBe(name);
+    expect(action.getAttribute('aria-label')).toBeNull();
+    expect(action.getAttribute('aria-labelledby')).toBeNull();
+    const row = action.closest('li')!;
+    expect(row).not.toBeNull();
+
+    const references = (action.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+    expect(references).toHaveLength(selected ? 2 : 1);
+    expect(new Set(references).size).toBe(references.length);
+    const targets = references.map((id) => {
+      const nodes = [...document.querySelectorAll<HTMLElement>('[id]')].filter((node) => node.id === id);
+      expect(nodes).toHaveLength(1);
+      const target = nodes[0];
+      expect(target.closest('li')).toBe(row);
+      expect(target.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+      expect(getComputedStyle(target).display).not.toBe('none');
+      expect(getComputedStyle(target).visibility).not.toBe('hidden');
+      expect(target.tabIndex).toBe(-1);
+      expect(target.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull();
+      return target;
+    });
+
+    const [date, selection] = targets;
+    const time = date.querySelector('time')!;
+    expect(time).toBeInstanceOf(HTMLTimeElement);
+    expect(date.textContent).toBe(`${saved === latest ? 'Latest' : 'Saved'} · ${saved.savedAt}`);
+    expect(time.dateTime).toBe(saved.savedAt);
+    expect(time.textContent).toBe(saved.savedAt);
+    expect(row.querySelectorAll('time')).toHaveLength(1);
+    const marker = `Selected in Agent · Version ${saved.version}`;
+    if (selected) {
+      expect(selection.textContent).toBe(marker);
+      expect(date.nextElementSibling).toBe(selection);
+      expect(date.textContent).not.toContain('Selected in Agent');
+      expect(row.textContent?.split(marker)).toHaveLength(2);
+    } else {
+      expect(row.textContent).not.toContain('Selected in Agent');
+    }
+    return { action, references, targets };
+  }
+
+  function descriptions(f: ReturnType<typeof fixture>, selected: Saved | null) {
+    const recent = localDescription(f, latest, selected === latest);
+    const prior = localDescription(f, earlier, selected === earlier);
+    const references = [...recent.references, ...prior.references];
+    expect(new Set(references).size).toBe(references.length);
+    return { recent, prior, references, nodes: [...recent.targets, ...prior.targets] };
+  }
+
+  it.each([earlier, latest])('keeps the visible selected phrase on Version $version through focus and opening the other copy', async (chosen) => {
+    const f = fixture();
+    const mounted = f.mount('agent', agentChoice(chosen));
+    await wait();
+    const before = descriptions(f, chosen);
+
+    // jsdom does not move focus on Tab. Move it after the keyboard event as
+    // the browser would, without activating either Open button.
+    before.prior.action.focus();
+    expect(document.activeElement).toBe(before.prior.action);
+    before.prior.action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+    before.recent.action.focus();
+    expect(document.activeElement).toBe(before.recent.action);
+    descriptions(f, chosen);
+    before.recent.action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    before.prior.action.focus();
+    expect(document.activeElement).toBe(before.prior.action);
+    descriptions(f, chosen);
+    expect(f.calls.mock.calls).toEqual([['get_packet_context', { input: scope }]]);
+    expect(f.used).not.toHaveBeenCalled();
+
+    const chosenPhrases = chosen === earlier ? before.prior.targets : before.recent.targets;
+    for (const phrase of chosenPhrases) {
+      const selection = document.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(phrase);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      expect(selection.toString()).toBe(phrase.textContent);
+      selection.removeAllRanges();
+    }
+
+    const other = chosen === earlier ? latest : earlier;
+    await f.openVersion(other.version);
+    expect(f.host.textContent).toContain(other.reviewed.documents.letter[0].text);
+    expect(f.host.textContent).not.toContain(chosen.reviewed.documents.letter[0].text);
+    const after = descriptions(f, chosen);
+    for (const node of before.nodes) expect(node.isConnected).toBe(false);
+    for (const id of before.references) {
+      expect(document.getElementById(id)).toBeNull();
+      expect(after.references).not.toContain(id);
+    }
+    expect(f.inputs('get_application_packet')).toEqual([{ ...scope, operationId: other.operation.operationId }]);
+    expect(f.calls.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_application_packet']);
+    expect(f.used).not.toHaveBeenCalled();
+    mounted.dispose();
+  });
+
+  it('gives both dates in Direct and in a new Agent visit with no saved choice', async () => {
+    const f = fixture();
+    const agent = f.mount('agent', agentChoice(latest));
+    await wait();
+    const old = descriptions(f, latest);
+    agent.dispose();
+
+    const direct = f.mount('direct');
+    await wait();
+    const directRows = descriptions(f, null);
+    expect(f.host.textContent).not.toContain('The version selected in this session could not be confirmed.');
+    for (const id of old.references) expect(document.getElementById(id)).toBeNull();
+    direct.dispose();
+
+    const newAgent = f.mount('agent');
+    await wait();
+    descriptions(f, null);
+    expect(f.host.textContent).not.toContain('The version selected in this session could not be confirmed.');
+    for (const id of directRows.references) expect(document.getElementById(id)).toBeNull();
+    expect(f.calls.mock.calls.map(([command]) => command)).toEqual(Array(3).fill('get_packet_context'));
+    expect(f.used).not.toHaveBeenCalled();
+    newAgent.dispose();
+  });
+
+  it('keeps the date descriptions and the existing warning for an unconfirmed operation or opened fact binding', async () => {
+    const f = fixture();
+    const message = 'The version selected in this session could not be confirmed.';
+    const crossed = f.mount('agent', { ...agentChoice(earlier), operationId: latest.operation.operationId });
+    await wait();
+    descriptions(f, null);
+    expect(f.host.textContent?.split(message)).toHaveLength(2);
+    crossed.dispose();
+
+    const unconfirmed = f.mount('agent', { ...agentChoice(earlier), facts: [{ id: mapped.id, revision: uuid(99) }] });
+    await wait();
+    await f.openVersion(1);
+    expect(f.host.textContent).toContain(earlier.reviewed.documents.letter[0].text);
+    descriptions(f, null);
+    expect(f.host.textContent?.split(message)).toHaveLength(2);
+    expect(f.calls.mock.calls.map(([command]) => command)).toEqual([
+      'get_packet_context', 'get_packet_context', 'get_application_packet',
+    ]);
+    expect(f.used).not.toHaveBeenCalled();
+    unconfirmed.dispose();
   });
 });
 

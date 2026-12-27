@@ -707,9 +707,19 @@ export function mountApplicationPacket(
         open.setAttribute('data-packet-saved-version', '');
         const date = el('time', item.savedAt);
         date.dateTime = item.savedAt;
-        const caption = el('span', index === 0 ? 'Latest · ' : 'Saved · ');
-        caption.append(date);
-        if (item.version === selected) caption.append(el('strong', 'Selected in Agent · Version ' + selected));
+        const caption = el('span');
+        const savedDate = el('span', index === 0 ? 'Latest · ' : 'Saved · ');
+        savedDate.id = 'application-packet-saved-date-' + ++nextPacketLabel;
+        savedDate.append(date);
+        caption.append(savedDate);
+        const descriptions = [savedDate.id];
+        if (item.version === selected) {
+          const marker = el('strong', 'Selected in Agent · Version ' + selected);
+          marker.id = 'application-packet-selected-version-' + ++nextPacketLabel;
+          caption.append(marker);
+          descriptions.push(marker.id);
+        }
+        open.setAttribute('aria-describedby', descriptions.join(' '));
         row.append(caption);
       }
       versions.append(row);
