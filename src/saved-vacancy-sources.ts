@@ -44,7 +44,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   const displayed = new Map<string, { key: string; article: HTMLElement; position: (index: number) => void }>();
   let listWarning = '';
   let prompt: HTMLElement | undefined;
-  let pending = false;
+  let pending: SourceLibraryInput['operation'] | undefined;
   let needsRefresh = false;
   let revision = 0;
   let reading = 0;
@@ -102,11 +102,11 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   }, { signal });
 
   async function visit(input: SourceLibraryInput, status: HTMLElement, progress: string) {
-    pending = true;
+    pending = input.operation;
     showAvailability();
     announce(status, progress);
     const reply = await request(input);
-    pending = false;
+    pending = undefined;
     if (signal.aborted || !section.isConnected) return;
     if (reply.state === 'unconfirmed' || reply.state === 'stale') needsRefresh = true;
     showAvailability();
@@ -331,7 +331,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       }
       reading++;
     } else if (!needsRefresh) {
-      if (pending) queuedList = true;
+      if (pending === 'save') queuedList = true;
       else if (!entries || savedOutsideList) void load();
     }
   }, { signal });
