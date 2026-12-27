@@ -6,6 +6,7 @@ import { createRetainedSearchRequests } from './retained-search-requests';
 import { createRetainedSearchActions } from './retained-search-actions';
 import { createRetainedDestinationChecks } from './retained-destination-checks';
 import { briefFields, createVacancyAdapter } from './vacancy-reads';
+import { focusWithoutMovingReadingPosition } from './workspace-focus';
 
 const id = (n: number) => '87000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const goal = { id: id(1), title: 'Water quality in Basel', aim: null, createdAt: '2026-09-24T10:01:00.123456Z' };
@@ -49,7 +50,7 @@ const journeyResult = {
   }],
 };
 
-function openApp(recovery = false) {
+function openApp(recovery = false, agentSession = session) {
   let confirmed = false;
   let saved = false, forgotten = false;
   const direct = id(10), person = id(11), child = id(12), returned = id(13), reopened = id(14);
@@ -58,7 +59,7 @@ function openApp(recovery = false) {
   const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     const input = args?.input as { entry: string };
     if (command === 'open_saved_goal_entry') return { entry: directEntries.shift(), goal };
-    if (command === 'enter_person_agent') return { entry: agentEntries.shift(), session };
+    if (command === 'enter_person_agent') return { entry: agentEntries.shift(), session: agentSession };
     if (command === 'enter_agent_panta_search') return child;
     if (command === 'leave_saved_goal_entry') return null;
     if (![direct, child, reopened].includes(input.entry)) throw new Error('Not a person search entry');
@@ -112,7 +113,7 @@ function openApp(recovery = false) {
       get: async () => ({ ok: true, value: goal }),
       create: async () => { throw new Error('New goal'); },
     },
-    agentAdapter: createAgentAdapter(async () => session),
+    agentAdapter: createAgentAdapter(async () => agentSession),
     readAgentChoices: async () => ({ accounts: [], models: [] }),
     vacancyAdapter: createVacancyAdapter(unretained), retainedInvoke: native,
     retainedSearch: entry => createRetainedSearchRequests(entry, native),
@@ -234,4 +235,141 @@ it.each(['Opportunities', 'Agent'])('checks the saved item from %s after its rep
     ['check_retained_destination', { entry: end, operation: savedOperation }],
   ]);
   expect(app.unretained.mock.calls.every(([command]) => command === 'list_goal_vacancies')).toBe(true);
+});
+
+const agentChoiceLabels = [
+  'Search saved vacancies before asking the model',
+  'Include the saved session note',
+  'Include the selected saved vacancy',
+] as const;
+
+async function openAgentChoices() {
+  const vacancy = { id: 'fixture-saved-job', title: 'Water workshop vacancy', employer: 'Synthetic workshop',
+    provider: 'Panta', observedAt: goal.createdAt };
+  const app = openApp(false, {
+    ...session, vacancies: [vacancy],
+    context: { note: 'Original synthetic note', selectedVacancy: vacancy, selectedVacancyId: vacancy.id },
+  });
+  await flush();
+  app.root.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+  await flush();
+  await app.choose('Open agent session');
+  const choices = agentChoiceLabels.map(name => {
+    const labels = [...app.root.querySelectorAll<HTMLLabelElement>('.agent-session label')]
+      .filter(label => label.textContent === name);
+    expect(labels).toHaveLength(1);
+    const [label] = labels;
+    const input = label.control as HTMLInputElement;
+    expect(input?.type).toBe('checkbox');
+    expect(input.disabled).toBe(false);
+    expect(input.checked).toBe(false);
+    expect(input.labels?.length).toBe(1);
+    const row = label.parentElement!;
+    expect(input.parentElement).toBe(row);
+    return { input, label, row };
+  });
+  return { ...app, choices };
+}
+
+function choiceViewport(choice: Awaited<ReturnType<typeof openAgentChoices>>['choices'][number],
+                        rowBounds: [number, number], controlBounds: [number, number]) {
+  const oldViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  const oldScroll = Object.getOwnPropertyDescriptor(window, 'scrollY');
+  let top = 200;
+  const viewport = { offsetTop: 37, height: 480, width: 600 };
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => top });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(request => {
+    if (typeof request === 'object' && typeof request.top === 'number') top = request.top;
+  });
+  const geometry = (bounds: [number, number], x: number, width: number) => () =>
+    new DOMRect(x, bounds[0] - (top - 200), width, bounds[1] - bounds[0]);
+  const rowRect = vi.spyOn(choice.row, 'getBoundingClientRect').mockImplementation(geometry(rowBounds, 32, 465));
+  const boxRect = vi.spyOn(choice.input, 'getBoundingClientRect').mockImplementation(geometry(controlBounds, 32, 18));
+  const labelRect = vi.spyOn(choice.label, 'getBoundingClientRect').mockImplementation(geometry(rowBounds, 60, 437));
+  dispose.push(() => {
+    for (const stub of [scroll, rowRect, boxRect, labelRect]) stub.mockRestore();
+    if (oldViewport) Object.defineProperty(window, 'visualViewport', oldViewport);
+    else Reflect.deleteProperty(window, 'visualViewport');
+    if (oldScroll) Object.defineProperty(window, 'scrollY', oldScroll);
+    else Reflect.deleteProperty(window, 'scrollY');
+  });
+  return { scroll, viewport, manuallyScroll: (next: number) => {
+    top = next;
+    window.dispatchEvent(new Event('scroll'));
+  } };
+}
+
+it.each(agentChoiceLabels)('minimally reveals the complete wrapped Agent choice %s', async label => {
+  const { choices } = await openAgentChoices();
+  const choice = choices[agentChoiceLabels.indexOf(label)]!;
+  const { scroll } = choiceViewport(choice, [460, 534], [470, 488]);
+  const onFocus = vi.fn();
+  choice.input.addEventListener('focus', onFocus);
+  choice.input.focus({ preventScroll: true });
+  await flush();
+  expect(scroll.mock.calls).toEqual([[{ top: 227, behavior: 'instant' }]]);
+  expect(choice.label.getBoundingClientRect().bottom + 10).toBe(517);
+  expect(document.activeElement).toBe(choice.input);
+  expect(onFocus).toHaveBeenCalledTimes(1);
+  expect(choices.map(({ input }) => input.checked)).toEqual([false, false, false]);
+});
+
+it.each([
+  { name: 'fully visible', row: [115, 186], control: [125, 143], expected: [] },
+  { name: 'too tall to fit', row: [40, 584], control: [495, 515], expected: [208] },
+  { name: 'clipped at the upper offset edge', row: [31, 127], control: [65, 83], expected: [184] },
+] as const)('uses the existing smallest reveal for an Agent choice that is $name', async ({ row, control, expected }) => {
+  const { choices } = await openAgentChoices();
+  const choice = choices[2]!;
+  const { scroll } = choiceViewport(choice, [...row], [...control]);
+  choice.input.focus({ preventScroll: true });
+  await flush();
+  expect(scroll.mock.calls).toEqual(expected.map(top => [{ top, behavior: 'instant' }]));
+  expect(document.activeElement).toBe(choice.input);
+  expect(choice.input.checked).toBe(false);
+});
+
+it('does not reveal an Agent choice after a newer target owns focus', async () => {
+  const { choices, root } = await openAgentChoices();
+  const choice = choices[2]!;
+  const next = root.querySelector<HTMLTextAreaElement>('#agent-instruction')!;
+  const { scroll } = choiceViewport(choice, [460, 534], [470, 488]);
+  choice.input.focus({ preventScroll: true });
+  next.focus({ preventScroll: true });
+  await flush();
+  expect(scroll).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(next);
+});
+
+it.each([false, true])('preserves deliberate Agent reading position on resize after scroll %s', async moved => {
+  const { choices } = await openAgentChoices();
+  const choice = choices[2]!;
+  const { scroll, viewport, manuallyScroll } = choiceViewport(choice, [425, 484], [437, 455]);
+  choice.input.focus({ preventScroll: true });
+  await flush();
+  expect(scroll).not.toHaveBeenCalled();
+  if (moved) manuallyScroll(185);
+  viewport.height = 420;
+  window.dispatchEvent(new Event('resize'));
+  await flush();
+  expect(scroll.mock.calls).toEqual(moved ? [] : [[{ top: 237, behavior: 'instant' }]]);
+  expect(document.activeElement).toBe(choice.input);
+});
+
+it('passively restores an Agent checkbox without scrolling or collapsing the selected label', async () => {
+  const { choices } = await openAgentChoices();
+  const choice = choices[2]!;
+  const { scroll, viewport } = choiceViewport(choice, [460, 534], [470, 488]);
+  const selected = document.getSelection()!;
+  const text = choice.label.firstChild!;
+  selected.setBaseAndExtent(text, 0, text, 7);
+  focusWithoutMovingReadingPosition(choice.input);
+  await flush();
+  viewport.height = 420;
+  window.dispatchEvent(new Event('resize'));
+  expect(scroll).not.toHaveBeenCalled();
+  expect(selected.anchorNode).toBe(text);
+  expect(selected.toString()).toBe('Include');
+  expect(document.activeElement).toBe(choice.input);
 });
