@@ -50,6 +50,8 @@ export function watchSavedPacketCvPress(host: HTMLElement) {
 
 type ReaderOptions = {
   slot: HTMLElement;
+  surface: HTMLElement;
+  receiptCurrent(panel: HTMLElement): boolean;
   opener: HTMLButtonElement;
   reference: SavedPacketCvReference;
   service: SavedPacketCvService;
@@ -374,7 +376,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       if (result.state === 'unavailable') { unavailable(result.reason); return; }
       if (result.state !== 'ready') { refusal(); return; }
       receiptView = presentPacketHistoryReceipt({
-        reader: panel, check, receipt: result, current: stillHere, position,
+        reader: panel, surface: options.surface, check, receipt: result, current: stillHere, position,
+        suspended: () => !owner.signal.aborted && original === confirmed && inspectionAction === check &&
+          options.receiptCurrent(panel),
         onClose() {
           receiptView = undefined;
           forgetReceipt();

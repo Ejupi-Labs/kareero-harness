@@ -7,6 +7,8 @@ type Receipt = Extract<PacketHistoryReceipt, { state: 'ready' }>;
 
 type Visit = {
   reader: HTMLElement;
+  surface: HTMLElement;
+  suspended(): boolean;
   check: HTMLButtonElement;
   receipt: Receipt;
   position: ReturnType<typeof captureDocumentScroll>;
@@ -15,12 +17,12 @@ type Visit = {
 };
 
 /** History owns a fresh file check. The packet supplies only the return destination. */
-export function presentPacketHistoryReceipt({ reader, check, receipt, current, onClose, position }: Visit) {
+export function presentPacketHistoryReceipt({ reader, surface, suspended, check, receipt, current, onClose, position }: Visit) {
   const doc = reader.ownerDocument;
-  const view = doc.createElement('section'), heading = doc.createElement('h3');
+  const view = doc.createElement('section'), heading = doc.createElement('h1');
   const context = doc.createElement('p'), identity = doc.createElement('p');
   const { filename, fileVersionId } = receipt.selection.document;
-  view.className = 'saved-packet-cv-reader';
+  view.className = 'profile packet-history-receipt';
   view.dataset.packetCvReceipt = '';
   heading.tabIndex = -1;
   heading.textContent = 'Saved CV receipt';
@@ -34,9 +36,9 @@ export function presentPacketHistoryReceipt({ reader, check, receipt, current, o
   back.textContent = 'Back to saved CV';
   back.dataset.packetCvAction = 'close-receipt';
   back.className = 'button button-secondary';
-  let closed = false;
+  let closed = false, suspendedHere = false;
   function active() {
-    return !closed && current() && reader.hidden && reader.nextElementSibling === view &&
+    return !closed && suspended() && surface.nextElementSibling === view &&
       view.isConnected && !view.closest('[hidden], [inert], [aria-hidden=true]');
   }
   const control = savedCvReceiptControl(doc, receipt.selection, active);
@@ -48,7 +50,10 @@ export function presentPacketHistoryReceipt({ reader, check, receipt, current, o
     closed = true;
     control.close();
     view.remove();
-    reader.hidden = false;
+    if (suspendedHere) {
+      surface.hidden = false;
+      surface.removeAttribute('inert');
+    }
     onClose();
     if (!mayReturn || !current() || !reader.contains(check)) return;
     focusWithoutMovingReadingPosition(check);
@@ -61,8 +66,14 @@ export function presentPacketHistoryReceipt({ reader, check, receipt, current, o
   };
   return {
     show() {
-      reader.after(view);
-      reader.hidden = true;
+      if (!current() || !surface.contains(reader) || surface.closest('[hidden], [inert], [aria-hidden=true]')) {
+        close();
+        return;
+      }
+      surface.after(view);
+      suspendedHere = true;
+      surface.hidden = true;
+      surface.setAttribute('inert', '');
       if (!active()) { close(); return; }
       focusWithoutMovingReadingPosition(heading);
       if (active() && doc.activeElement === heading) revealSavedCvControl(heading);
