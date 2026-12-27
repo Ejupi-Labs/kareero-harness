@@ -117,7 +117,8 @@ describe('Vacancy sources from Settings', () => {
     const { call } = await mount();
     fromSettings();
     expect(document.activeElement).toBe(trial().querySelector('h1'));
-    expect(trial().textContent).toContain('Nothing is connected or saved');
+    expect(trial().textContent).toContain('Checking alone saves nothing and connects to no service.');
+    expect(trial().querySelector('.saved-sources')?.hasAttribute('open')).toBe(false);
     expect(mode('supplied').checked).toBe(true);
     expect(field('definition').labels?.[0].textContent).toBe('Source definition');
     expect(field('pages').labels?.[0].textContent).toBe('Sample pages');

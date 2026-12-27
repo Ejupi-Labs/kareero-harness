@@ -1,4 +1,5 @@
 import './vacancy-source-trial.css';
+import { mountSavedSources } from './saved-vacancy-sources';
 import maintenanceDefinition from '../specs/try-a-vacancy-source/examples/maintenance-definition.json?raw';
 import maintenancePages from '../specs/try-a-vacancy-source/examples/community.json?raw';
 import hotelPages from '../specs/try-a-vacancy-source/examples/generated.json?raw';
@@ -137,7 +138,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   section.dataset.mode = 'supplied';
   section.innerHTML = `
     <h1 tabindex="-1" data-focus="vacancy-sources-heading">Vacancy sources</h1>
-    <p class="intro">Check how a source reads sample vacancies. Nothing is connected or saved.</p>
+    <p class="intro">Check how a source reads sample vacancies. Checking alone saves nothing and connects to no service.</p>
     <fieldset class="source-trial-modes">
       <legend>How would you like to try a source?</legend>
       <label><input type="radio" name="vacancy-source-mode" value="supplied" checked> Check a definition</label>
@@ -186,10 +187,35 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   let problemField: keyof typeof fields | undefined;
   let openingDisplay: OpeningDisplay | undefined;
 
+  function sourceInput(): SourceInput {
+    return mode === 'supplied' ? { mode, definition: definition.value, pages: pages.value }
+      : { mode, name: name.value, pages: pages.value };
+  }
+
+  const saved = mountSavedSources(section, {
+    draft: () => JSON.stringify([mode, definition.value, name.value, pages.value]),
+    hasWork: () => Boolean(definition.value || name.value || pages.value || pending || output.childElementCount),
+    use(source) {
+      mode = 'supplied';
+      section.dataset.mode = mode;
+      section.querySelector<HTMLInputElement>('input[name="vacancy-source-mode"][value="supplied"]')!.checked = true;
+      definition.parentElement!.hidden = false;
+      name.parentElement!.hidden = true;
+      name.value = '';
+      definition.value = JSON.stringify(source, null, 2);
+      pages.value = '';
+      resumeEditing.delete(definition);
+      resumeEditing.delete(pages);
+      invalidate();
+      focusWorkspaceControl(pages, pages.parentElement);
+    },
+  }, lifecycle.signal, options.call);
+
   function updateExample() {
     example.hidden = pages.value !== '' || (mode === 'supplied' ? definition.value !== '' : name.value !== '');
   }
   function clearResult(keepPrevious = false) {
+    saved.changed();
     if (keepPrevious && openingDisplay) {
       for (const child of Array.from(output.children)) {
         if (child !== openingDisplay.section) child.remove();
@@ -266,7 +292,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     if (result.generatedDefinition !== undefined) {
       const label = element('label', 'Reusable definition');
       label.htmlFor = 'vacancy-source-proposal';
-      const hint = element('p', 'Copy this JSON into a new trial under Check a definition.', 'hint');
+      const hint = element('p', 'You can also copy this JSON into Check a definition for another trial.', 'hint');
       hint.id = 'vacancy-source-proposal-hint';
       const proposal = element('textarea');
       proposal.id = 'vacancy-source-proposal';
@@ -316,10 +342,16 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     const selection = doc.getSelection();
     if (preserveVisible || top < viewportTop || (selection?.isCollapsed === false && list.contains(selection.anchorNode))) return top;
   }
-  function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, prepared: OpeningDisplay | undefined, readingTop?: number) {
+  function showDetails(fresh: DocumentFragment, result: SourcePreview | undefined, prepared: OpeningDisplay | undefined, input: SourceInput, readingTop?: number) {
     if (result) {
       const metadata = definitionDetails(result);
-      if (metadata) fresh.append(metadata);
+      if (metadata) {
+        if (result.coverage === 'complete' && result.definition && !result.diagnostic && result.openings.length > 0 &&
+            result.counts.openings === result.openings.length && JSON.stringify(sourceInput()) === JSON.stringify(input)) {
+          saved.offerSave(metadata, input, result.definition);
+        }
+        fresh.append(metadata);
+      }
     }
     if (openingDisplay && openingDisplay === prepared) {
       const { section, heading, list } = openingDisplay;
@@ -356,7 +388,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       view.scrollTo({ top: view.scrollY + bounds.top - (viewport?.offsetTop ?? 0) - clearance, behavior: 'instant' });
     }
   }
-  function showResult({ result, openings }: PreparedResult, ownsReading: boolean, readingTop?: number) {
+  function showResult({ result, openings }: PreparedResult, ownsReading: boolean, input: SourceInput, readingTop?: number) {
     const problem = result?.diagnostic;
     let text = 'Kareero could not check the sample. Try again.';
     if (result?.state === 'invalid') text = `Sample could not be checked. ${diagnosticText(result.diagnostic)}`;
@@ -387,7 +419,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
     } else if (result.mode === 'supplied') {
       fresh.append(resultAction(editLabels.pages, 'edit-vacancy-source-pages', () => focusWorkspaceControl(pages, pages.parentElement)));
     }
-    showDetails(fresh, result?.state === 'preview' ? result : undefined, openings, readingTop);
+    showDetails(fresh, result?.state === 'preview' ? result : undefined, openings, input, readingTop);
     if (ownsReading) focusOutcome(summary);
   }
   function clickPress(event: MouseEvent) {
@@ -395,6 +427,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
   }
   function start(press?: CheckPress) {
     if (pending || lifecycle.signal.aborted || !section.isConnected) return;
+    const input = sourceInput();
     clearResult(true);
     check.setAttribute('aria-disabled', 'true');
     // Lay out the shorter page before recording the reader's scroll position.
@@ -425,7 +458,7 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       if (owns && waitingForRelease) return;
       const readingTop = !owns && openingDisplay ? listReadingTop(openingDisplay.list, readPreviousList) : undefined;
       clearPending();
-      showResult(reply, owns, readingTop);
+      showResult(reply, owns, input, readingTop);
     }
     function releaseReading() {
       reading = false;
@@ -604,9 +637,6 @@ export function mountVacancySourceTrial(host: HTMLElement, options: {
       }
     }
     pending.progressFrame = view.requestAnimationFrame(paintProgress);
-    const input: SourceInput = mode === 'supplied'
-      ? { mode, definition: definition.value, pages: pages.value }
-      : { mode, name: name.value, pages: pages.value };
     void preview(input).then(receive);
   }
   // WebKit can reveal only the first line of a textarea on Tab. Adjust the

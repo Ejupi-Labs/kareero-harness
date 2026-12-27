@@ -107,15 +107,18 @@ export function createSavedSourceLibrary(call: Invoke = invoke) {
     const failure: SourceLibraryResult = {
       state: input.operation === 'remove' || input.operation === 'save' ? 'unconfirmed' : 'unavailable',
     };
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let release: (() => void) | undefined;
     try {
-      const timeout = new Promise<undefined>(done => { timer = setTimeout(done, 15_000); });
+      const timeout = new Promise<undefined>(done => {
+        const timer = setTimeout(() => done(undefined), 15_000);
+        release = () => clearTimeout(timer);
+      });
       const reply = await Promise.race([call('visit_saved_vacancy_sources', { input }), timeout]);
       return confirmed(input, reply) ?? failure;
     } catch {
       return failure;
     } finally {
-      clearTimeout(timer);
+      release?.();
     }
   };
 }
