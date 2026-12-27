@@ -263,6 +263,10 @@ it('requires explicit team attribution instead of promoting the official excerpt
   change('Quotation', timing.quote);
   change('Consulted on', timing.accessed);
   button('Review changes').click();
+  expect(api.review).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Choose the direction of the evidence.');
+  change('Direction', 'supports');
+  button('Review changes').click();
   await vi.waitFor(() => expect(api.review).toHaveBeenCalledExactlyOnceWith({
     kind: 'add', criterion: 'shifts', direction: 'supports', source: { kind: 'personal', ...timing },
   }));
