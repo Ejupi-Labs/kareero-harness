@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import re
+import time
 
 from installed_applicant_check import CheckFailure, require
 import installed_company_draft_window as draft
