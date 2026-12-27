@@ -131,6 +131,18 @@ def _expose_marker(data):
     return _replace(data, MARKER_FUNCTION, b"pub(super) " + MARKER_FUNCTION)
 
 
+def _expose_verified(data):
+    _require(hashlib.sha256(data).hexdigest() == "985ec8c925d24e2c17aa71f8a0dd2b1137f04d8b7dfee942549a79f84d14a29e")
+    return _replace(data, b"    pub(super) fn verified(",
+                    b"    pub(in crate::retained_search) fn verified(")
+
+
+def _expose_admission(data):
+    _require(hashlib.sha256(data).hexdigest() == "b16fcf24d0a1891c4fee766822cf10f8922f33820bec3b4a9279d8bebb5fb9c1")
+    return _replace(data, b"pub(super) use worker::{CompletedRead, IssuedRead};",
+                    b"pub(super) use worker::{AdmittedRead, CompletedRead, IssuedRead};")
+
+
 def _derivative(inputs):
     files = {path: data for path, data in inputs.items() if not path.startswith(FIXTURES + "/")}
     storage = f"{STORAGE}/src"
@@ -174,6 +186,10 @@ def _derivative(inputs):
     files[linux] = _replace(files[linux], test_module, export.encode() + test_module)
     settlement = f"{PROVIDER}/src/retained_settlement.rs"
     files[settlement] = _expose_marker(files[settlement])
+    worker = f"{PROVIDER}/src/retained_next_read.rs"
+    progression = f"{PROVIDER}/src/retained_progression.rs"
+    files[worker] = _expose_verified(files[worker])
+    files[progression] = _expose_admission(files[progression])
     for name, destination in INJECTIONS.items():
         path = f"{PROVIDER}/{destination}"
         _require(path not in files)
