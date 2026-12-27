@@ -317,9 +317,11 @@ export function mountGoalBrowserListings(
     // Keep the original button and its focus outline. For long listings, include
     // the title, distinguishing caption and actions only when they fit with it.
     const height = view.visualViewport?.height ?? view.innerHeight;
-    const span = first.getBoundingClientRect().bottom - toggle.getBoundingClientRect().top;
+    const buttonTop = toggle.getBoundingClientRect().top;
+    const fits = (element: HTMLElement) => element.getBoundingClientRect().bottom - buttonTop + 20 <= height;
     const decision = first.querySelector<HTMLElement>(':scope > [data-focus-context]');
-    revealWorkspaceControl(toggle, span + 20 <= height ? first : decision);
+    const context = fits(first) ? first : decision && fits(decision) ? decision : null;
+    revealWorkspaceControl(toggle, context);
   });
 
   function renderRow(item: BrowserListing, label: string) {
