@@ -1,0 +1,17 @@
+# See the choices that shape a company comparison
+
+For #137. The [installed visit](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/52101893610/job/161104582959) on `9b9ebaf9` reached the correct goal, both drafts and the initial empty comparison. It stopped before confirming the two proposed criteria. Keep that failure open. The existing closed selectors conceal the scale and the scope alternatives. The installed control expects an ordered native inventory before the first arrow. The receipt cannot distinguish this step from wording, other choices, submission or the review projection.
+
+## Editing
+
+Keep the wording first. Give each short scope and importance scale a visible label with the original number, a unique programmatic association and its own native single-selection list. Show both scopes and all three weights without opening a popup. Keep the existing option text, order, values and initial selections. Arrange choices side by side only when space allows. Preserve reading order, visible focus, contrast and the full weight explanation in a compact or enlarged window. A named team reveals its own name field in sequence. Reordering, adding and removing questions retain the corresponding choices and wording and direct focus to the same intended control as before. Preserve the limit and current checks.
+
+Use the same named native single-selection pattern for the criterion, direction, source and current comparison filter. Bound longer lists to at most four visible rows with native scrolling and provide a wrapping view of the full selected criterion or filter outside its accessible name. Keep the selected value and the visible account synchronized through local changes, replacement options, refresh and reconciliation. Prevent a stale official option after switching to a team or losing eligibility. Keep keyboard and pointer access. Selection alone cannot submit, authorize or persist anything. Preserve prior content, compatibility and the separate review and explicit Save, then reopen.
+
+## Installed evidence
+
+Retain every existing native read, selection witness, owner, focus requirement, refusal, deadline, single input and prior success predicate. Give each step in the first criteria review a fixed failure reason covering Set, first wording, first weight, add, second wording, second scope, team name, second weight, submit with its existing full validation, and review arrival with its full projection. Classify just the first failing action. Do not retain text, event details, exception messages, identities or indices. A summary failure remains valid. Accept each new reason solely with the exact previous observation prefix and existing evidence set at the criteria review. Keep all other phases and journeys unchanged. A failure never permits a new input, read retry or later Save.
+
+## Proof
+
+Start with failing renderer tests on the existing collapsed choices and missing feedback. Exercise explicit names, preserved values after moves and refresh, correct rows, long text and empty selection, official-source withdrawal, changing scope and preserving the editor through review. Check every new reason, wrong phase and success. Run the existing mounted and installed controls. Review before and after frames at 960 by 700 and 600 by 480 including doubled text, both themes, keyboard and pointer, and the supported speech route. Verify both questions and explicit saves through comparison and cold reopening. Keep installation, visual, speech and platform results separate until each is observed.
