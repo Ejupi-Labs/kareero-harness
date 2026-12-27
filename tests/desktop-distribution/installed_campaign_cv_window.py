@@ -96,9 +96,17 @@ CONFIRMATION_DOCUMENT_GUARDS = frozenset({
     'ancestry-nested', 'ancestry-depth', 'final-changed',
 }) | frozenset(f'{edge}-{guard}' for edge in ('before', 'after')
               for guard in ('role', 'visibility', 'parent', 'application', 'owner'))
+CONFIRMATION_TIMEOUT_STAGES = (
+    ('dispatch',), ('no-gain',), ('queued',), ('missing-source',), ('prior-confirmation',),
+    ('state-unavailable', 'defunct', 'unfocused', 'invisible', 'not-showing'),
+    ('text-unavailable', 'wording'), ('ancestry',),
+)
 WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail in (
     'setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown',
 )) | frozenset(
+    'word-copy-confirm-event-timeout-' + reason
+    for stage in CONFIRMATION_TIMEOUT_STAGES for reason in stage
+) | frozenset(
     'word-copy-confirm-document-' + guard for guard in CONFIRMATION_DOCUMENT_GUARDS
 ) | frozenset(
     f'word-copy-confirm-{stage}-{guard}'

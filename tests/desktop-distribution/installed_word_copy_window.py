@@ -714,6 +714,8 @@ class ReaderConfirmation:
     """Wait for one owned focus transition without reading the whole native tree in its callback."""
 
     EVENT = 'object:state-changed:focused'
+    TIMEOUT_DEPTH = {reason: depth for depth, stage in enumerate(cv.CONFIRMATION_TIMEOUT_STAGES)
+                     for reason in stage}
 
     def __init__(self, journey, tree, chosen):
         self.journey = journey
@@ -743,14 +745,26 @@ class ReaderConfirmation:
         self.queue = deque()
         self.armed = False
         self.failed = False
+        self.timeout_stage = "dispatch"
 
     @staticmethod
     def need(condition, detail):
         if not condition:
             raise cv.WordConfirmationFailure(detail)
 
+    def observed(self, stage):
+        # Stage ties keep the first observation, even if a later gain has a
+        # different unmet state or text predicate.
+        if self.TIMEOUT_DEPTH[stage] > self.TIMEOUT_DEPTH[self.timeout_stage]:
+            self.timeout_stage = stage
+
     def budget(self, detail='read-timeout'):
-        self.need(time.monotonic() < self.deadline, detail)
+        if not time.monotonic() < self.deadline:
+            if detail == 'event-timeout':
+                if self.queue:
+                    self.observed('queued')
+                detail += '-' + self.timeout_stage
+            self.need(False, detail)
 
     def current(self, boundary):
         edge = 'after' if boundary == 'event' else 'before'
@@ -836,27 +850,41 @@ class ReaderConfirmation:
         self.need(not self.context.pending(), detail if not self.armed else 'evidence')
 
     def target(self, node):
-        if node is None or node in self.prior_confirmations:
+        if node is None:
+            self.observed('missing-source')
+            return None
+        if node in self.prior_confirmations:
+            self.observed('prior-confirmation')
             return None
         self.need(cv.belongs(node.get_process_id(), self.owner)
                   and node.getApplication() == self.event_application, 'owner')
         node.clear_cache()
         state = node.getState()
-        if state is None or state.contains(self.at.STATE_DEFUNCT) or not all(
-                state.contains(getattr(self.at, 'STATE_' + flag)) for flag in ('FOCUSED', 'VISIBLE', 'SHOWING')):
+        if state is None:
+            self.observed('state-unavailable')
             return None
+        if state.contains(self.at.STATE_DEFUNCT):
+            self.observed('defunct')
+            return None
+        for flag, stage in (('FOCUSED', 'unfocused'), ('VISIBLE', 'invisible'), ('SHOWING', 'not-showing')):
+            if not state.contains(getattr(self.at, 'STATE_' + flag)):
+                self.observed(stage)
+                return None
         name = node.name or ''
         if not name:
             try:
                 text = node.queryText()
             except NotImplementedError:
+                self.observed('text-unavailable')
                 return None
             count = text.characterCount
             self.need(type(count) is int and 0 <= count <= MAX_TEXT, 'evidence')
             name = text.getText(0, count) if count else ''
         if name != CONFIRMED:
+            self.observed('wording' if name else 'text-unavailable')
             return None
         self.current('event')
+        self.observed('ancestry')
         seen = set()
         for _ in range(56):
             self.budget('event-timeout')
@@ -875,6 +903,7 @@ class ReaderConfirmation:
         processed = 0
         while True:
             self.dispatch('event-timeout')
+            self.observed('queued' if self.queue else 'no-gain')
             self.need(not self.failed, 'evidence')
             matched = None
             while self.queue:
