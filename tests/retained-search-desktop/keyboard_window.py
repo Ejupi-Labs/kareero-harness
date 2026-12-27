@@ -312,9 +312,17 @@ class KeyboardWindow:
     def _reach(self, target: Target) -> tuple[AccessibleRow, tuple[object, ...]]:
         frame, row = self._observed(target)
         seen = []
+        original_frame = None
         for step in range(self._tab_limit + 1):
             focused = frame.focused_leaf()
             if focused is None or focused["identity"] in seen:
+                break
+            # A different focus branch can be a valid Tab destination.
+            # The original native window must own the complete traversal.
+            root = frame.rows[()]["identity"]
+            if step == 0:
+                original_frame = root
+            elif root != original_frame:
                 break
             if self._ready(focused, row):
                 return row, frame.focus_path(row)
