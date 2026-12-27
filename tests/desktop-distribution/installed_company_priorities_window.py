@@ -54,6 +54,9 @@ FIRST_CRITERIA_REFUSALS = frozenset(CRITERIA_CONTROL + '-' + detail for detail i
     *('first-wording-' + reason for reason in (
         'old-view', 'editor', 'target', 'focus', 'editable', 'value', 'input', 'readback',
     )),
+    *('review-' + reason for reason in (
+        'acquisition', 'owner', 'ready-state', 'first-save-notice', 'scope-warning', 'questions', 'totals', 'comparison',
+    )),
 ))
 REASONS = (frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
            | FIRST_COMPARISON_REFUSALS | FIRST_CRITERIA_REFUSALS)
@@ -244,9 +247,21 @@ def _parent_review_status(panel, tree):
 
 def review_pending(panel, tree, proposal):
     parent_status = _parent_review_status(panel, tree)
-    return (len(parent_status) == 1 and parent_status[0] not in proposal
-            and draft.values(parent_status[0]) == {'The reviewed change is ready.'}
-            and not _exact(tree, 'Change saved.', draft.NOTE_STATUSES))
+    if len(parent_status) != 1 or parent_status[0] in proposal:
+        return False
+    owner = parent_status[0]
+    values = draft.values(owner)
+    children = [row for row in _visible(tree) if row['path'][:-1] == owner['path']
+                and row['role'] in SOURCE_TEXT and draft.values(row)]
+    if len(children) > 1:
+        return False
+    if children:
+        values |= draft.values(children[0])
+    ready = 'The reviewed change is ready.'
+    return (values == {ready} and not any(
+        ready in draft.values(row) and row is not owner and not any(row is child for child in children)
+        for row in _visible(tree) if row['role'] in draft.NOTE_STATUSES + SOURCE_TEXT)
+        and not _exact(tree, 'Change saved.', draft.NOTE_STATUSES))
 
 
 class KeyboardJourney:
@@ -255,6 +270,7 @@ class KeyboardJourney:
         self.domain = domain
         self.anchor = None
         self.review_status = None
+        self.first_review = None
 
     def guard(self, tree):
         region = draft.named_region(tree, PRIORITIES, 'company')
@@ -276,8 +292,9 @@ class KeyboardJourney:
             _, branch = self.guard(tree)
             if section:
                 local = _branch(branch, section)
-                require(len([row for row in _visible(local) if row['role'] in roles and row['name'] == label]) == 1,
-                        CONTROL)
+                target = _one(row for row in _visible(local) if row['role'] in roles and row['name'] == label)
+                if section == REVIEW and self.first_review is not None:
+                    require((*_binding(target), target['role']) == self.first_review[2], CONTROL)
 
         target, _ = draft.focus(self.app, PRIORITIES, label, roles, inspect_tree=read)
         return target
@@ -303,9 +320,18 @@ class KeyboardJourney:
             if section == REVIEW:
                 require(review_pending(panel, branch, proposal)
                         and self.review_status == _binding(_parent_review_status(panel, branch)[0]), CONTROL)
+            if section == REVIEW and self.first_review is not None:
+                owner, title, proposal = review_branch(tree, branch)
+                save = _one(_exact(branch, 'Save reviewed change', draft.BUTTONS))
+                binding = (*_binding(save), save['role'])
+                require(save in proposal and (_binding(owner), _binding(title), binding) == self.first_review
+                        and (*_binding(original), original['role']) == binding, CONTROL)
+                require(first_review_projection(proposal, self.domain) is None, CONTROL)
             if prove:
                 require(prove(proposal), CONTROL)
         self.app.key('Return')
+        if section == REVIEW:
+            self.first_review = None
         return original
 
     def fill_first_wording(self, opener, text):
@@ -493,7 +519,10 @@ class KeyboardJourney:
 
             tree = draft.wait(self.app, readback, 'choice')
 
-    def see(self, section, predicate, *, first_fault=None):
+    def see(self, section, predicate, *, first_fault=None, initial_review=False):
+        if initial_review:
+            return self.see_first_review()
+
         def observe(tree):
             if not _exact(tree, PRIORITIES, ('heading',)):
                 return None, 'comparison-arrival'
@@ -517,6 +546,31 @@ class KeyboardJourney:
         if first_fault is not None:
             return first_observation(self.app, observe, 'empty-assessment')
         return draft.wait(self.app, lambda tree: observe(tree)[0], 'control')
+
+    def see_first_review(self):
+        def observe(tree):
+            with criteria_check('review-owner'):
+                panel, branch = self.guard(tree)
+            if not _exact(tree, REVIEW, ('heading',)) and not _exact(tree, REVIEW, REVIEW_ROLES):
+                return None
+            with criteria_check('review-owner'):
+                owner, title, proposal = review_branch(tree, branch)
+                self.app.visible(title)
+            with criteria_check('review-ready-state'):
+                save = _one(_exact(branch, 'Save reviewed change', draft.BUTTONS))
+                require(save in proposal and draft.ENABLED <= save['states'] and _binding(save)
+                        and review_pending(panel, branch, proposal), CONTROL)
+                status = _binding(_parent_review_status(panel, branch)[0])
+                require(self.review_status is None or self.review_status == status, CONTROL)
+            issue = first_review_projection(proposal, self.domain)
+            if issue is not None:
+                raise FirstCriteriaRefusal(issue)
+            self.review_status = status
+            self.first_review = _binding(owner), _binding(title), (*_binding(save), save['role'])
+            return proposal
+
+        with criteria_check('review-acquisition'):
+            return draft.wait(self.app, observe, 'control')
 
 
 def company_ready(app, domain, *, fresh=False, first=False):
@@ -690,7 +744,18 @@ def editor_fields(tree, *, evidence=False):
     return True
 
 
-def criteria_review(rows):
+REVIEW_ROLES = (*draft.NAMED_REGIONS, 'panel')
+
+
+def review_branch(tree, branch):
+    heading = _one(_exact(tree, REVIEW, ('heading',)))
+    owner = _one(row for row in _visible(tree) if row['role'] in REVIEW_ROLES and row['name'] == REVIEW)
+    require(owner in branch and heading in branch and heading['path'][:-1] == owner['path']
+            and draft.values(heading) == {REVIEW} and _binding(owner) and _binding(heading), CONTROL)
+    return owner, heading, [row for row in branch if draft.inside(row, owner['path'])]
+
+
+def comparison_preview(rows):
     headings = _exact(rows, 'Unassessed companies', ('heading',))
     if len(headings) != 1:
         return False
@@ -698,12 +763,95 @@ def criteria_review(rows):
     comparison = [row for row in rows if draft.inside(row, heading['path'][:-1])]
     lists = [row for row in _visible(comparison) if row['role'] == 'list'
              and row['path'][:-1] == heading['path'][:-1] and row['path'][-1] == heading['path'][-1] + 1]
-    return (len(lists) == 1 and len(_exact(comparison, '2 followed companies · 0 of 2 assessed', SOURCE_TEXT)) == 1
-            and comparison_rows([row for row in comparison if draft.inside(row, lists[0]['path'])],
-                                original_assessed=False)
-            and unanswered(rows)
-            and len(_exact(rows, 'Earlier builds cannot open this company shelf after the first save.', SOURCE_TEXT)) == 1
-            and len(_exact(rows, 'These changes affect all followed companies in this goal.', SOURCE_TEXT)) == 1)
+    if len(lists) != 1 or len(_exact(comparison, '2 followed companies · 0 of 2 assessed', SOURCE_TEXT)) != 1:
+        return False
+    members = [row for row in comparison if draft.inside(row, lists[0]['path'])]
+    items = sorted((row for row in _visible(members) if row['role'] == 'list item'), key=lambda row: row['path'])
+    return (len(items) == 2 and comparison_rows(members, original_assessed=False)
+            and all(len(_exact([row for row in members if draft.inside(row, item['path'])], url, SOURCE_TEXT)) == 1
+                    for item, url in zip(items, (ORIGINAL_URL, PEER_URL), strict=True)))
+
+
+FIRST_SAVE_NOTICE = 'Earlier builds cannot open this company shelf after the first save.'
+SCOPE_WARNING = 'These changes affect all followed companies in this goal.'
+
+
+def text_carriers(rows, literal):
+    # WebKit can expose a paragraph and its only static text as the same
+    # literal. A second sibling text or another paragraph remains ambiguous.
+    visible = _visible(rows)
+    matches = []
+    for row in _exact(visible, literal, SOURCE_TEXT):
+        if draft.values(row) != {literal}:
+            return []
+        parent = next((item for item in visible if item['path'] == row['path'][:-1]
+                       and item['role'] == 'paragraph'), None)
+        leaf_roles = ('text', 'static', 'section-text')
+        if parent is not None and row['role'] in leaf_roles:
+            row = parent
+        children = [item for item in visible if item is not row and draft.inside(item, row['path'])
+                    and item['role'] in SOURCE_TEXT and draft.values(item)]
+        if (draft.values(row) - {literal} or len(children) > 1
+                or any(row['role'] != 'paragraph' or child['path'][:-1] != row['path']
+                       or child['role'] not in leaf_roles or draft.values(child) != {literal} for child in children)):
+            return []
+        if not any(item is row for item in matches):
+            matches.append(row)
+    return matches
+
+
+def criteria_review_fault(rows):
+    if len(text_carriers(rows, FIRST_SAVE_NOTICE)) != 1:
+        return 'review-first-save-notice'
+    if len(text_carriers(rows, SCOPE_WARNING)) != 1:
+        return 'review-scope-warning'
+    if not (question(rows, GENERAL, 'General', 'Essential to investigate')
+            and question(rows, TEAM, TEAM_LABEL, 'Important')):
+        return 'review-questions'
+    if not assessment(rows, (0, 0, 0, 5)):
+        return 'review-totals'
+    if not comparison_preview(rows):
+        return 'review-comparison'
+    return None
+
+
+def first_review_projection(rows, domain):
+    owner = _one(_exact(rows, REVIEW, REVIEW_ROLES))
+    company = text_carriers(rows, draft.GOAL + ' · ' + draft.company_heading(domain))
+    if len(company) != 1 or company[0]['path'][:-1] != owner['path']:
+        return 'review-owner'
+    previous = company[0]['path']
+    for warning, reason in ((FIRST_SAVE_NOTICE, 'review-first-save-notice'), (SCOPE_WARNING, 'review-scope-warning')):
+        notice = text_carriers(rows, warning)
+        if len(notice) != 1 or notice[0]['path'][:-1] != owner['path'] or notice[0]['path'] <= previous:
+            return reason
+        previous = notice[0]['path']
+    summaries = sorted((row for row in _visible(rows) if row['role'] == 'list'
+                        and row['path'][:-1] == owner['path'] and row['path'] > previous),
+                       key=lambda row: row['path'])
+    wording = (f'{GENERAL} · General · Essential to investigate', f'{TEAM} · {TEAM_LABEL} · Important')
+    if not summaries:
+        return 'review-questions'
+    items = sorted((row for row in _visible(rows) if row['role'] == 'list item'
+                    and row['path'][:-1] == summaries[0]['path']), key=lambda row: row['path'])
+    if len(items) != len(wording):
+        return 'review-questions'
+    for item, literal in zip(items, wording, strict=True):
+        if draft.values(item) - {literal}:
+            return 'review-questions'
+        local = [row for row in _visible(rows) if row is not item and draft.inside(row, item['path'])
+                 and row['role'] in SOURCE_TEXT]
+        if any(draft.values(row) - {literal} for row in local):
+            return 'review-questions'
+        copies = text_carriers(local, literal)
+        if (any(draft.values(row) for row in local) and len(copies) != 1
+                or not (copies or draft.values(item))):
+            return 'review-questions'
+    return criteria_review_fault(rows)
+
+
+def criteria_review(rows):
+    return criteria_review_fault(rows) is None
 
 
 def evidence_review(rows):
@@ -797,7 +945,7 @@ def write_priorities(app, documents, observe):
             with criteria_check('submit'):
                 journey.press('Review changes', section=editor, prove=editor_fields)
             with criteria_check('review-arrival'):
-                journey.see(REVIEW, criteria_review)
+                journey.see(REVIEW, criteria_review, initial_review=True)
         with stage(WRITE_STEPS[2], observe):
             journey.press('Save reviewed change', section=REVIEW, prove=criteria_review)
             saved(journey)

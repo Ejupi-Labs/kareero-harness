@@ -95,6 +95,9 @@ class ComparisonEnvelope(unittest.TestCase):
         details += tuple('first-wording-' + reason for reason in (
             'old-view', 'editor', 'target', 'focus', 'editable', 'value', 'input', 'readback',
         ))
+        details += tuple('review-' + reason for reason in (
+            'acquisition', 'owner', 'ready-state', 'first-save-notice', 'scope-warning', 'questions', 'totals', 'comparison',
+        ))
         prefix = 'company-priorities-priority-criteria-reviewed-'
         before = list(ALL[:ALL.index(WRITE[1])])
         original = envelope()
