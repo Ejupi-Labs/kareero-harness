@@ -2,6 +2,8 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountCompanyPriorities } from './company-priorities';
+import type { createCompanyPrioritiesNative } from './company-priorities-native';
 import { mountOpenApplication } from './open-application';
 import type { OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
@@ -123,6 +125,7 @@ export function mountFollowedCompanies(
   exclusionPort?: SavedEmployerExclusionPort,
   openApplicationPort?: OpenApplicationNative,
   companyNote?: PrivateExperiencePort,
+  priorities?: { create: ReturnType<typeof createCompanyPrioritiesNative>; goalDetail: string },
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -131,8 +134,13 @@ export function mountFollowedCompanies(
   let disposed = false;
   let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
   let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
+  let priorityVisit: { panel: ReturnType<typeof mountCompanyPriorities>; back: () => void } | undefined;
 
   function mayLeave() {
+    if (priorityVisit && !priorityVisit.panel.mayLeave()) {
+      priorityVisit.panel.leave(priorityVisit.back);
+      return false;
+    }
     return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
   }
 
@@ -552,7 +560,8 @@ export function mountFollowedCompanies(
         <div data-company-detail></div>
         ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
-      </section>`);
+      </section>
+      ${priorities ? '<div data-company-priority-visit hidden></div>' : ''}`);
     listen('back', signal, () => { if (mayLeave()) returnToList(company); });
     host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
     const note = find('note');
@@ -561,7 +570,9 @@ export function mountFollowedCompanies(
     const identity = companyIdentity(company);
     // Keep ownership of a held press when a local reread replaces the buttons.
     const sourceActions = new Set<EventTarget>();
-    if (native.officialCompanyChecks || native.officialCompanyWebsites) protectActivationKeys(sourceActions, signal, true);
+    if (priorities || native.officialCompanyChecks || native.officialCompanyWebsites) {
+      protectActivationKeys(sourceActions, signal, true);
+    }
     let rendered: AbortController | undefined;
     let activeEvidence: string | null = null;
     let exclusion: ReturnType<typeof mountSavedEmployerExclusion> | undefined;
@@ -590,7 +601,7 @@ export function mountFollowedCompanies(
       let result: CompanyDetails | null;
       try { result = await native.read(company.company); }
       catch { return null; }
-      if (result && (!active() || !sameLabel(result.company, company))) {
+      if (result && (!active() || result.company.company !== company.company || !sameLabel(result.company, company))) {
         void native.retireEvidence(company.company, result.evidence);
         return null;
       }
@@ -621,6 +632,7 @@ export function mountFollowedCompanies(
           ${lastSuccess ? '<p class="supporting">Last successful observation</p>' : ''}
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
+          ${priorities ? `<div class="actions">${companyButton('Priorities for this goal', 'open-priorities')}</div>` : ''}
         </div>
         ${openApplicationPort ? `<div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
@@ -881,6 +893,39 @@ export function mountFollowedCompanies(
         openApplication = opened;
         detailSignal.addEventListener('abort', () => {
           if (openApplication === opened) openApplication = undefined;
+        }, { once: true });
+      }
+      if (priorities) {
+        const owner = note.closest<HTMLElement>('.company-pane')!;
+        const visitHost = find('priority-visit');
+        const opener = listen('open-priorities', detailSignal, trigger => {
+          if (priorityVisit || !admits() || sourceReadPending || openApplication?.busy() || !mayLeave()) return;
+          const scroll = captureDocumentScroll(doc);
+          const priorityCurrent = () => admits() && !visitHost.hidden && visitHost.isConnected;
+          function back() {
+            if (!priorityCurrent()) return;
+            priorityVisit?.panel.dispose();
+            priorityVisit = undefined;
+            visitHost.hidden = true;
+            owner.hidden = false;
+            if (!doc.hidden && trigger.isConnected) trigger.focus({ preventScroll: true });
+            scroll.restore();
+          }
+          visitHost.hidden = false;
+          owner.hidden = true;
+          const panel = mountCompanyPriorities({
+            host: visitHost, api: priorities.create(value.evidence, priorityCurrent), current: priorityCurrent,
+            onBack: back, goalTitle, goalDetail: priorities.goalDetail,
+            company: identity, authority: value.original.sourceUrl,
+          });
+          priorityVisit = { panel, back };
+        });
+        sourceActions.add(opener);
+        detailSignal.addEventListener('abort', () => {
+          priorityVisit?.panel.dispose();
+          priorityVisit = undefined;
+          visitHost.hidden = true;
+          owner.hidden = false;
         }, { once: true });
       }
       listen('check-saved', detailSignal, trigger => {
