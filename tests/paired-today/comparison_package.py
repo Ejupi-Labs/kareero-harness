@@ -14,7 +14,7 @@ import types
 
 PRODUCT_REVISION = '68b67a1b28b5b8fd290140325d3bf48920d6f43e'
 PRODUCT_TREE = 'c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5'
-BRANCH = 'feature/verify-a-listing-from-firefox-on-today'
+BRANCH = 'feature/confirm-the-earlier-goal-after-a-firefox-delivery'
 REPOSITORY = 'Ejupi-Labs/kareero-harness'
 SHA = re.compile(r'[a-f0-9]{40}')
 MAX_ARCHIVE = 1024 * 1024 * 1024

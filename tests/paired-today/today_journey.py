@@ -9,7 +9,7 @@ from installed_firefox_visit import (
     ADDRESS, EMPLOYER, EXCERPT, ODOO_GROUP, ODOO_SOURCE, PREPARE, TITLE, XPI,
     confirm_earlier_goal, fixture, odoo_listing_ready, paired, return_to_desktop, verify_closed, visible_values, visit,
 )
-from installed_inbox_check import FIREFOX_STEPS, require
+from installed_inbox_check import CheckFailure, FIREFOX_STEPS, require
 from installed_inbox_receipts import GOAL, OTHER_GOAL
 from installed_inbox_window import create_goal, earlier_goal
 
@@ -32,6 +32,12 @@ STEPS = (
 EXTRA_FAILURES = {
     "today-inbox", "today-inbox-return", "today-saved-shelves",
     "today-manual-shelf", "today-browser-shelf", "today-linked-evidence",
+    "today-saved-shelves-goal", "today-saved-shelves-owner",
+    "today-saved-shelves-browser-summary", "today-saved-shelves-manual-summary",
+    "today-saved-shelves-browser-state", "today-saved-shelves-manual-state",
+    "today-saved-shelves-early-content", "today-manual-shelf-owner",
+    "today-manual-shelf-state", "today-manual-shelf-guidance",
+    "today-linked-evidence-owner", "today-linked-evidence-state",
 }
 
 
@@ -132,49 +138,58 @@ def owning_paths(rows, browser, manual):
 
 
 
-def manual_guidance(rows, manual_path):
+def manual_guidance(rows, manual):
     help_rows = visible(rows, MANUAL_BODY)
-    return (len(help_rows) == 1
-            and (indexed_path(help_rows[0]) or ())[:len(manual_path)] == manual_path)
+    if len(help_rows) != 1:
+        return False
+    summary_path = indexed_path(manual)
+    owner = summary_path[:-1]
+    path = indexed_path(help_rows[0])
+    return (path is not None and len(path) > len(owner) and path[:len(owner)] == owner
+            and path[:len(summary_path)] != summary_path
+            and all(sum(indexed_path(row) == path[:depth] for row in rows) == 1
+                    for depth in range(len(owner), len(path) + 1)))
 
-def owns_evidence(rows, browser, manual, stamp):
+def evidence_binding(rows, browser, manual, stamp):
     owners = owning_paths(rows, browser, manual)
     if owners is None:
-        return False
-    browser_path, manual_path = owners
+        return None
+    browser_path, _ = owners
     articles = [row for row in rows if "VISIBLE" in row["states"]
                 and (row["role"] == "article" or row.get("article") is True)
                 and (indexed_path(row) or ())[:len(browser_path)] == browser_path]
     if len(articles) != 1:
-        return False
+        return None
     article_path = indexed_path(articles[0])
     summary_path = indexed_path(browser)
-    if article_path[:len(summary_path)] == summary_path or not manual_guidance(rows, manual_path):
-        return False
+    if article_path[:len(summary_path)] == summary_path or not manual_guidance(rows, manual):
+        return None
     if article_path[:-1] != browser_path:
         if len(article_path) != len(browser_path) + 2:
-            return False
+            return None
         wrappers = [row for row in rows if indexed_path(row) == article_path[:-1]]
         if len(wrappers) != 1:
-            return False
+            return None
         wrapper = wrappers[0]
         if (wrapper["role"] not in {"section", "panel", "grouping", "filler"}
                 or "VISIBLE" not in wrapper["states"]
                 or wrapper["states"] & {"FOCUSABLE", "FOCUSED", "EDITABLE", "CHECKED", "SELECTED"}
                 or wrapper.get("native_button") is not None):
-            return False
+            return None
 
     def owned_once(matches):
         if len(matches) != 1:
-            return False
+            return None
         path = indexed_path(matches[0])
         return (path is not None and len(path) > len(article_path) and path[:len(article_path)] == article_path
                 and all(sum(indexed_path(row) == path[:depth] for row in rows) == 1
                         for depth in range(len(article_path), len(path) + 1)))
 
-    return (owned_once(visible(rows, TITLE, "heading")) and owned_once(scoped_actions(rows))
+    if (owned_once(visible(rows, TITLE, "heading")) and owned_once(scoped_actions(rows))
             and all(owned_once([row for row in rows if fact in visible_values((row,))])
-                    for fact in (EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE)))
+                    for fact in (EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE))):
+        return article_path, articles[0].get("native_article")
+    return None
 
 def later_goal_empty(window):
     reason = "goal-other-empty"
@@ -192,42 +207,129 @@ def later_goal_empty(window):
     window.wait(today_inbox, "today-inbox")
 
 
+def closed_summary(summary):
+    states = summary["states"]
+    return "EXPANDED" not in states and bool(states & {"COLLAPSED", "EXPANDABLE"})
+
+
+def expanded_summary(summary):
+    states = summary["states"]
+    return "EXPANDED" in states and "COLLAPSED" not in states
+
+
+def exposed_body(rows, summary):
+    path = indexed_path(summary)
+    owner = path[:-1]
+    return any("VISIBLE" in row["states"] and len(current) > len(owner)
+               and current[:len(owner)] == owner and current[:len(path)] != path
+               for row in rows if (current := indexed_path(row)) is not None)
+
+
+def wait_for_check(window, check, fallback):
+    timed_out = object()
+    issue = None
+
+    def ready(rows):
+        nonlocal issue
+        issue = check(rows)
+        return issue is None
+
+    try:
+        return window.wait(ready, timed_out)
+    except CheckFailure as failed:
+        if failed.reason is not timed_out:
+            raise
+        raise CheckFailure(issue or fallback) from None
+
+
 def reopen_original_listing(window, stamp):
-    def shelf(rows, index, state):
+    def initial_check(rows):
+        if len(visible(rows, GOAL, "heading")) != 1 or visible(rows, OTHER_GOAL, "heading"):
+            return "today-saved-shelves-goal"
+        for label, reason in ((ODOO_GROUP, "today-saved-shelves-browser-summary"),
+                              (MANUAL_EMPTY, "today-saved-shelves-manual-summary")):
+            matches = controls(rows, label, DISCLOSURES)
+            if len(matches) != 1 or "FOCUSABLE" not in matches[0]["states"]:
+                return reason
+        browser, manual = goal_shelves(rows, earlier=True)
+        if not valid_owners(rows, browser, manual):
+            return "today-saved-shelves-owner"
+        if not closed_summary(browser):
+            return "today-saved-shelves-browser-state"
+        if not closed_summary(manual):
+            return "today-saved-shelves-manual-state"
+        if early_listing(rows) or exposed_body(rows, browser) or exposed_body(rows, manual):
+            return "today-saved-shelves-early-content"
+        return None
+
+    def valid_owners(rows, browser, manual):
+        return (owning_paths(rows, browser, manual) is not None
+                and browser.get("native_button") is not None and manual.get("native_button") is not None
+                and browser["native_button"] != manual["native_button"])
+
+    def early_listing(rows):
+        return bool(scoped_actions(rows) or visible(rows, TITLE, "heading"))
+
+    original_rows = wait_for_check(window, initial_check, "today-saved-shelves")
+    original_browser, original_manual = goal_shelves(original_rows, earlier=True)
+    original_bindings = binding(original_browser), binding(original_manual)
+
+    def same_shelves(rows):
         pair = goal_shelves(rows, earlier=True)
-        if pair and owning_paths(rows, *pair) and state in pair[index]["states"]:
-            return pair[index]
+        if (pair and valid_owners(rows, *pair)
+                and tuple(map(binding, pair)) == original_bindings
+                and all("FOCUSABLE" in summary["states"] for summary in pair)):
+            return pair
         return None
 
-    window.wait(lambda rows: shelf(rows, 1, "COLLAPSED") and shelf(rows, 0, "COLLAPSED")
-                and not scoped_actions(rows), "today-saved-shelves")
-    manual_identity = press(window, MANUAL_EMPTY, DISCLOSURES, "today-manual-shelf",
-          lambda rows: shelf(rows, 1, "COLLAPSED") if not scoped_actions(rows) else None)
-    def manual_open(rows):
-        manual = shelf(rows, 1, "EXPANDED")
-        browser = shelf(rows, 0, "COLLAPSED")
-        if (manual and browser and binding(manual) == manual_identity
-                and manual_guidance(rows, indexed_path(manual)[:-1])
-                and not scoped_actions(rows) and not visible(rows, TITLE, "heading")):
-            return browser
+    def before_manual(rows):
+        pair = same_shelves(rows)
+        return pair[1] if pair and initial_check(rows) is None else None
+
+    press(window, MANUAL_EMPTY, DISCLOSURES, "today-manual-shelf", before_manual)
+
+    def manual_check(rows):
+        pair = same_shelves(rows)
+        if not pair:
+            return "today-manual-shelf-owner"
+        browser, manual = pair
+        if not expanded_summary(manual) or not closed_summary(browser):
+            return "today-manual-shelf-state"
+        if (not manual_guidance(rows, manual)
+                or exposed_body(rows, browser) or early_listing(rows)):
+            return "today-manual-shelf-guidance"
         return None
 
-    window.wait(manual_open, "today-manual-shelf")
-    browser_identity = press(window, ODOO_GROUP, DISCLOSURES, "today-browser-shelf", manual_open)
+    wait_for_check(window, manual_check, "today-manual-shelf")
 
-    def opened(rows):
-        browser = shelf(rows, 0, "EXPANDED")
-        manual = shelf(rows, 1, "EXPANDED")
-        return (browser and manual and binding(browser) == browser_identity and binding(manual) == manual_identity
-                and odoo_listing_ready(rows, stamp) and owns_evidence(rows, browser, manual, stamp))
+    def before_browser(rows):
+        return same_shelves(rows)[0] if manual_check(rows) is None else None
 
-    window.wait(opened, "today-linked-evidence")
+    press(window, ODOO_GROUP, DISCLOSURES, "today-browser-shelf", before_browser)
+
+    def linked_check(rows):
+        pair = same_shelves(rows)
+        if not pair:
+            return "today-linked-evidence-owner"
+        browser, manual = pair
+        if not expanded_summary(browser) or not expanded_summary(manual):
+            return "today-linked-evidence-state"
+        if not odoo_listing_ready(rows, stamp) or evidence_binding(rows, browser, manual, stamp) is None:
+            return "today-linked-evidence"
+        return None
+
+    opened_rows = wait_for_check(window, linked_check, "today-linked-evidence")
+    original_article = evidence_binding(opened_rows, *same_shelves(opened_rows), stamp)
     window.observe(TITLE, EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE, reason="today-linked-evidence")
-    require(opened(window.snapshot()), "today-linked-evidence")
+    final_rows = window.snapshot()
+    issue = linked_check(final_rows)
+    require(issue is None, issue)
+    require(evidence_binding(final_rows, *same_shelves(final_rows), stamp) == original_article,
+            "today-linked-evidence-owner")
 
 
 @contextmanager
-def preserve_failure(manager, receipt):
+def preserve_failure(manager, receipt, owner):
     first = None
     entered = False
     try:
@@ -241,6 +343,9 @@ def preserve_failure(manager, receipt):
     except Exception as failed:
         if entered and failed is not first:
             receipt["cleanupIncomplete"] = True
+            owners = receipt.setdefault("cleanupOwners", [])
+            if owner not in owners:
+                owners.append(owner)
             if first is not None:
                 raise first from None
         raise
@@ -262,12 +367,12 @@ def prove_firefox(desktop, stage, firefox, home, workspace, receipt):
         steps.append("two-goals-created")
     goals, _ = verify_closed(workspace)
     steps.append("fresh-goals-verified")
-    with preserve_failure(paired(home, workspace, receipt["package"]["receiverSha256"]), receipt):
+    with preserve_failure(paired(home, workspace, receipt["package"]["receiverSha256"]), receipt, "pairing"):
         steps.append("native-pairing-verified")
-        with preserve_failure(fixture(stage), receipt):
+        with preserve_failure(fixture(stage), receipt, "fixture"):
             steps.append("fixture-ready")
             browser = FirefoxSession(firefox, stage / XPI)
-            with preserve_failure(retire_browser(browser), receipt):
+            with preserve_failure(retire_browser(browser), receipt, "browser"):
                 with visit(desktop, receipt, "second") as window:
                     try:
                         browser.start()

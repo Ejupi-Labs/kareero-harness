@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux-desktop:
-    if: github.ref != 'refs/heads/feature/verify-a-listing-from-firefox-on-today' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
@@ -111,7 +111,7 @@ jobs:
           PY
 
   current-linux-release:
-    if: github.ref != 'refs/heads/feature/verify-a-listing-from-firefox-on-today' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 release build
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -157,7 +157,7 @@ jobs:
           PY
 
   current-linux-package:
-    if: github.ref != 'refs/heads/feature/verify-a-listing-from-firefox-on-today' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 package verification
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -194,7 +194,7 @@ jobs:
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
 
   paired-today:
-    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/verify-a-listing-from-firefox-on-today' && github.run_attempt == 1
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery' && github.run_attempt == 1
     name: Installed Today and paired Firefox listing
     runs-on: ubuntu-26.04
     timeout-minutes: 60

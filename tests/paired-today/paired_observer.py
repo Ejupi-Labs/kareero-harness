@@ -35,11 +35,11 @@ ORIGINAL = {
 }
 REVISED = {
     "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
-    "installed_inbox_check.py": "db9c963f2fa5147b72fe0fbce304e31b20c252428391ad81fd09e6bb9fb19ffe",
-    "installed_desktop_window.py": "958ff7cdaf8e17edb170a9b97e7e49dc03521c22a3f6b54220204131a4fcf6c8",
-    "run_installed_inbox.sh": "ad7b31a49aefc7ff3daf6a72628a73ad8510ad9a7f1c5b6dba9aae674bcd5f74"
+    "installed_inbox_check.py": "3700871c4b1e1e1dccea9326d86dd1e8a14d150d8aed60b07dbc1ce90e3a1e24",
+    "installed_desktop_window.py": "c7d7d3cbf7fa9263ad81d8f743d356189f5a62eae8a5b855400d002ede418ee9",
+    "run_installed_inbox.sh": "f5780c7a679088a178d15a959d6d3a266e298ec4e5c6af3f11df9f968ae8945f"
 }
-JOURNEY = "f07d10dcf79c8aec5339c85b8d701ce468ae9708504a33e7e93d937ffa9f2fd5"
+JOURNEY = "81de9683cf79c4a2b84c25203471485d4488afde5ba2d1f3c057baa1dc9de6eb"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
 
 # These are the only edits to the private copy of the frozen test sources.
@@ -63,7 +63,7 @@ CHANGES = {
     ),
     "installed_inbox_check.py": (
         ("FIREFOX_SCHEMA = 'installed-firefox-listing-v3'",
-         r'''FIREFOX_SCHEMA = 'paired-today-installed-v1'
+         r'''FIREFOX_SCHEMA = 'paired-today-installed-v2'
 TODAY_FAILURE_AT = {
     'today-inbox': {'firefox-receipt-dismissed', 'third-window', 'fourth-window'},
     'today-inbox-return': {'waiting-item-reviewed'},
@@ -71,6 +71,18 @@ TODAY_FAILURE_AT = {
     'today-manual-shelf': {'newer-goal-empty'},
     'today-browser-shelf': {'newer-goal-empty'},
     'today-linked-evidence': {'newer-goal-empty'},
+    'today-linked-evidence-owner': {'newer-goal-empty'},
+    'today-linked-evidence-state': {'newer-goal-empty'},
+    'today-manual-shelf-guidance': {'newer-goal-empty'},
+    'today-manual-shelf-owner': {'newer-goal-empty'},
+    'today-manual-shelf-state': {'newer-goal-empty'},
+    'today-saved-shelves-browser-state': {'newer-goal-empty'},
+    'today-saved-shelves-browser-summary': {'newer-goal-empty'},
+    'today-saved-shelves-early-content': {'newer-goal-empty'},
+    'today-saved-shelves-goal': {'newer-goal-empty'},
+    'today-saved-shelves-manual-state': {'newer-goal-empty'},
+    'today-saved-shelves-manual-summary': {'newer-goal-empty'},
+    'today-saved-shelves-owner': {'newer-goal-empty'},
 }'''),
         (r'''    'firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned',
 ''',
@@ -78,9 +90,22 @@ TODAY_FAILURE_AT = {
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
          "FIREFOX_FAILURES.update(FAILURES | set(TODAY_FAILURE_AT) | {"),
         ("        result.update(browser=dict(firefox_assets), permissionReturn=None)",
-         "        result.update(browser=dict(firefox_assets), permissionReturn=None, cleanupIncomplete=False)"),
+         "        result.update(browser=dict(firefox_assets), permissionReturn=None, cleanupIncomplete=False, cleanupOwners=[])"),
         ("        track = data['permissionReturn']",
-         r'''        if type(data['cleanupIncomplete']) is not bool or data['cleanupIncomplete'] and data['outcome'] != 'FAIL':
+         r'''        owners = data['cleanupOwners']
+        if (type(owners) is not list or not all(type(owner) is str for owner in owners)
+                or len(set(owners)) != len(owners) or bool(owners) != data['cleanupIncomplete']):
+            return None
+        allowed = set()
+        if 'firefox-assets-verified' in steps and 'scope-retired' not in steps:
+            allowed.update(('manager', 'desktop'))
+        if 'native-pairing-verified' in steps and 'pairing-removed' not in steps:
+            allowed.add('pairing')
+        if 'fixture-ready' in steps and 'fixture-retired' not in steps:
+            allowed.update(('browser', 'fixture'))
+        if not set(owners) <= allowed:
+            return None
+        if type(data['cleanupIncomplete']) is not bool or data['cleanupIncomplete'] and data['outcome'] != 'FAIL':
             return None
         if isinstance(data['reason'], str) and data['reason'] in TODAY_FAILURE_AT:
             if not steps or steps[-1] not in TODAY_FAILURE_AT[data['reason']]:
@@ -99,6 +124,7 @@ TODAY_FAILURE_AT = {
         finally:
             if desktop.cleanup_incomplete:
                 receipt['cleanupIncomplete'] = True
+                receipt['cleanupOwners'].extend(desktop.cleanup_owners)
         require(not receipt['cleanupIncomplete'], 'scope-retirement')
         observed.append('scope-retired')'''),
     ),
@@ -169,6 +195,8 @@ def describe(node):'''),
         row = describe(node)
         row["path"] = path
         row["article"] = exact_article(node, row["role"])
+        if row["article"]:
+            row["native_article"] = node
         records.append(row)
         count = node.childCount
         require(type(count) is int and 0 <= count <= 2200, "accessibility-unavailable")
@@ -188,14 +216,16 @@ def describe(node):'''),
         ("        self.past_processes = set()",
          r'''        self.past_processes = set()
         self.cleanup_incomplete = False
+        self.cleanup_owners = []
 
-    def retire_owned(self, process, prior):
+    def retire_owned(self, process, prior, owner):
         try:
             if force_group(process):
                 return
         except Exception:
             pass
         self.cleanup_incomplete = True
+        self.cleanup_owners.append(owner)
         if prior is None:
             raise CheckFailure("scope-retirement")'''),
         (r'''        except Exception:
@@ -208,19 +238,38 @@ def describe(node):'''),
             raise CheckFailure("scope-retirement")''',
          r'''        except Exception as failure:
             if self.manager:
-                self.retire_owned(self.manager, failure)
+                self.retire_owned(self.manager, failure, "manager")
             raise
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.manager:
-            self.retire_owned(self.manager, exc_value)'''),
+            self.retire_owned(self.manager, exc_value, "manager")'''),
         (r'''        finally:
             if not app or not app.closed:
                 force_group(process)''',
          r'''        except BaseException as failure:
             if not app or not app.closed:
-                self.retire_owned(process, failure)
+                self.retire_owned(process, failure, "desktop")
             raise'''),
+        ("\"CHECKED\", \"EDITABLE\", \"SELECTED\", \"EXPANDED\", \"COLLAPSED\")",
+         "\"CHECKED\", \"EDITABLE\", \"SELECTED\", \"EXPANDED\", \"COLLAPSED\", \"EXPANDABLE\")"),
+        (r'''        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+    return group_gone(process.pid)''',
+         r'''        # A reaped leader alone cannot account for the original group.
+        deadline = time.monotonic() + 3
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        while not group_gone(process.pid):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+    return group_gone(process.pid)'''),
     ),
     "run_installed_inbox.sh": (
         (r'''umask 077
@@ -235,7 +284,7 @@ def describe(node):'''),
     test "$(git -C "$driver" rev-parse 'HEAD^{tree}')" = "$tree"
     harness_status=$(git -C "$driver" status --porcelain --untracked-files=all)
     test -z "$harness_status"''',
-         r'''    test "${GITHUB_REF:-}" = refs/heads/feature/verify-a-listing-from-firefox-on-today
+         r'''    test "${GITHUB_REF:-}" = refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery
     test "${GITHUB_RUN_ATTEMPT:-}" = 1
     test "${GITHUB_WORKFLOW_SHA:-}" = "${GITHUB_SHA:?}"
     test "$revision" = 68b67a1b28b5b8fd290140325d3bf48920d6f43e
