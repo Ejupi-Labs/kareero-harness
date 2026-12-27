@@ -887,6 +887,7 @@ export function mountFollowedCompanies(
             retainHistory();
             disable(checkOfficial, true);
             if (website) disable(website, true);
+            if (priorities) disable(control('open-priorities'), true);
             refreshAfterSave.hidden = false;
             return true;
           },

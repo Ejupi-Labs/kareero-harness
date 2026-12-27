@@ -3235,7 +3235,8 @@ it('protects dirty review and requires a fresh company detail before preparing t
       ? { status: 'ready', requestId: id(33), head: 0, documents: [doc] }
       : { status: 'saved', revision: 1, savedAt: 1_700_000_101 };
   });
-  await openCompanyDetail(call, railCompany, false, false, visit);
+  const compare = vi.fn<Invoke>(async () => emptyPriorityView);
+  await openCompanyDetail(call, railCompany, false, false, visit, compare);
   await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
   clickCompany('Prepare an open application');
   const cv = await vi.waitFor(() => {
@@ -3262,8 +3263,21 @@ it('protects dirty review and requires a fresh company detail before preparing t
   expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
   companyButton('Prepare an open application').click();
   expect(visit.mock.calls).toHaveLength(2);
+  const former = companyButton('Priorities for this goal');
+  expect(former.getAttribute('aria-disabled')).toBe('true');
+  former.click();
+  expect(compare).not.toHaveBeenCalled();
   clickCompany('Read saved company evidence');
   await vi.waitFor(() => expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false'));
+  const current = companyButton('Priorities for this goal');
+  expect(current).not.toBe(former);
+  expect(current.getAttribute('aria-disabled')).not.toBe('true');
+  clickCompany('Priorities for this goal');
+  await vi.waitFor(() => expect(compare).toHaveBeenCalledExactlyOnceWith('visit_company_priorities', {
+    request: { operation: 'read', evidence: next.evidence, entry: id(3) },
+  }));
+  await vi.waitFor(() => companyButton('Set priorities'));
+  clickCompany('Back to company');
   clickCompany('Prepare an open application');
   await vi.waitFor(() => expect(visit.mock.calls).toHaveLength(3));
   expect(visit.mock.calls.at(-1)).toEqual(['visit_open_application', {
