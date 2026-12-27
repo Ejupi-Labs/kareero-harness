@@ -451,6 +451,10 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             'document-ancestry-detached', 'document-ancestry-cycle', 'document-ancestry-nested',
             'document-ancestry-depth', 'document-final-changed',
         ))
+        reasons.extend(f'visibility-{boundary}-{surface}-{state}'
+                       for boundary in ('setup', 'dispatch', 'event')
+                       for surface in ('frame', 'document')
+                       for state in ('absent', 'defunct', 'not-visible', 'not-showing'))
         for mode in (None, 'word-copy'):
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
             progress = visit.Progress(mode)

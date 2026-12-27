@@ -1298,6 +1298,27 @@ class FirstReaderConfirmation(unittest.TestCase):
                     return confirmation(*args)
             return confirmation(*args)
 
+        visibility = fault.split("-", 3)[1:] if fault and fault.startswith("visibility-") else None
+
+        def change_visibility():
+            _, surface, state = visibility
+            node = native['window' if surface == 'frame' else 'document']
+            node.getState.return_value.contains.reset_mock()
+            if state == 'absent':
+                node.getState.return_value = None
+                return
+            states = {
+                'defunct': {'DEFUNCT'},
+                'not-visible': set(),
+                'not-showing': {'VISIBLE'},
+            }
+            node.getState.return_value.contains.side_effect = states[state].__contains__
+
+        def arrival_api():
+            if visibility and visibility[0] == 'setup':
+                change_visibility()
+            return api, pump, constants, type(None)
+
         def change_live_document(detail):
             node = native['document']
             if detail == 'role':
@@ -1353,6 +1374,8 @@ class FirstReaderConfirmation(unittest.TestCase):
                         project(changed)
 
                     queued.append(replace_during_drain)
+                if visibility and visibility[0] == 'dispatch':
+                    queued.append(change_visibility)
                 if fault and fault.startswith('document-before-'):
                     queued.append(lambda: change_live_document(fault.removeprefix('document-before-')))
                 return True
@@ -1360,7 +1383,8 @@ class FirstReaderConfirmation(unittest.TestCase):
             def deregister(kind):
                 log.append('deregister')
                 self.assertEqual(registered.pop(), kind)
-                return fault not in ('timeout-and-teardown', 'teardown')
+                return (fault not in ('timeout-and-teardown', 'teardown')
+                        and visibility != ['event', 'frame', 'defunct'])
 
             deliver.side_effect = emit
             return SimpleNamespace(register_with_app=register, deregister=deregister)
@@ -1423,6 +1447,8 @@ class FirstReaderConfirmation(unittest.TestCase):
                         node.get_parent.return_value = parent
                         parent = node
                     source.get_parent.return_value = parent
+                if visibility and visibility[0] == 'event':
+                    change_visibility()
                 if fault and fault.startswith('document-after-'):
                     change_live_document(fault.removeprefix('document-after-'))
                 if fault in ('hidden', 'defunct'):
@@ -1465,6 +1491,8 @@ class FirstReaderConfirmation(unittest.TestCase):
         }.get(fault)
         if fault and fault.startswith('document-'):
             detail = fault
+        if visibility:
+            detail = 'visibility-' + '-'.join(visibility)
         if fault in registration_changes:
             detail = 'evidence'
         if fault in ownership_cutoffs:
@@ -1475,7 +1503,7 @@ class FirstReaderConfirmation(unittest.TestCase):
                       else 'word-copy-confirm-read-document')
             refusal = self.assertRaisesRegex(actor.WindowFailure, '^' + reason + '$')
         with (patch.object(actor, 'ReaderConfirmation', side_effect=at_confirmation_entry),
-              patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
+              patch.object(actor.cv, 'native_arrival_api', side_effect=arrival_api),
               patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
               patch.object(actor.cv, 'campaign_document_path', side_effect=document_path),
               patch.object(actor.cv, 'command', side_effect=keyboard_command),
@@ -1484,6 +1512,23 @@ class FirstReaderConfirmation(unittest.TestCase):
               refusal):
             actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
         self.assertEqual(registered, [])
+        if visibility:
+            boundary, surface, state = visibility
+            self.assertEqual(log.count('register'), int(boundary != 'setup'))
+            self.assertEqual(log.count('deregister'), int(boundary != 'setup'))
+            self.assertEqual(log.count('reader-return'), int(boundary == 'event'))
+            self.assertNotIn('read-confirmation', log)
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
+            if state != 'absent':
+                node = native['window' if surface == 'frame' else 'document']
+                checked = [call.args[0] for call in node.getState.return_value.contains.call_args_list]
+                ordered = ['DEFUNCT', 'VISIBLE', 'SHOWING']
+                self.assertEqual(checked, ordered[:ordered.index({
+                    'defunct': 'DEFUNCT', 'not-visible': 'VISIBLE', 'not-showing': 'SHOWING',
+                }[state]) + 1])
+            return
         if fault in ('projected-initial-document', 'projected-final-document'):
             expected = int(fault == 'projected-final-document')
             for step in ('reader-return', 'register', 'deregister', 'read-confirmation'):
@@ -1561,7 +1606,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         for fault in (
             'document-initial-absent', 'document-initial-changed',
             *(f'document-{edge}-{guard}' for edge in ('before', 'after')
-              for guard in ('role', 'visibility', 'parent', 'application', 'owner')),
+              for guard in ('role', 'parent', 'application', 'owner')),
             'document-ancestry-detached', 'document-ancestry-cycle', 'document',
             'document-ancestry-depth', 'document-final-changed',
         ):
@@ -1573,3 +1618,12 @@ class FirstReaderConfirmation(unittest.TestCase):
         for fault in ('projected-initial-document', 'projected-final-document'):
             with self.subTest(fault=fault):
                 self.visit(fault)
+
+
+    def test_first_unavailable_native_surface_refuses_at_the_actual_listener_boundary(self):
+        for boundary in ('setup', 'dispatch', 'event'):
+            for surface in ('frame', 'document'):
+                for state in ('absent', 'defunct', 'not-visible', 'not-showing'):
+                    fault = f'visibility-{boundary}-{surface}-{state}'
+                    with self.subTest(fault=fault):
+                        self.visit(fault)
