@@ -102,7 +102,7 @@ export function mountOpenApplication(options: Options) {
     <section data-open-stage="history" aria-labelledby="open-application-history" hidden>
       <h4 id="open-application-history" tabindex="-1">Saved drafts</h4>
       ${companyContext}
-      <p class="open-application-status" data-history-status role="status" aria-atomic="true"></p>
+      <p class="open-application-status" id="open-application-no-drafts" hidden></p>
       <ol data-open-history></ol>
       <div class="actions">${buttonMarkup('more', 'Load earlier drafts')}${buttonMarkup('history-back', 'Back to company')}</div>
     </section>
@@ -116,7 +116,14 @@ export function mountOpenApplication(options: Options) {
   const button = (key: string) => find<HTMLButtonElement>(`[data-open-action="${key}"]`);
   const select = find<HTMLSelectElement>('select'), introduction = find<HTMLTextAreaElement>('textarea');
   const status = find('[data-open-status]');
-  const historyStatus = find('[data-history-status]');
+  const historyHeading = find('#open-application-history');
+  const emptyHistory = find('#open-application-no-drafts');
+  function clearEmptyHistory() {
+    historyHeading.removeAttribute('aria-describedby');
+    emptyHistory.hidden = true;
+    emptyHistory.textContent = '';
+  }
+  signal.addEventListener('abort', clearEmptyHistory, { once: true });
   const command = (key: string, action: (trigger: HTMLButtonElement, event: MouseEvent) => void) => {
     const trigger = button(key);
     trigger.addEventListener('click', event => {
@@ -154,7 +161,7 @@ export function mountOpenApplication(options: Options) {
   }
 
   function show(next: Stage, target?: HTMLElement | null) {
-    if (stage === 'history' && next !== 'history') historyStatus.textContent = '';
+    if (stage === 'history' && next !== 'history') clearEmptyHistory();
     stage = next;
     for (const section of root.querySelectorAll<HTMLElement>('[data-open-stage]')) {
       section.hidden = section.dataset.openStage !== next;
@@ -345,7 +352,7 @@ export function mountOpenApplication(options: Options) {
     const lease = options.focusLease(trigger);
     const read = ++historyRead;
     busy = true;
-    historyStatus.textContent = '';
+    clearEmptyHistory();
     say('Reading saved drafts…');
     update();
     const visit = foreground;
@@ -379,12 +386,13 @@ export function mountOpenApplication(options: Options) {
     }
     cursor = result.more;
     say('');
-    const focus = before === null ? visibleHeading('history') : cursor === null ? button('history-back') : trigger;
-    moveAfter(lease, 'history', focus);
-    // Expose the company's history region before publishing its empty result.
-    if (!list.children.length && current() && read === historyRead && stage === 'history') {
-      historyStatus.textContent = 'No drafts saved for this company and goal.';
+    if (!list.children.length) {
+      emptyHistory.textContent = 'No drafts saved for this company and goal.';
+      emptyHistory.hidden = false;
+      historyHeading.setAttribute('aria-describedby', emptyHistory.id);
     }
+    const focus = before === null ? historyHeading : cursor === null ? button('history-back') : trigger;
+    moveAfter(lease, 'history', focus);
   }
 
   command('history', trigger => { if (stage === 'home') void readHistory(trigger, null); });
