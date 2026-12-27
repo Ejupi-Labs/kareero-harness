@@ -1548,6 +1548,63 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 driver.read_drafts(app, [document(1), document(2)], Mock())
         app.key.assert_not_called()
 
+    def test_namesake_refusals_are_bound_to_the_four_existing_checks(self):
+        original, peer = map(driver.company_heading, (driver.ORIGINAL, driver.PEER))
+        history = (peer, 'Saved drafts')
+        note = (peer, 'Private note')
+        controls = [('none', ''), ('peer-channel', ''), ('peer-history', ''), ('peer-note', '')]
+        controls.extend(('peer-content', text) for text in (driver.NOTE, *driver.INTRODUCTIONS))
+        for fault, leaked in controls:
+            with self.subTest(fault=fault, content=bool(leaked)):
+                app, observe = Mock(), Mock()
+                steps = []
+
+                def evidence(_app, scope, stage, *words, **_kwargs):
+                    if scope == peer:
+                        steps.append('peer-channel')
+                        self.assertEqual(words, ('Application channel unknown',))
+                        if fault == 'peer-channel':
+                            raise CheckFailure('company-draft-' + stage)
+                    if scope == history:
+                        steps.append('peer-history')
+                        self.assertEqual(words, ('No drafts saved for this company and goal.',))
+                        if fault == 'peer-history':
+                            raise CheckFailure('company-draft-' + stage)
+                        return [{'states': {'VISIBLE'}, 'name': '', 'text': leaked}]
+                    return []
+
+                def note_evidence(_app, panel, stage, *words):
+                    if panel == note:
+                        steps.append('peer-note')
+                        self.assertEqual(words, ('No private note saved.',))
+                        if fault == 'peer-note':
+                            raise CheckFailure('company-draft-' + stage)
+
+                with (patch.object(driver, 'open_goal', return_value=original),
+                      patch.object(driver, 'open_company', return_value=peer) as open_peer,
+                      patch.object(driver, 'evidence', side_effect=evidence),
+                      patch.object(driver, 'inspect_history'), patch.object(driver, 'press') as press,
+                      patch.object(driver, 'opened_note_evidence', side_effect=note_evidence)):
+                    if fault == 'none':
+                        driver.read_drafts(app, [document(1), document(2)], observe)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, f'^company-draft-{fault}$'):
+                            driver.read_drafts(app, [document(1), document(2)], observe)
+                open_peer.assert_called_once_with(app, driver.PEER)
+                expected_marks = driver.READ_STEPS if fault == 'none' else driver.READ_STEPS[:-1]
+                self.assertEqual([args[0] for args, _ in observe.call_args_list], list(expected_marks))
+                self.assertEqual(steps, {
+                    'peer-channel': ['peer-channel'], 'peer-history': ['peer-channel', 'peer-history'],
+                    'peer-content': ['peer-channel', 'peer-history'],
+                }.get(fault, ['peer-channel', 'peer-history', 'peer-note']))
+                expected_actions = [
+                    ((original, 'Private note'), 'Open private note'), ((original, 'Private note'), 'Close private note'),
+                    (original, 'Go back to the list'), (peer, 'Saved drafts'), (history, 'Back to company'),
+                    (note, 'Open private note'),
+                ]
+                limit = {'peer-channel': 3, 'peer-history': 4, 'peer-content': 4}.get(fault, 6)
+                self.assertEqual([args[1:] for args, _ in press.call_args_list], expected_actions[:limit])
+
     def test_goal_action_requires_the_exact_named_scope_in_both_projections(self):
         for nesting in ((), (0, 0)):
             for fault in ('none', 'outside', 'wrong region', 'duplicate region', 'duplicate heading'):

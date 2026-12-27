@@ -25,6 +25,32 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_namesake_refusals_require_the_exact_reader_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('original-note-verified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals', 'saved')})
+        legacy = {**receipt, 'reason': 'company-draft-peer'}
+        self.assertEqual(check.valid_receipt(legacy, route, pins, 0), legacy)
+        for suffix in ('channel', 'history', 'content', 'note'):
+            with self.subTest(suffix=suffix):
+                bounded = {**receipt, 'reason': f'company-draft-peer-{suffix}'}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                self.assertNotIn(bounded['reason'], check.reasons('first-launch'))
+                for change in (
+                    {'observations': list(expected[:end - 1])},
+                    {'observations': list(expected[:end + 1])},
+                    {'evidence': {**receipt['evidence'], 'afterRead': 'e' * 64}},
+                    {'evidence': {key: value for key, value in receipt['evidence'].items() if key != 'saved'}},
+                    {'reason': bounded['reason'] + '-other'},
+                    {'outcome': 'INCOMPLETE'},
+                ):
+                    self.assertIsNone(check.valid_receipt({**bounded, **change}, route, pins, 0))
+
     def test_draft_save_details_require_the_writer_at_an_original_save_boundary(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, "fixtureSha256": "f" * 64}

@@ -3176,6 +3176,97 @@ it('keeps draft history available without a current channel and drops a late res
   expect(visit).toHaveBeenCalledTimes(1);
 });
 
+it('owns the empty Saved drafts announcement across repeat reads and namesakes', async () => {
+  const message = 'No drafts saved for this company and goal.';
+  const railWords = 'Synthetic rail introduction kept in its own history.';
+  const retiredWords = 'Synthetic private introduction from the retired reply.';
+  const late = deferred<unknown>();
+  const hotelSource = { ...currentSource, officialDomain: hotelCompany.officialDomain, qualifier: hotelCompany.qualifier,
+    sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work' };
+  const hotel = { ...detail, company: hotelCompany, evidence: id(27), reason: 'Synthetic hospitality reason',
+    original: hotelSource, current: hotelSource, history: [], more: null };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') return (args?.input as { company: string }).company === hotelCompany.company ? hotel : detail;
+    if (command === 'retire_company_evidence') return null;
+    return nativeCompanyRoute(command);
+  });
+  const saved = (introduction: string) => ({ status: 'history', drafts: [{ revision: 1,
+    savedAt: 1_700_000_101, introduction, document: provided(31), source }], more: null });
+  const emptyHistory = { status: 'history', drafts: [], more: null };
+  const replies = [emptyHistory, emptyHistory, saved(railWords), { status: 'unavailable' }, late.promise, emptyHistory];
+  const visit = vi.fn<Invoke>(async () => replies.shift());
+  const history = () => root.querySelector<HTMLElement>('[data-open-stage="history"]:not([hidden])');
+  const key = (control: HTMLButtonElement) => {
+    activateCompanyControlWithReturn(control);
+    companyReturn(control, {}, 'keyup');
+  };
+  const scope = (domain: string) => {
+    const region = history()!;
+    expect(region.querySelector('h4')?.textContent).toBe('Saved drafts');
+    expect(region.getAttribute('aria-labelledby')).toBe(region.querySelector('h4')?.id);
+    expect(region.textContent).toContain(domain);
+    expect(region.textContent).toContain(goal.title);
+    expect(document.activeElement).toBe(region.querySelector('h4'));
+    return region;
+  };
+  const assertEmpty = async (domain: string) => {
+    await vi.waitFor(() => expect(history()).toBeTruthy());
+    const region = scope(domain);
+    const announcements = [...root.querySelectorAll<HTMLElement>('[role="status"], [aria-live]')]
+      .filter(node => node.textContent === message && !node.closest('[hidden], [inert]'));
+    expect(announcements).toHaveLength(1);
+    const status = announcements[0];
+    expect(region.contains(status)).toBe(true);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(root.textContent?.split(message)).toHaveLength(2);
+    expect(region.querySelector('[data-open-history]')?.children).toHaveLength(0);
+    return region;
+  };
+  const back = (region: HTMLElement) => {
+    const control = [...region.querySelectorAll('button')].find(item => item.textContent === 'Back to company')!;
+    key(control);
+    expect(history()).toBeNull();
+    expect(document.activeElement).toBe(companyButton('Saved drafts'));
+    expect(root.textContent).not.toContain(message);
+  };
+  await openCompanyDetail(call, railCompany, false, false, visit);
+  await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
+  for (let read = 0; read < 2; read++) {
+    key(companyButton('Saved drafts'));
+    back(await assertEmpty(railCompany.officialDomain));
+  }
+  key(companyButton('Saved drafts'));
+  await vi.waitFor(() => expect(history()?.textContent).toContain(railWords));
+  expect(root.textContent).not.toContain(message);
+  back(scope(railCompany.officialDomain));
+  key(companyButton('Saved drafts'));
+  await vi.waitFor(() => expect(root.textContent).toContain('The application draft is unavailable.'));
+  expect(history()).toBeNull();
+  expect(root.textContent).not.toContain(message);
+  expect(root.querySelector('[data-open-stage="history"]:not([hidden])')?.textContent ?? '').not.toContain(railWords);
+
+  key(companyButton('Saved drafts'));
+  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(5));
+  expect(root.textContent).toContain('Reading saved drafts');
+  expect(root.textContent).not.toContain(message);
+  clickCompany('Go back to the list');
+  const namesake = root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!;
+  key(namesake);
+  await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
+  key(companyButton('Saved drafts'));
+  const peer = await assertEmpty(hotelCompany.officialDomain);
+  late.resolve(saved(retiredWords));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(history()).toBe(peer);
+  await assertEmpty(hotelCompany.officialDomain);
+  expect(root.textContent).not.toMatch(new RegExp(`${railWords}|${retiredWords}`));
+  expect(visit.mock.calls).toEqual([...Array(5).fill(detail.evidence), hotel.evidence].map(evidence => [
+    'visit_open_application', { request: { operation: 'history', entry: id(3), evidence, before: null } },
+  ]));
+});
+
 it.each(['invalid review', 'keep working', 'back to editing'] as const)(
   'preserves keyboard ownership after company draft %s', async mode => {
     const call = vi.fn<Invoke>(async command => {
