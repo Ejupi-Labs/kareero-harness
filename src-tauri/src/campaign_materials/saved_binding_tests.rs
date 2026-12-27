@@ -635,6 +635,7 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
             inspection::check_saved_campaign_cv_inspection,
             inspection::setup_saved_campaign_cv_inspection,
             inspection::saved_campaign_cv_passages,
+            inspection::read_saved_campaign_cv_pages,
             campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::compare_saved_campaign_cv_text
         ])
@@ -708,8 +709,26 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
         "binding":exact.version.binding(),
         "paragraphs":expected_paragraphs(&view)
     });
+    let pages = "read_saved_campaign_cv_pages";
+    let view_id = "3cb300c2-1c2a-4241-b9ef-d81a87cfbe76";
     for input in entries {
         let payload = json!({"input":input});
+        for request in [
+            json!({"input": {"action":"retire", "requestId":view_id}}),
+            json!({"input":{"viewId":view_id, "query":{
+                "kind":"metadata", "reference": input, "binding":exact.version.binding()
+            }}}),
+        ] {
+            assert!(invoke(pages, &other, LOCAL, request.clone()).is_err());
+            assert!(invoke(pages, &main, "https://example.invalid", request.clone()).is_err());
+            assert_eq!(
+                invoke(pages, &main, LOCAL, request.clone()).unwrap(),
+                json!(null)
+            );
+            let mut forged = request;
+            forged["directory"] = json!("elsewhere");
+            assert_eq!(invoke(pages, &main, LOCAL, forged).unwrap(), json!(null));
+        }
         for (command, request) in [
             ("check_saved_campaign_cv_inspection", payload.clone()),
             (

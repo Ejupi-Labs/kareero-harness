@@ -223,14 +223,11 @@ fn parse(input: &Value) -> Option<Action<'_>> {
         return None;
     }
     match (fields.get("kind")?.as_str()?, fields.len()) {
-        ("metadata", 3) => (),
+        ("metadata", 3) => {}
         ("page", 6)
             if fields.get("evidence")?.is_object()
                 && fields.get("page")?.is_object()
-                && valid_hash(fields.get("reservationDigest")?.as_str()?) =>
-        {
-            ()
-        }
+                && valid_hash(fields.get("reservationDigest")?.as_str()?) => {}
         _ => return None,
     }
     Some(Action::Read(id, query))
@@ -238,7 +235,9 @@ fn parse(input: &Value) -> Option<Action<'_>> {
 
 fn has_pages(seal: &inspection::ParentSeal) -> Result<bool, Reason> {
     #[cfg(target_arch = "aarch64")]
-    return inspection::passages::has_saved_pages(seal).map_err(|_| Reason::Inspection);
+    {
+        inspection::passages::has_saved_pages(seal).map_err(|_| Reason::Inspection)
+    }
     #[cfg(not(target_arch = "aarch64"))]
     {
         let _ = seal;
@@ -248,12 +247,14 @@ fn has_pages(seal: &inspection::ParentSeal) -> Result<bool, Reason> {
 
 fn installed(selected: &Selected, query: &Value, current: &dyn Fn() -> bool) -> Option<Value> {
     #[cfg(target_arch = "aarch64")]
-    return inspection::passages::read_installed_page(
-        &selected.workspace,
-        &selected.lookup,
-        query,
-        current,
-    );
+    {
+        inspection::passages::read_installed_page(
+            &selected.workspace,
+            &selected.lookup,
+            query,
+            current,
+        )
+    }
     #[cfg(not(target_arch = "aarch64"))]
     {
         let _ = (selected, query, current);
