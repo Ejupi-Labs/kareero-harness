@@ -3395,7 +3395,7 @@ class RefreshSavedCompanyControls(unittest.TestCase):
                 result['states'].add('FOCUSED')
             return result
 
-        for fault in (None, 'unfocused opener', 'prior heading', 'wrong company', 'stale action',
+        for fault in (None, 'unfocused opener', 'prior heading', 'wrong company', 'stale action', 'offscreen heading',
                       'missing evidence', 'duplicate prepare', 'weak prepare', 'wrong application', 'history open'):
             with self.subTest(fault=fault):
                 app = Mock()
@@ -3420,6 +3420,8 @@ class RefreshSavedCompanyControls(unittest.TestCase):
                     item((0, 4), 'paragraph', driver.ORIGINAL_SOURCE_CONFIRMED, 'source'),
                     item((0, 5), 'status', f'Saved company evidence refreshed for {company}.', 'status'),
                 ]
+                if fault == 'offscreen heading':
+                    ready[1]['states'].discard('SHOWING')
                 if fault == 'stale action':
                     ready.append(opened)
                 if fault == 'missing evidence':
