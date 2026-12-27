@@ -1226,9 +1226,10 @@ class FirstReaderConfirmation(unittest.TestCase):
               terminal=None, expected_terminal=None, terminal_reads=0):
         from contextlib import nullcontext
 
-        # A missing terminal surface cannot replace the original refusal.
         if terminal is None and (fault in ('absent', 'stale') or timeout == 'no-gain'):
             terminal, terminal_reads = 'snapshot-error', 1
+            if fault not in ('timeout-and-teardown', 'native-event-pending-at-timeout'):
+                expected_terminal = 'terminal-snapshot'
 
         packet = saved_cv_packet()
         viewport = (0, 0, 800, 600)
@@ -1406,7 +1407,13 @@ class FirstReaderConfirmation(unittest.TestCase):
             def deregister(kind):
                 log.append('deregister')
                 self.assertEqual(registered.pop(), kind)
-                return (fault not in ('timeout-and-teardown', 'teardown')
+                if fault == 'late-event-on-removal':
+                    queued.append(lambda: self.fail('No dispatch after removal'))
+                if fault == 'lost-terminal-session':
+                    app.active.side_effect = OSError('private session fault')
+                if fault == 'changed-terminal-owner':
+                    app.window = '0x3'
+                return (fault not in ('timeout-and-teardown', 'nonquiet-and-teardown', 'teardown')
                         and visibility != ['event', 'frame', 'defunct'])
 
             deliver.side_effect = emit
@@ -1419,7 +1426,7 @@ class FirstReaderConfirmation(unittest.TestCase):
 
         def sleep(seconds):
             clock[0] += max(seconds, .001)
-            if fault == 'native-event-pending-at-timeout' and clock[0] >= 15:
+            if fault in ('native-event-pending-at-timeout', 'nonquiet-and-teardown') and clock[0] >= 15:
                 def late_event():
                     self.fail('The terminal timeout must not dispatch another event')
                 queued.append(late_event)
@@ -1435,7 +1442,13 @@ class FirstReaderConfirmation(unittest.TestCase):
             content[-1]['states'].add('FOCUSED')
             if terminal == 'crossed-packet':
                 content[2]['name'] = 'Packet version ' + 'c' * 64
-            if terminal in ('opener-only', 'crossed-packet'):
+            if terminal == 'replaced-opener':
+                content[-1]['id'] = 'another-opener'
+            if terminal == 'hidden-opener':
+                content[-1]['states'].discard('VISIBLE')
+            if terminal == 'clipped-opener':
+                content[-1]['rect'] = (790, 0, 20, 20)
+            if terminal in ('opener-only', 'crossed-packet', 'replaced-opener', 'hidden-opener', 'clipped-opener'):
                 return project(content), viewport
 
             # Readers in the packet retain the original document identity and
@@ -1488,6 +1501,10 @@ class FirstReaderConfirmation(unittest.TestCase):
                     item['pid'] = 999
             if terminal == 'unavailable-status':
                 status['states'].discard('SHOWING')
+            if terminal == 'missing-focus':
+                heading['states'].discard('FOCUSED')
+            if terminal == 'competing-focus':
+                status['states'].add('FOCUSED')
             return project(content + body, 'replacement-document'
                            if terminal == 'changed-document' else 'document'), viewport
 
@@ -1516,7 +1533,9 @@ class FirstReaderConfirmation(unittest.TestCase):
             if (value, phase[0]) == ('Return', 'packet'):
                 log.append('reader-return')
                 phase[0] = 'confirmation'
-                if fault in ('absent', 'stale', 'timeout-and-teardown', 'native-event-pending-at-timeout'):
+                if fault in ('absent', 'stale', 'timeout-and-teardown', 'native-event-pending-at-timeout',
+                             'late-event-on-removal', 'nonquiet-and-teardown',
+                             'lost-terminal-session', 'changed-terminal-owner'):
                     return
                 project(reader(packet))
                 if timeout == 'dispatch':
@@ -1642,7 +1661,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         app.snapshot.side_effect = snapshot
         detail = {
             'setup': 'setup', 'absent': 'event-timeout-no-gain', 'stale': 'event-timeout-no-gain',
-            'timeout-and-teardown': 'event-timeout-no-gain', 'unrelated': 'event-timeout-unfocused',
+            'timeout-and-teardown': 'event-timeout-terminal-removal', 'unrelated': 'event-timeout-unfocused',
             'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout-invisible',
             'defunct': 'event-timeout-defunct', 'status-not-showing': 'event-timeout-not-showing',
             'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
@@ -1784,20 +1803,31 @@ class FirstReaderConfirmation(unittest.TestCase):
                            expected_terminal=terminal, terminal_reads=1)
 
     def test_terminal_snapshot_must_qualify_the_original_packet_document_and_unique_status(self):
-        for terminal in ('changed-document', 'foreign-owner', 'crossed-packet', 'crossed-file',
-                         'competing-reader', 'stale-reader', 'wrong-reader-slot', 'malformed-status',
-                         'contradictory-status', 'unavailable-status', 'missing-heading',
-                         'extra-sibling', 'snapshot-error'):
+        for terminal, refusal in (
+            ('changed-document', 'owner'), ('foreign-owner', 'reader-owner'),
+            ('crossed-packet', 'member'), ('crossed-file', 'file-label'),
+            ('competing-reader', 'heading'), ('stale-reader', 'heading'), ('wrong-reader-slot', 'reader-owner'),
+            ('malformed-status', 'feedback-identity'), ('contradictory-status', 'feedback-identity'),
+            ('unavailable-status', 'feedback-visibility'), ('missing-heading', 'heading'),
+            ('extra-sibling', 'member'), ('snapshot-error', 'snapshot'),
+            ('replaced-opener', 'opener-identity'), ('hidden-opener', 'opener-visibility'),
+            ('clipped-opener', 'opener-visibility'), ('missing-focus', 'focus'), ('competing-focus', 'focus'),
+        ):
             with self.subTest(terminal=terminal):
                 self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
-                           terminal_reads=1)
+                           expected_terminal='terminal-' + refusal, terminal_reads=1)
 
     def test_queue_and_failed_teardown_never_authorize_a_terminal_snapshot(self):
         self.visit(timeout='queued', gains=('queued',), terminal='reader-confirmed-focused')
-        self.visit(fault='timeout-and-teardown', timeout='no-gain',
-                   terminal='reader-confirmed-focused')
-        self.visit(fault='native-event-pending-at-timeout', timeout='no-gain',
-                   terminal='reader-confirmed-focused')
+        for fault, refusal in (
+            ('native-event-pending-at-timeout', 'loop-before'), ('nonquiet-and-teardown', 'loop-before'),
+            ('timeout-and-teardown', 'removal'),
+            ('late-event-on-removal', 'loop-after'), ('lost-terminal-session', 'session'),
+            ('changed-terminal-owner', 'owner'),
+        ):
+            with self.subTest(fault=fault):
+                self.visit(fault=fault, timeout='no-gain', terminal='reader-confirmed-focused',
+                           expected_terminal='terminal-' + refusal)
 
     def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
         self.visit()

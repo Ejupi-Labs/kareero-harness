@@ -737,65 +737,98 @@ def member_structure(tree, member_id):
 def terminal_reader_surface(tree, viewport, observation, original_opener, member_title):
     visible = {'VISIBLE', 'SHOWING'}
 
-    def qualified(row):
-        return (row['pid'] == observation.document_pid
-                and row['parent'] == row['actual_parent']
-                and visible <= row['states']
-                and not {'DEFUNCT', 'EDITABLE'} & row['states']
-                and in_view(row, viewport))
+    def need(condition, detail):
+        observation.need(condition, 'event-timeout-terminal-' + detail)
 
-    opener = original_opener(tree)
-    require(opener is not None and opener['id'] == observation.reader_button
-            and opener['parent'] == observation.reader_parent
-            and opener['position'] == observation.reader_position
-            and opener['native_role'] == observation.reader_role
-            and opener['name'] == observation.reader_name and qualified(opener)
-            and READY <= opener['states'], 'reader')
+    def bound(row):
+        return (row is not None and row['pid'] == observation.document_pid
+                and row['parent'] == row['actual_parent']
+                and not {'DEFUNCT', 'EDITABLE'} & row['states'])
+
+    def shown(row):
+        return visible <= row['states'] and in_view(row, viewport)
+
+    def focused_leaf():
+        try:
+            return cv.focus_leaf(tree)
+        except WindowFailure:
+            need(False, 'focus')
+
     index = cv.index_nodes(tree)
+    opener = index.get(observation.reader_button)
+    need(bound(opener) and opener['parent'] == observation.reader_parent
+         and opener['position'] == observation.reader_position
+         and opener['native_role'] == observation.reader_role
+         and opener['name'] == observation.reader_name, 'opener-identity')
+    for node, role, parent, position in observation.reader_path:
+        row = index.get(node)
+        need(bound(row) and row['native_role'] == role
+             and row['parent'] == parent and row['position'] == position, 'opener-identity')
+    need(shown(opener), 'opener-visibility')
+    need(READY <= opener['states'], 'opener-identity')
+    try:
+        original = original_opener(tree)
+    except WindowFailure:
+        need(False, 'member')
+    need(original == opener, 'member')
+
     heading_rows = [row for row in tree if READER_HEADING in cv.values(row)
                     and row['native_role'] == 'heading']
-    focused = cv.focus_leaf(tree)
     if not heading_rows:
         member = index.get(observation.reader_parent)
         remaining = READER_UNAVAILABLE | {READER_HEADING, member_title, READER_PENDING,
                                           READER_RETRY_CUE, READER_RETRY, CONFIRMED}
-        require(focused == opener and member is not None and not observation.prior_readers
-                and member_structure(tree, member['id']) == observation.original_member
-                and not any(cv.values(row) & remaining for row in tree), 'reader')
+        need(not any(cv.values(row) & remaining for row in tree), 'heading')
+        need(member is not None and not observation.prior_readers
+             and member_structure(tree, member['id']) == observation.original_member, 'member')
+        need(focused_leaf() == opener, 'focus')
         return 'opener-only'
 
-    heading = unique(heading_rows, 'reader')
+    need(len(heading_rows) == 1, 'heading')
+    heading = heading_rows[0]
+    need(cv.values(heading) == {READER_HEADING} and heading['id'] not in observation.prior_readers
+         and shown(heading), 'heading')
     owner = index.get(heading['parent'])
-    require(cv.values(heading) == {READER_HEADING} and qualified(heading)
-            and heading['id'] not in observation.prior_readers
-            and owner is not None and owner['native_role'] in ROLE_GROUPS
-            and owner['parent'] == owner['actual_parent'] == opener['parent']
-            and owner['pid'] == observation.document_pid
-            and visible <= owner['states'] and 'DEFUNCT' not in owner['states']
-            and cv.ancestors(index, heading).count(observation.document) == 1, 'reader')
+    need(bound(heading) and owner is not None and owner['native_role'] in ROLE_GROUPS
+         and owner['parent'] == owner['actual_parent'] == opener['parent']
+         and owner['pid'] == observation.document_pid
+         and visible <= owner['states'] and 'DEFUNCT' not in owner['states']
+         and cv.ancestors(index, heading).count(observation.document) == 1, 'reader-owner')
 
     scope = cv.children(tree, owner)
-    member = leaf(tree, member_title, 'reader', scope)
-    require(member['parent'] == owner['id'] and qualified(member), 'reader')
+    try:
+        member = leaf(tree, member_title, 'reader', scope)
+    except WindowFailure:
+        need(False, 'file-label')
+    need(bound(member) and member['parent'] == owner['id'] and shown(member), 'file-label')
     statuses = READER_UNAVAILABLE | {READER_PENDING, READER_RETRY_CUE, CONFIRMED}
-    status = unique([row for row in scope if row['native_role'] in TEXT
-                     and cv.values(row) & statuses], 'reader')
+    feedback = [row for row in scope if row['native_role'] in TEXT and cv.values(row) & statuses]
+    need(len(feedback) == 1, 'feedback-identity')
+    status = feedback[0]
     values = cv.values(status)
-    require(len(values) == 1 and status['parent'] == owner['id'] and qualified(status)
-            and focused in [opener, *scope] and qualified(focused), 'reader')
+    need(len(values) == 1 and bound(status) and status['parent'] == owner['id'], 'feedback-identity')
+    need(shown(status), 'feedback-visibility')
     message = next(iter(values))
     retry = [row for row in scope if READER_RETRY in cv.values(row)]
     if message in READER_UNAVAILABLE:
-        control = unique(retry, 'reader')
-        require(control['native_role'] in cv.BUTTON_ROLES and cv.values(control) == {READER_RETRY}
-                and qualified(control) and READY <= control['states'], 'reader')
+        need(len(retry) == 1, 'feedback-identity')
+        control = retry[0]
+        need(control['native_role'] in cv.BUTTON_ROLES and cv.values(control) == {READER_RETRY}
+             and bound(control) and READY <= control['states'], 'feedback-identity')
+        need(shown(control), 'feedback-visibility')
+    else:
+        need(not retry, 'feedback-identity')
+        if message == CONFIRMED:
+            need(status['id'] not in observation.prior_confirmations, 'feedback-identity')
+
+    focused = focused_leaf()
+    need(focused in [opener, *scope] and bound(focused) and shown(focused), 'focus')
+    if message in READER_UNAVAILABLE:
         return 'reader-unavailable'
-    require(not retry, 'reader')
     if message == READER_PENDING:
         return 'reader-pending'
     if message == READER_RETRY_CUE:
         return 'reader-retry'
-    require(status['id'] not in observation.prior_confirmations, 'reader')
     return 'reader-confirmed-focused' if focused == status else 'reader-confirmed-unfocused'
 
 
@@ -1021,14 +1054,30 @@ class ReaderConfirmation:
     def terminal_surface(self, original_opener, member_title):
         try:
             self.current('event')
-            tree, viewport = self.journey.snapshot()
-            self.need(cv.campaign_document_path(tree) == self.path
-                      and self.journey.app.window == self.window
-                      and self.journey.app.process.pid == self.owner, 'evidence')
-            return terminal_reader_surface(tree, viewport, self, original_opener, member_title)
+        except WindowFailure as error:
+            if isinstance(error, cv.WordConfirmationFailure) or error.reason == 'window-identity':
+                return 'terminal-owner'
+            return 'terminal-session'
         except Exception:
-            # This optional observation can only refine the already recorded refusal.
-            return None
+            return 'terminal-session'
+        try:
+            tree, viewport = self.journey.snapshot()
+        except WindowFailure as error:
+            if error.reason == 'window-identity' or (
+                    isinstance(error, cv.FirstCopyTreeFailure) and error.reason.endswith(('-ancestry', '-document'))):
+                return 'terminal-owner'
+            return 'terminal-snapshot'
+        except Exception:
+            return 'terminal-snapshot'
+        try:
+            if (cv.campaign_document_path(tree) != self.path
+                    or self.journey.app.window != self.window or self.journey.app.process.pid != self.owner):
+                return 'terminal-owner'
+            return terminal_reader_surface(tree, viewport, self, original_opener, member_title)
+        except cv.WordConfirmationFailure as failure:
+            return failure.reason.removeprefix('word-copy-confirm-event-timeout-')
+        except Exception:
+            return 'terminal-snapshot'
 
     def after_return(self, original_opener, member_title):
         registered = False
@@ -1066,8 +1115,8 @@ class ReaderConfirmation:
         finally:
             self.armed = False
             diagnostic = (registered and isinstance(first, cv.WordConfirmationFailure)
-                          and first.reason == 'word-copy-confirm-event-timeout-no-gain'
-                          and self.quiet())
+                          and first.reason == 'word-copy-confirm-event-timeout-no-gain')
+            quiet_before = self.quiet() if diagnostic else False
             self.queue.clear()
             if registered:
                 try:
@@ -1077,10 +1126,16 @@ class ReaderConfirmation:
             if first is None:
                 self.need(retired, 'teardown')
                 self.budget()
-            elif diagnostic and retired and self.quiet():
-                surface = self.terminal_surface(original_opener, member_title)
-                if surface is not None:
-                    raise cv.WordConfirmationFailure('event-timeout-' + surface) from None
+            elif diagnostic:
+                if not quiet_before:
+                    surface = 'terminal-loop-before'
+                elif not retired:
+                    surface = 'terminal-removal'
+                elif not self.quiet():
+                    surface = 'terminal-loop-after'
+                else:
+                    surface = self.terminal_surface(original_opener, member_title)
+                raise cv.WordConfirmationFailure('event-timeout-' + surface) from None
         return source
 
 

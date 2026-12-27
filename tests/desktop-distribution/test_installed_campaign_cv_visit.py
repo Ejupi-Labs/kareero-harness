@@ -598,6 +598,11 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
         reasons.extend('event-timeout-' + terminal for terminal in (
             'opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
             'reader-confirmed-unfocused', 'reader-confirmed-focused',
+            'terminal-loop-before', 'terminal-removal', 'terminal-loop-after',
+            'terminal-session', 'terminal-snapshot', 'terminal-owner',
+            'terminal-opener-identity', 'terminal-opener-visibility', 'terminal-member',
+            'terminal-heading', 'terminal-reader-owner', 'terminal-file-label',
+            'terminal-feedback-identity', 'terminal-feedback-visibility', 'terminal-focus',
         ))
         guards = ('acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
                   'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
@@ -621,7 +626,8 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             for length in (bound - 1, bound, bound + 1):
                 progress.phases = list(progress.expected[:length])
                 for suffix in [*reasons, 'unknown', 'save-relations', 'document-save-owner', 'document-after-unknown',
-                                          'event-timeout-native-value', 'event-timeout-ancestry-extra']:
+                                          'event-timeout-native-value', 'event-timeout-ancestry-extra',
+                                          'event-timeout-terminal-private', 'terminal-owner']:
                     reason = 'word-copy-confirm-' + suffix
                     progress.reason = reason
                     with self.subTest(mode=mode, length=length, reason=reason):
@@ -633,6 +639,21 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
                         else:
                             with self.assertRaises(RuntimeError):
                                 visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_terminal_confirmation_refuses_reordered_or_duplicate_observations(self):
+        pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
+        progress = visit.Progress('word-copy')
+        bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+        progress.phases = list(progress.expected[:bound])
+        progress.reason = 'word-copy-confirm-event-timeout-terminal-focus'
+        report = visit.result(pins, progress, passed=False)
+        visit.validate_result(report, pins, 1)
+        for observations in (
+            [*progress.phases[:-3], progress.phases[-2], progress.phases[-3], progress.phases[-1]],
+            [*progress.phases[:-2], progress.phases[-3], progress.phases[-1]],
+        ):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(report, observations=observations), pins, 1)
 
     def test_first_copy_tree_failure_survives_later_window_retirement_failure(self):
         from installed_campaign_cv_window import FirstCopyTreeFailure

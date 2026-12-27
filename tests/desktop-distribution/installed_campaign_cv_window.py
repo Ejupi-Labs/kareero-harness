@@ -139,6 +139,11 @@ CONFIRMATION_TIMEOUT_STAGES = (
 CONFIRMATION_TERMINAL_SURFACES = frozenset({
     'opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
     'reader-confirmed-unfocused', 'reader-confirmed-focused',
+    'terminal-loop-before', 'terminal-removal', 'terminal-loop-after',
+    'terminal-session', 'terminal-snapshot', 'terminal-owner',
+    'terminal-opener-identity', 'terminal-opener-visibility', 'terminal-member',
+    'terminal-heading', 'terminal-reader-owner', 'terminal-file-label',
+    'terminal-feedback-identity', 'terminal-feedback-visibility', 'terminal-focus',
 })
 WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail in (
     'setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown',
