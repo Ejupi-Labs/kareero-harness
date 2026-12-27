@@ -20,8 +20,9 @@ def row(path, role, name="", *, text="", identity=None, focused=False, showing=T
 
 
 class Driver:
-    def __init__(self, *rows):
+    def __init__(self, *rows, complete=True):
         self.rows = list(rows)
+        self.complete = complete
         self.keys = []
         self.after_tab = None
         self.after_space = None
@@ -29,7 +30,13 @@ class Driver:
         self.typed = []
 
     def snapshot(self):
-        return [r | {"states": set(r["states"])} for r in self.rows]
+        rows = [r | {"states": set(r["states"])} for r in self.rows]
+        if self.complete:
+            paths = {r["path"] for r in rows}
+            prefixes = {path[:n] for path in paths for n in range(len(path))} | {()}
+            rows.extend(row(path, "frame" if path == () else "section")
+                        for path in sorted(prefixes - paths))
+        return rows
 
     def client(self):
         return (0, 0, 100, 100)
@@ -50,6 +57,75 @@ class Driver:
 class NativeKeyboardTests(unittest.TestCase):
     def window(self, driver, boundary=lambda: None):
         return KeyboardWindow(driver, boundary, observation_timeout=0, tab_limit=4)
+
+    def test_nested_document_follows_settings_and_reaches_the_original_goal_button(self):
+        target = Target("button", "Create a goal")
+        ancestors = [row((), "frame", focused=True), row((0,), "scroll pane", focused=True),
+                     row((0, 0), "document web", focused=True)]
+        leaves = [row((0, 0, index), role, name, focused=index == 0) for index, (role, name) in
+                  enumerate((("heading", "Today"), ("push button", "Settings"), ("button", target.name)))]
+        driver = Driver(*ancestors, *leaves, complete=False)
+        def advance():
+            previous = len(driver.keys) - 1
+            leaves[previous]["states"].remove("FOCUSED")
+            leaves[previous + 1]["states"].add("FOCUSED")
+        driver.after_tab = advance
+        self.window(driver).activate(target)
+        self.assertEqual(driver.keys, ["Tab", "Tab", "Return"])
+
+    def test_invalid_focused_ancestry_stops_without_another_key(self):
+        target = Target("button", "Create a goal")
+        for fault in ("no-root", "missing-prefix", "duplicate-path", "duplicate-object",
+                      "absent-id", "editable", "other-owner", "other-frame", "impostor", "container-only"):
+            with self.subTest(fault=fault):
+                root = row((), "frame", focused=True)
+                outer = row((0,), "scroll pane", focused=True)
+                document = row((0, 0), "document web", focused=True)
+                leaf = row((0, 0, 0), "heading", "Today", focused=True)
+                action = row((0, 0, 1), "button", target.name)
+                nodes = [root, outer, document, leaf, action]
+                if fault == "no-root":
+                    nodes.remove(root)
+                elif fault == "missing-prefix":
+                    nodes.remove(outer)
+                elif fault == "duplicate-path":
+                    nodes.append(row((0,), "panel"))
+                elif fault == "duplicate-object":
+                    action["identity"] = outer["identity"]
+                elif fault == "absent-id":
+                    document["identity"] = None
+                elif fault == "editable":
+                    outer["states"].add("EDITABLE")
+                elif fault == "other-owner":
+                    nodes.append(row((0, 0, 2), "button", "Competing focus", focused=True))
+                elif fault == "other-frame":
+                    outer["role"] = "frame"
+                elif fault == "impostor":
+                    document.update(role="heading", xml_roles="document")
+                else:
+                    leaf["states"].discard("FOCUSED")
+                driver = Driver(*nodes, complete=False)
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).activate(target)
+                self.assertEqual(driver.keys, [])
+
+    def test_repeated_leaf_and_disputed_final_document_refuse(self):
+        target = Target("button", "Create a goal")
+        root = row((), "frame")
+        document = row((0,), "document web", focused=True)
+        settings = row((0, 0), "button", "Settings", focused=True)
+        action = row((0, 1), "button", target.name)
+        driver = Driver(root, document, settings, action, complete=False)
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).activate(target)
+        self.assertEqual(driver.keys, ["Tab"])
+
+        settings["states"].discard("FOCUSED")
+        action["states"].add("FOCUSED")
+        driver.keys.clear()
+        with self.assertRaises(JourneyFailure):
+            self.window(driver).activate(target, scope_guard=lambda: driver.rows.remove(document))
+        self.assertEqual(driver.keys, [])
 
     def test_create_a_goal_accepts_either_native_button_role_exactly_once(self):
         target = Target("button", "Create a goal")
