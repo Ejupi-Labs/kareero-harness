@@ -22,11 +22,12 @@ const fields = (value: unknown, ...expected: string[]): value is Record<string, 
 const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const time = (value: unknown): value is number => integer(value, 0, 253402300799);
-const uuid = (value: unknown): value is string => isGoalId(value) && value === value.toLowerCase();
+const uuid = (value: unknown): value is string => isGoalId(value) && value.length === 36 && value === value.toLowerCase();
 
 function goal(value: unknown): value is ActivityRow['goal'] {
   if (!fields(value, 'id', 'title', 'createdAt') || !uuid(value.id) || typeof value.title !== 'string' ||
-      typeof value.createdAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(value.createdAt)) return false;
+      typeof value.createdAt !== 'string' || !value.createdAt.endsWith('Z') ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(value.createdAt)) return false;
   const date = new Date(value.createdAt), title = validateGoalField('title', value.title);
   return title.ok && title.value === value.title && Number.isFinite(date.valueOf()) &&
     date.valueOf() >= 0 && date.toISOString().slice(0, 19) === value.createdAt.slice(0, 19);
@@ -42,18 +43,19 @@ function row(value: unknown, checkedAt: number): value is ActivityRow {
     !integer(value.maxRuns, 1, 64) || !integer(value.used, 0, value.maxRuns) ||
     typeof value.backgroundEnabled !== 'boolean' || typeof value.paused !== 'boolean' || typeof value.revoked !== 'boolean' ||
     typeof value.unresolvedCurrent !== 'boolean' || typeof value.unresolvedEarlier !== 'boolean' ||
-    value.revision === 1 && value.unresolvedEarlier) return false;
+    (value.revision === 1 && value.unresolvedEarlier) || (value.used === 0 && value.unresolvedCurrent)) return false;
   const last = value.last;
   if (fields(last, 'kind')) {
     return last.kind === 'unavailable' || last.kind === 'none' && !value.unresolvedCurrent && !value.unresolvedEarlier && value.used === 0;
   }
   return fields(last, 'kind', 'revision', 'startedAt', 'outcome') && last.kind === 'attempt' &&
-    integer(last.revision, 1, value.revision) && time(last.startedAt) && last.startedAt <= checkedAt &&
+    integer(last.revision, 1, value.revision) && (last.revision < value.revision || value.used > 0) &&
+    time(last.startedAt) && last.startedAt <= checkedAt &&
     typeof last.outcome === 'string' && Object.hasOwn(attemptStates, last.outcome) &&
     (last.outcome !== 'uncertain' || (last.revision === value.revision ? value.unresolvedCurrent : value.unresolvedEarlier));
 }
 
-function samePlan(current: ActivityRow, original: ActivityRow) {
+export function sameActivityPlan(current: ActivityRow, original: ActivityRow) {
   return current.goal.id === original.goal.id && current.campaignId === original.campaignId &&
     current.revision === original.revision && current.query === original.query &&
     current.intervalMinutes === original.intervalMinutes && current.expiresAt === original.expiresAt &&
@@ -94,7 +96,7 @@ export function createLocalCampaignActivity(call: Invoke = invoke) {
       const value = await request({ action: 'select', goalId: selected.id, campaignId, revision });
       if (stale(value)) return { status: 'stale' };
       if (!fields(value, 'version', 'status', 'checkedAt', 'row') || value.version !== 1 || value.status !== 'selection' ||
-          !time(value.checkedAt) || !row(value.row, value.checkedAt) || !samePlan(value.row, original)) return unavailable;
+          !time(value.checkedAt) || !row(value.row, value.checkedAt) || !sameActivityPlan(value.row, original)) return unavailable;
       return structuredClone({ status: 'selection' as const, checkedAt: value.checkedAt, row: value.row });
     },
   };

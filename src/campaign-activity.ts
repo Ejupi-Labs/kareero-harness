@@ -1,7 +1,7 @@
 import { attemptStates } from './local-online-discovery';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import type { CampaignSettingsService } from './local-campaign-run-settings';
-import type { ActivityCursor, ActivityPage, ActivityRow, createLocalCampaignActivity } from './local-campaign-activity';
+import { sameActivityPlan, type ActivityCursor, type ActivityPage, type ActivityRow, type createLocalCampaignActivity } from './local-campaign-activity';
 import { focusWorkspaceControl } from './workspace-focus';
 
 type Options = {
@@ -90,8 +90,14 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   }
 
   function draw(data: ActivityPage) {
-    const keep = new Set(data.rows.map(row => row.campaignId));
-    for (const [id, card] of cards) if (!keep.has(id)) { card.section.remove(); cards.delete(id); }
+    const incoming = new Map(data.rows.map(row => [row.campaignId, row]));
+    for (const [id, card] of cards) {
+      const row = incoming.get(id);
+      if (!row || !sameActivityPlan(row, card.row)) {
+        card.section.remove();
+        cards.delete(id);
+      }
+    }
     data.rows.forEach((row, index) => {
       let card = cards.get(row.campaignId);
       if (!card) {
@@ -149,7 +155,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     });
   }
 
-  async function load(requested: ActivityCursor, trigger?: HTMLElement, returningId?: string) {
+  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow) {
     if (!active()) return;
     const token = ++read, stillFocused = trigger ? ownsFocus(trigger) : () => false;
     busy = true;
@@ -172,15 +178,20 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     cursor = requested; page = result; confirmed = true;
     draw(result);
     checked.textContent = 'Checked ' + seconds(result.checkedAt);
-    const removed = focusedCard && !cards.has(focusedCard.row.campaignId);
-    const missingReturn = returningId && !cards.has(returningId);
-    announce.textContent = missingReturn ? 'The selected campaign is no longer on this page.'
+    const removed = focusedCard && !focusedCard.section.isConnected;
+    const returned = returning && cards.get(returning.campaignId);
+    const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
+    announce.textContent = returning && !matchingReturn
+      ? returned ? 'The selected campaign changed while settings were open.' : 'The selected campaign is no longer on this page.'
       : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
     updateControls();
-    if (removed || move && (missingReturn || trigger?.hidden)) focusWorkspaceControl(heading);
+    if (move && matchingReturn) focusWorkspaceControl(matchingReturn.settings);
+    else if (removed || (move && trigger?.hidden)) focusWorkspaceControl(heading);
   }
 
   async function openSettings(row: ActivityRow, trigger: HTMLButtonElement) {
+    // A deliberate pointer activation does not always focus a button in WebKit.
+    if (doc.activeElement !== trigger) trigger.focus({ preventScroll: true });
     const token = ++read, canMove = ownsFocus(trigger);
     busy = true;
     announce.textContent = 'Checking the selected campaign…';
@@ -216,9 +227,8 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
         closeSettings?.();
         closeSettings = undefined;
         root.hidden = false;
-        const opener = cards.get(selected.campaignId)?.settings ?? heading;
-        focusWorkspaceControl(opener);
-        void load(cursor, opener, selected.campaignId);
+        focusWorkspaceControl(heading);
+        void load(cursor, heading, selected);
       },
     });
     closeSettings = () => { close(); panel.remove(); };
