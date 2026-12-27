@@ -29,6 +29,12 @@ pub(in crate::saved_cv_inspection::native_custody) mod publication;
 mod launch;
 pub(crate) use launch::{LaunchConfiguration, claim_recorded_child};
 
+#[cfg(all(test, target_arch = "aarch64"))]
+#[path = "recorded_result.rs"]
+mod pages;
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) use pages::{PagePublication, publish_recorded_pages_child, read_recorded_page_child};
+
 const LOCK: &CStr = c"saved-cv-inspection.lock";
 
 struct Child<'a> {
@@ -49,6 +55,12 @@ struct Child<'a> {
     publishing: Cell<bool>,
     launch_events: Cell<publication::LaunchEvents>,
     launching: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_present: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_moving: Cell<bool>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result_cookie: Cell<Option<u32>>,
 }
 
 impl Child<'_> {
@@ -68,6 +80,15 @@ impl Child<'_> {
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
             require(manifest(self.provision)? == self.profile.record)?;
             let events = |mask, cookie, name: &[u8]| {
+                #[cfg(all(test, target_arch = "aarch64"))]
+                if name == pages::RESULT_LEAF.to_bytes() && self.result_moving.get() {
+                    if self.result_present.get() || !pages::arrival(mask, cookie) {
+                        return false;
+                    }
+                    self.result_present.set(true);
+                    self.result_cookie.set(Some(cookie));
+                    return true;
+                }
                 if self.launching.get() && name == publication::LAUNCH_WITNESS.to_bytes() {
                     let mut events = self.launch_events.get();
                     let accepted = events.observe(mask, cookie);
@@ -139,6 +160,10 @@ impl Child<'_> {
             }
             if self.launch_events.get() != publication::LaunchEvents::Absent {
                 leaves.push(publication::LAUNCH_WITNESS.to_str().checked()?);
+            }
+            #[cfg(all(test, target_arch = "aarch64"))]
+            if self.result_present.get() {
+                leaves.push(pages::RESULT_LEAF.to_str().checked()?);
             }
             exact_names(self.directory, &leaves)?;
             require((self.live)())
@@ -221,6 +246,9 @@ fn with_child_for_read<T>(
                         &root,
                         publication::LAUNCH_WITNESS.to_str().checked()?,
                     );
+                #[cfg(all(test, target_arch = "aarch64"))]
+                let result = claimed
+                    && !super::super::leaf_absent(&root, pages::RESULT_LEAF.to_str().checked()?);
                 let child = Child {
                     workspace,
                     path,
@@ -242,6 +270,12 @@ fn with_child_for_read<T>(
                     }),
                     publishing: Cell::new(false),
                     launching: Cell::new(false),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_present: Cell::new(result),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_moving: Cell::new(false),
+                    #[cfg(all(test, target_arch = "aarch64"))]
+                    result_cookie: Cell::new(None),
                     launch_events: Cell::new(if claimed {
                         publication::LaunchEvents::Ready
                     } else {
@@ -452,6 +486,8 @@ pub(crate) struct RecordedReservation {
     claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) passages: InspectionPassageEvidence,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    result: Option<pages::ResultEnvelope>,
 }
 
 impl RecordedReservation {
@@ -461,6 +497,23 @@ impl RecordedReservation {
 
     pub(crate) fn is_launch_claimed(&self) -> bool {
         self.claim.is_some()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn has_verified_result(&self) -> bool {
+        self.result.is_some()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn verified_text(
+        &self,
+    ) -> Option<&crate::saved_cv_inspection::contract::TextEvidence> {
+        self.result.as_ref().map(|result| &result.text)
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn verified_pages(&self) -> Option<&crate::saved_cv_inspection::contract::PageSet> {
+        self.result.as_ref().map(|result| &result.pages)
     }
 }
 
@@ -530,6 +583,27 @@ fn read_recorded_ledger(
             }
             None => require(child.launch_events.get() == publication::LaunchEvents::Absent)?,
         }
+        #[cfg(not(all(test, target_arch = "aarch64")))]
+        require(publication.result.is_none())?;
+        #[cfg(all(test, target_arch = "aarch64"))]
+        let result = match &publication.result {
+            Some(result) => {
+                require(child.result_present.get())?;
+                Some(pages::read_result(
+                    child,
+                    provision.generation,
+                    &reservation,
+                    &publication.completion,
+                    publication.claim.as_ref().ok_or(CustodyUnavailable)?,
+                    result,
+                    observe,
+                )?)
+            }
+            None => {
+                require(!child.result_present.get())?;
+                None
+            }
+        };
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .checked()?;
@@ -545,6 +619,8 @@ fn read_recorded_ledger(
             claim: publication.claim,
             #[cfg(all(test, target_arch = "aarch64"))]
             passages: evidence,
+            #[cfg(all(test, target_arch = "aarch64"))]
+            result,
         })
     })();
     let closed = bound.db.close().checked();
