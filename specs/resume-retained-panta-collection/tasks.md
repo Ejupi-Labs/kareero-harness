@@ -40,3 +40,9 @@ T001 establishes the baseline for T002. T003 precedes cold command adoption. T00
 
 - [ ] **T005a.1** Establish [passive history eligibility and the shared first-page view](contracts/retained-search.md#show-the-same-retained-search-in-opportunities-and-agent). Use the same typed review, confirmation, list and local result boundaries in Direct and the person Agent search. Preserve active reading, local-only navigation, ordinary search and default-off retention. Cover malformed projections, passive disputes, changed entry, lost acknowledgement and both return paths.
 - [ ] **T005a.2** Join the current display and exact row and removal controls to the shared view. Review the real command boundary, then qualify first use in controlled installed builds from both entries with an independent receiver. Keep public registration, second-page work and older ledger upgrade decisions separate.
+
+## Choose the filter and retention independently
+
+- [ ] Add failing mounted checks for the exact label owners, unique identifiers, independent activation and both availability states.
+- [ ] Associate each checkbox with a separate visible text label and preserve the existing focus, description, eligibility and non-retained search.
+- [ ] Check the actual rendered form under the unchanged native predicates, then qualify the installed search journey on the final candidate.

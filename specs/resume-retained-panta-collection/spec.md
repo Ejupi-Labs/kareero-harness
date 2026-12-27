@@ -59,3 +59,7 @@ Deliver the first useful recovery path separately from upgrading existing histor
 This increment admits first use only when the current native review observes no provider directory and its confirmation wins creation. A later supported installation with a complete protected history can still search normally, or opt in again. A profile with ordinary history keeps its existing search and allowance. Explain that saving a search there is unavailable for now. Never ask anyone to clear their history, create another allowance or repeat an uncertain confirmation. Distinguish an unavailable history from a search with no matching jobs.
 
 This increment does not enable migration. Keep the existing migration, second-page and removal acceptance criteria open. See [eligibility and interrupted setup](quickstart.md#compare-first-use-on-linux).
+
+## Keyboard and pointer access to search choices
+
+A person opening the search form can tell which filter will limit the results and which optional choice will store a search locally. The visible text of each choice operates only its own checkbox. The internships filter stays available throughout the history check. The retention box starts unchecked, hidden and disabled, appears only for eligible history, and remains separate from the local policy explanation. A late reply cannot transfer consent. Keep the existing Direct and Agent access boundaries and the default search without retention.
