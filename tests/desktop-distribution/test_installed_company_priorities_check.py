@@ -102,18 +102,45 @@ class ComparisonEnvelope(unittest.TestCase):
         class FirstComparisonCompleted(Exception):
             pass
 
-        for fault in (None, *FIRST_DETAILS, "terminal-quote"):
+        refresh_read_faults = ("refresh-focus", "refresh-history", "refresh-dispatch")
+        refresh_arrival_faults = ("refresh-owner", "refresh-old-view", "refresh-action", "refresh-prepare",
+                                  "refresh-status", "refresh-source", "refresh-peer", "refresh-budget")
+        for fault in (None, *FIRST_DETAILS, "terminal-quote", *refresh_read_faults, *refresh_arrival_faults):
             with self.subTest(fault=fault):
                 d = comparison.draft
                 company = d.company_heading(d.ORIGINAL)
-                fresh = row((0, 5), "push button", "Read saved company evidence")
+                fresh = row((0, 5), "push button", "Read saved company evidence", focused=fault != "refresh-focus")
                 opener = row((0, 6), "push button", comparison.PRIORITIES, focused=True)
                 source = [
                     row((0,), "landmark", d.COMPANY_REGION), row((0, 0), "heading", company),
                     row((0, 1), "paragraph", d.REASON), row((0, 2), "paragraph", d.ORIGINAL_SOURCE_CONFIRMED),
                     row((0, 3), "blockquote", comparison.OFFICIAL_QUOTE), row((0, 4), "static", comparison.ORIGINAL_URL),
-                    fresh, opener,
+                    opener,
                 ]
+                app_region = row((0, 7), "landmark", d.APPLICATION_HEADING)
+                app_heading = row((0, 7, 0), "heading", d.APPLICATION_HEADING)
+                prepare = row((0, 7, 1), "push button", "Prepare an open application")
+                refresh_status = row((0, 8), "status", f"Saved company evidence refreshed for {company}.")
+                before = [source[0], source[1], *source[2:6], fresh, app_region, app_heading]
+                if fault == "refresh-history":
+                    before.append(row((0, 9), "landmark", "Saved drafts"))
+                focused_heading = dict(source[1], states=source[1]["states"] | {"FOCUSED"})
+                ready = [source[0], focused_heading, *source[2:6], app_region, app_heading, prepare, refresh_status]
+                if fault == "refresh-owner":
+                    focused_heading["identity"] = object()
+                if fault == "refresh-old-view":
+                    ready = [entry for entry in ready if entry not in (prepare, refresh_status)]
+                    ready.append(dict(fresh, states=fresh["states"] - {"FOCUSED"}))
+                if fault == "refresh-action":
+                    ready.append(dict(fresh, states=fresh["states"] - {"FOCUSED"}))
+                if fault == "refresh-prepare":
+                    prepare["states"].remove("ENABLED")
+                if fault == "refresh-status":
+                    refresh_status["name"] = f"Saved company evidence refreshed for {d.company_heading(d.PEER)}."
+                if fault == "refresh-source":
+                    ready = [entry for entry in ready if entry is not source[3]]
+                if fault == "refresh-peer":
+                    ready.append(row((2, 0), "heading", d.company_heading(d.PEER)))
                 entered = [
                     row((1,), "landmark", comparison.PRIORITIES),
                     row((1, 0), "heading", comparison.PRIORITIES, focused=True),
@@ -130,9 +157,16 @@ class ComparisonEnvelope(unittest.TestCase):
                     current.extend((row((1, 5, 3, 2 * index), "description term", label),
                                     row((1, 5, 3, 2 * index + 1), "description value",
                                         "1" if fault == "empty-" + label.lower() else "0")))
-                keys, checks, steps = [], [], []
+                keys, checks, steps, refreshes, arrivals = [], [], [], [], []
                 app = Mock()
-                app.key.side_effect = keys.append
+                now = 100
+
+                def key(value):
+                    if fault == "refresh-dispatch" and not keys:
+                        raise applicant.CheckFailure("company-draft-company")
+                    keys.append(value)
+
+                app.key.side_effect = key
 
                 def focus(_app, heading, label, *, visit=None, surface=None):
                     self.assertIsNone(visit)
@@ -142,7 +176,7 @@ class ComparisonEnvelope(unittest.TestCase):
                     if fault == "fresh-read" and label == fresh["name"]:
                         raise applicant.CheckFailure("company-draft-control")
                     if label == fresh["name"]:
-                        return fresh, source
+                        return fresh, before
                     return (dict(opener, identity=object()) if fault == "opener-binding" else opener), source
 
                 def wait(_app, confirm, step, **_kwargs):
@@ -175,9 +209,29 @@ class ComparisonEnvelope(unittest.TestCase):
                             or fault == "comparison-focus" and control is entered[1]):
                         raise applicant.CheckFailure("control-unavailable")
 
-                def fail_arrival(*_args, **_kwargs):
+                actual_arrival = d.await_destination
+
+                def normal_arrival(*args, **kwargs):
+                    arrivals.append(kwargs.get("deadline"))
+                    return actual_arrival(*args, **kwargs)
+
+                def destination(_app, *, visit, surface, deadline):
+                    nonlocal now
+                    self.assertEqual(keys, ["Return"])
+                    if surface == "company-refresh":
+                        refreshes.append(deadline)
+                        if fault == "refresh-budget":
+                            now = deadline
+                        if len(refreshes) == 1 and fault in (None, "refresh-old-view"):
+                            return [source[0], source[1]]
+                        return [source[0], focused_heading]
+                    self.assertEqual((visit, surface), ("writer", "company-detail"))
                     if fault == "fresh-arrival":
-                        raise applicant.CheckFailure("company-draft-company")
+                        return [source[0], source[1]]
+                    return ready
+
+                def snapshot(_app, **_kwargs):
+                    return ready if len(keys) == 1 and comparison.PRIORITIES not in checks else source
 
                 def observed(step):
                     steps.append(step)
@@ -188,23 +242,33 @@ class ComparisonEnvelope(unittest.TestCase):
                       patch.object(d, "validate_documents"),
                       patch.object(d, "focus", side_effect=focus),
                       patch.object(d, "wait", side_effect=wait),
-                      patch.object(d, "snapshot", return_value=source),
+                      patch.object(d, "snapshot", side_effect=snapshot),
                       patch.object(d, "require_note_focus"),
                       patch.object(d, "keyboard"),
-                      patch.object(d, "await_destination", side_effect=fail_arrival)):
+                      patch.object(d, "destination_tree", side_effect=destination),
+                      patch.object(d.time, "monotonic", side_effect=lambda: now),
+                      patch.object(d.time, "sleep"),
+                      patch.object(d, "await_destination", side_effect=normal_arrival)):
                     if fault is None:
                         with self.assertRaises(FirstComparisonCompleted):
                             write_priorities(app, object(), observed)
                         self.assertEqual(steps, [WRITE[0]])
                         self.assertEqual(checks.count("company-inventory"), 2)
+                        self.assertEqual(refreshes, [115, 115])
+                        self.assertEqual(arrivals, [115])
                     else:
-                        detail = "source-quote" if fault == "terminal-quote" else fault
+                        detail = ("source-quote" if fault == "terminal-quote" else
+                                  "fresh-read" if fault in refresh_read_faults else
+                                  "fresh-arrival" if fault in refresh_arrival_faults else fault)
                         with self.assertRaisesRegex(applicant.CheckFailure, "^" + FIRST_PREFIX + detail + "$"):
                             write_priorities(app, object(), observed)
                         self.assertEqual(steps, [])
-                expected = 0 if fault == "fresh-read" else (2 if fault is None or
+                expected = 0 if fault == "fresh-read" or fault in refresh_read_faults else (2 if fault is None or
                     fault.startswith(("comparison-", "empty-")) else 1)
                 self.assertEqual(keys, ["Return"] * expected)
+                if fault in (*refresh_read_faults, *refresh_arrival_faults, "fresh-read", "fresh-arrival"):
+                    self.assertNotIn("company-inventory", checks)
+                    self.assertNotIn(comparison.PRIORITIES, checks)
 
     def test_the_closed_account_is_read_by_the_expected_selector_only(self):
         self.assertIsNone(draft.result(output(READ, CONFIRMED), READ))
