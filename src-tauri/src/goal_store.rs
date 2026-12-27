@@ -324,7 +324,7 @@ impl GoalStore {
                     || summary.title != normalized.title
                     || date.as_bytes().get(10) != Some(&b'T')
                     || !date.ends_with('Z')
-                    || !date.get(17..19).is_some_and(|seconds| seconds <= "59")
+                    || date.get(17..19).is_none_or(|seconds| seconds > "59")
                     || !calendar.is_ok_and(|at| at.unix_timestamp() >= 0)
                 {
                     return Err(unavailable());

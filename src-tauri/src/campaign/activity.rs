@@ -242,7 +242,7 @@ fn plan_row(row: &rusqlite::Row<'_>) -> ActivityResult<PlanRow> {
         expires_at: plan.expires_at,
         matching: plan.matching.clone(),
         search_budget: plan.search_budget,
-        source_policy: plan.source_policy.clone(),
+        source_policy: plan.source_policy,
     })
     .map_err(unavailable)?;
     if normalized != plan {
