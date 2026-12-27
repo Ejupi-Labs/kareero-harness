@@ -26,7 +26,11 @@ def result(route):
 
 class RouteReceiptTests(unittest.TestCase):
     def test_draft_save_details_require_the_writer_at_an_original_save_boundary(self):
-        route = check.DRAFT_ROUTE
+        for route in (check.DRAFT_ROUTE, check.PRIORITY_ROUTE):
+            with self.subTest(route=route):
+                self._check_draft_save_details(route)
+
+    def _check_draft_save_details(self, route):
         pins = {**PINS, "fixtureSha256": "f" * 64}
         expected = check.required_observations(route)
         for boundary in ("first-draft-saved", "second-draft-saved"):
