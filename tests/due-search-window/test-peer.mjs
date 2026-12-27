@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+function load(changed) {
+  const handlers = new Map();
+  const window = { compareDueSearch: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
+  class Element {}
+  let wall = 1_800_000_000_000;
+  class Clock extends Date { static now() { return wall; } }
+  const document = { hasFocus: () => true, visibilityState: 'visible', querySelectorAll: () => [], activeElement: new Element() };
+  runInNewContext(readFileSync(new URL('./peer.js', import.meta.url), 'utf8'),
+    { window, top: window, structuredClone, performance, document, Element, Date: Clock });
+  return { invoke: window.__TAURI_INTERNALS__.invoke, ...window.dueVisit, handlers, document,
+    advance(seconds) { wall += seconds * 1000; } };
+}
+
+async function begin(peer) {
+  const { recentGoal } = await peer.invoke('get_today');
+  const first = await peer.invoke('read_campaign_activity', { input: { version: 1, action: 'first' } });
+  assert.equal(first.hasNext, true);
+  assert.equal(first.rows[0].goal.id, recentGoal.id);
+  const after = { input: { version: 1, action: 'after', campaignId: first.rows[0].campaignId } };
+  const page = await peer.invoke('read_campaign_activity', after);
+  const before = page.rows[0];
+  assert.equal(page.hasPrevious, true);
+  assert.equal(before.goal.title, first.rows[0].goal.title);
+  assert.notEqual(before.goal.id, first.rows[0].goal.id);
+  assert.notEqual(before.query, first.rows[0].query);
+  assert.equal(before.nextDue, page.checkedAt - 30);
+  const binding = { goalId: before.goal.id, campaignId: before.campaignId, revision: before.revision };
+  const select = { input: { version: 1, action: 'select', ...binding } };
+  const history = { input: { version: 1, action: 'runs', ...binding, group: 'all', cursor: null } };
+  const request = (action, data) => ({ input: { goalId: binding.goalId, action,
+    request: { version: 1, campaignId: binding.campaignId, ...data } } });
+  return { before, after, select, history, status: request('status', { includeChoices: true }),
+    run: request('run_due', { requestId: '423e4567-e89b-42d3-a456-000000000001',
+      expectedRevision: binding.revision, expectedDue: before.nextDue }) };
+}
+
+async function reviewed(peer) {
+  const fixture = await begin(peer);
+  const selection = await peer.invoke('read_campaign_activity', fixture.select);
+  assert.deepEqual(selection.row, fixture.before);
+  const status = await peer.invoke('goal_campaign_search', fixture.status);
+  assert.equal(status.choices.connections.length, 1);
+  assert.equal(status.campaigns[0].plan.connectionGeneration, status.choices.connections[0].generation);
+  assert.equal(status.campaigns[0].nextDue, fixture.before.nextDue);
+  assert.equal(status.campaigns[0].used, fixture.before.used);
+  return fixture;
+}
+
+test('original visits the later saved campaign and returns from earlier completed history', async () => {
+  const peer = load(false);
+  const { history, before, after } = await begin(peer);
+  const recorded = await peer.invoke('read_campaign_activity', history);
+  assert.equal(recorded.runs.length, 1);
+  assert.equal(recorded.runs[0].revision, before.revision - 1);
+  assert.equal(recorded.runs[0].outcome, 'completed');
+  assert.deepEqual((await peer.invoke('read_campaign_activity', after)).rows[0], before);
+  assert.deepEqual(structuredClone(peer.trace(0).calls), [
+    ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
+    ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
+  ]);
+  assert.equal(peer.trace(0).refused, false);
+});
+
+test('one prepared occurrence waits for release and the same result is recorded on the original campaign', async () => {
+  const peer = load(true);
+  const { history, before, after, run } = await reviewed(peer);
+  let settled = false;
+  const waiting = peer.invoke('goal_campaign_search', run).then(reply => { settled = true; return reply; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  assert.equal(peer.release(), true);
+  const reply = await waiting;
+  assert.equal(reply.operationId, run.input.request.requestId);
+  assert.equal(reply.campaignId, before.campaignId);
+  assert.equal(reply.revision, before.revision);
+  assert.equal(reply.status, 'completed');
+  const afterRun = (await peer.invoke('read_campaign_activity', after)).rows[0];
+  assert.equal(afterRun.nextDue, before.nextDue + 3600);
+  assert.equal(afterRun.used, before.used + 1);
+  const recorded = await peer.invoke('read_campaign_activity', history);
+  assert.deepEqual(recorded.row, afterRun);
+  assert.equal(recorded.runs[0].operationId, reply.operationId);
+  assert.equal(recorded.runs[0].due, before.nextDue);
+  assert.equal(recorded.runs[0].revision, before.revision);
+  assert.equal(recorded.runs[0].outcome, 'completed');
+  assert.deepEqual((await peer.invoke('read_campaign_activity', after)).rows[0], afterRun);
+  assert.deepEqual(structuredClone(peer.trace(0).calls), [
+    ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
+    ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
+    ['read_campaign_activity', 'after'], ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
+  ]);
+  assert.equal(peer.trace(0).refused, false);
+  assert.throws(() => peer.release());
+  assert.equal(peer.trace(0).failure, 'release');
+});
+
+test('crossed, unscoped, repeated or out-of-order operations refuse before another receipt', async () => {
+  for (const change of [
+    request => { request.input.goalId = 'foreign'; },
+    request => { request.input.request.campaignId = 'foreign'; },
+    request => { request.input.request.expectedRevision++; },
+    request => { request.input.request.expectedDue++; },
+    request => { request.input.request.requestId = 'foreign'; },
+    request => { request.input.request.extra = true; },
+  ]) {
+    const peer = load(true);
+    const { run } = await reviewed(peer);
+    change(run);
+    await assert.rejects(peer.invoke('goal_campaign_search', run));
+    await assert.rejects(peer.invoke('goal_campaign_search', run));
+    assert.equal(peer.trace(0).calls.length, 5);
+  }
+  for (const changed of [true, false]) {
+    const peer = load(changed);
+    const fixture = await begin(peer);
+    await assert.rejects(peer.invoke('goal_campaign_search', fixture.status));
+    assert.equal(peer.trace(0).calls.length, 3);
+  }
+  const peer = load(true);
+  const { run } = await reviewed(peer);
+  void peer.invoke('goal_campaign_search', run);
+  await assert.rejects(peer.invoke('goal_campaign_search', run));
+  assert.throws(() => peer.release());
+  assert.equal(peer.trace(0).calls.length, 6);
+});
+
+test('receipt release and additional reads refuse rollback or elapsed wall budget', async () => {
+  for (const time of [-1, 180]) {
+    const peer = load(true);
+    const { run } = await reviewed(peer);
+    void peer.invoke('goal_campaign_search', run);
+    peer.advance(time);
+    assert.throws(() => peer.release());
+    assert.equal(peer.trace(0).failure, 'time');
+  }
+  const peer = load(true);
+  assert.throws(() => peer.release());
+  await assert.rejects(peer.invoke('get_today'));
+  assert.equal(peer.trace(0).calls.length, 0);
+});
+
+test('key witness records only qualified logical aliases and keeps focus and modifier facts', () => {
+  const { trace, handlers, document } = load();
+  const base = { target: document.activeElement, key: 'ISO_Left_Tab', code: 'Tab', keyCode: 9,
+    isTrusted: true, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false, repeat: false,
+    getModifierState: name => name === 'AltGraph' };
+  const start = trace(0).observedAt;
+  for (const change of [{}, { key: 'Unidentified' }, { key: '' }, { keyCode: 0 }, { shiftKey: false },
+    { key: 'private label' }]) handlers.get('keydown')({ ...base, ...change });
+  document.hasFocus = () => false;
+  handlers.get('keyup')(base);
+  const result = trace(0);
+  assert.deepEqual([...result.events].map(event => event.key),
+    ['x11-reverse-tab', 'unidentified', 'empty', 'other', 'other', 'other', 'x11-reverse-tab']);
+  assert.equal(result.events[0].focused, true);
+  assert.equal(result.events[0].altGraph, true);
+  assert.equal(result.events.at(-1).focused, false);
+  assert(result.events.every(event => event.observedAt >= start && event.observedAt <= result.observedAt));
+});
+
+function probeHelpers() {
+  const source = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
+    .replace('  function measure(node, rounded = false) {',
+      '  window.__probe = { probePoints, probeHits };\n  function measure(node, rounded = false) {');
+  const window = { addEventListener() {} };
+  class Element {}
+  runInNewContext(source, { window, structuredClone, performance, document: { hasFocus: () => true }, Element });
+  return window.__probe;
+}
+
+const roundedStyle = radius => ({ transform: 'none', clipPath: 'none', borderTopLeftRadius: radius,
+  borderTopRightRadius: radius, borderBottomLeftRadius: radius, borderBottomRightRadius: radius });
+
+test('rounded probes retain interior points and reject genuine overlays', () => {
+  const { probePoints, probeHits } = probeHelpers();
+  const box = { left: 10, top: 20, right: 110, bottom: 60 };
+  for (const radius of ['7.2px', '14.4px']) {
+    const result = probePoints(box, roundedStyle(radius), true);
+    assert.equal(result.original.length, 9); assert.equal(result.adjusted.length, 9);
+    assert.deepEqual([...result.adjusted[4]], [...result.original[4]]);
+    assert.notDeepEqual([...result.adjusted[0]], [...result.original[0]]);
+    const r = Number.parseFloat(radius);
+    const inShape = (x, y) => {
+      const dx = Math.min(x - box.left, box.right - x), dy = Math.min(y - box.top, box.bottom - y);
+      return dx >= r || dy >= r || ((dx - r) / r) ** 2 + ((dy - r) / r) ** 2 <= 1;
+    };
+    const button = {};
+    const node = { contains: value => value === button };
+    const rectangle = probeHits(node, result.original, (x, y) => inShape(x, y) ? button : null);
+    const painted = probeHits(node, result.adjusted, (x, y) => inShape(x, y) ? button : null);
+    assert(rectangle.includes(false)); assert(painted.every(Boolean));
+    const overlay = probeHits(node, result.adjusted, (x, y) => x > 45 && x < 75 && y > 30 && y < 50 ? null : button);
+    assert.equal(overlay[4], false);
+    const clipped = probeHits(node, result.adjusted, (_x, y) => y < 50 ? button : null);
+    assert(clipped.includes(false));
+  }
+});
+
+test('rectangles are unchanged and invalid shapes fail closed', () => {
+  const { probePoints } = probeHelpers();
+  const box = { left: 0, top: 0, right: 100, bottom: 50 };
+  for (const [style, adjusted] of [[roundedStyle('0px'), true], [{}, false]]) {
+    const value = probePoints(box, style, adjusted);
+    assert.deepEqual(JSON.parse(JSON.stringify(value.original)), JSON.parse(JSON.stringify(value.adjusted)));
+  }
+  for (const style of [{ ...roundedStyle('7px'), transform: 'matrix(1,0,0,1,0,0)' },
+    { ...roundedStyle('7px'), clipPath: 'circle(50%)' }, roundedStyle('50%'), roundedStyle('-1px'), roundedStyle('bad')]) {
+    assert.equal(probePoints(box, style, true), null);
+  }
+  assert.equal(probePoints({ ...box, right: 1 }, roundedStyle('0px'), true), null);
+});
+
+
+test('fractional rounded arcs stay painted under integer floor and ceil', () => {
+  const { probePoints } = probeHelpers();
+  for (const radius of [7.2, 14.4]) {
+    for (const offset of [.1, .49, .9]) {
+      const box = { left: 10 + offset, top: 20 + offset, right: 110 + offset, bottom: 60 + offset };
+      const points = probePoints(box, roundedStyle(radius + 'px'), true);
+      const inside = (x, y) => {
+        const dx = Math.min(x - box.left, box.right - x), dy = Math.min(y - box.top, box.bottom - y);
+        return dx >= 0 && dy >= 0 && (dx >= radius || dy >= radius ||
+          ((dx - radius) / radius) ** 2 + ((dy - radius) / radius) ** 2 <= 1);
+      };
+      for (let i = 0; i < 9; i++) {
+        const before = points.original[i], after = points.adjusted[i];
+        if (inside(...before)) assert.deepEqual([...after], [...before]);
+        else for (const roundX of [Math.floor, Math.ceil]) for (const roundY of [Math.floor, Math.ceil])
+          assert(inside(roundX(after[0]), roundY(after[1])), `radius ${radius}, offset ${offset}, point ${i}`);
+      }
+    }
+  }
+  assert.equal(probePoints({left: 0, top: 0, right: 100, bottom: 50}, roundedStyle('9'.repeat(400) + 'px'), true), null);
+});

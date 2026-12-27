@@ -1,0 +1,142 @@
+"""Reject forged, mixed or incomplete evidence without a renderer."""
+from copy import deepcopy
+from hashlib import sha256
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+import frames
+import receipt
+from test_visit import ledger
+from test_window import geometry
+import visit
+import window
+
+
+def observation(scope='original', appearance='light'):
+    inventory = window.SUBJECTS[scope][2]
+    width, height = window.SIZES[appearance]
+    raw = io.BytesIO()
+    source = Image.new('RGB', (width, height), (42, 84, 126))
+    source.putpixel((10, 10), (0, 0, 0))
+    source.save(raw, 'PNG')
+    image = frames.clean(raw.getvalue(), width, height)
+    rows = []
+    for name in visit.SCOPES[scope]:
+        focus = visit.FOCUS[scope][name]
+        data = geometry(appearance=appearance, focus=focus)
+        rows.append({'name': name, 'focus': focus, 'measurements': deepcopy(data),
+                     'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
+    evidence = ledger(scope)
+    return {'schema': 'due-search-window-v1', 'product': scope, 'appearance': appearance, 'scope': scope,
+            'outcome': 'observed', 'viewport': {'width': width, 'height': height},
+            'dark': appearance == 'doubled-dark', 'defaultFont': visit.FONTS[appearance],
+            'versions': {'gtk': '3.24.0', 'webkit': '2.48.0'}, 'inventory': inventory,
+            'served': inventory, 'frames': rows, 'keyCount': len(evidence['keys']), 'ledger': evidence}, image
+
+
+def write_case(folder, report, image):
+    (folder / 'status').write_bytes(window.json_line({'phase': 'finished', 'reason': 'success'}))
+    (folder / 'result.json').write_bytes(window.json_line(report))
+    for name in visit.SCOPES[report['scope']]:
+        (folder / (name + '.png')).write_bytes(image)
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_exact_product_scope_frame_order_and_layout(self):
+        for scope in ('original', 'changed'):
+            for appearance in ('light', 'doubled-dark'):
+                with self.subTest(scope=scope, appearance=appearance):
+                    current, _ = observation(scope, appearance)
+                    receipt.checked_report(current, scope, appearance, scope)
+                    changed = deepcopy(current)
+                    changed['frames'][0]['layout']['forged'] = True
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(changed, scope, appearance, scope)
+                    changed = deepcopy(current)
+                    changed['frames'][0]['focus'] = 'foreign'
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(changed, scope, appearance, scope)
+                    changed = deepcopy(current)
+                    changed['frames'].reverse()
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(changed, scope, appearance, scope)
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(current, scope, appearance, 'changed' if scope == 'original' else 'original')
+
+    def test_adverse_layout_is_preserved_and_not_promoted_to_success(self):
+        current, _ = observation()
+        adverse = {'actionWhole': False, 'focusOutline': True}
+        with patch.object(window, 'layout', return_value=adverse):
+            for frame in current['frames']:
+                frame['layout'] = adverse.copy()
+            receipt.checked_report(current, 'original', 'light', 'original')
+            self.assertFalse(current['frames'][0]['layout']['actionWhole'])
+            current['frames'][0]['layout']['actionWhole'] = True
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(current, 'original', 'light', 'original')
+
+    def test_ledger_rejects_extra_keys_calls_and_crossed_focus_ids(self):
+        for scope in ('original', 'changed'):
+            original, _ = observation(scope)
+            for field in ('calls', 'keys', 'focusIds'):
+                with self.subTest(scope=scope, field=field):
+                    current = deepcopy(original)
+                    current['ledger'][field].append('forged')
+                    if field == 'keys':
+                        current['keyCount'] += 1
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(current, scope, 'light', scope)
+            current = deepcopy(original)
+            current['keyCount'] += 1
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(current, scope, 'light', scope)
+            current = deepcopy(original)
+            current['ledger']['focusIds'][0] = -1
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(current, scope, 'light', scope)
+            current = deepcopy(original)
+            current['ledger'] = ledger('changed' if scope == 'original' else 'original')
+            current['keyCount'] = len(current['ledger']['keys'])
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.checked_report(current, scope, 'light', scope)
+
+    def test_exact_files_and_image_hashes_are_required(self):
+        for scope in ('original', 'changed'):
+            with self.subTest(scope=scope), tempfile.TemporaryDirectory() as path:
+                folder = Path(path)
+                report, image = observation(scope)
+                write_case(folder, report, image)
+                verified, images = receipt.read_case(folder, scope, 'light', scope)
+                self.assertEqual(verified, report)
+                self.assertEqual(set(images) | {'status', 'result.json'}, receipt.files_for(scope))
+                name = visit.SCOPES[scope][0] + '.png'
+                (folder / name).write_bytes(image + b'altered')
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.read_case(folder, scope, 'light', scope)
+                (folder / name).write_bytes(image)
+                (folder / name).unlink()
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.read_case(folder, scope, 'light', scope)
+                (folder / name).write_bytes(image)
+                (folder / 'extra.png').write_bytes(image)
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.read_case(folder, scope, 'light', scope)
+
+    def test_closed_refusal_requires_the_correct_phase(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            for phase, reason, expected in (('load-first-asset', 'pending', 'unconfirmed'),
+                                             ('load-first-asset', 'private', 'unconfirmed')):
+                (root / 'status').write_bytes(window.json_line({'phase': phase, 'reason': reason}))
+                self.assertEqual(receipt.viewer_stop(root, receipt.VIEWER_REFUSAL), expected)
+            (root / 'status').write_bytes(window.json_line({'phase': 'load-first-asset', 'reason': 'pending'}))
+            self.assertEqual(receipt.viewer_stop(root, 53), 'load-first-asset-viewer-segmentation')
+
+
+if __name__ == '__main__':
+    unittest.main()

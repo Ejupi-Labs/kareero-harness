@@ -1,0 +1,129 @@
+"""Inert checks for asset binding, physical keys and adverse layout evidence."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, call
+
+import window
+
+
+def measurement(box, clip, *, edge=True):
+    return {'box': box, 'lines': [box.copy()], 'clip': clip, 'scroll': [],
+            'outline': [192, 192] if edge else [0, 0], 'focusVisible': edge, 'unobscured': True,
+            'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
+
+
+def geometry(appearance='light', focus='heading'):
+    width, height = window.SIZES[appearance]
+    clip = [0, 0, width * 64, height * 64]
+    value = {'viewport': [width * 64, height * 64, width * 64, height * 64, 64, 0, 0],
+             'scroll': [width, width, height, height * 2, 0, 0],
+             'font': '16px' if appearance == 'light' else '32px', 'dark': appearance != 'light', 'timeZone': True,
+             **dict.fromkeys(window.MEASUREMENTS)}
+    value[focus] = measurement([1800, 5000, 13000, 7000], clip)
+    if focus != 'heading':
+        value['heading'] = measurement([1800, 1000, 13000, 2500], clip, edge=False)
+    return value
+
+
+class DueWindowTests(unittest.TestCase):
+    def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
+        viewer = object.__new__(window.Window)
+        viewer.scope = 'changed'; viewer.deadline = time.monotonic() + 42; viewer.keys = 0
+        viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+        checkpoint, edge = Mock(), Mock()
+        viewer.key('shift+Tab', checkpoint, edge)
+        self.assertEqual(viewer.xdo.call_args_list, [call('keydown', 'Shift_L', reason='input'),
+            call('keydown', 'Tab', reason='input'), call('keyup', 'Tab', reason='input'),
+            call('keyup', 'Shift_L', reason='input')])
+        self.assertEqual(edge.call_args_list, [call(1), call(2), call(3), call(4)])
+        checkpoint.assert_called_once_with(); self.assertEqual(viewer.keys, 1)
+
+    def test_original_refuses_reverse_and_failed_edge_never_sends_later_key(self):
+        viewer = object.__new__(window.Window)
+        viewer.scope = 'original'; viewer.keys = 0; viewer.owner, viewer.xdo = Mock(), Mock()
+        with self.assertRaises(window.Refused):
+            viewer.key('shift+Tab', Mock(), Mock())
+        viewer.owner.assert_not_called(); viewer.xdo.assert_not_called()
+        viewer.scope = 'changed'; viewer.deadline = time.monotonic() + 42; viewer.pump_after_input = Mock()
+        edge = Mock(side_effect=window.Refused('target'))
+        with self.assertRaises(window.Refused):
+            viewer.key('shift+Tab', Mock(), edge)
+        viewer.xdo.assert_called_once_with('keydown', 'Shift_L', reason='input')
+        edge.assert_called_once_with(1)
+
+    def test_asset_inventory_rejects_wrong_bytes_extra_members_and_links(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); (root / 'assets').mkdir()
+            paths = ['index.html', *['assets/' + name for name in ('app.js', 'app.css', 'a.png', 'b.png', 'c.png')]]
+            for path in paths: (root / path).write_bytes(path.encode('ascii'))
+            expected = {path: sha256(path.encode('ascii')).hexdigest() for path in paths}
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                self.assertEqual(window.verify_inventory(fd, expected), expected)
+                leaf = root / 'assets/app.js'; leaf.write_bytes(b'changed')
+                with self.assertRaises(window.Refused): window.verify_inventory(fd, expected)
+                leaf.unlink()
+                with self.assertRaises(window.Refused): window.verify_inventory(fd, expected)
+                leaf.symlink_to(root / 'index.html')
+                with self.assertRaises(OSError): window.verify_inventory(fd, expected)
+                leaf.unlink(); leaf.write_bytes(b'assets/app.js'); (root / 'assets/surprise.js').write_bytes(b'extra')
+                with self.assertRaises(window.Refused): window.verify_inventory(fd, expected)
+            finally:
+                os.close(fd)
+
+    def test_geometry_each_focus_and_dynamic_viewport(self):
+        for appearance in window.SIZES:
+            for focus in window.FOCUS:
+                with self.subTest(appearance=appearance, focus=focus):
+                    value = geometry(appearance, focus)
+                    self.assertTrue(window.valid_geometry(value, appearance))
+                    result = window.layout(value, focus)
+                    self.assertTrue(result['actionWhole'] and result['focusOutline'] and result['noHorizontalOverflow'])
+                    self.assertNotIn('limitsWhole', result)
+                    self.assertFalse(window.valid_geometry(value, 'doubled-dark' if appearance == 'light' else 'light'))
+                    value[focus] = None
+                    self.assertTrue(window.valid_geometry(value, appearance))
+                    with self.assertRaises(window.Refused): window.layout(value, focus)
+
+    def test_painted_and_rectangle_hits_and_clipping_remain_independent(self):
+        value = geometry(focus='run'); action = value['run']
+        action['rectangleHits'][0] = False
+        self.assertTrue(window.valid_geometry(value, 'light'))
+        self.assertTrue(window.layout(value, 'run')['actionWhole'])
+        action['paintedHits'][4] = False; action['unobscured'] = False
+        self.assertTrue(window.valid_geometry(value, 'light'))
+        self.assertFalse(window.layout(value, 'run')['actionWhole'])
+        action['unobscured'] = True
+        self.assertFalse(window.valid_geometry(value, 'light'))
+        value = geometry(focus='run'); action = value['run']
+        action['lines'][0][2] = action['clip'][2] + 1
+        self.assertFalse(window.layout(value, 'run')['actionLinesInside'])
+        self.assertTrue(window.layout(value, 'run')['actionBoxInside'])
+
+    def test_context_and_tall_limits_are_bounded_and_honest(self):
+        value = geometry('doubled-dark', 'run')
+        clip = [0, 0, 600 * 64, 480 * 64]
+        value['limits'] = measurement([1000, 1000, 12000, 60000], clip, edge=False)
+        value['limits']['lines'] = [[1000, 1000 + n * 100, 12000, 1080 + n * 100] for n in range(30)]
+        self.assertTrue(window.valid_geometry(value, 'doubled-dark'))
+        self.assertFalse(window.layout(value, 'run')['limitsWhole'])
+        value['limits']['lines'] *= 5
+        self.assertFalse(window.valid_geometry(value, 'doubled-dark'))
+        value = geometry(focus='run'); value['unexpected'] = None
+        self.assertFalse(window.valid_geometry(value, 'light'))
+        with self.assertRaises(window.Refused): window.layout(value, 'not-a-role')
+
+    def test_non_button_probes_must_not_be_reassigned(self):
+        value = geometry(focus='heading')
+        value['heading']['rectangleHits'][0] = False
+        self.assertFalse(window.valid_geometry(value, 'light'))
+        value = geometry(focus='run'); value['run']['paintedHits'] = [True] * 8
+        self.assertFalse(window.valid_geometry(value, 'light'))
+
+
+if __name__ == '__main__':
+    unittest.main()

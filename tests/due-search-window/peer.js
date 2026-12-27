@@ -1,0 +1,435 @@
+(() => {
+  'use strict';
+  const changed = window.compareDueSearch;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+  const key = number => '123e4567-e89b-42d3-a456-' + String(number).padStart(12, '0');
+  const firstGoal = { id: key(1), title: 'Support', createdAt: '2026-04-19T09:00:00.000Z' };
+  const secondGoal = { id: key(2), title: 'Support', createdAt: '2026-04-20T09:00:00.000Z' };
+  const firstId = key(101), secondId = key(102), priorId = key(201);
+  const connection = { id: key(301), generation: key(302), model: 'reviewed-search-model' };
+  const effectiveSearchBudget = { maxWebCalls: 2, maxOutputTokens: 1024 };
+  const wall = () => Math.floor(Date.now() / 1000);
+  const opened = wall(), due = opened - 30, interval = 60, following = due + interval * 60, expires = following + 3600;
+  const firstQuery = 'Library support jobs', secondQuery = 'Rail support jobs';
+  const revision = 2, maxRuns = 4;
+  const prior = { operationId: priorId, revision: 1, due: due - 3660, startedAt: due - 3600,
+    outcome: 'completed', candidateCount: 0, recordKey: 'a'.repeat(64) };
+  const calls = [], events = [], callbacks = new Set();
+  const identities = new WeakMap();
+  let nextIdentity = 0, nextCallback = 0, failure = null;
+  let paint = 0, pending = null, completed = null;
+  function rememberPaint() {
+    paint++;
+    window.requestAnimationFrame(rememberPaint);
+  }
+  if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(rememberPaint);
+  const id = node => {
+    if (!node) return null;
+    if (!identities.has(node)) identities.set(node, ++nextIdentity);
+    return identities.get(node);
+  };
+  const exact = (object, ...fields) => object !== null && typeof object === 'object'
+    && !Array.isArray(object) && Object.keys(object).length === fields.length
+    && fields.every(name => Object.hasOwn(object, name) && object[name] !== undefined);
+  const deny = (reason = 'call') => { failure ??= reason; throw Error('fixture-refused'); };
+  function checkedTime() {
+    const checkedAt = wall();
+    if (!Number.isSafeInteger(checkedAt) || checkedAt < opened || checkedAt >= opened + 180 ||
+        checkedAt >= following || due <= 3660 || expires > 253402300799) return deny('time');
+    return checkedAt;
+  }
+  function activityRow(second) {
+    const last = second && (completed ?? prior);
+    return {
+      goal: second ? secondGoal : firstGoal, campaignId: second ? secondId : firstId, revision,
+      query: second ? secondQuery : firstQuery, intervalMinutes: interval,
+      nextDue: second && !completed ? due : following, expiresAt: expires, used: second && completed ? 1 : 0, maxRuns,
+      backgroundEnabled: false, paused: false, revoked: false, unresolvedCurrent: false, unresolvedEarlier: false,
+      last: last ? { kind: 'attempt', revision: last.revision, startedAt: last.startedAt, outcome: last.outcome }
+        : { kind: 'none' },
+    };
+  }
+  const routeCalls = [
+    ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
+    ...(changed === true ? [
+      ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
+      ['read_campaign_activity', 'after'],
+    ] : []),
+    ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
+  ];
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(callback) {
+      if (typeof callback !== 'function' || nextCallback >= 16) return deny();
+      callbacks.add(++nextCallback);
+      return nextCallback;
+    },
+    unregisterCallback(token) { callbacks.delete(token); },
+    async invoke(command, args = {}) {
+      if (failure || typeof changed !== 'boolean') return deny();
+      const scheduled = routeCalls[calls.length];
+      if (!scheduled || command !== scheduled[0] || pending) return deny();
+      const label = scheduled[1];
+      const input = args?.input;
+      const checkedAt = checkedTime();
+      let value;
+      if (command === 'get_today') {
+        if (!exact(args)) return deny();
+        value = { recentGoal: { ...firstGoal, aim: null } };
+      } else if (command === 'read_campaign_activity') {
+        if (!exact(args, 'input') || input?.version !== 1 || input.action !== label) return deny();
+        if (label === 'first' || label === 'after') {
+          const second = label === 'after';
+          if (second ? !exact(input, 'version', 'action', 'campaignId') || input.campaignId !== firstId
+            : !exact(input, 'version', 'action')) return deny();
+          value = { version: 1, status: 'page', checkedAt,
+            hasPrevious: second, hasNext: !second, rows: [activityRow(second)] };
+        } else {
+          if (input.goalId !== secondGoal.id || input.campaignId !== secondId || input.revision !== revision) return deny();
+          if (label === 'select') {
+            if (!exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision')) return deny();
+            value = { version: 1, status: 'selection', checkedAt, row: activityRow(true) };
+          } else {
+            if (!exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision', 'group', 'cursor')
+                || input.group !== 'all' || input.cursor !== null) return deny();
+            value = { version: 1, status: 'runs', checkedAt, row: activityRow(true), group: 'all',
+              hasPrevious: false, hasNext: false, runs: completed ? [completed, prior] : [prior] };
+          }
+        }
+      } else {
+        const request = input?.request;
+        if (!exact(args, 'input') || !exact(input, 'goalId', 'action', 'request')
+            || input.goalId !== secondGoal.id || input.action !== label || request?.version !== 1
+            || request.campaignId !== secondId) return deny();
+        if (label === 'status') {
+          if (!exact(request, 'version', 'campaignId', 'includeChoices') || request.includeChoices !== true) return deny();
+          const plan = { goalId: secondGoal.id, query: secondQuery, connectionId: connection.id,
+            connectionGeneration: connection.generation, intervalMinutes: interval, maxCandidates: 3,
+            maxRuns, expiresAt: expires, allowedDomains: ['jobs.example.org'], sourcePolicy: 'official_boards_v1' };
+          value = { version: 1, status: 'ok', campaigns: [{ campaignId: secondId, revision, plan,
+            status: 'active', nextDue: due, used: 0, attempts: [], effectiveSearchBudget }], choices: { connections: [connection] } };
+        } else {
+          if (!exact(request, 'version', 'campaignId', 'requestId', 'expectedRevision', 'expectedDue')
+              || typeof request.requestId !== 'string' || !uuid.test(request.requestId) || priorId === request.requestId
+              || [firstGoal.id, secondGoal.id, firstId, secondId, connection.id, connection.generation].includes(request.requestId)
+              || request.expectedRevision !== revision || request.expectedDue !== due) return deny();
+          calls.push([command, label]);
+          return new Promise(resolve => {
+            pending = { resolve, operationId: request.requestId, startedAt: checkedAt };
+          });
+        }
+      }
+      calls.push([command, label]);
+      return structuredClone(value);
+    },
+  };
+  function release() {
+    if (failure || changed !== true || !pending || completed) return deny('release');
+    checkedTime();
+    const { resolve, operationId, startedAt } = pending;
+    completed = { operationId, revision, due, startedAt, outcome: 'completed', candidateCount: 0, recordKey: 'b'.repeat(64) };
+    pending = null;
+    resolve({ version: 1, status: 'completed', operationId, campaignId: secondId, revision });
+    return true;
+  }
+
+  function one(root, query) {
+    const found = root?.querySelectorAll(query);
+    return found?.length === 1 ? found[0] : null;
+  }
+  const named = (node, text) => node?.textContent === text;
+  function namedControl(root, text, selector = 'button') {
+    const choices = [...(root?.querySelectorAll(selector) ?? [])].filter(node => named(node, text));
+    return choices.length === 1 ? choices[0] : null;
+  }
+  const compactId = value => value.slice(0, 8) + '…' + value.slice(-8);
+  const stamp = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+  const instant = seconds => stamp.format(seconds * 1000);
+  const cardStamp = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  const disclosure = 'Run this authorized search once. The provider may charge for usage. Review any results separately. No application will be sent.';
+  function fields(root, labels) {
+    const nodes = [...(root?.querySelectorAll(':scope > div') ?? [])];
+    return nodes.length === labels.length && labels.every(([term, value], index) =>
+      named(one(nodes[index], ':scope > dt'), term) && named(one(nodes[index], ':scope > dd'), value));
+  }
+  function references(node, goal, campaign) {
+    const children = [...(node?.querySelectorAll(':scope > p') ?? [])];
+    return children.length === 2 && named(children[0], 'Goal ' + goal) && named(children[1], 'Campaign ' + campaign);
+  }
+  function matchesRun(node, expected) {
+    const refs = one(node, ':scope > details.campaign-activity-references');
+    const details = [...(refs?.querySelectorAll(':scope > p') ?? [])];
+    return named(one(node, '.campaign-run-title > h3'), 'Search completed') &&
+      named(one(node, '.campaign-run-title > .campaign-identity'),
+        (expected.revision === revision ? 'Current plan' : 'Earlier plan') + ' · Revision ' + expected.revision) &&
+      named(one(refs, ':scope > summary'), 'Run ' + compactId(expected.operationId)) &&
+      details.length === 2 && named(details[0], 'Scheduled ' + instant(expected.due)) &&
+      named(details[1], 'Run ' + expected.operationId) &&
+      [...(node?.querySelectorAll(':scope > p') ?? [])].some(p => named(p, 'Started ' + instant(expected.startedAt)));
+  }
+  function targets() {
+    const main = one(document, 'main#main-content');
+    const activity = one(main, 'section.campaign-activity:not(.campaign-run-history):not([hidden])');
+    const review = one(main, 'section.campaign-due-review:not([hidden])');
+    const history = one(main, 'section.campaign-run-history:not([hidden])');
+    const roots = [activity, review, history].filter(Boolean);
+    const root = roots.length === 1 ? roots[0] : roots.length === 0 ? main : null;
+    const heading = one(root, 'h1');
+    const route = root && root === activity && named(heading, 'Campaign activity') && heading.id === 'campaign-activity-heading' ? 'activity'
+      : root && root === review && named(heading, 'Review due search') && heading.id === 'due-search-heading' ? 'review'
+      : root && root === history && named(heading, 'Recorded runs') && heading.id === 'recorded-search-runs' ? 'history'
+      : root === main && named(heading, 'Today') ? 'today' : 'other';
+    const card = one(activity, ':scope > .campaign-schedules > section.agent-section');
+    const cardTitle = one(card, ':scope > .campaign-summary > h2');
+    const cardQuery = one(card, ':scope > .campaign-summary > .campaign-search-name');
+    const second = cardTitle?.id === 'campaign-activity-' + secondId;
+    const first = cardTitle?.id === 'campaign-activity-' + firstId;
+    const cardRefs = one(card, ':scope > details.campaign-activity-references');
+    const expectedCardQuery = second ? secondQuery : firstQuery;
+    const cardId = second ? secondId : firstId;
+    const cardGoal = second ? secondGoal : firstGoal;
+    const cardState = one(card, ':scope > .campaign-summary > .campaign-state');
+    const cardIdentity = one(card, ':scope > .campaign-summary > .campaign-identity');
+    const occurrence = activityRow(second);
+    const cardOwner = card?.getAttribute('aria-labelledby') === cardTitle?.id && (first || second) &&
+      named(cardTitle, cardGoal.title) && named(cardQuery, expectedCardQuery) && references(cardRefs, cardGoal.id, cardId) &&
+      named(cardState, second && !completed ? 'Eligible time reached' : 'Authorized') &&
+      named(cardIdentity, 'Goal saved ' + cardStamp.format(new Date(cardGoal.createdAt)) + ' · Goal ' +
+        compactId(cardGoal.id) + ' · Campaign ' + compactId(cardId)) &&
+      fields(one(card, ':scope > dl'), [
+        ['Plan revision', String(revision)], ['Background search', 'Off'], ['Interval', '60 minutes'],
+        ['Next scheduled time', cardStamp.format(occurrence.nextDue * 1000)],
+        ['Expires', cardStamp.format(expires * 1000)], ['Runs used', occurrence.used + ' of ' + maxRuns],
+        ['Last attempt', second ? 'Search completed · Revision ' + occurrence.last.revision + ' · ' +
+          cardStamp.format(occurrence.last.startedAt * 1000) : 'No attempts recorded'],
+      ]);
+    const cardButton = (suffix, name) => {
+      const node = one(card, 'button[data-focus="campaign-activity-' + cardId + '-' + suffix + '"]');
+      return cardOwner && named(node, name) && node.getAttribute('aria-label') ===
+        name + ' · ' + cardGoal.title + ' · ' + expectedCardQuery + ' · ' + compactId(cardId) ? node : null;
+    };
+    const status = one(root, route === 'review' ? '.due-search-decision > p[role="status"]' : '.campaign-checks > p[role="status"]');
+    const reviewQuery = one(review, '.due-search-summary > #due-search-query');
+    const reviewDetails = one(review, ':scope > details.campaign-activity-references');
+    const note = one(review, '#due-search-disclosure');
+    const run = namedControl(review, 'Run due search');
+    const summary = [...(review?.querySelectorAll('.due-search-summary > p') ?? [])];
+    const reviewOwner = changed === true && named(reviewQuery, secondQuery) && summary.length === 2 &&
+      named(summary[0], secondGoal.title + ' · Revision ' + revision) && named(summary[1], 'Scheduled for ' + instant(due)) &&
+      references(reviewDetails, secondGoal.id, secondId) && review?.getAttribute('aria-labelledby') === heading?.id;
+    const reviewPlan = reviewOwner && named(note, disclosure) && run?.getAttribute('aria-describedby') ===
+      'due-search-query due-search-disclosure' && fields(one(review, '.due-search-limits'), [
+        ['Runs remaining', '4 of 4'], ['Authorization expires', instant(expires)],
+        ['Provider', 'OpenAI web search · api.openai.com'], ['Model', connection.model],
+        ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
+        ['Search domains', 'jobs.example.org'],
+      ]);
+    const historyDetails = one(history, '.intro > details.campaign-activity-references');
+    const runCards = [...(history?.querySelectorAll('.campaign-run-list > article') ?? [])];
+    const historyOwner = named(one(history, '.intro > p:first-child'), secondGoal.title + ' · Current plan ' + revision) &&
+      named(one(history, '.intro > .campaign-search-name'), 'Current query · ' + secondQuery) &&
+      references(historyDetails, secondGoal.id, secondId) &&
+      history?.getAttribute('aria-labelledby') === heading?.id && runCards.length === (completed ? 2 : 1) &&
+      matchesRun(runCards[0], completed ?? prior) && (!completed || matchesRun(runCards[1], prior));
+    const controls = {
+      activity: route === 'today' ? namedControl(main, 'Campaign activity', 'button[data-action="campaign-activity"]') : null,
+      heading, status, cardTitle: cardOwner ? cardTitle : null,
+      activityBack: namedControl(activity, 'Back to Today'), refresh: namedControl(activity, 'Refresh'),
+      firstPage: namedControl(activity, 'First page'), previous: namedControl(activity, 'Previous'), next: namedControl(activity, 'Next'),
+      due: cardButton('due', 'Review due search'), settings: cardButton('settings', 'Run settings'),
+      runs: cardButton('runs', 'Review recorded runs'), cardRefs: one(cardRefs, ':scope > summary'),
+      reviewBack: namedControl(review, 'Back to campaign activity'), reviewRefs: one(reviewDetails, ':scope > summary'),
+      run: reviewPlan ? run : null,
+      historyBack: namedControl(history, 'Back to activity'), historyRefs: one(historyDetails, ':scope > summary'),
+    };
+    const dueExpected = changed === true && second && !completed;
+    const dueButtons = [...(card?.querySelectorAll('button') ?? [])].filter(node => named(node, 'Review due search'));
+    const dueEvidence = dueExpected ? dueButtons.length === 1 && controls.due === dueButtons[0] : dueButtons.length === 0;
+    return { main, root, heading, card, route, controls, active: document.activeElement,
+      page: cardOwner ? second ? 'second' : 'first' : 'none', cardQuery, reviewQuery, note, status,
+      limits: one(review, '.due-search-limits'), runTitle: one(runCards[0], '.campaign-run-title > h3'),
+      qualified: { card: !!cardOwner && dueEvidence, review: !!reviewPlan, history: !!historyOwner },
+      historyOutcome: historyOwner ? completed ? 'current-completed' : 'earlier-completed' : 'none',
+      progress: reviewPlan && named(status, 'Search checked. Nothing has been started here.') && !pending && !completed
+        ? 'ready' : reviewPlan && pending && named(status, 'Running this search… Leaving this page will not cancel it.')
+          ? 'pending' : reviewPlan && completed && named(status, 'Search completed. Open recorded runs in Campaign activity to see the results.')
+            ? 'completed' : 'other',
+    };
+  }
+
+  function owner(node, controls) {
+    return Object.keys(controls).find(name => controls[name] && controls[name] === node) ?? 'other';
+  }
+
+  function visible(node) {
+    if (!node?.isConnected || node.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const box = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return box.width > 0 && box.height > 0 && style.visibility === 'visible' && style.display !== 'none';
+  }
+
+  function inspect() {
+    const view = targets();
+    return {
+      document: document.hasFocus() && document.visibilityState === 'visible' && window === top,
+      route: view.route, page: view.page, qualified: view.qualified,
+      progress: view.progress, historyOutcome: view.historyOutcome,
+      focus: owner(view.active, view.controls), focused: id(view.active),
+      controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
+        node && { id: id(node), visible: visible(node),
+          disabled: node.disabled === true || node.getAttribute('aria-disabled') === 'true' }])),
+      identity: [view.main, view.root, view.heading, view.card].map(id),
+      refused: failure !== null, failure,
+    };
+  }
+
+  // Read only the changed range of the bounded ledger on each physical input.
+  const clock = () => Math.round(performance.now() * 1000);
+  function logicalKey(event) {
+    const reverse = event.shiftKey === true && event.code === 'Tab' && event.keyCode === 9;
+    switch (event.key) {
+      case 'Enter': return 'return';
+      case 'Shift': return 'shift';
+      case 'Tab': return event.shiftKey ? (reverse ? 'shift-tab' : 'other') : 'tab';
+      case 'Unidentified': return reverse ? 'unidentified' : 'other';
+      case '': return reverse ? 'empty' : 'other';
+      case 'ISO_Left_Tab': return reverse ? 'x11-reverse-tab' : 'other';
+      default: return 'other';
+    }
+  }
+
+  for (const kind of ['keydown', 'keyup', 'click']) {
+    window.addEventListener(kind, event => {
+      if (events.length >= 250) { failure ??= 'event-count'; return; }
+      const view = targets();
+      const node = event.target instanceof Element
+        ? (kind === 'click' ? event.target.closest('button,summary,a') : event.target) : null;
+      events.push({ kind, trusted: event.isTrusted, owner: owner(node, view.controls), identity: id(node),
+        key: kind === 'click' ? null : logicalKey(event),
+        code: kind === 'click' ? '' : ['Enter', 'Tab', 'ShiftLeft'].includes(event.code) ? event.code : 'other',
+        keyCode: Number.isInteger(event.keyCode) && event.keyCode >= 0 && event.keyCode <= 65535
+          ? event.keyCode : null,
+        shift: event.shiftKey, control: event.ctrlKey, alt: event.altKey, meta: event.metaKey,
+        altGraph: typeof event.getModifierState === 'function' ? event.getModifierState('AltGraph') : null,
+        focused: document.hasFocus(), observedAt: clock(),
+        repeat: event.repeat ?? false, composing: event.isComposing ?? false,
+        detail: kind === 'click' ? event.detail : 0 });
+    }, true);
+  }
+
+  const unit = number => Math.round(number * 64);
+  const box = rect => [rect.left, rect.top, rect.right, rect.bottom].map(unit);
+  // Nine fixed probes; adjust only points outside a computed rounded corner.
+  function probePoints(bounds, style, rounded) {
+    const { left, top, right, bottom } = bounds;
+    const width = right - left, height = bottom - top;
+    if (![left, top, right, bottom].every(Number.isFinite) || width <= 2 || height <= 2) return null;
+    const xs = [left + 1, (left + right) / 2, right - 1];
+    const ys = [top + 1, (top + bottom) / 2, bottom - 1];
+    const original = xs.flatMap(x => ys.map(y => [x, y]));
+    if (!rounded) return { original, adjusted: original.map(point => [...point]) };
+    if (style.transform !== 'none' || style.clipPath !== 'none') return null;
+    const radius = value => {
+      if (typeof value !== 'string') return null;
+      const parts = value.trim().split(/\s+/u);
+      if (parts.length < 1 || parts.length > 2 || !parts.every(part => /^(?:0|(?:\d+(?:\.\d+)?|\.\d+)px)$/u.test(part))) return null;
+      const values = parts.map(parseFloat);
+      if (!values.every(Number.isFinite)) return null;
+      return [values[0], values[1] ?? values[0]];
+    };
+    const corners = [style.borderTopLeftRadius, style.borderTopRightRadius,
+      style.borderBottomLeftRadius, style.borderBottomRightRadius].map(radius);
+    if (corners.some(value => value === null)) return null;
+    const [tl, tr, bl, br] = corners;
+    const factor = Math.min(1, width / (tl[0] + tr[0] || width), width / (bl[0] + br[0] || width),
+      height / (tl[1] + bl[1] || height), height / (tr[1] + br[1] || height));
+    for (const corner of corners) { corner[0] *= factor; corner[1] *= factor; }
+    const specs = [[left, top, 1, 1, tl], [right, top, -1, 1, tr],
+      [left, bottom, 1, -1, bl], [right, bottom, -1, -1, br]];
+    const adjusted = original.map(([x, y]) => {
+      for (const [edgeX, edgeY, signX, signY, [rx, ry]] of specs) {
+        if (!rx || !ry) continue;
+        const dx = (x - edgeX) * signX, dy = (y - edgeY) * signY;
+        if (dx >= rx || dy >= ry) continue;
+        const nx = (dx - rx) / rx, ny = (dy - ry) / ry;
+        if (nx * nx + ny * ny <= 1) continue;
+        // Leave up to sqrt(2) CSS pixels of radial interior margin so
+        // integer-coordinate hit testing cannot move the point off the arc.
+        const radial = Math.max(0, 1 - Math.SQRT2 / Math.min(rx, ry));
+        const fraction = 1 - Math.SQRT1_2 * radial;
+        return [edgeX + signX * rx * fraction, edgeY + signY * ry * fraction];
+      }
+      return [x, y];
+    });
+    return { original, adjusted };
+  }
+
+  function probeHits(node, points, elementAt) {
+    return points.map(([x, y]) => node.contains(elementAt(x, y)));
+  }
+
+  function measure(node, rounded = false) {
+    if (!visible(node)) return null;
+    const bounds = node.getBoundingClientRect();
+    const range = document.createRange();
+    const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const lines = [];
+    for (let leaf = text.nextNode(); leaf; leaf = text.nextNode()) {
+      if (!leaf.textContent.trim() || !visible(leaf.parentElement)) continue;
+      range.selectNodeContents(leaf);
+      lines.push(...[...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0).map(box));
+    }
+    const scroll = [];
+    let left = 0, top = 0, right = Math.min(innerWidth, visualViewport.width),
+      bottom = Math.min(innerHeight, visualViewport.height);
+    for (let parent = node.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement) {
+      const css = getComputedStyle(parent);
+      const clipsX = /^(auto|scroll|hidden|clip)$/.test(css.overflowX);
+      const clipsY = /^(auto|scroll|hidden|clip)$/.test(css.overflowY);
+      if (!clipsX && !clipsY) continue;
+      const outer = parent.getBoundingClientRect();
+      const x = outer.left + parent.clientLeft, y = outer.top + parent.clientTop;
+      if (clipsX) { left = Math.max(left, x); right = Math.min(right, x + parent.clientWidth); }
+      if (clipsY) { top = Math.max(top, y); bottom = Math.min(bottom, y + parent.clientHeight); }
+      scroll.push([parent.clientWidth, parent.scrollWidth, parent.clientHeight, parent.scrollHeight,
+        unit(parent.scrollLeft), unit(parent.scrollTop)]);
+    }
+    const style = getComputedStyle(node);
+    const outline = style.outlineStyle === 'none' ? 0
+      : Math.max(0, unit(parseFloat(style.outlineWidth)));
+    const points = probePoints(bounds, style, rounded);
+    if (!points) return null;
+    const rectangleHits = probeHits(node, points.original, (x, y) => document.elementFromPoint(x, y));
+    const paintedHits = probeHits(node, points.adjusted, (x, y) => document.elementFromPoint(x, y));
+    return { box: box(bounds), lines, clip: [left, top, Math.max(left, right), Math.max(top, bottom)].map(unit), scroll,
+      outline: [outline, unit(parseFloat(style.outlineOffset))], focusVisible: node.matches(':focus-visible'),
+      unobscured: paintedHits.every(Boolean), rectangleHits, paintedHits };
+  }
+
+  function geometry() {
+    const v = targets();
+    const root = document.scrollingElement;
+    return {
+      viewport: [innerWidth, innerHeight, visualViewport.width, visualViewport.height, visualViewport.scale,
+        visualViewport.offsetLeft, visualViewport.offsetTop].map(unit),
+      scroll: [root.clientWidth, root.scrollWidth, root.clientHeight, root.scrollHeight,
+        unit(scrollX), unit(scrollY)],
+      font: getComputedStyle(document.documentElement).fontSize,
+      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC',
+      ...Object.fromEntries(Object.entries(v.controls).map(([key, node]) =>
+        [key, measure(node, node?.tagName === 'BUTTON')])),
+      cardQuery: measure(v.cardQuery), reviewQuery: measure(v.reviewQuery),
+      disclosure: measure(v.note), limits: measure(v.limits), historyTitle: measure(v.runTitle),
+    };
+  }
+  Object.defineProperty(window, 'dueVisit', { value: Object.freeze({
+    inspect, geometry, paint: () => paint, release,
+    trace: offset => Number.isInteger(offset) && offset >= 0 && offset <= events.length
+      ? { events: events.slice(offset), count: events.length, calls: calls.map(row => [...row]),
+        refused: failure !== null, failure,
+        observedAt: clock() } : null,
+  }) });
+})();
