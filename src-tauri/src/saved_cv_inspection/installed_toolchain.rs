@@ -1,6 +1,9 @@
 //! Passive identification of a candidate-owned installed component set.
 //! A selection carries no process or publication authority.
-#![allow(dead_code, reason = "Ordinary renderer admission is deliberately not wired yet")]
+#![allow(
+    dead_code,
+    reason = "Ordinary renderer admission is deliberately not wired yet"
+)]
 
 use super::contract::{sha256, valid_hash};
 use serde::Serialize;
@@ -46,15 +49,37 @@ pub(super) enum Roles {
 
 impl Roles {
     pub(super) const ALL: [Self; 16] = [
-        Self::Launcher, Self::Splash, Self::Writer, Self::WriterLibrary,
-        Self::WriterFilter, Self::VclLibrary, Self::WriterVersion, Self::Sandbox,
-        Self::PageInfo, Self::PageText, Self::PageImage, Self::PageFonts,
-        Self::PageRuns, Self::DecoderLibrary, Self::RegularFont, Self::BoldFont,
+        Self::Launcher,
+        Self::Splash,
+        Self::Writer,
+        Self::WriterLibrary,
+        Self::WriterFilter,
+        Self::VclLibrary,
+        Self::WriterVersion,
+        Self::Sandbox,
+        Self::PageInfo,
+        Self::PageText,
+        Self::PageImage,
+        Self::PageFonts,
+        Self::PageRuns,
+        Self::DecoderLibrary,
+        Self::RegularFont,
+        Self::BoldFont,
     ];
 
     fn executable(self) -> bool {
-        matches!(self, Self::Launcher | Self::Splash | Self::Writer | Self::Sandbox
-            | Self::PageInfo | Self::PageText | Self::PageImage | Self::PageFonts | Self::PageRuns)
+        matches!(
+            self,
+            Self::Launcher
+                | Self::Splash
+                | Self::Writer
+                | Self::Sandbox
+                | Self::PageInfo
+                | Self::PageText
+                | Self::PageImage
+                | Self::PageFonts
+                | Self::PageRuns
+        )
     }
 }
 
@@ -85,8 +110,11 @@ struct Identity {
 impl Identity {
     fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         Self {
-            device: metadata.dev(), inode: metadata.ino(), owner: metadata.uid(),
-            group: metadata.gid(), mode: metadata.mode() & 0o7777,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
+            mode: metadata.mode() & 0o7777,
         }
     }
 
@@ -112,13 +140,18 @@ impl FileStamp {
     fn read(file: &File, owner: u32, mode: u32, size: u64) -> io::Result<Self> {
         let metadata = file.metadata()?;
         let identity = Identity::from_metadata(&metadata);
-        if !metadata.is_file() || identity.owner != owner || identity.mode != mode
-            || metadata.nlink() != 1 || metadata.len() != size
+        if !metadata.is_file()
+            || identity.owner != owner
+            || identity.mode != mode
+            || metadata.nlink() != 1
+            || metadata.len() != size
         {
             return Err(unavailable());
         }
         Ok(Self {
-            identity, size, modified: (metadata.mtime(), metadata.mtime_nsec()),
+            identity,
+            size,
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
             changed: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
@@ -127,7 +160,11 @@ impl FileStamp {
 fn open_child(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
     // SAFETY: parent is held, name is NUL terminated, and these flags never create a file.
     let fd = unsafe {
-        libc::openat(parent.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
     };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -137,7 +174,10 @@ fn open_child(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
 }
 
 fn open_system_root() -> io::Result<File> {
-    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open("/")
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open("/")
 }
 
 struct Directory {
@@ -165,7 +205,11 @@ impl OpenMember {
             if names.peek().is_none() {
                 let handle = open_child(parent, &name, READ_MEMBER)?;
                 let stamp = FileStamp::read(&handle, owner, mode, size)?;
-                return Ok(Self { parents, handle, stamp });
+                return Ok(Self {
+                    parents,
+                    handle,
+                    stamp,
+                });
             }
             let handle = open_child(parent, &name, DIRECTORY)?;
             let identity = Identity::directory(&handle, owner)?;
@@ -203,7 +247,9 @@ impl OpenMember {
             return Err(unavailable());
         }
         for (original, current) in self.parents.iter().zip(&current.parents) {
-            if current.identity != original.identity || Identity::directory(&original.handle, owner)? != original.identity {
+            if current.identity != original.identity
+                || Identity::directory(&original.handle, owner)? != original.identity
+            {
                 return Err(unavailable());
             }
         }
@@ -231,7 +277,10 @@ pub(crate) struct Selection {
 
 impl Selection {
     pub(super) fn recognize(
-        root: File, owner: u32, manifest: &[Component<'_>], policy: &str,
+        root: File,
+        owner: u32,
+        manifest: &[Component<'_>],
+        policy: &str,
     ) -> io::Result<Self> {
         if manifest.len() != Roles::ALL.len() || policy.is_empty() || policy.len() > 8192 {
             return Err(unavailable());
@@ -243,29 +292,46 @@ impl Selection {
         let mut held = Vec::with_capacity(manifest.len());
         for (component, role) in manifest.iter().zip(Roles::ALL) {
             size += component.size.min(MAX_MEMBER + 1);
-            if component.role != role || !names.insert(component.path) || !valid_hash(component.digest)
-                || component.path.len() > 256 || component.package.is_empty() || component.package.len() > 128
-                || !(1..=MAX_MEMBER).contains(&component.size) || size > MAX_INVENTORY
-                || component.mode & !0o755 != 0 || component.mode & 0o400 == 0
+            if component.role != role
+                || !names.insert(component.path)
+                || !valid_hash(component.digest)
+                || component.path.len() > 256
+                || component.package.is_empty()
+                || component.package.len() > 128
+                || !(1..=MAX_MEMBER).contains(&component.size)
+                || size > MAX_INVENTORY
+                || component.mode & !0o755 != 0
+                || component.mode & 0o400 == 0
                 || role.executable() && component.mode & 0o111 != 0o111
             {
                 return Err(unavailable());
             }
-            let original = OpenMember::open(&root, owner, component.path, component.mode, component.size)?;
+            let original =
+                OpenMember::open(&root, owner, component.path, component.mode, component.size)?;
             let object = &original.stamp.identity;
             if !objects.insert((object.device, object.inode)) {
                 return Err(unavailable());
             }
             held.push(HeldMember {
-                path: component.path.into(), size: component.size, mode: component.mode,
-                digest: component.digest.into(), original,
+                path: component.path.into(),
+                size: component.size,
+                mode: component.mode,
+                digest: component.digest.into(),
+                original,
             });
         }
         let configuration = sha256(
             &serde_json::to_vec(&("ordinary-installed-word-page-reader-v1", policy, manifest))
                 .map_err(io::Error::other)?,
         );
-        let selected = Self { root, identity, owner, system_root: false, configuration, held };
+        let selected = Self {
+            root,
+            identity,
+            owner,
+            system_root: false,
+            configuration,
+            held,
+        };
         selected.reverify()?;
         Ok(selected)
     }
@@ -282,11 +348,19 @@ impl Selection {
     pub(super) fn reverify(&self) -> io::Result<()> {
         self.verify_root()?;
         for member in &self.held {
-            member.original.attest(self.owner, member.mode, member.size, &member.digest)?;
+            member
+                .original
+                .attest(self.owner, member.mode, member.size, &member.digest)?;
         }
         // Check the names after the reads, including every held ancestor and each inode.
         for member in &self.held {
-            let current = OpenMember::open(&self.root, self.owner, &member.path, member.mode, member.size)?;
+            let current = OpenMember::open(
+                &self.root,
+                self.owner,
+                &member.path,
+                member.mode,
+                member.size,
+            )?;
             member.original.same_names(&current, self.owner)?;
         }
         self.verify_root()
@@ -294,7 +368,8 @@ impl Selection {
 
     fn verify_root(&self) -> io::Result<()> {
         if Identity::directory(&self.root, self.owner)? != self.identity
-            || self.system_root && Identity::directory(&open_system_root()?, self.owner)? != self.identity
+            || self.system_root
+                && Identity::directory(&open_system_root()?, self.owner)? != self.identity
         {
             return Err(unavailable());
         }
@@ -303,7 +378,8 @@ impl Selection {
 
     #[cfg(all(target_arch = "aarch64", feature = "cv-inspection-workspace"))]
     pub(crate) fn installed() -> io::Result<Self> {
-        let mut selected = Self::recognize(open_system_root()?, 0, &fedora::MANIFEST, fedora::POLICY)?;
+        let mut selected =
+            Self::recognize(open_system_root()?, 0, &fedora::MANIFEST, fedora::POLICY)?;
         selected.system_root = true;
         selected.verify_root()?;
         Ok(selected)

@@ -18,6 +18,9 @@ mod installed_toolchain_tests;
 
 #[cfg(all(
     target_os = "linux",
-    any(test, all(target_arch = "aarch64", feature = "cv-inspection-workspace"))
+    any(
+        test,
+        all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+    )
 ))]
 pub(crate) mod installed_toolchain;

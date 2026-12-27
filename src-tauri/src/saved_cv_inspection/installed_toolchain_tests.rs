@@ -10,17 +10,34 @@ fn digest() -> String {
     sha256(b"synthetic component")
 }
 
-fn manifest<'a>(digest: &'a str) -> Vec<Component<'a>> {
+fn manifest(digest: &str) -> Vec<Component<'_>> {
     Roles::ALL
         .into_iter()
         .zip([
-            "tools/launcher", "tools/splash", "tools/writer", "tools/writer-library",
-            "tools/writer-filter", "tools/vcl-library", "tools/writer-version", "tools/sandbox",
-            "tools/page-info", "tools/page-text", "tools/page-image", "tools/page-fonts",
-            "tools/page-runs", "tools/decoder-library", "tools/regular-font", "tools/bold-font",
+            "tools/launcher",
+            "tools/splash",
+            "tools/writer",
+            "tools/writer-library",
+            "tools/writer-filter",
+            "tools/vcl-library",
+            "tools/writer-version",
+            "tools/sandbox",
+            "tools/page-info",
+            "tools/page-text",
+            "tools/page-image",
+            "tools/page-fonts",
+            "tools/page-runs",
+            "tools/decoder-library",
+            "tools/regular-font",
+            "tools/bold-font",
         ])
         .map(|(role, path)| Component {
-            role, package: "synthetic-1.aarch64", path, size: 19, mode: 0o755, digest,
+            role,
+            package: "synthetic-1.aarch64",
+            path,
+            size: 19,
+            mode: 0o755,
+            digest,
         })
         .collect()
 }
@@ -46,7 +63,12 @@ fn passive_selection_binds_all_roles_and_the_conversion_policy() {
     let mut components = manifest(&digest);
     materialize(directory.path(), &components);
     let select = |members: &[Component<'_>], policy| {
-        Selection::recognize(File::open(directory.path()).unwrap(), owner(), members, policy)
+        Selection::recognize(
+            File::open(directory.path()).unwrap(),
+            owner(),
+            members,
+            policy,
+        )
     };
     let selected = select(&components, "ordinary policy").unwrap();
     selected.reverify().unwrap();
@@ -54,7 +76,12 @@ fn passive_selection_binds_all_roles_and_the_conversion_policy() {
     assert_ne!(selected.configuration(), changed.configuration());
     let original = components[0];
     components[0].package = "synthetic-2.aarch64";
-    assert_ne!(selected.configuration(), select(&components, "ordinary policy").unwrap().configuration());
+    assert_ne!(
+        selected.configuration(),
+        select(&components, "ordinary policy")
+            .unwrap()
+            .configuration()
+    );
     components[0] = original;
     assert!(select(&components[..15], "ordinary policy").is_err());
     components.push(components[0]);
@@ -66,19 +93,33 @@ fn passive_selection_binds_all_roles_and_the_conversion_policy() {
 
 #[test]
 fn a_live_selection_rejects_replaced_names_ancestors_and_changed_held_bytes() {
-    for fault in ["same-byte file", "same-byte ancestor", "held bytes", "missing name"] {
+    for fault in [
+        "same-byte file",
+        "same-byte ancestor",
+        "held bytes",
+        "missing name",
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let digest = digest();
         let components = manifest(&digest);
         materialize(directory.path(), &components);
-        let select = || Selection::recognize(
-            File::open(directory.path()).unwrap(), owner(), &components, "ordinary policy",
-        );
+        let select = || {
+            Selection::recognize(
+                File::open(directory.path()).unwrap(),
+                owner(),
+                &components,
+                "ordinary policy",
+            )
+        };
         let selected = select().unwrap();
         let path = directory.path().join(components[0].path);
         match fault {
             "same-byte ancestor" => {
-                fs::rename(directory.path().join("tools"), directory.path().join("prior")).unwrap();
+                fs::rename(
+                    directory.path().join("tools"),
+                    directory.path().join("prior"),
+                )
+                .unwrap();
                 materialize(directory.path(), &components);
                 assert!(select().is_ok());
             }
@@ -97,16 +138,33 @@ fn a_live_selection_rejects_replaced_names_ancestors_and_changed_held_bytes() {
 
 #[test]
 fn passive_open_refuses_malformed_members_and_unsafe_names() {
-    for fault in ["wrong owner", "writable parent", "writable file", "symlink", "ancestor symlink",
-                  "hard link", "directory", "wrong size", "wrong digest", "no execute", "missing"] {
+    for fault in [
+        "wrong owner",
+        "writable parent",
+        "writable file",
+        "symlink",
+        "ancestor symlink",
+        "hard link",
+        "directory",
+        "wrong size",
+        "wrong digest",
+        "no execute",
+        "missing",
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let digest = digest();
         let components = manifest(&digest);
         materialize(directory.path(), &components);
         let path = directory.path().join(components[0].path);
-        let uid = if fault == "wrong owner" { owner().wrapping_add(1) } else { owner() };
+        let uid = if fault == "wrong owner" {
+            owner().wrapping_add(1)
+        } else {
+            owner()
+        };
         match fault {
-            "writable parent" => fs::set_permissions(path.parent().unwrap(), Permissions::from_mode(0o777)).unwrap(),
+            "writable parent" => {
+                fs::set_permissions(path.parent().unwrap(), Permissions::from_mode(0o777)).unwrap()
+            }
             "writable file" => fs::set_permissions(&path, Permissions::from_mode(0o777)).unwrap(),
             "no execute" => fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap(),
             "symlink" => {
@@ -114,7 +172,11 @@ fn passive_open_refuses_malformed_members_and_unsafe_names() {
                 symlink(path.with_extension("prior"), &path).unwrap();
             }
             "ancestor symlink" => {
-                fs::rename(directory.path().join("tools"), directory.path().join("prior")).unwrap();
+                fs::rename(
+                    directory.path().join("tools"),
+                    directory.path().join("prior"),
+                )
+                .unwrap();
                 symlink("prior", directory.path().join("tools")).unwrap();
             }
             "hard link" => fs::hard_link(&path, path.with_extension("sibling")).unwrap(),
@@ -127,8 +189,15 @@ fn passive_open_refuses_malformed_members_and_unsafe_names() {
             "missing" => fs::remove_file(&path).unwrap(),
             _ => {}
         }
-        assert!(Selection::recognize(
-            File::open(directory.path()).unwrap(), uid, &components, "ordinary policy",
-        ).is_err(), "{fault}");
+        assert!(
+            Selection::recognize(
+                File::open(directory.path()).unwrap(),
+                uid,
+                &components,
+                "ordinary policy",
+            )
+            .is_err(),
+            "{fault}"
+        );
     }
 }
