@@ -401,6 +401,7 @@ fn last_attempt(
     tx: &Transaction<'_>,
     campaign: &str,
     plan_revision: i64,
+    checked_at: i64,
     (current, earlier): (bool, bool),
 ) -> ActivityResult<Last> {
     // The existing unique index on campaign, revision and due bounds the walk.
@@ -433,7 +434,7 @@ fn last_attempt(
         ) {
             return Err(Failure::Unavailable);
         }
-        if !(1..=plan_revision).contains(&revision) || !valid_seconds(started) {
+        if !(1..=plan_revision).contains(&revision) || !(0..=checked_at).contains(&started) {
             unknown = true;
         }
         if latest
@@ -485,7 +486,12 @@ fn last_attempt(
     })
 }
 
-fn project_row(tx: &Transaction<'_>, raw: PlanRow, goal: GoalSummary) -> ActivityResult<Row> {
+fn project_row(
+    tx: &Transaction<'_>,
+    raw: PlanRow,
+    goal: GoalSummary,
+    checked_at: i64,
+) -> ActivityResult<Row> {
     let PlanRow {
         id,
         revision,
@@ -506,7 +512,7 @@ fn project_row(tx: &Transaction<'_>, raw: PlanRow, goal: GoalSummary) -> Activit
             |r| r.get(0),
         )
         .map_err(unavailable)?;
-    if recorded > i64::from(used) {
+    if recorded != i64::from(used) {
         return Err(Failure::Unavailable);
     }
     let (unresolved_current, unresolved_earlier) = unresolved(tx, &campaign, revision)?;
@@ -514,6 +520,7 @@ fn project_row(tx: &Transaction<'_>, raw: PlanRow, goal: GoalSummary) -> Activit
         tx,
         &campaign,
         revision,
+        checked_at,
         (unresolved_current, unresolved_earlier),
     )?;
     Ok(Row {
@@ -538,7 +545,7 @@ fn project_row(tx: &Transaction<'_>, raw: PlanRow, goal: GoalSummary) -> Activit
 fn read_existing(
     root: &Path,
     input: Input,
-    checked_at: i64,
+    clock: impl FnOnce() -> i64,
     before_final: impl FnOnce(),
 ) -> ActivityResult<Reply> {
     let (mut db, campaign) = open_initialized_read(root, FILE).map_err(unavailable)?;
@@ -562,6 +569,9 @@ fn read_existing(
         },
         other => page(&tx, &other)?,
     };
+    // The first query has now fixed the SQLite snapshot. A worker that committed
+    // before that query must not look newer than a clock taken before opening.
+    let checked_at = check_time(clock)?;
     let check_campaign = || check_read_snapshot(&campaign, root, FILE).map_err(unavailable);
     check_campaign()?;
     let reply = if plans.is_empty() {
@@ -586,7 +596,7 @@ fn read_existing(
                 let rows = plans
                     .into_iter()
                     .zip(goals)
-                    .map(|(plan, goal)| project_row(&tx, plan, goal))
+                    .map(|(plan, goal)| project_row(&tx, plan, goal, checked_at))
                     .collect::<ActivityResult<Vec<_>>>()?;
                 let status = if selection {
                     let [row]: [Row; 1] = rows.try_into().map_err(unavailable)?;
@@ -625,33 +635,41 @@ fn read_existing(
     Ok(reply)
 }
 
-fn read_activity(root: &Path, input: Input, checked_at: i64, before_final: impl FnOnce()) -> Reply {
-    let result = if !valid_seconds(checked_at) {
-        Err(Failure::Unavailable)
-    } else {
-        campaign_absent(root).and_then(|absent| {
-            if absent {
-                if !matches!(input, Input::First { .. }) {
-                    return Err(Failure::Stale);
-                }
-                before_final();
-                if !campaign_absent(root)? {
-                    return Err(Failure::Unavailable);
-                }
-                Ok(Reply {
-                    version: 1,
-                    status: ReplyStatus::Page {
-                        checked_at,
-                        has_previous: false,
-                        has_next: false,
-                        rows: Vec::new(),
-                    },
-                })
-            } else {
-                read_existing(root, input, checked_at, before_final)
-            }
+fn check_time(clock: impl FnOnce() -> i64) -> ActivityResult<i64> {
+    let checked_at = clock();
+    valid_seconds(checked_at)
+        .then_some(checked_at)
+        .ok_or(Failure::Unavailable)
+}
+
+fn read_activity(
+    root: &Path,
+    input: Input,
+    clock: impl FnOnce() -> i64,
+    before_final: impl FnOnce(),
+) -> Reply {
+    let result = campaign_absent(root).and_then(|absent| {
+        if !absent {
+            return read_existing(root, input, clock, before_final);
+        }
+        if !matches!(input, Input::First { .. }) {
+            return Err(Failure::Stale);
+        }
+        let checked_at = check_time(clock)?;
+        before_final();
+        if !campaign_absent(root)? {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Reply {
+            version: 1,
+            status: ReplyStatus::Page {
+                checked_at,
+                has_previous: false,
+                has_next: false,
+                rows: Vec::new(),
+            },
         })
-    };
+    });
     result.unwrap_or_else(|failure| Reply {
         version: 1,
         status: match failure {
@@ -683,7 +701,7 @@ pub(crate) async fn read_campaign_activity<R: Runtime>(
         return Ok(unavailable_reply());
     };
     Ok(
-        tauri::async_runtime::spawn_blocking(move || read_activity(&root, input, now(), || {}))
+        tauri::async_runtime::spawn_blocking(move || read_activity(&root, input, now, || {}))
             .await
             .unwrap_or_else(|_| unavailable_reply()),
     )
@@ -698,6 +716,6 @@ pub(super) fn read_fixture(
     before_final: impl FnOnce(),
 ) -> Reply {
     parse(window, envelope).map_or_else(unavailable_reply, |input| {
-        read_activity(root, input, checked_at, before_final)
+        read_activity(root, input, || checked_at, before_final)
     })
 }
