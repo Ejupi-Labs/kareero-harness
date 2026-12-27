@@ -15,11 +15,13 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
+mod priorities;
 mod tests;
 
 const MODULE: &str = module_path!();
 const SEED: &str = "seed_installed_open_application_companies";
 const READ: &str = "verify_installed_open_application_drafts";
+const PRIORITIES_READ: &str = "verify_installed_company_priorities";
 const ACCOUNT: &[u8] = b"kareero-company-draft";
 const APPLICATION: &str = "com.ejupilabs.kareero";
 const GOAL: &str = "Synthetic company writer goal";
@@ -684,15 +686,31 @@ fn assert_companies(visible: &[Value; 2]) {
     );
 }
 
-fn count(path: &Path, statement: &str) -> u32 {
+fn immutable(path: &Path) -> rusqlite::Connection {
     assert!(path.is_file() && fs::canonicalize(path).is_ok_and(|actual| actual == path));
     let uri = format!("file:{}?mode=ro&immutable=1", path.to_str().unwrap());
-    let db = rusqlite::Connection::open_with_flags(
+    rusqlite::Connection::open_with_flags(
         uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
-    .unwrap();
-    db.query_row(statement, [], |row| row.get(0)).unwrap()
+    .unwrap()
+}
+
+fn count(path: &Path, statement: &str) -> u32 {
+    immutable(path)
+        .query_row(statement, [], |row| row.get(0))
+        .unwrap()
+}
+
+fn draft_only(database: &rusqlite::Connection) -> bool {
+    database
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN
+            ('followed_company_priority_events','followed_company_priority_head'))",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check the ordinary company layout")
 }
 
 fn preparation_observed(stage: &str) {
@@ -913,7 +931,19 @@ fn seed_installed_open_application_companies() {
 #[test]
 #[ignore = "requires the exact closed installed company-draft account and its private seed handoff"]
 fn verify_installed_open_application_drafts() {
-    let account = Account::open(READ);
+    verify_visit(READ);
+    println!("KAREERO_COMPANY_DRAFTS_CONFIRMED");
+}
+
+#[test]
+#[ignore = "requires the exact closed installed company-priorities account and its private seed handoff"]
+fn verify_installed_company_priorities() {
+    verify_visit(PRIORITIES_READ);
+    println!("KAREERO_COMPANY_PRIORITIES_CONFIRMED");
+}
+
+fn verify_visit(role: &str) {
+    let account = Account::open(role);
     let mut raw = Vec::new();
     io::stdin()
         .take((MAX_INPUT + 1) as u64)
@@ -970,6 +1000,18 @@ fn verify_installed_open_application_drafts() {
         ) == 1,
         "no extra company, source, application or vacancy records"
     );
+    let database = shelf.join("followed-companies.sqlite3");
+    if role == PRIORITIES_READ {
+        let last_draft = visible[0]["drafts"][0]["savedAt"]
+            .as_i64()
+            .expect("exact last draft time");
+        priorities::verify(&account, &issuer, &evidence, &database, last_draft);
+    } else {
+        assert!(
+            draft_only(&immutable(&database)),
+            "the ordinary draft visit must not save priorities"
+        );
+    }
     assert!(
         inventory(&account, &stores) == before && account.receipts() == enrolled,
         "verification must not mutate the original owners or records"
@@ -979,5 +1021,4 @@ fn verify_installed_open_application_drafts() {
         "the original immutable fixture changed"
     );
     account.closed();
-    println!("KAREERO_COMPANY_DRAFTS_CONFIRMED");
 }

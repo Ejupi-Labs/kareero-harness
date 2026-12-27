@@ -181,18 +181,20 @@ fn installed_priority_readback_requires_the_two_exact_cold_projections() {
         json!({"id":ids[0],"text":"Publishes company information","team":null,"importance":3}),
         json!({"id":ids[1],"text":"Predictable shifts","team":"Platform","importance":2}),
     ];
-    let passage = |url| json!({"description":"Alder Works","sourceType":"Official company evidence",
-        "url":url,"quote":"Alder Works company information","accessed":"2023-11-14","published":null,"team":null});
+    let passage = |url| {
+        json!({"description":"Alder Works","sourceType":"Official company evidence",
+        "url":url,"quote":"Alder Works company information","accessed":"2023-11-14","published":null,"team":null})
+    };
     let official = |url| json!({"passage":passage(url),"outcome":"confirmed","observedAt":DATE});
     let judgment = json!({"id":requests[1],"criterion":ids[0],"direction":"supports","passage":passage(URL),
         "official":true,"at":times[1],"status":"active","statusAt":null});
     let unknown = json!({"favorable":0,"contrary":0,"conflicting":0,"unknown":5});
     let supported = json!({"favorable":3,"contrary":0,"conflicting":0,"unknown":2});
     let initial = json!({"criteriaRevision":1,"criteriaEffectiveAt":times[0],"evidenceRevision":0,
-        "components":unknown,"attention":null,"criteria":[
-          {"criterion":criteria[0],"outcome":"unknown","judgments":[]},
-          {"criterion":criteria[1],"outcome":"unknown","judgments":[]}
-        ]});
+    "components":unknown,"attention":null,"criteria":[
+      {"criterion":criteria[0],"outcome":"unknown","judgments":[]},
+      {"criterion":criteria[1],"outcome":"unknown","judgments":[]}
+    ]});
     let mut assessed = initial.clone();
     assessed["evidenceRevision"] = json!(1);
     assessed["components"] = supported.clone();
@@ -207,7 +209,8 @@ fn installed_priority_readback_requires_the_two_exact_cold_projections() {
         json!({"assessment":assessed,"comparison":comparison,"official":official(URL)}),
         json!({"assessment":initial,"comparison":comparison,"official":official(PEER_PAGE)}),
     ];
-    let first = json!({"position":1,"at":times[0],"kind":"criteria","assessment":initial,"evidence":[]});
+    let first =
+        json!({"position":1,"at":times[0],"kind":"criteria","assessment":initial,"evidence":[]});
     let second = json!({"position":2,"at":times[1],"kind":"add","assessment":assessed,"evidence":[judgment]});
     let history = [
         json!({"entries":[first,second],"after":null}),
@@ -236,12 +239,22 @@ fn installed_priority_readback_requires_the_two_exact_cold_projections() {
     let mut changed = history.clone();
     changed[1]["entries"] = changed[0]["entries"].clone();
     assert!(!priority_visits_match(&current, &changed, commits));
-    assert!(!priority_visits_match(&current, &history, [commits[1], commits[0]]));
+    assert!(!priority_visits_match(
+        &current,
+        &history,
+        [commits[1], commits[0]]
+    ));
 }
 
 #[test]
 fn installed_priorities_is_a_separate_exact_read_only_role() {
-    let good = [PRIORITIES_READ, "--exact", "--ignored", "--show-output", "--test-threads=1"];
+    let good = [
+        PRIORITIES_READ,
+        "--exact",
+        "--ignored",
+        "--show-output",
+        "--test-threads=1",
+    ];
     assert!(exact_role(good.iter().map(OsStr::new), PRIORITIES_READ));
     assert!(!exact_role(good.iter().map(OsStr::new), READ));
     assert!(!exact_role(good.iter().map(OsStr::new), SEED));
@@ -249,10 +262,14 @@ fn installed_priorities_is_a_separate_exact_read_only_role() {
 
 #[test]
 fn the_ordinary_draft_reader_rejects_even_a_partial_priority_extension() {
-    for name in ["followed_company_priority_events", "followed_company_priority_head"] {
+    for name in [
+        "followed_company_priority_events",
+        "followed_company_priority_head",
+    ] {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         assert!(draft_only(&db));
-        db.execute(&format!("CREATE TABLE {name} (slot INTEGER)"), []).unwrap();
+        db.execute(&format!("CREATE TABLE {name} (slot INTEGER)"), [])
+            .unwrap();
         assert!(!draft_only(&db));
     }
 }
