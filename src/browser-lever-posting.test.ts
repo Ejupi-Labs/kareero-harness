@@ -229,6 +229,9 @@ describe('reviewing the public posting in the existing desktop inbox', () => {
     const linked = shelf.querySelector<HTMLElement>('article.browser-observation')!;
     expect(linked.querySelector('h3')?.textContent).toBe(observation.title);
     expectPublicEvidence(linked);
+    expect([...linked.querySelectorAll('dd')].map(fact => fact.getAttribute('aria-label')))
+      .toEqual(['Not captured', 'Lever public posting', observation.source.originalUrl,
+        observation.source.listingId, observation.observedAt]);
     expect(shelf.textContent).not.toContain(odoo.payload.title);
     expect(native.mock.calls.filter(([name]) => name === 'assign_browser_listing')).toHaveLength(1);
 

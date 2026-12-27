@@ -3,7 +3,7 @@ import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
-import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -748,6 +748,81 @@ describe('saved listings from the browser', () => {
     expect(group.textContent).toContain(listing.commitReceiptId);
     expect(document.activeElement).toBe(toggle);
     expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+  });
+
+  it('names the six original Browser facts separately from Prepare in each saved posting', async () => {
+    const linked = { ...listing, payload: { ...listing.payload, employer: 'Linden Research' } };
+    const sibling = {
+      ...listing, commitReceiptId: first.id, operationId: second.id,
+      payload: {
+        ...listing.payload, employer: 'Alder Research', observedAt: '2026-12-01T10:11:12.123Z',
+        excerpt: 'A different excerpt for the same title.',
+        source: { ...listing.payload.source, kind: 'Research notices', originalUrl: 'https://example.test/other' },
+      },
+    };
+    const { call, group, toggle } = mount(async () => [linked, sibling]);
+    await settle();
+    toggle.focus();
+    toggle.click();
+    const rows = [...group.querySelectorAll('article.browser-observation')];
+    expect(rows).toHaveLength(2);
+    for (const [index, item] of [linked, sibling].entries()) {
+      const row = rows[index];
+      const { payload } = item;
+      expect(row.querySelector('h3')?.textContent).toBe(payload.title);
+      expect(row.querySelector(':scope > p')?.textContent).toBe(payload.excerpt);
+      const expected = [
+        ['Employer', payload.employer],
+        ['Source', index === 0 ? 'Odoo recruitment' : 'Research notices'],
+        ['Original listing', payload.source.originalUrl],
+        ['Read in the browser', payload.observedAt],
+      ];
+      const terms = [...row.querySelectorAll('dt')];
+      const values = [...row.querySelectorAll('dd')];
+      expect(terms.map(term => [term.textContent, term.getAttribute('aria-label')]))
+        .toEqual(expected.map(([label]) => [label, label]));
+      expect(values.map(value => [value.textContent, value.getAttribute('aria-label')]))
+        .toEqual(expected.map(([, value]) => [value, value]));
+      expect(values.every(value => !value.children.length && !value.hasAttribute('aria-hidden'))).toBe(true);
+      const employerText = document.createRange();
+      employerText.selectNodeContents(values[0]);
+      expect(employerText.toString()).toBe(payload.employer);
+      const prepare = [...row.querySelectorAll('button')]
+        .find(action => action.textContent === 'Prepare or reopen CV and letter')!;
+      expect(prepare.getAttribute('aria-label')).toBe(
+        `Prepare or reopen CV and letter for ${payload.title}, from your browser, ${payload.employer} · ${savedTime(payload.observedAt)}`,
+      );
+    }
+    const shared = browserListingEvidence(document, linked);
+    expect(shared.querySelectorAll('dt[aria-label], dd[aria-label]')).toHaveLength(0);
+    expect(document.activeElement).toBe(toggle);
+    expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+  });
+
+  it.each([
+    ['exactly two hundred supplementary characters', '𐐷'.repeat(200), true],
+    ['two hundred and one supplementary characters', '𐐷'.repeat(201), false],
+    ['an empty captured value', '', false],
+    ['the visible missing-employer fallback', null, true],
+    ['a literal line feed', 'Research\nWorkshop', false],
+    ['a literal return', 'Research\rWorkshop', false],
+    ['a tab', 'Research\tWorkshop', false],
+    ['a Unicode line separator', 'Research\u2028Workshop', false],
+    ['a Unicode paragraph separator', 'Research\u2029Workshop', false],
+  ] as const)('preserves %s as exact saved Browser text', async (_label, employer, named) => {
+    const url = 'https://example.test/' + 'a'.repeat(210);
+    const item = { ...listing, payload: {
+      ...listing.payload, employer, source: { ...listing.payload.source, originalUrl: url },
+    } };
+    const { group, toggle } = mount(async () => [item]);
+    await settle();
+    toggle.click();
+    const [employerFact, , address] = group.querySelectorAll('dd');
+    expect(employerFact.textContent).toBe(employer ?? 'Unknown');
+    expect(employerFact.getAttribute('aria-label')).toBe(named ? employer ?? 'Unknown' : null);
+    expect(address.textContent).toBe(url);
+    expect(address.getAttribute('aria-label')).toBeNull();
+    expect(group.querySelectorAll('dt[aria-label]')).toHaveLength(4);
   });
 
   it.each([
