@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux-desktop:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/check-the-earlier-goal-with-a-local-receiver' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
@@ -111,7 +111,7 @@ jobs:
           PY
 
   current-linux-release:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/check-the-earlier-goal-with-a-local-receiver' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 release build
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -157,7 +157,7 @@ jobs:
           PY
 
   current-linux-package:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/check-the-earlier-goal-with-a-local-receiver' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 package verification
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -192,6 +192,64 @@ jobs:
           test "$#" -eq 1
           test -f "$1"
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
+
+  installed-local-listing:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/check-the-earlier-goal-with-a-local-receiver' && github.run_attempt == 1
+    name: Installed Today and registered local receiver
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    concurrency:
+      group: installed-local-listing-desktop
+      cancel-in-progress: false
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Check out the comparison workflow
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: comparison
+          persist-credentials: false
+      - name: Check out the original desktop for packaging
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 68b67a1b28b5b8fd290140325d3bf48920d6f43e
+          path: product
+          persist-credentials: false
+      - name: Check out the original installed observer
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 5e75e3ba2c198e1c26a0739071e7cb7dc5e576d5
+          path: observer
+          persist-credentials: false
+      - name: Verify the event and offline comparison controls
+        working-directory: comparison
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          python3 -EB tests/paired-today/local_observer.py admit
+          cd tests/paired-today
+          export PAIRED_OBSERVER="$GITHUB_WORKSPACE/observer/tests"
+          export PYTHONPATH="$PAIRED_OBSERVER/desktop-distribution"
+          python3 -BS -m unittest -q test_comparison_workflow test_paired_observer test_comparison_package test_today_journey test_local_workflow test_local_desktop test_local_listing
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Install native desktop dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Check both saved groups after one local receiver delivery
+        working-directory: comparison
+        run: bash tests/paired-today/run_local_listing.sh
 
   paired-today:
     if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.run_attempt == 1

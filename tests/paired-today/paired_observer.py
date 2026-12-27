@@ -8,7 +8,7 @@ import re
 import sys
 
 from comparison_package import (
-    BRANCH, PRODUCT_REVISION, PRODUCT_TREE, REPOSITORY, SHA,
+    BRANCH, LOCAL_BRANCH, PRODUCT_REVISION, PRODUCT_TREE, REPOSITORY, SHA,
     PackageFailure, archive_identity, checkout, need, regular,
 )
 
@@ -373,9 +373,11 @@ def stage_sources(source, stage):
     verify_stage(stage)
 
 
-def admit_event(env, event):
+def admit_event(env, event, *, local=False):
+    need(type(local) is bool, "comparison-route")
+    branch = LOCAL_BRANCH if local else BRANCH
     revision = env.get("GITHUB_SHA", "")
-    ref = "refs/heads/" + BRANCH
+    ref = "refs/heads/" + branch
     need(SHA.fullmatch(revision) and revision not in (PRODUCT_REVISION, OBSERVER[0], EXTENSION[0])
          and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
          and env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_REF") == ref
@@ -384,16 +386,16 @@ def admit_event(env, event):
          and env.get("GITHUB_RUN_ATTEMPT") == "1"
          and re.fullmatch(r"[1-9][0-9]{0,18}", env.get("GITHUB_RUN_ID", ""))
          and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
-         and isinstance(event, dict) and event.get("ref") in (BRANCH, ref)
+         and isinstance(event, dict) and event.get("ref") in (branch, ref)
          and isinstance(event.get("repository"), dict)
          and event["repository"].get("full_name") == REPOSITORY, "comparison-event")
     return revision
 
 
-def sources():
+def sources(*, local=False):
     env = os.environ
     event = json.loads(read_file(Path(env["GITHUB_EVENT_PATH"]), 128 * 1024))
-    revision = admit_event(env, event)
+    revision = admit_event(env, event, local=local)
     root = Path(env["GITHUB_WORKSPACE"])
     comparison = root / "comparison"
     need(root.resolve() == root and HERE == comparison / "tests" / "paired-today"

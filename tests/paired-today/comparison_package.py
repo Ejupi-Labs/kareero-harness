@@ -15,6 +15,7 @@ import types
 PRODUCT_REVISION = '68b67a1b28b5b8fd290140325d3bf48920d6f43e'
 PRODUCT_TREE = 'c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5'
 BRANCH = 'feature/follow-the-original-browser-disclosure-in-the-selected-goal'
+LOCAL_BRANCH = 'feature/check-the-earlier-goal-with-a-local-receiver'
 REPOSITORY = 'Ejupi-Labs/kareero-harness'
 SHA = re.compile(r'[a-f0-9]{40}')
 MAX_ARCHIVE = 1024 * 1024 * 1024
@@ -113,16 +114,18 @@ def publish(path, payload):
     return raw
 
 
-def run_comparison(product, output, comparison):
+def run_comparison(product, output, comparison, *, local=False):
     try:
-        return prove_comparison(product, output, comparison)
+        return prove_comparison(product, output, comparison, local=local)
     except PackageFailure:
         raise
     except Exception:
         raise PackageFailure('verification') from None
 
 
-def prove_comparison(product, output, comparison):
+def prove_comparison(product, output, comparison, *, local=False):
+    need(type(local) is bool, 'comparison-route')
+    branch = LOCAL_BRANCH if local else BRANCH
     cwd = Path.cwd()
     need(all(path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
              for path in (product, output, comparison)), 'checkout-path')
@@ -131,13 +134,13 @@ def prove_comparison(product, output, comparison):
     workflow = os.environ.get('GITHUB_SHA', '')
     need(os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
          and os.environ.get('GITHUB_REPOSITORY') == REPOSITORY
-         and os.environ.get('GITHUB_REF') == 'refs/heads/' + BRANCH
+         and os.environ.get('GITHUB_REF') == 'refs/heads/' + branch
          and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
          and SHA.fullmatch(workflow) and workflow != PRODUCT_REVISION, 'dispatch')
     event = Path(os.environ['GITHUB_EVENT_PATH'])
     regular(event, 128 * 1024)
     event_raw = event.read_bytes()
-    need(json.loads(event_raw)['ref'] in (BRANCH, 'refs/heads/' + BRANCH), 'dispatch')
+    need(json.loads(event_raw)['ref'] in (branch, 'refs/heads/' + branch), 'dispatch')
     product_pin = (PRODUCT_REVISION, PRODUCT_TREE)
     comparison_pin = checkout(comparison)
     need(comparison_pin[0] == workflow and checkout(product) == product_pin, 'source-identity')
