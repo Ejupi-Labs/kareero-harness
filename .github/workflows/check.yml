@@ -106,7 +106,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
           rustup toolchain install 1.96.0 --profile minimal --component clippy
       - name: Verify the confirmed original after competing requests and a lost answer
-        run: bash tests/linux-saved-cv/qualify_bound.sh
+        run: bash tests/linux-saved-cv/qualify_bound.sh --recorded-launch
 
   saved-page-verifier-arm64:
     if: >-
