@@ -120,6 +120,64 @@ class ApplicationHistoryWindow(unittest.TestCase):
                 self.assertEqual(actions, list(history.WRITE_STEPS[:index + 1]))
                 self.assertEqual(observations, list(history.WRITE_STEPS[:index]))
 
+    def test_original_empty_open_classifies_the_first_failed_boundary_without_replaying(self):
+        for fault in ('bind', 'focus', 'activate', 'read', None):
+            with self.subTest(fault=fault):
+                rows = items()
+                target = rows[-1]
+                target['states'].update(('FOCUSABLE', 'FOCUSED'))
+                app = Mock()
+                observations, edges = [], []
+                report = history.Report(app, 'company', [], 1)
+
+                def visit(edge, result=None):
+                    edges.append(edge)
+                    if fault == edge:
+                        raise history.CheckFailure('unreported private fixture details')
+                    return result
+
+                app.key.side_effect = lambda key: visit('activate') if key == 'Return' else self.fail(key)
+                with (patch.object(history.draft, 'wait', side_effect=lambda _app, available, _stage:
+                                   visit('bind', available(rows))),
+                      patch.object(history.draft, 'present', return_value=True),
+                      patch.object(history.draft, 'history_matches', return_value=True),
+                      patch.object(history.draft, 'scope', return_value=rows),
+                      patch.object(history.draft, 'has_private_material', return_value=False),
+                      patch.object(history.draft, 'focus', side_effect=lambda *_args, **_kwargs:
+                                   visit('focus', (target, rows))),
+                      patch.object(history.draft, 'snapshot', return_value=rows),
+                      patch.object(history.draft, 'keyboard'),
+                      patch.object(report, 'confirm', side_effect=lambda count: visit('read', count))):
+                    stage = history.stage('original-draft-empty', observations.append)
+                    if fault is None:
+                        with stage:
+                            report.open(0, diagnose_original=True)
+                    else:
+                        with self.assertRaisesRegex(history.CheckFailure, (
+                            '^application-history-original-draft-empty-' + fault + '$'
+                        )), stage:
+                            report.open(0, diagnose_original=True)
+
+                order = ['bind', 'focus', 'activate', 'read']
+                expected = order if fault is None else order[:order.index(fault) + 1]
+                self.assertEqual(edges, expected)
+                self.assertEqual(app.key.call_count, int('activate' in expected))
+                self.assertEqual(observations, ['original-draft-empty'] if fault is None else [])
+
+    def test_original_empty_diagnostics_do_not_qualify_the_newer_or_read_only_open(self):
+        app = Mock()
+        fault = history.CheckFailure('unreported private fixture details')
+        for revision, step, count in ((2, 'newer-draft-empty', 0), (1, 'original-report-reopened', 2)):
+            with self.subTest(step=step):
+                report = history.Report(app, 'company', [], revision)
+                observed = Mock()
+                with (patch.object(history.draft, 'wait', side_effect=fault),
+                      self.assertRaisesRegex(history.CheckFailure, '^application-history-' + step + '$'),
+                      history.stage(step, observed)):
+                    report.open(count)
+                app.key.assert_not_called()
+                observed.assert_not_called()
+
     def test_read_only_reopen_uses_original_then_newer_once_and_stops_on_failure(self):
         app = Mock(); calls, observed = [], []
         class FakeReport:

@@ -85,6 +85,28 @@ class ApplicationHistoryCheck(TestCase):
                           dict(outcome="PASS"), dict(viewports=views[:-1]), dict(reason="application-history-later")):
                 self.assertIsNone(applicant.valid_receipt(dict(failure, **delta), ROUTE, PINS, 0))
 
+    def test_original_empty_substages_require_exact_write_prefix_and_closed_evidence(self):
+        step = 'original-draft-empty'
+        prefix = list(ALL[:ALL.index(step)])
+        for suffix in ('bind', 'focus', 'activate', 'read', 'retry', 'read-private'):
+            with self.subTest(suffix=suffix):
+                reason = 'application-history-' + step + '-' + suffix
+                failure = dict(envelope(), observations=prefix, outcome='FAIL', reason=reason,
+                               evidence=ORIGINALS, viewports=[VIEW] * 3)
+                accepted = suffix in ('bind', 'focus', 'activate', 'read')
+                self.assertEqual(applicant.valid_receipt(failure, ROUTE, PINS, 0), failure if accepted else None)
+                for changed in (
+                    dict(observations=prefix[:-1]),
+                    dict(observations=prefix + [step]),
+                    dict(observations=list(ALL[:ALL.index(REOPEN[0])]), evidence=SAVED, viewports=[VIEW] * 4),
+                    dict(evidence={key: value for key, value in ORIGINALS.items() if key != 'drafts'}),
+                    dict(evidence=SAVED),
+                    dict(outcome='PASS'),
+                ):
+                    self.assertIsNone(applicant.valid_receipt(dict(failure, **changed), ROUTE, PINS, 0))
+                self.assertNotIn(reason, applicant.reasons('company-draft'))
+                self.assertNotIn(reason, applicant.reasons('company-priorities'))
+
     def test_exact_closed_actor_output_and_no_truncated_or_crossed_confirmation(self):
         self.assertEqual(actor.result(transcript(BIND, BASELINE), BIND), DIGEST.encode())
         self.assertIsNone(actor.result(transcript(READ, VERIFIED), READ))

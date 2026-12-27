@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { escapeHtml } from './workspace-controls';
 import { mountOpenApplication } from './open-application';
 import { createOpenApplicationNative } from './open-application-native';
 import type { Invoke } from './local-goals';
@@ -39,19 +40,20 @@ async function waitForHistory() {
     expect(panel && visible(panel) && panel.querySelector('h5')).toBeTruthy();
   });
 }
-function setup(handler?: (request: Record<string, unknown>) => unknown) {
+function setup(handler?: (request: Record<string, unknown>) => unknown, listed = drafts) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   abort = new AbortController(); root = document.createElement('main'); document.body.append(root);
   const invoke = vi.fn<Invoke>(async (_command, args) => {
     const request = args?.request as Record<string, unknown>;
-    if (request.operation === 'history') return { status: 'history', drafts, more: null };
+    if (request.operation === 'history') return { status: 'history', drafts: listed, more: null };
     return handler?.(request) ?? history();
   });
   const port = createOpenApplicationNative(child, invoke);
   mountOpenApplication({ root, goal: 'Rail engineer', identity: 'Alder', evidence: id(2), source, port,
     signal: abort.signal, current: () => true, canPrepare: () => true, onPrepare: () => true, onSave: () => true,
     focusLease: trigger => ({ owns: () => document.activeElement === trigger, release() {} }),
-    protect: () => undefined, showSource: () => '<p>Original instructions</p>' });
+    protect: () => undefined, showSource: original => `<details open><summary>View application instructions</summary>
+      <p>${escapeHtml(original.channel?.instructions ?? '')}</p></details>` });
   return invoke;
 }
 async function openDraft(revision: number) {
@@ -194,4 +196,75 @@ it('does not save a review after another window took the foreground', async () =
   click('Save record');
   expect(requests(invoke, 'save')).toHaveLength(0);
   expect(button('Review')).toBeTruthy();
+});
+
+it('keeps each revision action beside its heading and switches from the newer report without a passive read', async () => {
+  const long = [2, 1].map(number => ({ ...draft(number),
+    introduction: `Original introduction ${number}: ` + 'Detailed synthetic work experience. '.repeat(60),
+    source: { ...source, channel: { ...source.channel, instructions: `Original instructions ${number}: ` + 'Read the complete instructions. '.repeat(35) } },
+  }));
+  let releaseEarlier!: (value: unknown) => void;
+  const invoke = setup(request => request.operation === 'read' && (request.draft as { revision: number }).revision === 1
+    ? new Promise(done => { releaseEarlier = done; }) : history(), long);
+  await openSavedDrafts();
+  const cards = [...root.querySelectorAll<HTMLElement>('[data-open-history] > li')];
+  expect(cards).toHaveLength(2);
+  const controls = cards.map((card, index) => {
+    const revision = 2 - index;
+    const heading = card.querySelector('h5')!;
+    const control = heading.nextElementSibling as HTMLButtonElement;
+    const label = `My application history for revision ${revision}`;
+    expect(heading.textContent).toMatch(new RegExp(`^Revision ${revision} ·`));
+    expect(control.tagName).toBe('BUTTON');
+    expect(control.textContent?.trim()).toBe(label);
+    expect(control.getAttribute('aria-label') ?? control.textContent?.trim()).toBe(label);
+    expect(card.contains(control)).toBe(true);
+    expect(card.textContent).toContain(long[index].introduction);
+    expect(card.textContent).toContain(long[index].document.filename);
+    expect(card.textContent).toContain(long[index].document.contentDigest);
+    expect(card.textContent).toContain(long[index].source.channel.instructions);
+    return control;
+  });
+  expect(requests(invoke, 'read')).toHaveLength(0);
+  controls[0].focus(); controls[0].click(); await waitForHistory();
+  expect(requests(invoke, 'read')).toHaveLength(1);
+  expect(requests(invoke, 'read')[0].draft).toEqual(long[0]);
+  click('Back to saved drafts');
+  expect(document.activeElement).toBe(controls[0]);
+  expect(cards[0].contains(controls[0])).toBe(true);
+  expect(requests(invoke, 'history')).toHaveLength(1);
+  // Check DOM order, then simulate how Tab moves focus through native details in the browser.
+  const disclosures = cards.map(card => card.querySelector('summary')!);
+  const actions = [...root.querySelectorAll('[data-open-history] :is(button, summary, a[href], [tabindex])')].filter(visible);
+  expect(actions).toEqual([controls[0], disclosures[0], controls[1], disclosures[1]]);
+  controls[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+  disclosures[0].focus();
+  expect(document.activeElement).toBe(disclosures[0]);
+  expect(requests(invoke, 'read')).toHaveLength(1);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+  const earlierHeading = cards[1].querySelector('h5')!;
+  vi.spyOn(earlierHeading, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -40, 260, 42));
+  vi.spyOn(controls[1], 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 12, 260, 65));
+  disclosures[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+  controls[1].focus();
+  controls[1].dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+  expect(scroll).toHaveBeenCalledWith({ top: -50, behavior: 'instant' });
+  expect(disclosures[0].closest('details')?.open).toBe(true);
+  expect(document.activeElement).toBe(controls[1]);
+  expect(requests(invoke, 'read')).toHaveLength(1);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+  controls[1].click();
+  await vi.waitFor(() => expect(releaseEarlier).toBeTypeOf('function'));
+  expect(requests(invoke, 'read')).toHaveLength(2);
+  expect(requests(invoke, 'read')[1].draft).toEqual(long[1]);
+  const later = document.createElement('button'); later.textContent = 'Other control'; document.body.append(later);
+  try {
+    later.focus(); releaseEarlier(history()); await waitForHistory();
+    expect(document.activeElement).toBe(later);
+    const panel = root.querySelector<HTMLElement>('[data-open-stage="personal"]')!;
+    expect(panel.textContent).toContain('Revision 1 · CV1.docx');
+    expect(panel.textContent).not.toContain('Revision 2 · CV2.docx');
+    expect(panel.textContent).toContain('No current report');
+    expect(requests(invoke, 'save')).toHaveLength(0);
+  } finally { later.remove(); }
 });
