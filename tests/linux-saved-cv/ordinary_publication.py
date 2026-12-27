@@ -1364,6 +1364,7 @@ class Run:
         require(all(self.report[key] == count for key, count in later_word_save.COUNTS.items())
                 and len(earlier_journeys) == 12, "RESERVATION_COUNTS")
         require(all(self.report[key] == 0 for key in reorder_during_inspection.COUNTS), "RESERVATION_COUNTS")
+        self.no_actors()
         for route in ("campaign", "panta"):
             for writer in ("earlier", "current"):
                 for order in ("baseline", "writer-first", "guard-first"):
@@ -1381,6 +1382,7 @@ class Run:
             "RESERVATION_COUNTS")
         require(interrupted_reservation.BOUNDARIES == ("before-commit", "after-commit", "before-reply", "force-loss")
                 and all(self.report[key] == 0 for key in interrupted_reservation.COUNTS), "RESERVATION_COUNTS")
+        self.no_actors()
         for route in ("campaign", "panta"):
             for cut in interrupted_reservation.BOUNDARIES:
                 ordinal = self.report["interruptedReservationCases"] + 1

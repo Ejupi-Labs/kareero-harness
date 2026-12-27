@@ -43,6 +43,7 @@ class ReorderRunControls(unittest.TestCase):
 
         run = object.__new__(publication.Run)
         run.report = {**later_word_save.COUNTS, **dict.fromkeys(reorder_during_inspection.COUNTS, 0)}
+        run.no_actors = Mock()
         run.progress = Mock()
         previous = [object() for _ in range(12)]
         fresh = [(object(), object()) for _ in range(12)]
@@ -75,6 +76,7 @@ class ReorderRunControls(unittest.TestCase):
 
         run = object.__new__(publication.Run)
         run.report = {**reorder_during_inspection.COUNTS, **dict.fromkeys(interrupted_reservation.COUNTS, 0)}
+        run.no_actors = Mock()
         run.progress = Mock()
         saved = [object() for _ in range(24)]
         original = [(object(), object()) for _ in range(8)]
