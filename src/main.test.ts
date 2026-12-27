@@ -73,6 +73,143 @@ describe('Desktop header identity', () => {
   });
 });
 
+describe('initial Today keyboard ownership', () => {
+  it.each(['empty', 'delayed goal', 'failed read'] as const)(
+    'starts on the existing Today button before an %s result without activation or scrolling', async outcome => {
+      const reading = deferred<ReadResult<Goal | null>>();
+      const m = mocks();
+      m.today.mockReturnValueOnce(reading.promise);
+      const foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        expect(document.activeElement).toBe(document.body);
+        mount(m.adapter);
+        const today = byAction('today');
+        const settings = byAction('settings');
+        expect(document.activeElement).toBe(today);
+        expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+        expect(focus.mock.contexts[0]).toBe(today);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(m.today).toHaveBeenCalledTimes(1);
+        expect(m.get).not.toHaveBeenCalled();
+        expect(m.create).not.toHaveBeenCalled();
+        expect(m.listSavedGoals).not.toHaveBeenCalled();
+
+        // jsdom does not implement native Tab traversal. Verify that the
+        // existing order and ordinary tabindex survive mounting and loading.
+        const firstControls = [...root.querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
+          .filter(control => !control.closest('[hidden], [inert]')).slice(0, 3);
+        expect(firstControls.slice(0, 2)).toEqual([today, settings]);
+        expect(firstControls[2]).toBe(byAction('create'));
+        expect(firstControls.map(control => control.tabIndex)).toEqual([0, 0, 0]);
+
+        reading.resolve(outcome === 'failed read' ? { ok: false, code: 'store_unavailable' }
+          : { ok: true, value: outcome === 'delayed goal' ? goal : null });
+        await flush();
+        expect(document.activeElement).toBe(today);
+        expect(focus).toHaveBeenCalledTimes(1);
+        expect(scroll).not.toHaveBeenCalled();
+        if (outcome === 'failed read') {
+          const retry = byAction('retry-today');
+          retry.focus(); retry.click();
+          await flush();
+          expect(document.activeElement).toBe(byAction('create'));
+          expect(m.today).toHaveBeenCalledTimes(2);
+          expect(focus.mock.contexts.filter(control => control === today)).toHaveLength(1);
+        } else {
+          expect(m.today).toHaveBeenCalledTimes(1);
+        }
+        expect(m.get).not.toHaveBeenCalled();
+        expect(m.create).not.toHaveBeenCalled();
+        expect(m.listSavedGoals).not.toHaveBeenCalled();
+      } finally {
+        focus.mockRestore();
+        scroll.mockRestore();
+        foreground.mockRestore();
+      }
+    },
+  );
+
+  it.each(['background', 'hidden', 'occupied outside', 'occupied old shell', 'selected text'] as const)(
+    'does not claim focus from an initially %s mount or reclaim it on a later frame', async condition => {
+      const reading = deferred<ReadResult<Goal | null>>();
+      const m = mocks();
+      m.today.mockReturnValueOnce(reading.promise);
+      const foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(condition !== 'background');
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(condition === 'hidden');
+      const reader = document.body.appendChild(document.createElement('p'));
+      reader.textContent = 'An unrelated passage already being read.';
+      const unrelated = document.createElement('button');
+      (condition === 'occupied old shell' ? root : document.body).append(unrelated);
+      const selection = document.getSelection()!;
+      if (condition.startsWith('occupied')) unrelated.focus();
+      if (condition === 'selected text') selection.selectAllChildren(reader);
+      try {
+        mount(m.adapter);
+        expect(document.activeElement).not.toBe(byAction('today'));
+        if (condition === 'occupied outside') expect(document.activeElement).toBe(unrelated);
+        if (condition === 'selected text') expect(selection.toString()).toBe(reader.textContent);
+
+        foreground.mockReturnValue(true);
+        hidden.mockReturnValue(false);
+        window.dispatchEvent(new Event('focus'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        reading.resolve({ ok: true, value: goal });
+        await flush();
+        expect(document.activeElement).not.toBe(byAction('today'));
+        if (condition === 'occupied outside') expect(document.activeElement).toBe(unrelated);
+        if (condition === 'selected text') expect(selection.toString()).toBe(reader.textContent);
+        expect(m.today).toHaveBeenCalledTimes(1);
+        expect(m.get).not.toHaveBeenCalled();
+      } finally {
+        selection.removeAllRanges();
+        foreground.mockRestore();
+        hidden.mockRestore();
+      }
+    },
+  );
+
+  it.each(['intervening input', 'new focus', 'focus returned to body', 'new selection', 'retired shell'] as const)(
+    'rechecks the original startup allowance after %s during shell installation', async condition => {
+      const m = mocks();
+      const foreground = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      const outside = document.body.appendChild(document.createElement('button'));
+      const reader = document.body.appendChild(document.createElement('p'));
+      reader.textContent = 'Read this passage instead.';
+      const selection = document.getSelection()!;
+      const write = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML')!.set!;
+      const install = vi.spyOn(root, 'innerHTML', 'set').mockImplementation(markup => {
+        write.call(root, markup);
+        if (condition === 'intervening input') {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        } else if (condition === 'new selection') {
+          selection.selectAllChildren(reader);
+        } else if (condition === 'retired shell') {
+          root.remove();
+        } else {
+          outside.focus();
+          if (condition === 'focus returned to body') outside.blur();
+        }
+      });
+      try {
+        expect(document.activeElement).toBe(document.body);
+        mount(m.adapter);
+        await flush();
+        expect(document.activeElement).not.toBe(byAction('today'));
+        if (condition === 'new focus') expect(document.activeElement).toBe(outside);
+        if (condition === 'new selection') expect(selection.toString()).toBe(reader.textContent);
+        expect(m.today).toHaveBeenCalledTimes(1);
+        expect(m.get).not.toHaveBeenCalled();
+      } finally {
+        install.mockRestore();
+        selection.removeAllRanges();
+        foreground.mockRestore();
+      }
+    },
+  );
+});
+
 describe('Career documents navigation', () => {
   it('opens the local library and history, returns focus to Settings and reads again on remount', async () => {
     const call = vi.fn(async (command: string) => {
