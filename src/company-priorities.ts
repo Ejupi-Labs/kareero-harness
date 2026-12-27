@@ -614,9 +614,11 @@ export function mountCompanyPriorities(options: Options) {
     const discard = button(doc, pending ? 'Leave without checking' : 'Discard changes', () => {
       request++;
       active = null;
-      decision.replaceChildren();
       clearDraft();
+      // The owner checks focus and selection before returning. Detaching
+      // the focused answer first would move focus to the document body.
       continuation();
+      decision.replaceChildren();
     });
     const text = pending ? 'Leave without checking the unconfirmed save?' : 'Discard your unsaved priority changes?';
     decision.className = 'discard-panel company-priority-decision';
