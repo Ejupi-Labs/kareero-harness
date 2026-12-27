@@ -224,16 +224,24 @@ def linked_editor_ready(rows, stamp, original_receipt, *, opened=False, time_ref
     return capture_time is True
 
 
-def odoo_listing_ready(rows, stamp):
+def odoo_listing_issue(rows, stamp):
     from installed_desktop_window import BUTTONS, controls, text_values
     headings = [value for row in rows if row['role'] == 'heading' and 'VISIBLE' in row['states'] for value in text_values(row)]
     actions = [row for row in rows if row['role'] in BUTTONS and 'VISIBLE' in row['states']
                and row['name'].startswith(PREPARE + ' for ')]
     group_present = any(ODOO_GROUP in text_values(row) or row['text'].removeprefix('\ufffc') == ODOO_GROUP
                         for row in rows if 'VISIBLE' in row['states'])
-    return (len(actions) == 1 and controls(rows, odoo_saved_action(), BUTTONS) == actions
-            and headings.count(GOAL) == 1 and OTHER_GOAL not in headings and headings.count(TITLE) == 1
-            and group_present and {EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE} <= set(visible_values(rows)))
+    if headings.count(GOAL) != 1 or OTHER_GOAL in headings or not group_present:
+        return "goal-group"
+    if len(actions) != 1 or controls(rows, odoo_saved_action(), BUTTONS) != actions:
+        return "prepare"
+    if headings.count(TITLE) != 1 or not {EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE} <= set(visible_values(rows)):
+        return "facts"
+    return None
+
+
+def odoo_listing_ready(rows, stamp):
+    return odoo_listing_issue(rows, stamp) is None
 
 
 def reopen_original_listing(window, stamp):
@@ -278,18 +286,39 @@ def reopen_original_listing(window, stamp):
 
     window.key('Return', reason, before_dispatch=before_return)
 
-    def opened(rows):
+    def opened_issue(rows):
         button = shelf_button(rows)
-        return (same_button(focused, button) and 'COLLAPSED' not in button['states']
-                and odoo_listing_ready(rows, stamp))
+        if button is None:
+            return "goal-group"
+        if not same_button(focused, button):
+            return "button"
+        if "COLLAPSED" in button["states"]:
+            return "collapsed"
+        return odoo_listing_issue(rows, stamp)
 
-    reason = 'goal-reopen-opened'
-    window.wait(opened, reason)
+    latest_issue = None
+
+    def opened(rows):
+        nonlocal latest_issue
+        latest_issue = opened_issue(rows)
+        return latest_issue is None
+
+    reason = "goal-reopen-opened"
+    # Identify only the timeout raised by this wait. Snapshot failures propagate unchanged.
+    timed_out = object()
+    try:
+        window.wait(opened, timed_out)
+    except CheckFailure as failed:
+        if failed.reason is not timed_out:
+            raise
+        raise CheckFailure(f"goal-reopen-initial-{latest_issue}" if latest_issue else reason) from None
     facts = (TITLE, EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE)
     missing = tuple(zip(facts, ('goal-reopen-title', 'goal-reopen-employer', 'goal-reopen-address',
                                 'goal-reopen-excerpt', 'goal-reopen-capture', 'goal-reopen-source')))
     window.observe(*facts, reason=reason, missing_reasons=missing)
-    require(opened(window.snapshot()), reason)
+    final_issue = opened_issue(window.snapshot())
+    if final_issue is not None:
+        raise CheckFailure(f"goal-reopen-final-{final_issue}")
 
 
 def open_linked_application(window, stamp, original, mark):

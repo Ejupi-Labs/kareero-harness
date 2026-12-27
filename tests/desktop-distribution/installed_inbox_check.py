@@ -519,6 +519,9 @@ FIREFOX_PREPARE_STAGES = {
     'firefox-original-editor-reader-unavailable': 'firefox-prepare-focused',
     'firefox-original-editor-reader-retirement': 'firefox-prepare-focused',
     'firefox-listing-return': 'firefox-original-editor-opened',
+    **{f'goal-reopen-{stage}-{condition}': 'newer-goal-empty'
+       for stage in ('initial', 'final')
+       for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts')},
     **{f'goal-reopen-{stage}': 'newer-goal-empty' for stage in (
         'ready', 'focus', 'activate', 'opened', 'title', 'employer', 'address', 'excerpt', 'capture', 'source',
     )},
