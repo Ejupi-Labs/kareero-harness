@@ -528,8 +528,9 @@ export function mountApplicationPacket(
   function documentText(section: HTMLElement, paragraphs: Reviewed['documents']['cv']) {
     for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
   }
-  function exact(review: Reviewed, canRead = localListing, ownsConfirmedCopy?: () => boolean) {
+  function exact(review: Reviewed, canRead = localListing, ownsCopy?: () => boolean, version?: number) {
     const part = el('section');
+    const suffix = version === undefined ? '' : ' · Version ' + version;
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
       navigation.className = 'packet-document-actions';
@@ -542,17 +543,17 @@ export function mountApplicationPacket(
       ['Cover letter', 'Read cover letter', review.documents.letter],
     ] as const) {
       const section = el('section');
-      const heading = el('h3', name);
+      const heading = el('h3', name + suffix);
       section.append(heading);
       documentText(section, paragraphs);
       part.append(section);
       if (navigation) {
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
-        const read = button(label, () => {
+        const read = button(label + suffix, () => {
           const canJump = () => alive && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
             && (!manual || visibleManualPacket(heading))
-            && (ownsConfirmedCopy ? visibleManualPacket(read) && ownsConfirmedCopy() : !pending || (manual && saved?.reviewed === review));
+            && (ownsCopy ? visibleManualPacket(read) && ownsCopy() : !pending || (manual && saved?.reviewed === review));
           if (!canJump()) return;
           if (manual) focusWithoutMovingReadingPosition(heading);
           else heading.focus({ preventScroll: true });
@@ -1776,7 +1777,7 @@ export function mountApplicationPacket(
     part.append(byline, receipt, details);
     return part;
   }
-  function confirmedCopyView(panel: HTMLElement, value: Saved, operation: Operation) {
+  function confirmedCopyView(panel: HTMLElement, value: Saved, operation: Operation, distinguishVersion: boolean) {
     const heading = el('h3', manualSavedPrefix(value) + 'Saved copy');
     const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
     const ownsView = () => confirmedPendingCopy === value && pending === operation && !unreadable &&
@@ -1784,9 +1785,9 @@ export function mountApplicationPacket(
     const current = () => ownsView() && recovery?.matches(operation) === true;
     panel.append(
       heading, time,
-      exact(value.reviewed, true, current),
+      exact(value.reviewed, true, current, distinguishVersion ? value.version : undefined),
       button('Check this save', () => { if (ownsView()) check(operation); }, true),
-      button('Export Word documents', () => {
+      button(distinguishVersion ? 'Export Word documents · Version ' + value.version : 'Export Word documents', () => {
         if (!ownsView()) return;
         if (!stillCurrent(operation)) {
           draw(true);
@@ -2214,6 +2215,9 @@ export function mountApplicationPacket(
   function contradictsKnownManualVersion(value: Saved) {
     const observed = observedManualVersions.get(value.operation.operationId);
     if (observed && !exactEvidence(observed, value)) return true;
+    for (const prior of observedManualVersions.values()) {
+      if (prior.version === value.version && prior.operation.operationId !== value.operation.operationId) return true;
+    }
     return context?.history.some(row => (row.version === value.version || row.operationId === value.operation.operationId) &&
       !matchesSavedRow(value, row)) ?? false;
   }
@@ -2283,12 +2287,14 @@ export function mountApplicationPacket(
       if (preview) panel.append(exact(preview.reviewed, captured));
       if (saved && keptCopy) savedView(panel, saved);
     } else if (confirmedPendingCopy && pending) {
-      receipt = confirmedCopyView(panel, confirmedPendingCopy, pending);
-      if (saved && keptCopy && saved.operation.operationId !== confirmedPendingCopy.operation.operationId) {
+      const kept = saved && keptCopy && saved.version !== confirmedPendingCopy.version &&
+        saved.operation.operationId !== confirmedPendingCopy.operation.operationId ? saved : null;
+      receipt = confirmedCopyView(panel, confirmedPendingCopy, pending, kept !== null);
+      if (kept) {
         const earlier = el('section');
-        earlier.append(el('h3', manualSavedPrefix(saved) + manualSavedLabel(saved)),
-          el('p', 'Saved ' + saved.savedAt + ' · evidence reviewed ' + saved.reviewed.reviewedAt),
-          exact(saved.reviewed));
+        earlier.append(el('h3', manualSavedPrefix(kept) + manualSavedLabel(kept)),
+          el('p', 'Saved ' + kept.savedAt + ' · evidence reviewed ' + kept.reviewed.reviewedAt),
+          exact(kept.reviewed, true, () => saved === kept && visibleManualPacket(earlier), kept.version));
         panel.append(earlier);
       }
     } else if (pending) {

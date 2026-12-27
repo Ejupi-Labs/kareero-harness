@@ -2485,6 +2485,143 @@ describe('leaving a saved goal with an entered application', () => {
       expect(calls('close_unfinished_packet_save')).toEqual([]);
     });
 
+    async function checkWaitingCopy(entry: Surface, anotherSave: boolean) {
+      const current = await competingVisit(entry, 'Check');
+      const { f, view, key, pending } = current;
+      await activate(button(pending, 'Check this save'));
+      const originalCopy = expectWinner(view);
+      expect(button(originalCopy, 'Read CV')).toBeTruthy();
+      expect(button(originalCopy, 'Read cover letter')).toBeTruthy();
+
+      if (anotherSave) {
+        const writer = await reviewSecondAttempt(f);
+        await activate(button(packet(writer), 'Save reviewed version'));
+        writer.retire();
+      } else {
+        localStorage.setItem(key, JSON.stringify(operation));
+      }
+      await activate(button(packet(view), 'Resume my draft'));
+      await activate(button(packet(view), 'Read save status again'));
+      return current;
+    }
+
+    it('identifies all four document destinations and exports only the confirmed recovery copy', async () => {
+      const { view, key } = await checkWaitingCopy(entry, true);
+      const removal = interceptRecoveryRemoval(() => { throw new Error('Recovery removal unavailable'); });
+      await activate(button(packet(view), 'Check this save'));
+      const dual = packet(view);
+      const order = [...dual.querySelectorAll('button')]
+        .filter(control => control.hasAttribute('data-packet-read-document') || control.textContent?.startsWith('Export Word'))
+        .map(control => control.textContent);
+      expect(order).toEqual([
+        'Read CV · Version 2', 'Read cover letter · Version 2', 'Export Word documents · Version 2',
+        'Read CV · Version 1', 'Read cover letter · Version 1',
+      ]);
+      const controls = [
+        ['Read CV · Version 2', 'CV · Version 2', [rivalDraft.facts[0].cv]],
+        ['Read cover letter · Version 2', 'Cover letter · Version 2', [rivalDraft.narrative, rivalDraft.facts[0].letter]],
+        ['Read CV · Version 1', 'CV · Version 1', [cvText]],
+        ['Read cover letter · Version 1', 'Cover letter · Version 1', [motivation, letterText]],
+      ] as const;
+      const beforeReading = effects();
+      for (const [label, heading, wording] of controls) {
+        const read = button(dual, label);
+        expect(read.getAttribute('aria-label') ?? read.textContent).toBe(label);
+        await activate(read);
+        expect(document.activeElement?.textContent).toBe(heading);
+        expect([...document.activeElement!.parentElement!.querySelectorAll('p')].map(part => part.textContent)).toEqual(wording);
+      }
+      expect(effects()).toEqual(beforeReading);
+      const exportButton = button(dual, 'Export Word documents · Version 2');
+      expect(exportButton.getAttribute('aria-label') ?? exportButton.textContent).toBe('Export Word documents · Version 2');
+      await activate(exportButton);
+      expect(calls('export_application_packet')).toEqual([['export_application_packet', { input: {
+        ...scopeFor(original), operationId: secondOperation.operationId,
+      } }]]);
+
+      const later = [...dual.querySelectorAll('h3')].find(node => node.textContent === 'CV · Version 2')!;
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const box = vi.spyOn(later, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(10, window.innerHeight + 20, 200, 30));
+      later.addEventListener('focus', () => localStorage.setItem(key, JSON.stringify(operation)), { once: true });
+      try {
+        await activate(button(dual, 'Read CV · Version 2'));
+        expect(scroll).not.toHaveBeenCalled();
+        const dependent = button(dual, 'Read cover letter · Version 2');
+        await activate(dependent);
+        expect(document.activeElement).toBe(dependent);
+        await activate(button(dual, 'Read cover letter · Version 1'));
+        expect(document.activeElement?.textContent).toBe('Cover letter · Version 1');
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      } finally {
+        box.mockRestore();
+        scroll.mockRestore();
+        localStorage.setItem(key, JSON.stringify(secondOperation));
+      }
+
+      removal.mockRestore();
+      await activate(button(packet(view), 'Check this save'));
+      const cleared = packet(view);
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(button(cleared, 'Read CV')).toBeTruthy();
+      expect(button(cleared, 'Read cover letter')).toBeTruthy();
+      expect(button(cleared, 'Export Word documents')).toBeTruthy();
+      expect(cleared.textContent).not.toContain('Read CV · Version');
+      await activate(button(cleared, 'Resume my draft'));
+      expectDraft(packet(view), newerDraft, [secondFact.contribution, fact.contribution]);
+      expect(calls('save_application_packet')).toHaveLength(2);
+      expect(calls('export_application_packet')).toHaveLength(1);
+    });
+
+    it('refuses a different operation claiming the open copy number without clearing the slot', async () => {
+      const { f, view, key } = await checkWaitingCopy(entry, true);
+      f.setCheckReply(value => ({
+        ...value!, version: 1,
+        reviewed: { ...value!.reviewed, draft: { ...value!.reviewed.draft, baseVersion: 0 } },
+      }));
+      const removal = interceptRecoveryRemoval(() => { throw new Error('Unexpected cleanup on a conflicting receipt'); });
+      await activate(button(packet(view), 'Check this save'));
+      expect(removal.mock.calls.filter(([name]) => name === key)).toHaveLength(0);
+      removal.mockRestore();
+      const refused = packet(view);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      expect(refused.textContent).not.toContain(rivalDraft.narrative);
+      expect(refused.textContent).not.toContain('Read CV · Version');
+      expect(calls('export_application_packet')).toEqual([]);
+      await activate(button(refused, 'Read CV'));
+      expect(document.activeElement?.parentElement?.textContent).toContain(cvText);
+
+      f.setCheckReply();
+      await activate(button(refused, 'Check this save'));
+      expect(localStorage.getItem(key)).toBeNull();
+      await activate(button(packet(view), 'Resume my draft'));
+      expectDraft(packet(view), newerDraft, [secondFact.contribution, fact.contribution]);
+    });
+
+    it('shows the identical operation and receipt once with single-copy labels', async () => {
+      const { view, key } = await checkWaitingCopy(entry, false);
+      const removal = interceptRecoveryRemoval(() => { throw new Error('Recovery removal unavailable'); });
+      await activate(button(packet(view), 'Check this save'));
+      const single = packet(view);
+      expect(button(single, 'Read CV')).toBeTruthy();
+      expect(button(single, 'Read cover letter')).toBeTruthy();
+      expect(button(single, 'Export Word documents')).toBeTruthy();
+      expect(single.querySelectorAll('[data-packet-read-document]')).toHaveLength(2);
+      expect([...single.querySelectorAll('h3')].filter(node => node.textContent === 'CV' || node.textContent === 'Cover letter'))
+        .toHaveLength(2);
+      expect(single.textContent).not.toContain('Read CV · Version');
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      removal.mockRestore();
+
+      await activate(button(single, 'Check this save'));
+      const cleared = expectWinner(view);
+      expect(cleared.querySelectorAll('[data-packet-read-document]')).toHaveLength(2);
+      await activate(button(cleared, 'Resume my draft'));
+      expectDraft(packet(view), newerDraft, [secondFact.contribution, fact.contribution]);
+      expect(calls('save_application_packet')).toHaveLength(1);
+      expect(calls('export_application_packet')).toEqual([]);
+    });
+
     it.each([false, true])('reads a second save during Resume with cleanup blocked %s', async cleanupBlocked => {
       const { f, view, key, pending } = await competingVisit(entry, 'Check');
       await activate(button(pending, 'Check this save'));
