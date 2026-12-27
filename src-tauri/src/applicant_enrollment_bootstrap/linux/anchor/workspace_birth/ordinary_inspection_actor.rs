@@ -418,6 +418,7 @@ fn exercise_recorded_render(
     permit: super::ordinary::inspection::passages::LaunchPermit,
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
 ) {
     use crate::saved_cv_inspection::controlled_render::{
         Artifacts, Observation, RecordedRendering,
@@ -434,7 +435,30 @@ fn exercise_recorded_render(
     let source = permit.controlled_source(root, original).ok().unwrap();
     let launches = Cell::new(0);
     let publications = Cell::new(0);
-    let observe = |_: &Path, event: Observation<'_>| {
+    let cut = Cell::new(false);
+    let active = Cell::new(true);
+    let observe = |directory: &Path, event: Observation<'_>| {
+        match event {
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-replace"
+                    && leaf.starts_with("fonts/")
+                    && !cut.replace(true) =>
+            {
+                let staged = directory.join("saved.docx");
+                let retired = directory.join("retired-original.docx");
+                std::fs::rename(&staged, &retired).unwrap();
+                std::fs::copy(&retired, &staged).unwrap();
+                std::fs::remove_file(retired).unwrap();
+            }
+            Observation::BeforeStagePublication {
+                stage: crate::contract::Stage::PagesReady,
+                ..
+            } if mode == "launch-controlled-revoke" => {
+                cut.set(true);
+                active.set(false);
+            }
+            _ => {}
+        }
         if let Observation::WorkerRunning {
             label: "writer", ..
         } = event
@@ -447,39 +471,50 @@ fn exercise_recorded_render(
         root,
         lookup: original,
         interrupted: &AtomicBool::new(false),
-        current: &|| true,
+        current: &|| active.get(),
         observer: Some(&observe),
     };
     let input = source.controlled_input().unwrap();
     let binding = input.original.binding();
-    let result = renderer
-        .render(
-            permit,
-            &expected,
-            input,
-            &passages,
-            Box::new(|text, pages, fence| {
-                fence()?;
-                assert_eq!(launches.get(), 1);
-                assert!(text.matches && pages.text_matches && pages.coverage_complete);
-                assert!(if multipage {
-                    pages.pages.len() > 1
-                } else {
-                    pages.pages.len() == 1
-                });
-                for ordinal in 1..=pages.pages.len().try_into().unwrap() {
-                    let (image, ordered_text) = artifacts
-                        .page(binding, pages, ordinal)
-                        .expect("verified page");
-                    assert!(!image.is_empty() && !ordered_text.trim().is_empty());
-                }
-                fence()?;
-                publications.set(publications.get() + 1);
-                Ok(())
-            }),
-        )
-        .unwrap();
-    assert!(result.coverage_complete);
+    let result = renderer.render(
+        permit,
+        &expected,
+        input,
+        &passages,
+        Box::new(|text, pages, fence| {
+            fence()?;
+            assert_eq!(launches.get(), 1);
+            assert!(text.matches && pages.text_matches && pages.coverage_complete);
+            assert!(if multipage {
+                pages.pages.len() > 1
+            } else {
+                pages.pages.len() == 1
+            });
+            for ordinal in 1..=pages.pages.len().try_into().unwrap() {
+                let (image, ordered_text) = artifacts
+                    .page(binding, pages, ordinal)
+                    .expect("verified page");
+                assert!(!image.is_empty() && !ordered_text.trim().is_empty());
+            }
+            fence()?;
+            publications.set(publications.get() + 1);
+            Ok(())
+        }),
+    );
+    if mode != "launch-controlled-render" {
+        assert!(cut.get());
+        assert_eq!(
+            result.unwrap_err().reason,
+            crate::contract::EndReason::CustodyUnconfirmed
+        );
+        assert_eq!(publications.get(), 0);
+        assert_eq!(
+            launches.get(),
+            u32::from(mode == "launch-controlled-revoke")
+        );
+        return;
+    }
+    assert!(result.unwrap().coverage_complete);
     assert_eq!(launches.get(), 1);
     assert_eq!(publications.get(), 1);
     println!("CONTROLLED RECORDED WORD COMPLETE");
@@ -714,7 +749,10 @@ fn exercise_recorded_launch(
     }
 
     #[cfg(target_arch = "aarch64")]
-    if mode == "launch-controlled-render" {
+    if matches!(
+        mode,
+        "launch-controlled-render" | "launch-controlled-replace" | "launch-controlled-revoke"
+    ) {
         controlled_recorded_case();
         let artifacts = crate::saved_cv_inspection::controlled_render::Artifacts { root };
         let recheck = || {
@@ -734,12 +772,17 @@ fn exercise_recorded_launch(
         )
         .ok()
         .unwrap();
-        exercise_recorded_render(permit, root, original);
+        exercise_recorded_render(permit, root, original, mode);
         let after = bytes();
         assert_ne!(before[0], after[0]);
         assert_eq!(before[1..3], after[1..3]);
         assert!(before[3].is_none() && after[3].is_some());
-        trace_bound_reservation("launch-controlled-rendered", reservation);
+        let outcome = if mode == "launch-controlled-render" {
+            "launch-controlled-rendered"
+        } else {
+            "launch-controlled-refused"
+        };
+        trace_bound_reservation(outcome, reservation);
         return;
     }
     assert_eq!(mode, "launch-winner");
@@ -1467,6 +1510,8 @@ fn first_reservation_actor() {
                 | "bound-publication-contender"
                 | "bound-cold-recorded"
                 | "launch-controlled-render"
+                | "launch-controlled-replace"
+                | "launch-controlled-revoke"
                 | "launch-cold"
         ));
     }
@@ -1492,6 +1537,8 @@ fn first_reservation_actor() {
             | "launch-cold"
             | "launch-cold-unresolved"
             | "launch-controlled-render"
+            | "launch-controlled-replace"
+            | "launch-controlled-revoke"
     ) {
         exercise_recorded_launch(&root, &selected, &peer, &mode, goal, &receipts[0]);
         println!("FIRST RESERVATION COMPLETE");
