@@ -410,9 +410,6 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                         visit.validate_result(dict(receipt, reason=reason), pins, 1)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
 class FirstWordCopyTreeReceiptControls(unittest.TestCase):
@@ -442,7 +439,7 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             visit.validate_result(visit.result(pins, progress, passed=False), pins, 1)
 
     def test_first_copy_tree_failure_survives_later_window_retirement_failure(self):
-        from installed_word_copy_window import FirstCopyTreeFailure
+        from installed_campaign_cv_window import FirstCopyTreeFailure
 
         desktop, app = MagicMock(), Mock()
         desktop.__enter__.return_value = desktop
@@ -457,3 +454,7 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
         app.close.assert_not_called()
         launched.__exit__.assert_called_once()
         desktop.__exit__.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

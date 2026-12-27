@@ -1000,7 +1000,7 @@ class PacketWindow(unittest.TestCase):
         folder = Path('/synthetic/home/word-copy')
         timeline = []
         journey = Mock()
-        with (patch.object(actor, 'open_copy_panel', side_effect=lambda *args: timeline.append('open')),
+        with (patch.object(actor, 'open_copy_panel', side_effect=lambda *args, **kwargs: timeline.append('open')),
               patch.object(actor, 'use_chooser', side_effect=lambda journey, packet, folder, action: timeline.append(action))):
             actor.copy_from_packet(journey, packet, folder, lambda: timeline.append('unchanged'))
         self.assertEqual(timeline, ['open', 'cancel', 'unchanged', 'save'])
@@ -1202,3 +1202,20 @@ class FirstWordCopyTreeControls(unittest.TestCase):
                     actor.use_chooser(self.journey, self.packet, self.folder, action)
                 self.app.snapshot.assert_called_once_with(today=True, interactive=True)
                 self.journey.key.assert_not_called()
+
+
+    def test_native_chooser_refusal_keeps_its_original_reason_and_stops_before_result(self):
+        control = row('save', 'window', 'push button', actor.SAVE)
+        control['states'].add('FOCUSED')
+        self.app.snapshot.return_value = ([*self.frame, control], self.viewport)
+        from installed_word_folder import FolderFailure
+        with (patch.object(actor, 'open_copy_panel'),
+              patch.object(actor, 'copy_panel', side_effect=lambda tree, packet: tree),
+              patch.object(actor.gtk, 'pin_main'),
+              patch.object(actor.gtk, 'choose_folder', side_effect=FolderFailure('word-folder-owner')) as chooser,
+              self.assertRaisesRegex(actor.WindowFailure, '^word-folder-owner$')):
+            actor.copy_from_packet(self.journey, self.packet, self.folder, self.cancel)
+        chooser.assert_called_once()
+        self.journey.key.assert_called_once_with('Return')
+        self.assertEqual(self.app.snapshot.call_count, 4)
+        self.cancel.assert_not_called()
