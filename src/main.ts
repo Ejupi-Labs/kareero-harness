@@ -154,6 +154,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
 
+  const freeStartupFocus = () => root.isConnected && root.ownerDocument === doc
+    && !root.closest('[hidden], [inert], [aria-hidden="true"]')
+    && doc.visibilityState === 'visible' && !doc.hidden && doc.hasFocus()
+    && doc.activeElement === doc.body && doc.getSelection()?.isCollapsed === true;
+  // Check before replacing the old shell. Removing a focused or selected
+  // node can otherwise make this document look unoccupied at the end.
+  const startupFocus = freeStartupFocus() ? new AbortController() : null;
+  if (startupFocus) {
+    const retire = () => startupFocus.abort();
+    const capture = { capture: true, signal: startupFocus.signal };
+    for (const event of ['focusin', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'click',
+      'beforeinput', 'input', 'wheel', 'selectionchange', 'visibilitychange']) {
+      doc.addEventListener(event, retire, capture);
+    }
+    doc.defaultView?.addEventListener('blur', retire, capture);
+  }
+
   root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="32" height="32"><p>Kareero</p></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
   const content = root.querySelector<HTMLElement>('#main-content')!;
@@ -1281,6 +1298,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   doc.addEventListener('focusin', onFocusIn, true);
   render();
+  const canFocusToday = startupFocus && !startupFocus.signal.aborted && !disposed
+    && route.kind === 'today' && shell.parentElement === root && shell.contains(todayNav)
+    && todayNav.getAttribute('aria-current') === 'page' && !todayNav.disabled
+    && !todayNav.closest('[hidden], [inert], [aria-hidden="true"]') && freeStartupFocus();
+  startupFocus?.abort();
+  if (canFocusToday) focusWithoutMovingReadingPosition(todayNav);
   void loadToday();
   return { async listRetainedCollections() {
     if (disposed) return null;
