@@ -314,7 +314,7 @@ impl NoteVisit<'_> {
 /// Ordinary Direct can use only the verified company currently in view.
 /// No historical selector or mutation reaches an issuer through this command.
 #[tauri::command]
-pub(crate) fn visit_company_note<R: tauri::Runtime>(
+pub(crate) async fn visit_company_note<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
     request: tauri::ipc::Request<'_>,
@@ -327,7 +327,19 @@ pub(crate) fn visit_company_note<R: tauri::Runtime>(
         return Err(Held);
     }
     let entry = action.entry();
-    let result = visit_note(&window, &state, &caller, action);
+    // Keep storage and the visit's lock sequence on one worker. Recheck the
+    // caller before preparing any source after waiting for a worker slot.
+    let entries = Arc::clone(&state);
+    let worker_window = window.clone();
+    let worker_caller = caller.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if Caller::from_window(&worker_window)? != worker_caller {
+            return Err(Unavailable);
+        }
+        visit_note(&worker_window, &entries, &worker_caller, action)
+    })
+    .await
+    .unwrap_or(Err(Unavailable));
     // Retire text on a lost parent even if the operation completed. A live
     // child can still check an uncertain result without repeating its write.
     if Caller::from_window(&window).map_err(|_| StaleParent)? != caller
