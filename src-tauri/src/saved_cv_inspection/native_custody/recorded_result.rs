@@ -1,11 +1,11 @@
 //! The controlled result is published once under the original inspection lock.
 use super::*;
-use serde::{Deserialize, Serialize};
-use std::os::unix::fs::MetadataExt;
 use crate::saved_cv_inspection::{
     contract::{PageSet, TextEvidence},
     controlled_render::RetainedEvidence,
 };
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
 
 pub(super) const RESULT_LEAF: &CStr = c"saved-cv-inspection-result";
 const ATTEMPT: &CStr = c"attempt";
@@ -28,7 +28,7 @@ pub(super) struct ResultEnvelope {
     claim: Uuid,
     claim_digest: String,
     directory: ObjectWitness,
-    text: TextEvidence,
+    pub(super) text: TextEvidence,
     pub(super) pages: PageSet,
     retained: RetainedEvidence,
 }

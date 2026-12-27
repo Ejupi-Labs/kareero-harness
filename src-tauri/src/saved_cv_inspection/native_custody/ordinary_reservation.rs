@@ -505,6 +505,13 @@ impl RecordedReservation {
     }
 
     #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn verified_text(
+        &self,
+    ) -> Option<&crate::saved_cv_inspection::contract::TextEvidence> {
+        self.result.as_ref().map(|result| &result.text)
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) fn verified_pages(&self) -> Option<&crate::saved_cv_inspection::contract::PageSet> {
         self.result.as_ref().map(|result| &result.pages)
     }
