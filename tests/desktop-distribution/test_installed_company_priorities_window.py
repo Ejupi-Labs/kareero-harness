@@ -1,6 +1,7 @@
 """Controls for the exact installed company priorities observation."""
 
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, call, patch
 
 import installed_company_priorities_window as journey
@@ -172,6 +173,57 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         with patch.object(driver, 'acquire', return_value=target),                 patch.object(driver, 'guard', return_value=(root, [root, replaced])),                 patch.object(journey.draft, 'snapshot', return_value=[root, replaced]),                 patch.object(journey.draft, 'keyboard'), self.assertRaises(journey.CheckFailure):
             driver.press('Save reviewed change')
         app.key.assert_not_called()
+
+
+    def test_first_criteria_review_reports_only_the_first_failed_action_and_stops(self):
+        details = ('set', 'first-wording', 'first-weight', 'add', 'second-wording',
+                   'second-scope', 'team-name', 'second-weight', 'submit', 'review-arrival')
+        labels = ('Set priorities', 'Priority 1 wording', 'Importance 1', 'Add priority',
+                  'Priority 2 wording', 'Scope 2', 'Team name 2', 'Importance 2', 'Review changes', journey.REVIEW)
+        prefix = 'company-priorities-priority-criteria-reviewed-'
+
+        class Completed(Exception):
+            pass
+
+        for failed in (*range(len(details)), None):
+            with self.subTest(failed=failed):
+                driver = Mock()
+                actions, observations = [], []
+
+                def action(name, *args, **kwargs):
+                    # The first passive Current read belongs to the prior stage.
+                    if name == journey.CURRENT:
+                        return None
+                    actions.append(name)
+                    if failed is not None and len(actions) - 1 == failed:
+                        raise journey.CheckFailure('synthetic-private-detail')
+
+                driver.press.side_effect = action
+                driver.fill.side_effect = lambda _section, name, *_a, **_kw: action(name)
+                driver.choose.side_effect = action
+                driver.see.side_effect = action
+
+                def observed(step):
+                    observations.append(step)
+                    if step == journey.WRITE_STEPS[1]:
+                        raise Completed()
+
+                with (patch.object(journey.draft, 'exact_inventory', return_value=nullcontext()),
+                      patch.object(journey.draft, 'validate_documents'),
+                      patch.object(journey, 'company_ready'),
+                      patch.object(journey, 'enter', return_value=(driver, object()))):
+                    if failed is None:
+                        with self.assertRaises(Completed):
+                            journey.write_priorities(Mock(), object(), observed)
+                        self.assertEqual(observations, list(journey.WRITE_STEPS[:2]))
+                        self.assertEqual(actions, list(labels))
+                    else:
+                        with self.assertRaises(journey.CheckFailure) as failure:
+                            journey.write_priorities(Mock(), object(), observed)
+                        self.assertEqual(failure.exception.reason, prefix + details[failed])
+                        self.assertEqual(observations, [journey.WRITE_STEPS[0]])
+                        self.assertEqual(actions, list(labels[:failed + 1]))
+                        self.assertNotIn('Save reviewed change', actions)
 
 
 if __name__ == '__main__':

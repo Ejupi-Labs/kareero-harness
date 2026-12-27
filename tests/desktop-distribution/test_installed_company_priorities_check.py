@@ -89,6 +89,26 @@ class ComparisonEnvelope(unittest.TestCase):
                                 {"outcome": "INCOMPLETE"}):
                     self.assertIsNone(applicant.valid_receipt(report | changes, ROUTE, PINS, 0))
 
+    def test_criteria_diagnostics_require_exact_review_prefix_and_original_evidence(self):
+        details = ('set', 'first-wording', 'first-weight', 'add', 'second-wording',
+                   'second-scope', 'team-name', 'second-weight', 'submit', 'review-arrival')
+        prefix = 'company-priorities-priority-criteria-reviewed-'
+        before = list(ALL[:ALL.index(WRITE[1])])
+        original = envelope()
+        row = dict(original, observations=before, outcome='FAIL', viewports=[VIEW] * 2,
+                   evidence={key: original['evidence'][key] for key in ('enrollment', 'genesis', 'originals')})
+        for detail in (*details, 'unknown', 'team-name-private'):
+            with self.subTest(detail=detail):
+                reason = prefix + detail
+                report = row | {'reason': reason}
+                self.assertEqual(applicant.valid_receipt(report, ROUTE, PINS, 0), report if detail in details else None)
+                self.assertNotIn(reason, applicant.reasons(draft.ROUTE))
+                for change in ({'observations': before[:-1]}, {'observations': [*before, WRITE[1]]},
+                               {'observations': list(ALL[:ALL.index(WRITE[2])])},
+                               {'evidence': {}}, {'evidence': report['evidence'] | {'saved': 'e' * 64}},
+                               {'outcome': 'INCOMPLETE'}):
+                    self.assertIsNone(applicant.valid_receipt(report | change, ROUTE, PINS, 0))
+
     def test_first_company_comparison_keeps_both_checks_and_stops_at_exact_boundary(self):
         from installed_company_priorities_window import write_priorities
         import installed_company_priorities_window as comparison
