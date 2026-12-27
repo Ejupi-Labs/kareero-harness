@@ -456,11 +456,25 @@ export function mountCompanyPriorities(options: Options) {
     }
     if (change.kind === 'criteria') {
       block.append(el(doc, 'p', 'These changes affect all followed companies in this goal.'));
+      const proposed = el(doc, 'h5', 'Proposed priorities');
+      proposed.id = destination.id + '-priorities';
       const list = el(doc, 'ol');
+      list.setAttribute('aria-labelledby', proposed.id);
       for (const row of change.criteria) {
-        list.append(el(doc, 'li', [row.text, scoped(row.team), importanceLabel[row.importance]].join(' · ')));
+        const item = el(doc, 'li');
+        item.append(el(doc, 'p', [row.text, scoped(row.team), importanceLabel[row.importance]].join(' · ')));
+        list.append(item);
       }
-      block.append(list);
+      block.append(proposed);
+      if (list.childElementCount) block.append(list);
+      else block.append(el(doc, 'p', 'No priorities will remain for this goal.'));
+
+      const preview = el(doc, 'section');
+      const assessment = el(doc, 'h5', 'Proposed assessment');
+      assessment.id = destination.id + '-assessment';
+      preview.setAttribute('aria-labelledby', assessment.id);
+      preview.append(assessment, describeAssessment(doc, reviewResult.assessment, { criterionHeading: 'h6' }));
+      block.append(preview, describeComparison(doc, reviewResult.comparison));
     } else if (change.kind === 'withdraw') {
       block.append(el(doc, 'p', 'Withdraw this statement. Its original attribution remains in history.'));
       if (intent?.kind === 'withdraw') {
@@ -477,8 +491,7 @@ export function mountCompanyPriorities(options: Options) {
       if (change.source.kind === 'personal') block.append(describePassage(doc, change.source, false));
       else if (view.official) block.append(describePassage(doc, view.official.passage, true));
     }
-    block.append(describeAssessment(doc, reviewResult.assessment));
-    if (change.kind === 'criteria') block.append(describeComparison(doc, reviewResult.comparison));
+    if (change.kind !== 'criteria') block.append(describeAssessment(doc, reviewResult.assessment));
     const submit = button(doc, 'Save reviewed change', () => {
       if (draft === version && block.parentElement === reviewSlot) void save(reviewResult.requestId, submit);
     }, true);

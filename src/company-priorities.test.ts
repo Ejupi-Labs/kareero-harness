@@ -866,6 +866,24 @@ it('attaches one named complete review with its parent status ready and preserve
   expect(status[0]!.textContent).toBe('The reviewed change is ready.');
   expect(status[0]!.parentElement).toBe(region.closest('.company-priorities'));
   expect(region.contains(status[0]!)).toBe(false);
+  const proposed = region.querySelector(':scope > h5')!;
+  expect(proposed.textContent).toBe('Proposed priorities');
+  const list = region.querySelector(':scope > ol')!;
+  expect(list.getAttribute('aria-labelledby')).toBe(proposed.id);
+  expect(document.getElementById(proposed.id)).toBe(proposed);
+  expect([...list.querySelectorAll(':scope > li > p')].map(row => row.textContent)).toEqual([
+    'Company information · General · Essential to investigate',
+    'Predictable shifts · Platform (team) · Important',
+  ]);
+  const preview = region.querySelector(':scope > section[aria-labelledby]')!;
+  const assessmentTitle = preview.querySelector(':scope > h5')!;
+  expect(assessmentTitle.textContent).toBe('Proposed assessment');
+  expect(assessmentTitle.id).not.toBe(proposed.id);
+  expect(preview.getAttribute('aria-labelledby')).toBe(assessmentTitle.id);
+  expect(document.getElementById(assessmentTitle.id)).toBe(assessmentTitle);
+  expect([...preview.querySelectorAll('.company-priority-assessment li > h6')].map(item => item.textContent))
+    .toEqual(assessed.criteria.map(item => item.criterion.text));
+  expect(preview.contains(firstSave)).toBe(false);
   for (const text of [goalTitle, company, 'Earlier builds cannot open this company shelf after the first save.',
     'These changes affect all followed companies in this goal.', 'Remote work', 'Quiet work',
     'https://alder.example/working-here', 'https://other-alder.example']) expect(region.textContent).toContain(text);
