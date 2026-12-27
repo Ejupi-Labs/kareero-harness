@@ -355,11 +355,11 @@ fn stale_and_refused_changes_preserve_the_original_cold_account_and_outcome() {
     assert_eq!(accounting(&store), (31, 0, 2, 1, 1, 0));
 }
 
-fn cold_refusal(store: &Original) {
+fn cold_refusal(store: &Original, fault: &str) {
     let before = original_pair_bytes(store);
     assert!(
         read_followup_fixture(store, |_| -> Result<(), _> {
-            panic!("damaged original was released")
+            panic!("damaged original was released for {fault}")
         })
         .is_err()
     );
@@ -514,7 +514,7 @@ fn v4_refuses_crossed_or_damaged_later_links_and_outcomes() {
         );
         edit_between_visits(&store, |db| {
             let consent = next.consent.to_string();
-            match fault {
+            let changed = match fault {
                 "gap" => db.execute("UPDATE collection_attempts SET ordinal=3 WHERE consent=?1", [&consent]),
                 "brief" => db.execute("UPDATE attempts SET brief=?2 WHERE consent=?1", params![consent, Uuid::new_v4().to_string()]),
                 "predecessor" => db.execute("UPDATE retained_followups SET predecessor=consent WHERE consent=?1", [&consent]),
@@ -536,8 +536,9 @@ fn v4_refuses_crossed_or_damaged_later_links_and_outcomes() {
                 }
                 _ => unreachable!(),
             }.unwrap();
+            assert_eq!(changed, 1, "the synthetic {fault} change missed its row");
         });
-        cold_refusal(&store);
+        cold_refusal(&store, fault);
     }
 }
 
@@ -586,7 +587,7 @@ fn removed_chains_keep_only_contiguous_opaque_links_and_original_accounting() {
     );
     assert_eq!(main_bytes(&store), before);
     edit_between_visits(&store, |db| raw_outcome(db, first.consent));
-    cold_refusal(&store);
+    cold_refusal(&store, "removed-outcome");
 }
 
 #[test]
