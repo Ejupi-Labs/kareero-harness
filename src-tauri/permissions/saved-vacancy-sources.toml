@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-saved-vacancy-sources"
+description = "Allows the local main window to manage validated saved vacancy source definitions."
+commands.allow = ["visit_saved_vacancy_sources"]

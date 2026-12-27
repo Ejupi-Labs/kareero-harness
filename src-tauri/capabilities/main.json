@@ -12,6 +12,7 @@
     "allow-history-draft-staging",
     "allow-history-kind-revision",
     "allow-vacancy-source-trial",
+    "allow-saved-vacancy-sources",
     "allow-campaign-document-packets",
     "allow-campaign-reviewed-materials",
     "allow-announce-cv-order-outcome",

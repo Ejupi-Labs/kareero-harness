@@ -10,6 +10,9 @@ use tauri::{
     ipc::{InvokeBody, Request},
 };
 
+#[path = "vacancy_source_trial/library.rs"]
+pub(crate) mod library;
+
 const DEFINITION_BYTES: usize = 4_096;
 const PAGES_BYTES: usize = 65_536;
 const PAGE_LIMIT: usize = 8;
@@ -17,7 +20,7 @@ const ITEM_LIMIT: usize = 12;
 const CAPABILITY: &str = "preview_examples";
 const SCHEMA: u8 = 1;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Supplied,
@@ -144,7 +147,7 @@ enum Coverage {
     Unavailable,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 struct Definition {
     schema: u8,
     name: String,
@@ -155,7 +158,7 @@ struct Definition {
     fields: Fields,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 struct Fields {
     id: String,
     title: String,

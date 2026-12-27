@@ -1,0 +1,478 @@
+//! Store immutable source definitions without sharing a database with provider data.
+use super::{
+    CheckedDefinition, DEFINITION_BYTES, Entry, Reply, definition, definition_json, mode_name,
+    provenance_valid, read_mode, role_valid, valid_id,
+};
+use crate::store_file::{ProfileLifecycle, StoreFile, directory_exists};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use std::{
+    fs::{self, OpenOptions},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use uuid::Uuid;
+
+pub(super) const FILE: &str = "vacancy-sources.sqlite3";
+const SCHEMA: &str = "CREATE TABLE definitions (id TEXT PRIMARY KEY NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('supplied','create')), definition TEXT NOT NULL, role TEXT NOT NULL, UNIQUE(mode,definition,role)) STRICT";
+const APP_ID: i64 = 0x4b56_534c;
+const VERSION: i64 = 1;
+const LIMIT: usize = 100;
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+const WAIT: Duration = Duration::from_millis(500);
+type ProfileGate = Mutex<()>;
+static OPEN: Mutex<Vec<(PathBuf, Weak<ProfileGate>)>> = Mutex::new(Vec::new());
+
+fn gate(profile: &Path) -> Storage<Arc<ProfileGate>> {
+    let mut profiles = OPEN.lock().map_err(|_| Unavailable)?;
+    profiles.retain(|(_, gate)| gate.strong_count() > 0);
+    if let Some(gate) = profiles
+        .iter()
+        .find(|(path, _)| path == profile)
+        .and_then(|(_, gate)| gate.upgrade())
+    {
+        return Ok(gate);
+    }
+    if profiles.len() >= 128 {
+        return Err(Unavailable);
+    }
+    let gate = Arc::new(Mutex::new(()));
+    profiles.push((profile.into(), Arc::downgrade(&gate)));
+    Ok(gate)
+}
+
+#[derive(Debug)]
+struct Unavailable;
+
+type Storage<T> = Result<T, Unavailable>;
+
+fn no_sidecars(profile: &Path) -> Storage<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        match fs::symlink_metadata(profile.join(format!("{FILE}{suffix}"))) {
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            _ => return Err(Unavailable),
+        }
+    }
+    Ok(())
+}
+
+fn present(profile: &Path) -> Storage<bool> {
+    match fs::symlink_metadata(profile.join(FILE)) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE => Ok(true),
+        Ok(_) => Err(Unavailable),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Unavailable),
+    }
+}
+
+fn create_directory(profile: &Path) -> Storage<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(profile)
+            .map_err(|_| Unavailable)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(profile).map_err(|_| Unavailable)
+}
+
+fn connect(
+    profile: &Path,
+    write: bool,
+    permit_create: bool,
+) -> Storage<Option<(Connection, StoreFile, ProfileLifecycle, bool)>> {
+    if !directory_exists(profile).map_err(|_| Unavailable)? {
+        if !permit_create {
+            return Ok(None);
+        }
+        create_directory(profile)?;
+    }
+    let directory = ProfileLifecycle::for_materials(profile).map_err(|_| Unavailable)?;
+    // An existing journal can require recovery. A passive or unknown store
+    // must not be repaired by either a read or a failed admission.
+    no_sidecars(profile)?;
+    let existing = present(profile)?;
+    if !existing && !permit_create {
+        return Ok(None);
+    }
+    let created_file = if existing {
+        None
+    } else {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(profile.join(FILE)) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
+            Err(_) => return Err(Unavailable),
+        }
+    };
+    let binding = StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?;
+    let (root_identity, _) = binding.witness().map_err(|_| Unavailable)?;
+    directory.recheck(root_identity).map_err(|_| Unavailable)?;
+    if let Some(file) = &created_file {
+        if file.metadata().map_err(|_| Unavailable)?.len() != 0
+            || !binding.matches_handle(file).map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+    }
+    let created = created_file.is_some();
+    drop(created_file);
+    #[cfg(not(unix))]
+    binding.rollback_header(created).map_err(|_| Unavailable)?;
+    no_sidecars(profile)?;
+    let access = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let connection =
+        Connection::open_with_flags(profile.join(FILE), access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|_| Unavailable)?;
+    #[cfg(unix)]
+    binding
+        .rollback_header(&connection, created)
+        .map_err(|_| Unavailable)?;
+    binding.recheck().map_err(|_| Unavailable)?;
+    no_sidecars(profile)?;
+    connection.busy_timeout(WAIT).map_err(|_| Unavailable)?;
+    connection
+        .pragma_update(None, "trusted_schema", "OFF")
+        .map_err(|_| Unavailable)?;
+    let journal: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .map_err(|_| Unavailable)?;
+    if journal != "delete" {
+        return Err(Unavailable);
+    }
+    if write {
+        connection
+            .pragma_update(None, "synchronous", "EXTRA")
+            .map_err(|_| Unavailable)?;
+        if pragma(&connection, "PRAGMA synchronous")? != 3 {
+            return Err(Unavailable);
+        }
+    }
+    Ok(Some((connection, binding, directory, created)))
+}
+
+fn pragma(db: &Connection, sql: &str) -> Storage<i64> {
+    db.query_row(sql, [], |row| row.get(0))
+        .map_err(|_| Unavailable)
+}
+
+fn initialize(db: &Connection) -> Storage<()> {
+    let existing: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+        .map_err(|_| Unavailable)?;
+    if existing != 0
+        || pragma(db, "PRAGMA application_id")? != 0
+        || pragma(db, "PRAGMA user_version")? != 0
+    {
+        return Err(Unavailable);
+    }
+    db.execute(SCHEMA, []).map_err(|_| Unavailable)?;
+    db.pragma_update(None, "application_id", APP_ID)
+        .map_err(|_| Unavailable)?;
+    db.pragma_update(None, "user_version", VERSION)
+        .map_err(|_| Unavailable)
+}
+
+fn validate(db: &Connection) -> Storage<()> {
+    if pragma(db, "PRAGMA application_id")? != APP_ID
+        || pragma(db, "PRAGMA user_version")? != VERSION
+    {
+        return Err(Unavailable);
+    }
+    let size = pragma(db, "PRAGMA page_size")?;
+    let count = pragma(db, "PRAGMA page_count")?;
+    if size <= 0 || count <= 0 || size.saturating_mul(count) > MAX_FILE as i64 {
+        return Err(Unavailable);
+    }
+    let mut statement = db
+        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name LIMIT 4")
+        .map_err(|_| Unavailable)?;
+    let mut rows = statement.query([]).map_err(|_| Unavailable)?;
+    for (kind, name, sql) in [
+        ("table", "definitions", Some(SCHEMA)),
+        ("index", "sqlite_autoindex_definitions_1", None),
+        ("index", "sqlite_autoindex_definitions_2", None),
+    ] {
+        let row = rows.next().map_err(|_| Unavailable)?.ok_or(Unavailable)?;
+        let same = (|| -> rusqlite::Result<bool> {
+            Ok(
+                row.get_ref(0)? == rusqlite::types::ValueRef::Text(kind.as_bytes())
+                    && row.get_ref(1)? == rusqlite::types::ValueRef::Text(name.as_bytes())
+                    && row.get_ref(2)? == rusqlite::types::ValueRef::Text(b"definitions")
+                    && row.get_ref(3)?
+                        == sql.map_or(rusqlite::types::ValueRef::Null, |sql| {
+                            rusqlite::types::ValueRef::Text(sql.as_bytes())
+                        }),
+            )
+        })()
+        .map_err(|_| Unavailable)?;
+        if !same {
+            return Err(Unavailable);
+        }
+    }
+    if rows.next().map_err(|_| Unavailable)?.is_some() {
+        return Err(Unavailable);
+    }
+    let check = db
+        .query_row("PRAGMA quick_check(1)", [], |row| {
+            Ok(row.get_ref(0)? == rusqlite::types::ValueRef::Text(b"ok"))
+        })
+        .map_err(|_| Unavailable)?;
+    if !check {
+        return Err(Unavailable);
+    }
+    Ok(())
+}
+
+fn text<'a>(row: &'a rusqlite::Row<'_>, column: usize, maximum: usize) -> Storage<&'a str> {
+    let value = row
+        .get_ref(column)
+        .map_err(|_| Unavailable)?
+        .as_str()
+        .map_err(|_| Unavailable)?;
+    if value.len() > maximum {
+        Err(Unavailable)
+    } else {
+        Ok(value)
+    }
+}
+
+fn entries(db: &Connection) -> Storage<Vec<Entry>> {
+    validate(db)?;
+    let mut query = db.prepare("SELECT id,mode,definition,role FROM definitions ORDER BY definition,mode,role,id LIMIT 101")
+        .map_err(|_| Unavailable)?;
+    let mut rows = query.query([]).map_err(|_| Unavailable)?;
+    let mut entries: Vec<Entry> = Vec::new();
+    while let Some(row) = rows.next().map_err(|_| Unavailable)? {
+        if entries.len() == LIMIT {
+            return Err(Unavailable);
+        }
+        let id = text(row, 0, 36)?;
+        let mode = read_mode(text(row, 1, 8)?).ok_or(Unavailable)?;
+        let raw = text(row, 2, DEFINITION_BYTES)?;
+        let role = text(row, 3, 320)?;
+        let definition = definition(raw).map_err(|_| Unavailable)?;
+        if !valid_id(id)
+            || !role_valid(role)
+            || !provenance_valid(mode, &definition)
+            || definition_json(&definition) != raw
+            || entries
+                .iter()
+                .any(|entry| entry.id == id || entry.same_rules(mode, &definition, role))
+        {
+            return Err(Unavailable);
+        }
+        entries.push(Entry {
+            id: id.into(),
+            mode,
+            definition,
+            role: role.into(),
+        });
+    }
+    Ok(entries)
+}
+
+fn with_read(profile: &Path, found: impl FnOnce(Vec<Entry>) -> Reply) -> Storage<Reply> {
+    let gate = gate(profile)?;
+    let _guard = gate.try_lock().map_err(|_| Unavailable)?;
+    let Some((mut db, binding, _directory, _)) = connect(profile, false, false)? else {
+        return Ok(found(Vec::new()));
+    };
+    let tx = db.transaction().map_err(|_| Unavailable)?;
+    let result = found(entries(&tx)?);
+    tx.rollback().map_err(|_| Unavailable)?;
+    let closed = db.close();
+    if closed.is_err() || binding.recheck().is_err() {
+        return Err(Unavailable);
+    }
+    Ok(result)
+}
+
+fn with_write(
+    profile: &Path,
+    create: bool,
+    mutate: impl FnOnce(&Connection, Vec<Entry>) -> Storage<(Reply, bool)>,
+) -> Storage<Reply> {
+    let gate = gate(profile)?;
+    let _guard = gate.try_lock().map_err(|_| Unavailable)?;
+    let Some((mut db, binding, _directory, created)) = connect(profile, true, create)? else {
+        return Ok(Reply::Stale);
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Unavailable)?;
+    if created {
+        initialize(&tx)?;
+    }
+    let original = entries(&tx)?;
+    binding.recheck().map_err(|_| Unavailable)?;
+    let (result, changed) = mutate(&tx, original)?;
+    if changed {
+        entries(&tx)?;
+        binding.recheck().map_err(|_| Unavailable)?;
+        if tx.commit().is_err() {
+            return Ok(Reply::Unconfirmed);
+        }
+    } else {
+        tx.rollback().map_err(|_| Unavailable)?;
+    }
+    if db.close().is_err() || binding.recheck().is_err() {
+        return if changed {
+            Ok(Reply::Unconfirmed)
+        } else {
+            Err(Unavailable)
+        };
+    }
+    Ok(result)
+}
+
+pub(super) fn list(profile: &Path) -> Reply {
+    with_read(profile, |entries| Reply::Listed { entries }).unwrap_or(Reply::Unavailable)
+}
+
+pub(super) fn open(profile: &Path, requested: Entry) -> Reply {
+    with_read(profile, |all| {
+        match all.into_iter().find(|row| {
+            row.id == requested.id
+                && row.same_rules(requested.mode, &requested.definition, &requested.role)
+        }) {
+            Some(entry) => Reply::Opened { entry },
+            None => Reply::Stale,
+        }
+    })
+    .unwrap_or(Reply::Unavailable)
+}
+
+pub(super) fn save(profile: &Path, checked: CheckedDefinition) -> Reply {
+    with_write(profile, true, |tx, all| {
+        let count = all.len();
+        if let Some(entry) = all
+            .into_iter()
+            .find(|row| row.same_rules(checked.mode, &checked.definition, &checked.role))
+        {
+            return Ok((
+                Reply::Saved {
+                    entry,
+                    created: false,
+                },
+                false,
+            ));
+        }
+        if count == LIMIT {
+            return Ok((Reply::Full, false));
+        }
+        let id = Uuid::new_v4().hyphenated().to_string();
+        let changed = tx
+            .execute(
+                "INSERT INTO definitions (id,mode,definition,role) VALUES (?1,?2,?3,?4)",
+                params![
+                    id,
+                    mode_name(checked.mode),
+                    definition_json(&checked.definition),
+                    checked.role
+                ],
+            )
+            .map_err(|_| Unavailable)?;
+        if changed != 1 {
+            return Err(Unavailable);
+        }
+        let entry = Entry {
+            id,
+            mode: checked.mode,
+            definition: checked.definition,
+            role: checked.role,
+        };
+        Ok((
+            Reply::Saved {
+                entry,
+                created: true,
+            },
+            true,
+        ))
+    })
+    .unwrap_or(Reply::Unavailable)
+}
+
+pub(super) fn remove(profile: &Path, requested: Entry) -> Reply {
+    with_write(profile, false, |tx, all| {
+        let id = requested.id;
+        if !all.iter().any(|row| {
+            row.id == id && row.same_rules(requested.mode, &requested.definition, &requested.role)
+        }) {
+            return Ok((Reply::Stale, false));
+        }
+        let changed = tx
+            .execute(
+                "DELETE FROM definitions WHERE id=?1 AND mode=?2 AND definition=?3 AND role=?4",
+                params![
+                    id,
+                    mode_name(requested.mode),
+                    definition_json(&requested.definition),
+                    requested.role
+                ],
+            )
+            .map_err(|_| Unavailable)?;
+        if changed != 1 {
+            return Err(Unavailable);
+        }
+        Ok((Reply::Removed { id }, true))
+    })
+    .unwrap_or(Reply::Unavailable)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn withholds_a_read_if_the_original_profile_is_replaced_before_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let retired = directory.path().join("retired");
+        let raw = json!({
+            "schema":1,"name":"Workshop","publisher":"Kareero","platform":"Workshop","version":1,
+            "capability":"preview_examples",
+            "fields":{"id":"id","title":"title","employer":"employer","location":"location","status":"status"}
+        }).to_string();
+        let checked = CheckedDefinition {
+            mode: read_mode("create").unwrap(),
+            definition: definition(&raw).ok().unwrap(),
+            role: String::new(),
+        };
+        assert!(matches!(
+            save(&profile, checked),
+            Reply::Saved { created: true, .. }
+        ));
+        let original = fs::read(profile.join(FILE)).unwrap();
+        {
+            let inspection = ProfileLifecycle::for_inspection(&profile).unwrap();
+            let binding = StoreFile::bind(&profile, FILE, true).unwrap();
+            inspection.recheck(binding.witness().unwrap().0).unwrap();
+        }
+        let reply = with_read(&profile, |entries| {
+            assert_eq!(entries.len(), 1);
+            fs::rename(&profile, &retired).unwrap();
+            fs::create_dir(&profile).unwrap();
+            fs::copy(retired.join(FILE), profile.join(FILE)).unwrap();
+            Reply::Listed { entries }
+        });
+        assert!(reply.is_err());
+        assert_eq!(fs::read(retired.join(FILE)).unwrap(), original);
+        assert_eq!(fs::read(profile.join(FILE)).unwrap(), original);
+    }
+}
