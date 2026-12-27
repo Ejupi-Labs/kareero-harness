@@ -3182,12 +3182,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for revision, wrapped, fault in (
             (1, False, None), (2, True, None), (1, False, "app"), (2, True, "status"),
             (1, False, "reversal"), (2, True, "surviving-note"), (1, False, "other-loss"),
+            (1, True, "parent-replaced"), (1, True, "inserted-sibling"),
         ):
             with self.subTest(revision=revision, wrapped=wrapped, fault=fault):
                 app = Mock()
                 previous = 2 if wrapped else 3
                 before = frame(previous, wrapped=wrapped, before=True)
-                final = frame(1 if fault != "reversal" else previous, revision=revision)
+                unchanged_index = fault in ("reversal", "parent-replaced", "inserted-sibling")
+                final = frame(previous if unchanged_index else 1, revision=revision)
                 pending = frame(1, pending=True)
                 if fault in ("app", "status"):
                     for node in final:
@@ -3198,15 +3200,39 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 if fault == "other-loss":
                     before = [dict(row((0, 2), "section"), identity="unrelated")
                               if node["identity"] == "progress" else node for node in before]
+                status_path = (0, previous, 1)
+                if fault == "parent-replaced":
+                    def nest(tree, parent_identity):
+                        return [
+                            node if node["identity"] in ("company", "company-heading")
+                            else dict(node, path=(0, 1, *node["path"][1:]))
+                            for node in tree
+                        ] + [
+                            dict(row((0, 1), "section"), identity=parent_identity),
+                            dict(row((0, 1, 0), "paragraph", text="Original reason"), identity="reason"),
+                        ]
+
+                    # Keep both the note and the application paths fixed.
+                    final.extend(node for node in before if node["identity"] in
+                                 ("wrapper", "note", "note-heading", "progress"))
+                    before = nest(before, "original-parent")
+                    final = nest(final, "replacement-parent")
+                    status_path = (0, 1, previous, 1)
+                if fault == "inserted-sibling":
+                    # The unrelated sibling fills the one slot vacated by the wrapped note.
+                    final.append(dict(row((0, 1), "paragraph", text="Unrelated evidence"),
+                                      identity="inserted-sibling"))
                 proof = (driver.anchor_bindings(driver.application_anchors(before, company, "save"), "save"),
-                         ("status", (0, previous, 1)))
+                         ("status", status_path))
                 frames = [pending, final] if revision == 2 or fault == "reversal" else [final]
                 with (patch.object(driver, "focus", return_value=(next(node for node in before if node["identity"] == "save"), before)),
                       patch.object(driver, "snapshot", side_effect=frames),
                       patch.object(driver.time, "sleep")):
                     if fault:
-                        with self.assertRaises(CheckFailure):
+                        with self.assertRaises(CheckFailure) as failure:
                             driver.save_verified_draft(app, company, review, revision, proof)
+                        if fault in ("parent-replaced", "inserted-sibling"):
+                            self.assertEqual(failure.exception.reason, "company-draft-save-binding")
                     else:
                         driver.save_verified_draft(app, company, review, revision, proof)
                 if fault == "other-loss":
