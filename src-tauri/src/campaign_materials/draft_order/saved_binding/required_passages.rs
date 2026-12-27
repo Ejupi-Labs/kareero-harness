@@ -15,7 +15,7 @@ use uuid::Uuid;
 #[path = "required_passages/tests.rs"]
 mod tests;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct InspectionPassageEvidence {
     pub(crate) claim: PassageClaim,
     /// Untagged saved binding digest used by the ordered page comparison.

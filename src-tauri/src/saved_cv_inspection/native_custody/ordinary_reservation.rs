@@ -14,7 +14,7 @@ use crate::{
 use crate::{
     campaign_materials::draft_order::{
         original_export::reservation_guard::FirstReservationProof,
-        saved_binding::required_passages::MatchedPassages,
+        saved_binding::required_passages::{InspectionPassageEvidence, MatchedPassages},
     },
     saved_cv_inspection::contract::{
         AdmissionReservation, PassageCommitment, ReservationResult, sha256,
@@ -450,6 +450,8 @@ pub(crate) struct RecordedReservation {
     reservation: AdmissionReservation,
     completion: bound_publication::Completion<ObjectWitness>,
     claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) passages: InspectionPassageEvidence,
 }
 
 impl RecordedReservation {
@@ -502,11 +504,9 @@ fn read_recorded_ledger(
                 && reservation.lock == lock,
         )?;
         let rows = passages::read_ledger(&tx, provision.generation)?;
-        require(
-            rows.iter().all(|row| row.lock == lock)
-                && Some(current_commitment(matched, provision.generation, &rows)?)
-                    == reservation.passage_commitment,
-        )?;
+        require(rows.iter().all(|row| row.lock == lock))?;
+        let evidence = current_passage_evidence(matched, provision.generation, &rows)?;
+        require(Some(evidence.commitment().checked()?) == reservation.passage_commitment)?;
         let publication = bound_publication::read_publication::<ObjectWitness>(
             &tx,
             provision.generation,
@@ -543,6 +543,8 @@ fn read_recorded_ledger(
             reservation,
             completion: publication.completion,
             claim: publication.claim,
+            #[cfg(all(test, target_arch = "aarch64"))]
+            passages: evidence,
         })
     })();
     let closed = bound.db.close().checked();
@@ -927,13 +929,21 @@ fn current_commitment(
     generation: Uuid,
     rows: &[passages::StoredPassage],
 ) -> Result<PassageCommitment> {
+    current_passage_evidence(matched, generation, rows)?
+        .commitment()
+        .checked()
+}
+
+fn current_passage_evidence(
+    matched: &MatchedPassages,
+    generation: Uuid,
+    rows: &[passages::StoredPassage],
+) -> Result<InspectionPassageEvidence> {
     let confirmation = passages::exact_record(rows, &matched.claim, None)?;
     matched
         .current_inspection_evidence(generation, None, confirmation)
         .checked()?
-        .ok_or(CustodyUnavailable)?
-        .commitment()
-        .checked()
+        .ok_or(CustodyUnavailable)
 }
 
 fn commit_bound_first(
