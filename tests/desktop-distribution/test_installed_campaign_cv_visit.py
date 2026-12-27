@@ -395,6 +395,32 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             visit.validate_result(dict(receipt, reason=reason), pins, 1)
 
+    def test_child_read_reasons_validate_only_at_the_original_save(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        expected = visit.PHASES.index('campaign-draft-created') + 1
+        for detail in (
+            'count-invalid', 'count-read', 'count-changed', 'child-missing', 'child-read',
+            'edge-stale', 'edge-read', 'role-invalid', 'role-read', 'state-invalid', 'state-read',
+            'presentation-read',
+        ):
+            for action, count in (
+                ('save', expected), ('save', expected - 1), ('save', expected + 1),
+                ('review', expected), ('inspect', visit.PHASES.index('campaign-file-bound') + 1),
+            ):
+                with self.subTest(detail=detail, action=action, count=count):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    reason = f'campaign-draft-original-{action}-arrival-children-{detail}'
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    if action == 'save' and count == expected:
+                        self.assertEqual(receipt['reason'], reason)
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        self.assertEqual(receipt['reason'], 'receipt')
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
     def test_precise_save_structure_reasons_do_not_validate_for_other_actions(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         for action, phase in (('review', 'campaign-draft-created'), ('inspect', 'campaign-file-bound')):

@@ -2654,7 +2654,7 @@ class OriginalDraftArrival(unittest.TestCase):
 
     def test_save_a_structural_failure_is_final_and_labels_the_failed_read(self):
         for origin, detail in (('editor', 'editor'), ('section', 'file-section'), ('heading', 'file-heading'),
-                               ('children', 'children'), ('recheck', 'recheck')):
+                               ('children', 'children-child-read'), ('recheck', 'recheck')):
             with self.subTest(origin=origin):
                 fixture = self.save_fixture()
                 failed = []
@@ -2696,6 +2696,85 @@ class OriginalDraftArrival(unittest.TestCase):
                 self.assertEqual(fixture.journey.snapshot.call_count, 1)
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_original_save_reports_the_first_unverified_child_in_each_read(self):
+        def unreadable():
+            raise RuntimeError('private accessible error')
+
+        cases = (
+            ('children-count-invalid', 'count', lambda: None),
+            ('children-count-read', 'count', unreadable),
+            ('children-count-changed', 'changed-count', lambda: 2),
+            ('children-child-missing', 'getChildAtIndex', lambda: None),
+            ('children-child-read', 'getChildAtIndex', unreadable),
+            ('children-edge-stale', 'get_parent', lambda: None),
+            ('children-edge-stale', 'get_index_in_parent', lambda: 1),
+            ('children-edge-read', 'get_parent', unreadable),
+            ('children-role-invalid', 'getRoleName', lambda: 'document web'),
+            ('children-role-read', 'getRoleName', unreadable),
+            ('children-state-invalid', 'getState', lambda: None),
+            ('children-state-invalid', 'getState', lambda: SimpleNamespace(contains=lambda state: state == 'DEFUNCT')),
+            ('children-state-read', 'getState', unreadable),
+            ('children-presentation-read', 'name', unreadable),
+        )
+        for read in ('pending', 'presentation'):
+            for detail, operation, damaged in cases:
+                with self.subTest(read=read, detail=detail, operation=operation):
+                    fixture = self.save_fixture()
+                    reads = []
+                    counts = []
+
+                    def fault():
+                        reads.append(operation)
+                        return damaged()
+
+                    class Branch(ArrivalNode):
+                        @property
+                        def childCount(self):
+                            counts.append(True)
+                            if operation == 'count' and len(counts) == 1:
+                                return fault()
+                            if operation == 'changed-count' and len(counts) == 2:
+                                return fault()
+                            return super().childCount
+
+                    class Result(ArrivalNode):
+                        @property
+                        def name(self):
+                            if operation == 'name' and not reads:
+                                return fault()
+                            return self.saved_name
+
+                        @name.setter
+                        def name(self, value):
+                            self.saved_name = value
+
+                    def save(_):
+                        section = self.replace_section(fixture)
+                        branch = Branch('section', parent=section)
+                        child = Result('paragraph', 'Saving this file', branch)
+                        if operation not in ('count', 'changed-count', 'name'):
+                            target = branch if operation == 'getChildAtIndex' else child
+                            original = getattr(target, operation)
+
+                            def read_value(*args):
+                                return fault() if not reads else original(*args)
+
+                            setattr(target, operation, read_value)
+                        if read == 'presentation':
+                            complete = ArrivalNode(
+                                'grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                section)
+                            self.event(fixture, complete, 'object:state-changed:showing')
+
+                    fixture.journey.key.side_effect = save
+                    with (self.clock(), self.assertRaisesRegex(
+                            cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
+                        self.activate(fixture, 'save')
+                    self.assertEqual(reads, [operation])
+                    fixture.journey.snapshot.assert_called_once_with()
+                    fixture.journey.key.assert_called_once_with('Return')
+                    self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
     def test_reads_a_new_editor_in_the_original_slot_without_a_notification(self):
         fixture = self.fixture()
