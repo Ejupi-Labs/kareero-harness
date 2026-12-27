@@ -104,6 +104,11 @@ export function mountPrivateExperience(options: {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
   const panel = document.createElement('div');
+  if (ordinary) {
+    // The form gives way to the saved words inside this same group.
+    panel.setAttribute('role', 'group');
+    panel.setAttribute('aria-label', 'Note content');
+  }
   section.append(title, employerLabel, privacy, panel, status);
   root.append(section);
   // A busy note region suppresses its children's live announcements.
