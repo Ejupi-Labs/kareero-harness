@@ -216,30 +216,39 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
 
     def test_first_review_keeps_the_assessment_and_two_unassessed_comparison_rows_separate(self):
         preview = (1,)
-        totals = (1, 4, 1)
-        comparison = (1, 5)
+        proposed = (*preview, 5)
+        body = (*proposed, 1)
+        totals = (*body, 1)
+        questions = (*body, 2)
+        comparison = (*preview, 6)
         namesakes = (*comparison, 3)
         balance = row((*totals, 0), 'paragraph', 'Unassessed')
         namesake_balances = [row((*namesakes, index, 2), 'paragraph', 'Unassessed') for index in range(2)]
         inventory = [
-            row(preview, 'section'), row((*preview, 0), 'heading', journey.REVIEW),
-            row((*preview, 1), 'paragraph', 'Earlier builds cannot open this company shelf after the first save.'),
-            row((*preview, 2), 'paragraph', 'These changes affect all followed companies in this goal.'),
-            row((*preview, 3), 'list'),
-            row((*preview, 3, 0), 'list item', f'{journey.GENERAL} · General · Essential to investigate'),
-            row((*preview, 3, 1), 'list item', f'{journey.TEAM} · {journey.TEAM_LABEL} · Important'),
-            row((*preview, 4), 'section'), row((*preview, 4, 0), 'paragraph', 'Priority revision 1 · Evidence revision 0'),
+            row(preview, 'section', journey.REVIEW), row((*preview, 0), 'heading', journey.REVIEW),
+            row((*preview, 1), 'paragraph', journey.FIRST_SAVE_NOTICE),
+            row((*preview, 2), 'paragraph', journey.SCOPE_WARNING),
+            row((*preview, 3), 'heading', journey.PROPOSED_PRIORITIES),
+            row((*preview, 4), 'list', journey.PROPOSED_PRIORITIES),
+            row((*preview, 4, 0), 'list item'),
+            row((*preview, 4, 0, 0), 'paragraph', f'{journey.GENERAL} · General · Essential to investigate'),
+            row((*preview, 4, 1), 'list item'),
+            row((*preview, 4, 1, 0), 'paragraph', f'{journey.TEAM} · {journey.TEAM_LABEL} · Important'),
+            row(proposed, 'section', journey.PROPOSED_ASSESSMENT),
+            row((*proposed, 0), 'heading', journey.PROPOSED_ASSESSMENT),
+            row(body, 'section'),
+            row((*body, 0), 'paragraph', 'Priority revision 1 · Evidence revision 0'),
             row(totals, 'section'), balance, row((*totals, 1), 'description list'),
             *facts((*totals, 1), zip(journey.COMPONENTS, ('0', '0', '0', '5'), strict=True)),
-            row((*preview, 4, 2), 'list'),
-            row((*preview, 4, 2, 0), 'list item'),
-            row((*preview, 4, 2, 0, 0), 'heading', journey.GENERAL),
-            row((*preview, 4, 2, 0, 1), 'paragraph', 'General · Essential to investigate · Unknown'),
-            row((*preview, 4, 2, 0, 2), 'paragraph', f'Question: What do we know about {journey.GENERAL}?'),
-            row((*preview, 4, 2, 1), 'list item'),
-            row((*preview, 4, 2, 1, 0), 'heading', journey.TEAM),
-            row((*preview, 4, 2, 1, 1), 'paragraph', f'{journey.TEAM_LABEL} · Important · Unknown'),
-            row((*preview, 4, 2, 1, 2), 'paragraph', f'Question: What do we know about {journey.TEAM}?'),
+            row(questions, 'list'),
+            row((*questions, 0), 'list item'),
+            row((*questions, 0, 0), 'heading', journey.GENERAL),
+            row((*questions, 0, 1), 'paragraph', 'General · Essential to investigate · Unknown'),
+            row((*questions, 0, 2), 'paragraph', f'Question: What do we know about {journey.GENERAL}?'),
+            row((*questions, 1), 'list item'),
+            row((*questions, 1, 0), 'heading', journey.TEAM),
+            row((*questions, 1, 1), 'paragraph', f'{journey.TEAM_LABEL} · Important · Unknown'),
+            row((*questions, 1, 2), 'paragraph', f'Question: What do we know about {journey.TEAM}?'),
             row(comparison, 'section'),
             row((*comparison, 0), 'paragraph', '2 followed companies · 0 of 2 assessed'),
             row((*comparison, 1), 'paragraph',
@@ -303,7 +312,14 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
             'ready-state': [item for item in full if item is not carrier],
             'first-save-notice': [item for item in full if item['name'] != journey.FIRST_SAVE_NOTICE],
             'scope-warning': [item for item in full if item['name'] != journey.SCOPE_WARNING],
-            'questions': [item for item in full if item['name'] != f'Question: What do we know about {journey.GENERAL}?'],
+            'summary-group': [item for item in full if not
+                              (item['role'] == 'list' and item['name'] == journey.PROPOSED_PRIORITIES)],
+            'assessment-group': [item for item in full if not
+                                 (item['role'] == 'section' and item['name'] == journey.PROPOSED_ASSESSMENT)],
+            'question-items': [item for item in full if item['name'] != f'Question: What do we know about {journey.GENERAL}?'],
+            'question-scope': [dict(item, name='General · Important · Unknown')
+                               if item['name'] == 'General · Essential to investigate · Unknown' else item
+                               for item in full],
             'totals': [dict(item, name='4') if item['role'] == 'description value' and item['name'] == '5'
                        else item for item in full],
             'comparison': [dict(item, name=journey.ORIGINAL_URL) if item['name'] == journey.PEER_URL
@@ -324,12 +340,19 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         warning = next(item for item in full if item['name'] == journey.FIRST_SAVE_NOTICE)
         echo = row((*warning['path'], 0), 'static', journey.FIRST_SAVE_NOTICE)
         self.assertEqual(run(full + [echo]), projection + [echo])
-        summary = next(item for item in projection if item['role'] == 'list item'
+        summary = next(item for item in projection if item['role'] == 'paragraph'
                        and item['name'] == f'{journey.GENERAL} · General · Essential to investigate')
         summary_echo = row((*summary['path'], 0), 'static', summary['name'])
         self.assertEqual(run(full + [echo, summary_echo]), projection + [echo, summary_echo])
+        leaf_only = [dict(item, name='') if item is summary else item for item in full]
+        self.assertTrue(run(leaf_only + [summary_echo]))
+        prompt = next(item for item in projection
+                      if item['name'] == f'Question: What do we know about {journey.GENERAL}?')
+        prompt_echo = row((*prompt['path'], 0), 'static', prompt['name'])
+        self.assertTrue(run(full + [prompt_echo]))
         for owner_row, true_child, detail in ((warning, echo, 'first-save-notice'),
-                                               (summary, summary_echo, 'questions')):
+                                              (summary, summary_echo, 'summary-wording'),
+                                              (prompt, prompt_echo, 'question-wording')):
             conflicting = row((*owner_row['path'], 0), 'static', 'Contradictory projection')
             duplicate_child = dict(true_child, path=(*owner_row['path'], 1), identity=object())
             for children in ([conflicting], [true_child, duplicate_child]):
@@ -338,14 +361,34 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
                         run(full + children)
                     self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-' + detail)
 
+        peer_summary = next(item for item in projection
+                            if item['name'] == f'{journey.TEAM} · {journey.TEAM_LABEL} · Important')
+        for detail, changed in (
+            ('summary-wording', [dict(item, name=peer_summary['name']) if item is summary
+                                 else dict(item, name=summary['name']) if item is peer_summary else item
+                                 for item in full]),
+            ('summary-wording', [dict(item, path=(*owner, 11)) if item is summary else item
+                                 for item in full]),
+            ('summary-items', [*full, row((*summary['path'][:-2], 2), 'list item')]),
+        ):
+            with self.subTest(detail=detail), self.assertRaises(journey.CheckFailure) as failure:
+                run(changed)
+            self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-' + detail)
+
         def activate(tree, acquired):
             with (patch.object(driver, 'acquire', return_value=acquired), patch.object(driver, 'focused'),
                   patch.object(driver, 'guard', return_value=(panel, tree)),
                   patch.object(journey.draft, 'snapshot', return_value=tree)):
                 driver.press('Save reviewed change', section=journey.REVIEW, prove=journey.criteria_review)
 
+        run(full)
         driver.app.key.assert_not_called()
-        for old in (projection[0], save):
+        summary_group = next(item for item in projection
+                             if item['name'] == journey.PROPOSED_PRIORITIES and item['role'] == 'list')
+        assessment_heading = next(item for item in projection
+                                  if item['name'] == journey.PROPOSED_ASSESSMENT and item['role'] == 'heading')
+        summary_item = next(item for item in projection if item['path'] == summary['path'][:-1])
+        for old in (projection[0], save, summary_group, assessment_heading, summary_item, prompt):
             replaced = dict(old, identity=object())
             tree = [replaced if item is old else item for item in full]
             # With a replaced Save, acquisition and the final snapshot agree on the replacement.
