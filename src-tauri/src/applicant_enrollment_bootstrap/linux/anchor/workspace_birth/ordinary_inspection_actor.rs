@@ -423,7 +423,10 @@ fn exercise_recorded_render(
     use crate::saved_cv_inspection::controlled_render::{
         Artifacts, Observation, RecordedRendering,
     };
-    use std::{cell::Cell, sync::atomic::AtomicBool};
+    use std::{
+        cell::{Cell, RefCell},
+        sync::atomic::AtomicBool,
+    };
 
     let multipage = controlled_recorded_case();
     let isolated = tempfile::tempdir().unwrap();
@@ -437,6 +440,7 @@ fn exercise_recorded_render(
     let publications = Cell::new(0);
     let cut = Cell::new(false);
     let active = Cell::new(true);
+    let first_font = RefCell::new(None::<std::path::PathBuf>);
     let observe = |directory: &Path, event: Observation<'_>| {
         match event {
             Observation::BeforeWrite { leaf, .. }
@@ -449,6 +453,25 @@ fn exercise_recorded_render(
                 std::fs::rename(&staged, &retired).unwrap();
                 std::fs::copy(&retired, &staged).unwrap();
                 std::fs::remove_file(retired).unwrap();
+            }
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-font-config"
+                    && leaf.starts_with("fonts/")
+                    && !cut.replace(true) =>
+            {
+                std::fs::write(directory.join("fonts.conf"), b"replacement configuration").unwrap();
+            }
+            Observation::BeforeWrite { leaf, .. }
+                if mode == "launch-controlled-font" && leaf.starts_with("fonts/") =>
+            {
+                let previous = first_font.borrow_mut().replace(directory.join(leaf));
+                if let Some(staged) = previous {
+                    let retired = directory.join("retired-original-font");
+                    std::fs::rename(&staged, &retired).unwrap();
+                    std::fs::copy(&retired, &staged).unwrap();
+                    std::fs::remove_file(retired).unwrap();
+                    cut.set(true);
+                }
             }
             Observation::BeforeStagePublication {
                 stage: crate::contract::Stage::PagesReady,
@@ -505,7 +528,14 @@ fn exercise_recorded_render(
         assert!(cut.get());
         assert_eq!(
             result.unwrap_err().reason,
-            crate::contract::EndReason::CustodyUnconfirmed
+            if matches!(
+                mode,
+                "launch-controlled-font" | "launch-controlled-font-config"
+            ) {
+                crate::contract::EndReason::EvidenceUnavailable
+            } else {
+                crate::contract::EndReason::CustodyUnconfirmed
+            }
         );
         assert_eq!(publications.get(), 0);
         assert_eq!(
@@ -751,7 +781,11 @@ fn exercise_recorded_launch(
     #[cfg(target_arch = "aarch64")]
     if matches!(
         mode,
-        "launch-controlled-render" | "launch-controlled-replace" | "launch-controlled-revoke"
+        "launch-controlled-render"
+            | "launch-controlled-replace"
+            | "launch-controlled-revoke"
+            | "launch-controlled-font"
+            | "launch-controlled-font-config"
     ) {
         controlled_recorded_case();
         let artifacts = crate::saved_cv_inspection::controlled_render::Artifacts { root };
@@ -1512,6 +1546,8 @@ fn first_reservation_actor() {
                 | "launch-controlled-render"
                 | "launch-controlled-replace"
                 | "launch-controlled-revoke"
+                | "launch-controlled-font"
+                | "launch-controlled-font-config"
                 | "launch-cold"
         ));
     }
@@ -1539,6 +1575,8 @@ fn first_reservation_actor() {
             | "launch-controlled-render"
             | "launch-controlled-replace"
             | "launch-controlled-revoke"
+            | "launch-controlled-font"
+            | "launch-controlled-font-config"
     ) {
         exercise_recorded_launch(&root, &selected, &peer, &mode, goal, &receipts[0]);
         println!("FIRST RESERVATION COMPLETE");
