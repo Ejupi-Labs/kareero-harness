@@ -30,23 +30,38 @@ def row(name, role, states=VISIBLE, **fields):
 class TodayControls(unittest.TestCase):
     def today(self, focused=True):
         return [
-            row("Saved work", "heading"),
-            row("Browser inbox", "push button", ACTION | ({"FOCUSED"} if focused else set())),
-            row("Check for a listing sent to this device. You choose whether to link it to a goal.", "paragraph"),
-            row("Listings", "push button", ACTION,
-                description="Enter a vacancy or link one to a goal."),
-            row("Enter a vacancy or link one to a goal.", "paragraph"),
+            row("Saved work", "heading", path=(0, 1, 0)),
+            row("Browser inbox", "push button", ACTION | ({"FOCUSED"} if focused else set()),
+                path=(0, 1, 1, 0), description=journey.INBOX_HELP,
+                description_channels=("", journey.INBOX_HELP)),
+            row(journey.INBOX_HELP, "paragraph", path=(0, 1, 1, 1)),
+            row("Listings", "push button", ACTION, path=(0, 1, 2, 0),
+                description=journey.MANUAL_HELP, description_channels=("", journey.MANUAL_HELP)),
+            row(journey.MANUAL_HELP, "paragraph", path=(0, 1, 2, 1)),
+            row("Today", "heading", path=(0, 0)),
         ]
 
-    def test_inbox_requires_its_visible_help_and_separate_manual_control(self):
+    def test_inbox_requires_single_today_and_saved_work_headings(self):
         rows = self.today()
-        rows[1]["description"] = rows[2]["name"]
         self.assertIs(journey.today_inbox(rows), rows[1])
-        for bad in (rows[:1] + rows[2:], rows + [rows[1]], rows[:3], rows[:2] + rows[3:]):
+        for bad in (rows[:-1], rows + [rows[-1]], rows[1:], rows + [rows[0]],
+                    rows[:1] + rows[2:], rows + [rows[1]], rows[:3] + rows[4:], rows[:2] + rows[3:]):
             with self.subTest(count=len(bad)):
                 self.assertIsNone(journey.today_inbox(bad))
-        rows[1]["description"] = rows[4]["name"]
-        self.assertIsNone(journey.today_inbox(rows))
+
+    def test_exact_help_can_arrive_once_or_in_both_channels(self):
+        for index, expected in ((1, journey.INBOX_HELP), (3, journey.MANUAL_HELP)):
+            for channels in ((expected, ""), ("", expected), (expected, expected),
+                             ("", ""), (expected, "Extra"), ("Extra", expected),
+                             (expected + " Extra", ""), (journey.MANUAL_HELP, journey.INBOX_HELP)):
+                with self.subTest(index=index, channels=channels):
+                    rows = self.today()
+                    rows[index]["description_channels"] = channels
+                    rows[index]["description"] = " ".join(filter(None, channels))
+                    if expected in channels and all(value in ("", expected) for value in channels):
+                        self.assertIs(journey.today_inbox(rows), rows[1])
+                    else:
+                        self.assertIsNone(journey.today_inbox(rows))
 
     def test_inbox_return_checks_real_focus_without_moving_it(self):
         window = Mock()
@@ -92,15 +107,19 @@ class TodayControls(unittest.TestCase):
 
 
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
-        for fault in (None, "capture", "duplicate-action"):
+        for fault in (None, "capture", "duplicate-action", "manual-fact", "manual-action",
+                      "duplicate-fact", "extra-article", "missing-article", "changed-branch",
+                      "changed-focused-summary", "unproved-ancestry"):
             with self.subTest(fault=fault):
                 name = (f"{journey.PREPARE} for {journey.TITLE}, from your browser, "
                         f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
                 browser = row(journey.ODOO_GROUP, "push button", ACTION | {"COLLAPSED"},
-                              native_button=object())
+                              native_button=object(), path=(0, 1, 0))
                 manual = row(journey.MANUAL_EMPTY, "toggle button", ACTION | {"COLLAPSED"},
-                             native_button=object())
-                rows = [row(journey.GOAL, "heading"), browser, manual]
+                             native_button=object(), path=(0, 2, 0))
+                rows = [row(journey.GOAL, "heading", path=(0, 0)),
+                        row("", "details", path=(0, 1)), browser,
+                        row("", "details", path=(0, 2)), manual]
                 dispatched = []
                 window = Mock()
                 window.client.return_value = (0, 0, 960, 700)
@@ -116,6 +135,8 @@ class TodayControls(unittest.TestCase):
                         candidate["states"].discard("FOCUSED")
                     selected = next(candidate for candidate in (browser, manual) if candidate["name"] == name)
                     selected["states"].add("FOCUSED")
+                    if selected is browser and fault == "changed-focused-summary":
+                        return dict(selected, path=(0, 3, 0))
                     return selected
 
                 def key(key_name, reason, *, before_dispatch):
@@ -126,15 +147,29 @@ class TodayControls(unittest.TestCase):
                     selected["states"].remove("COLLAPSED")
                     selected["states"].add("EXPANDED")
                     if selected is manual:
-                        rows.append(row(journey.MANUAL_BODY, "paragraph"))
+                        rows.append(row(journey.MANUAL_BODY, "paragraph", path=(0, 2, 1)))
                     else:
-                        rows.extend([row(journey.TITLE, "heading"), row(name, "push button", ACTION)])
-                        rows.extend(row(value, "paragraph") for value in (
+                        article = (0, 1, 1)
+                        if fault != "missing-article":
+                            rows.append(row("", "article", path=article))
+                        rows.append(row(journey.TITLE, "heading", path=(*article, 0)))
+                        action = (0, 2, 2) if fault == "manual-action" else (*article, 1)
+                        rows.append(row(name, "push button", ACTION, path=action))
+                        for index, value in enumerate((
                             journey.EMPLOYER, journey.ADDRESS, journey.EXCERPT, journey.ODOO_SOURCE,
                             STAMP if fault != "capture" else "2026-10-05T12:01:00Z",
-                        ))
+                        ), 2):
+                            path = (0, 2, 3) if fault == "manual-fact" and index == 2 else (*article, index)
+                            fields = {} if fault == "unproved-ancestry" and index == 2 else {"path": path}
+                            rows.append(row(value, "paragraph", **fields))
                         if fault == "duplicate-action":
-                            rows.append(row(name, "push button", ACTION))
+                            rows.append(row(name, "push button", ACTION, path=(*article, 7)))
+                        if fault == "duplicate-fact":
+                            rows.append(row(journey.EMPLOYER, "paragraph", path=(*article, 8)))
+                        if fault == "extra-article":
+                            rows.append(row("", "article", path=(0, 1, 2)))
+                        if fault == "changed-branch":
+                            browser["path"] = (0, 2, 3)
 
                 window.wait.side_effect = wait
                 window.focus.side_effect = focus
@@ -145,9 +180,11 @@ class TodayControls(unittest.TestCase):
                 else:
                     with self.assertRaises(CheckFailure) as raised:
                         journey.reopen_original_listing(window, STAMP)
-                    self.assertEqual(raised.exception.reason, "today-linked-evidence")
+                    expected = "today-browser-shelf" if fault == "changed-focused-summary" else "today-linked-evidence"
+                    self.assertEqual(raised.exception.reason, expected)
                     window.observe.assert_not_called()
-                self.assertEqual(dispatched, [journey.MANUAL_EMPTY, journey.ODOO_GROUP])
+                expected = [journey.MANUAL_EMPTY, journey.ODOO_GROUP]
+                self.assertEqual(dispatched, expected[:1] if fault == "changed-focused-summary" else expected)
 
 
 class FourVisitControls(unittest.TestCase):
