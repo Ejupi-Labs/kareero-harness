@@ -474,6 +474,8 @@ it('keeps a changed official observation out of a stale draft until deliberate r
   button('Reconcile draft with current priorities').click();
   expect(field('Direction').value).toBe('opposes');
   expect(field('Evidence source').value).toBe('');
+  selectedCaption(field('Criterion') as HTMLSelectElement, 'Remote work · General');
+  expect([...(field('Evidence source') as HTMLSelectElement).selectedOptions].map(option => option.value)).toEqual(['']);
   expect(host.textContent).toContain('Choose the evidence source again');
 });
 
@@ -616,4 +618,107 @@ it.each(['delayed', 'failed'] as const)('requires a new read after discarding a 
   expect(field('Priority 5').value).toBe('Weekend coverage');
   expect(api.read).toHaveBeenCalledTimes(3);
   expect(api.review).toHaveBeenCalledTimes(1);
+});
+
+function visibleChoice(name: string, rows: number, labels: string[], selected: string) {
+  const list = field(name) as HTMLSelectElement;
+  expect(list).toBeInstanceOf(HTMLSelectElement);
+  expect(list.size).toBe(rows);
+  expect(list.multiple).toBe(false);
+  expect(list.id).not.toBe('');
+  expect([...host.querySelectorAll('[id]')].filter(node => node.id === list.id)).toHaveLength(1);
+  expect([...(list.labels ?? [])].map(label => [label.htmlFor, label.textContent?.trim()])).toEqual([[list.id, name]]);
+  expect([...list.options].map(option => option.label)).toEqual(labels);
+  expect([...list.selectedOptions].map(option => option.value)).toEqual([selected]);
+  return list;
+}
+
+function selectedCaption(list: HTMLSelectElement, value: string) {
+  const ids = list.getAttribute('aria-describedby')?.split(/\s+/) ?? [];
+  const matches = ids.map(id => document.getElementById(id))
+    .filter(node => node?.textContent?.trim() === value);
+  expect(matches).toHaveLength(1);
+  const caption = matches[0]!;
+  expect(list.contains(caption)).toBe(false);
+  expect(caption.closest('label, [hidden]')).toBeNull();
+}
+
+it('shows separately named scope and weight choices and preserves them through row edits and review', async () => {
+  const api = port(async () => view());
+  api.review.mockResolvedValue({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  await opened(api);
+  button('Set priorities').click();
+  const scopes = ['General', 'Named team'];
+  const weights = ['1 · Useful', '2 · Important', '3 · Essential to investigate'];
+  visibleChoice('Scope 1', 2, scopes, 'general');
+  visibleChoice('Importance 1', 3, weights, '1');
+  change('Priority 1 wording', 'Company information');
+  change('Importance 1', '3');
+  button('Add priority').click();
+  expect(document.activeElement).toBe(field('Priority 2 wording'));
+  visibleChoice('Scope 2', 2, scopes, 'general');
+  visibleChoice('Importance 2', 3, weights, '1');
+  change('Priority 2 wording', 'Predictable shifts');
+  change('Scope 2', 'team');
+  change('Team name 2', 'Platform');
+  change('Importance 2', '2');
+  button('Move priority 2 earlier').click();
+  expect(document.activeElement).toBe(field('Priority 1 wording'));
+  expect(field('Priority 1 wording').value).toBe('Predictable shifts');
+  expect(field('Team name 1').value).toBe('Platform');
+  visibleChoice('Scope 1', 2, scopes, 'team');
+  visibleChoice('Importance 1', 3, weights, '2');
+  visibleChoice('Scope 2', 2, scopes, 'general');
+  visibleChoice('Importance 2', 3, weights, '3');
+  button('Remove priority 2').click();
+  expect(document.activeElement).toBe(field('Priority 1 wording'));
+  expect(api.review).not.toHaveBeenCalled();
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  expect(api.review).toHaveBeenCalledExactlyOnceWith({
+    kind: 'criteria', criteria: [{ text: 'Predictable shifts', team: 'Platform', importance: 2 }],
+  });
+  visibleChoice('Scope 1', 2, scopes, 'team');
+  visibleChoice('Importance 1', 3, weights, '2');
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('keeps bounded choice lists and their readable selected text synchronized without a review or save', async () => {
+  const wording = 'A predictable timetable with enough notice to arrange transport for all ordinary shift changes';
+  const team = 'Platform operations and accessibility coordination';
+  const assessment = { ...assessed, criteria: assessed.criteria.map(item => ({
+    ...item, criterion: { ...item.criterion,
+      ...(item.criterion.id === 'remote' ? { text: wording } : {}),
+      ...(item.criterion.team === 'Platform' ? { team } : {}),
+    },
+  })) };
+  const api = port(async () => view(assessment));
+  await opened(api);
+  const filters = ['All priorities', 'General', 'Support (team)', team + ' (team)'];
+  const filter = visibleChoice('View priorities', 4, filters, 'all');
+  selectedCaption(filter, 'All priorities');
+  change('View priorities', 'team:' + team);
+  selectedCaption(filter, team + ' (team)');
+  button('Compare followed companies').click();
+  button('Back to current priorities').click();
+  selectedCaption(visibleChoice('View priorities', 4, filters, 'team:' + team), team + ' (team)');
+  change('View priorities', 'all');
+
+  button('Record evidence').click();
+  const criteria = ['Choose criterion', wording + ' · General', 'Quiet work · Support (team)',
+    'Predictable shifts · ' + team + ' (team)', 'Travel · ' + team + ' (team)'];
+  const criterion = visibleChoice('Criterion', 4, criteria, '');
+  selectedCaption(criterion, 'Choose criterion');
+  visibleChoice('Direction', 3, ['Choose direction', 'Supports this priority', 'Works against it'], '');
+  const personal = ['Choose evidence source', 'Personal quotation'];
+  visibleChoice('Evidence source', 2, personal, 'personal');
+  change('Criterion', 'remote');
+  selectedCaption(criterion, wording + ' · General');
+  visibleChoice('Evidence source', 3, [...personal, 'Saved official observation'], 'personal');
+  change('Evidence source', 'official');
+  change('Criterion', 'shifts');
+  selectedCaption(criterion, 'Predictable shifts · ' + team + ' (team)');
+  visibleChoice('Evidence source', 2, personal, '');
+  expect(api.review).not.toHaveBeenCalled();
+  expect(api.save).not.toHaveBeenCalled();
 });

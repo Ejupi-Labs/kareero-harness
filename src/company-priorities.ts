@@ -3,7 +3,7 @@ import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createEditor, sameOfficial, type EditorIntent, type PriorityEditor } from './company-priorities/editor';
 import {
   button, describeAssessment, describeComparison, describeHistory, describeJudgment, describeOfficial, describePassage,
-  directionLabel, el, importanceLabel, includesScope, label, option, scoped,
+  choiceList, directionLabel, el, importanceLabel, includesScope, option, scoped,
 } from './company-priorities/presentation';
 import type {
   CompanyPrioritiesPort, PriorityChange, PriorityOutcome, PriorityReview, PriorityView,
@@ -145,15 +145,16 @@ export function mountCompanyPriorities(options: Options) {
       const currentView = view;
       const titleNode = title('Current priorities and evidence');
       destination = titleNode;
-      const select = el(doc, 'select');
+      const filter = choiceList(doc, 'View priorities', true);
+      const select = filter.select;
       const teams = new Set(currentView.assessment.criteria.map(result => result.criterion.team)
         .filter((team): team is string => team !== null));
-      select.append(option(doc, 'All priorities', 'all'), option(doc, 'General', 'general'));
-      for (const team of teams) select.append(option(doc, scoped(team), 'team:' + team));
+      const scopes = [option(doc, 'All priorities', 'all'), option(doc, 'General', 'general')];
+      for (const team of teams) scopes.push(option(doc, scoped(team), 'team:' + team));
       if (scope.startsWith('team:') && !teams.has(scope.slice(5))) {
-        select.append(option(doc, scoped(scope.slice(5)) + ' · No current priorities', scope));
+        scopes.push(option(doc, scoped(scope.slice(5)) + ' · No current priorities', scope));
       }
-      select.value = scope;
+      filter.setOptions(scopes, scope);
 
       const tools = toolbar(button(doc, 'Compare followed companies', showComparison),
         button(doc, 'View history', showHistory));
@@ -194,7 +195,7 @@ export function mountCompanyPriorities(options: Options) {
       if (currentView.assessment.criteriaRevision === 0) {
         content.append(el(doc, 'p', 'Set priorities, then Record evidence for each question. Use Compare followed companies to decide where to look next.'));
       }
-      content.append(tools, label(doc, 'View priorities', select), details);
+      content.append(tools, filter.element, details);
       if (currentView.official) content.append(describeOfficial(doc, currentView.official));
     } else if (!active) {
       const retry = button(doc, 'Read current priorities', () => { void read(retry); });
