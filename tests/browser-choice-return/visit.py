@@ -22,9 +22,10 @@ const structural = e => !!e && e.isConnected && app?.contains(e)
   && !e.closest('[hidden], [inert], [aria-hidden="true"]');
 const shown = e => structural(e) && getComputedStyle(e).visibility === 'visible'
   && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0;
-const one = (selector, text, root = app) => {
-  const values = [...(root?.querySelectorAll(selector) || [])].filter(e => shown(e)
+const matches = (selector, text, root = app) => [...(root?.querySelectorAll(selector) || [])].filter(e => shown(e)
     && (text === null || e.textContent.trim() === text));
+const one = (selector, text, root = app) => {
+  const values = matches(selector, text, root);
   return values.length === 1 ? values[0] : null;
 };
 const ready = e => shown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true';
@@ -57,6 +58,11 @@ def node(selector, title=None, root=None):
 
 def exact(selector, title, root=None):
     return f'!!{node(selector, title, root)}'
+
+
+def absent(selector, title, root=None):
+    value = f'matches({json.dumps(selector)}, {json.dumps(title)}'
+    return value + (', ' + root if root else '') + ').length === 0'
 
 
 def both(*conditions):
@@ -109,7 +115,8 @@ PACKET_HEADING = node(PACKET + ' > h2', 'Application packet')
 USE = node(PACKET + ' button', 'Use this version in agent session')
 MATERIAL = '#main-content .agent-session #agent-packet-version-choice'
 MATERIAL_REFERENCE = exact('#main-content .agent-session #agent-packet-reference', 'Reference ' + REFERENCE)
-WARNING_NODE = node('#main-content .agent-session [role="status"], #main-content .agent-session [role="alert"]', WARNING)
+WARNING_SELECTOR = '#main-content .agent-session [role="status"], #main-content .agent-session [role="alert"]'
+WARNING_NODE = node(WARNING_SELECTOR, WARNING)
 
 
 def material(version):
@@ -139,7 +146,7 @@ def read_documents(ui, version):
                            exact('p', 'Logged water levels in the practice wetland notebook.', section))
         else:
             content = both(exact('h4', 'Application for ' + TITLE, section), exact('p', 'Dear hiring team,', section),
-                           exact('p', MOTIVATIONS[version], section), f'!{node("p", MOTIVATIONS[3 - version], section)}')
+                           exact('p', MOTIVATIONS[version], section), absent('p', MOTIVATIONS[3 - version], section))
         proof = both(receipt, f'focused({heading})', f'inView({heading})', content)
         activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28)
         wait(ui, proof, 'saved-document-identity')
@@ -229,7 +236,8 @@ def visit(ui, changed, pointer, original):
     ui.phase('current-reply')
     ui.require(ui.read('window.choiceVisit.releaseCurrent()') is True, 'release-current')
     correct = both(AGENT, material(None if rejected else 2), MATERIAL_REFERENCE,
-                   f'{"" if rejected else "!"}{WARNING_NODE}', f'peer.updateCount === {updates}')
+                   exact(WARNING_SELECTOR, WARNING) if rejected else absent(WARNING_SELECTOR, WARNING),
+                   f'peer.updateCount === {updates}')
     wait(ui, both(correct, f'focused({moved})', 'peer.currentReleased', 'peer.earlierPending'), 'current-reply-result')
 
     ui.phase('earlier-reply')
@@ -248,7 +256,7 @@ def visit(ui, changed, pointer, original):
     enter_settings(ui, pointer=pointer, waiting=False)
     ui.phase('second-return')
     final = both(AGENT, material(None if rejected else 2), MATERIAL_REFERENCE,
-                 f'!{WARNING_NODE}', f'focused({expected_return})', f'inView({expected_return})',
+                 absent(WARNING_SELECTOR, WARNING), f'focused({expected_return})', f'inView({expected_return})',
                  'peer.sessionReads === 4', 'peer.secondReturn', 'peer.currentReleased', 'peer.earlierReleased',
                  f'peer.updateCount === {updates}', 'peer.openedVersions.join(",") === "1,2"')
     wait(ui, final, 'second-return-owner')

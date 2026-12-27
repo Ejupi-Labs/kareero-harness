@@ -1,10 +1,58 @@
 """Inert validation of the isolated window adapter's transport bounds."""
+import subprocess
 import unittest
 
-from window import Refused, asset_path, json_line, valid_frame, valid_point
+from window import ARM_POINTER, FINISH_POINTER, Refused, asset_path, json_line, valid_frame, valid_point
 
 
 class WindowProtocolTests(unittest.TestCase):
+    def test_exact_capture_order_distinguishes_pointer_focus_from_direct_activation(self):
+        # The checked-in snippets are the only code evaluated here. Use a new
+        # listener table for each inert sequence, including two successful uses.
+        stub = """
+const assert = require('node:assert/strict');
+function check(fault) {
+  const handlers = new Map(), button = {
+    isConnected:true, disabled:false, textContent:'Settings', closest:() => null,
+    contains:e => e === button
+  };
+  const window = {
+    addEventListener(name, callback, options) {
+      assert.equal(options.capture, true); assert.equal(options.passive, true);
+      assert(!handlers.has(name)); handlers.set(name, callback);
+    },
+    removeEventListener(name, callback, capture) {
+      assert.equal(capture, true);
+      if (handlers.has(name)) assert.equal(handlers.get(name), callback);
+      handlers.delete(name);
+    }
+  };
+  const document = { hasFocus:() => true, querySelectorAll:() => [button], activeElement:{} };
+  const arm = () => (ARM);
+  const finish = () => (FINISH);
+  for (let visit = 0; visit < 2; visit++) {
+    assert.equal(arm(), true);
+    assert.equal(arm(), false);
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      if (type === 'pointerup' && fault === 'focus') {
+        document.activeElement = button;
+        handlers.get('focus')({type:'focus',target:button});
+        document.activeElement = {};
+      }
+      if (type === 'mousedown' && fault === 'missed') continue;
+      handlers.get(type)({type, target:fault === 'other' ? {} : button, isTrusted:fault !== 'synthetic',
+                          button:0, detail:1});
+    }
+    assert.equal(finish(), fault === 'none');
+    assert.equal(finish(), false);
+    assert.equal(handlers.size, 0);
+  }
+}
+for (const fault of ['none', 'focus', 'missed', 'synthetic', 'other']) check(fault);
+"""
+        source = stub.replace('(ARM)', '(' + ARM_POINTER + ')').replace('(FINISH)', '(' + FINISH_POINTER + ')')
+        subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
+
     def test_only_exact_scheme_authority_and_ordinary_packaged_asset(self):
         origin = 'kareero-review://application'
         self.assertEqual(asset_path(origin + '/index.html'), 'index.html')

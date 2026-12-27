@@ -41,6 +41,50 @@ MAX_ASSET = 16 * 1024 * 1024
 MAX_INPUT = 320
 
 
+# A private script world shares the DOM, not application globals. Observe one
+# real gesture in capture order, without preventing an event or changing focus.
+POINTER_WORLD = 'settings-activation-observer'
+ARM_POINTER = """
+(() => {
+  const name = '__finishSettingsObservation';
+  const matches = [...document.querySelectorAll('header .workspace-nav button[data-focus="nav-settings"]')]
+    .filter(button => button.isConnected && button.textContent.trim() === 'Settings'
+      && !button.closest('[hidden], [inert], [aria-hidden="true"]'));
+  if (name in window || matches.length !== 1 || !document.hasFocus()) return false;
+  const target = matches[0];
+  if (target.disabled || target.contains(document.activeElement)) return false;
+  const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+  const events = [...sequence, 'focus', 'focusin'];
+  let position = 0, invalid = false, consumed = false;
+  function detach() {
+    for (const kind of events) window.removeEventListener(kind, observe, true);
+  }
+  function observe(event) {
+    if (event.type === 'focus' || event.type === 'focusin') {
+      if (event.target === target) invalid = true;
+      return;
+    }
+    if (!event.isTrusted || !target.isConnected || !target.contains(event.target) ||
+        target.contains(document.activeElement) || !document.hasFocus() ||
+        event.type !== sequence[position] || event.button !== 0 ||
+        (event.type === 'click' && event.detail !== 1)) invalid = true;
+    position++;
+    if (event.type === 'click') detach();
+  }
+  for (const kind of events) window.addEventListener(kind, observe, {capture: true, passive: true});
+  window[name] = function finish() {
+    detach();
+    delete window[name];
+    const valid = !consumed && !invalid && position === sequence.length;
+    consumed = true;
+    return valid;
+  };
+  return true;
+})()
+"""
+FINISH_POINTER = 'window.__finishSettingsObservation?.() === true'
+
+
 class Refused(Exception):
     pass
 
@@ -352,11 +396,11 @@ class Window:
         require(result[0][0], reason)
         return result[0][1]
 
-    def read(self, expression):
+    def read(self, expression, world=None):
         self.owner()
         script = 'JSON.stringify((' + expression + ') ?? null)'
         value = self.async_result(
-            lambda cancel, done: self.view.evaluate_javascript(script, -1, None, None, cancel, done, None),
+            lambda cancel, done: self.view.evaluate_javascript(script, -1, world, None, cancel, done, None),
             lambda obj, operation: obj.evaluate_javascript_finish(operation).to_string(), 'javascript')
         require(type(value) is str and len(value) <= 8192, 'javascript')
         try:
@@ -391,9 +435,11 @@ class Window:
         require(self.read(point_probe) == point, 'input')
         self.owner()
         require(self.surface.get_window().get_origin() == origin, 'ownership')
+        require(self.read(ARM_POINTER, POINTER_WORLD) is True, 'pointer-settings-target')
         self.xdo('click', '1', reason='input')
         self.pointers += 1
         self.owner()
+        require(self.read(FINISH_POINTER, POINTER_WORLD) is True, 'pointer-settings-target')
 
     def frame_facts(self, predicate):
         self.owner()

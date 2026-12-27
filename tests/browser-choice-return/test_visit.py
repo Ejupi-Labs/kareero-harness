@@ -1,7 +1,10 @@
 """Inert checks of the journey's input guards and closed sequence."""
 import unittest
+import json
+import subprocess
 
-from visit import FRAMES, PHASES, OUTCOMES, activate, enter_settings, visit
+from visit import (FRAMES, PHASES, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
+                   absent, activate, enter_settings, exact, expression, visit)
 
 
 class Refused(Exception):
@@ -50,6 +53,40 @@ class RecordingWindow:
 
 
 class NavigationTests(unittest.TestCase):
+    def test_actual_javascript_predicates_reject_missing_and_duplicate_matches(self):
+        # Node parses only this test's fixed stub and the imported checked-in expressions.
+        # It never evaluates user, page, or network text.
+        predicates = [exact(WARNING_SELECTOR, WARNING), absent(WARNING_SELECTOR, WARNING),
+                      exact('p', MOTIVATIONS[1]), absent('p', MOTIVATIONS[1])]
+        stub = '''
+let n = 0;
+const app = { contains: () => true, querySelectorAll: selector => Array.from({length: n}, () => ({
+  isConnected: true, closest: () => null, getClientRects: () => [1],
+  textContent: selector === 'p' ? TEXT : WARNING
+})) };
+const document = { querySelector: () => app, hasFocus: () => true, activeElement: {}, body: {} };
+const window = { choiceVisit: { inspect: () => ({failed:false}) } };
+const getComputedStyle = () => ({visibility:'visible',display:'block'});
+'''.replace('TEXT', json.dumps(MOTIVATIONS[1])).replace('WARNING', json.dumps(WARNING))
+        calculations = ','.join(expression(predicate) for predicate in predicates)
+        source = stub + '\nconst rows=[]; for (n of [0,1,2]) rows.push([' + calculations + ']);\n' \
+                 + 'process.stdout.write(JSON.stringify(rows));\n'
+        result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(result.stdout), [[False, True, False, True],
+                                                    [True, False, True, False],
+                                                    [False, False, False, False]])
+
+    def test_recorded_journey_uses_zero_count_for_absence_and_single_warning_for_refusal(self):
+        for changed in (False, True):
+            ui = RecordingWindow()
+            visit(ui, changed, False, False)
+            calls = '\n'.join(ui.calls)
+            self.assertIn(f'matches("p", {json.dumps(MOTIVATIONS[1])},', calls)
+            self.assertIn(f'matches("p", {json.dumps(MOTIVATIONS[2])},', calls)
+            self.assertIn(absent(WARNING_SELECTOR, WARNING), calls)
+            if changed:
+                self.assertIn(exact(WARNING_SELECTOR, WARNING), calls)
+
     def test_comparison_outcomes_and_exact_single_release_order(self):
         for changed, original, expected in (
             (True, False, OUTCOMES[0]), (False, False, OUTCOMES[1]),
