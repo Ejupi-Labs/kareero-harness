@@ -106,11 +106,15 @@ CONFIRMATION_TIMEOUT_STAGES = (
     ('state-unavailable', 'defunct', 'unfocused', 'invisible', 'not-showing'),
     ('text-unavailable', 'wording'), ('ancestry',),
 )
+CONFIRMATION_TERMINAL_SURFACES = frozenset({
+    'opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
+    'reader-confirmed-unfocused', 'reader-confirmed-focused',
+})
 WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail in (
     'setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown',
 )) | frozenset(
     'word-copy-confirm-event-timeout-' + reason
-    for stage in CONFIRMATION_TIMEOUT_STAGES for reason in stage
+    for reason in CONFIRMATION_TERMINAL_SURFACES.union(*CONFIRMATION_TIMEOUT_STAGES)
 ) | frozenset(
     'word-copy-confirm-document-' + guard for guard in CONFIRMATION_DOCUMENT_GUARDS
 ) | frozenset(

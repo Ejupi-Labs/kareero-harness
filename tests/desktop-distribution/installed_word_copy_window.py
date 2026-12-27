@@ -710,6 +710,83 @@ def original_reader(tree, packet, binding=None):
     return button(scope, COPY, 'reader')
 
 
+READER_HEADING = 'Original saved CV'
+READER_RETRY = 'Read saved CV again'
+READER_RETRY_CUE = 'To retry, choose Read saved CV.'
+READER_PENDING = 'Checking the original saved CV…'
+READER_UNAVAILABLE = frozenset(
+    reason + ' Choose Read saved CV again or Back to packet.' for reason in (
+        'The original packet member could not be matched.',
+        'The original saved packet could not be confirmed.',
+        'This CV is not a supported original generated Word document.',
+        'The original generated CV review could not be confirmed.',
+        'The original saved Word file could not be confirmed.',
+        'This saved Word document contains unsupported content.',
+        'The workspace could not be checked.',
+    )
+)
+
+
+def terminal_reader_surface(tree, viewport, observation, original_opener, member_title):
+    visible = {'VISIBLE', 'SHOWING'}
+
+    def qualified(row):
+        return (row['pid'] == observation.document_pid
+                and row['parent'] == row['actual_parent']
+                and visible <= row['states']
+                and not {'DEFUNCT', 'EDITABLE'} & row['states']
+                and in_view(row, viewport))
+
+    opener = original_opener(tree)
+    require(opener is not None and opener['id'] == observation.reader_button
+            and opener['parent'] == observation.reader_parent
+            and opener['position'] == observation.reader_position
+            and opener['native_role'] == observation.reader_role
+            and opener['name'] == observation.reader_name and qualified(opener)
+            and READY <= opener['states'], 'reader')
+    index = cv.index_nodes(tree)
+    heading_rows = [row for row in tree if READER_HEADING in cv.values(row)
+                    and row['native_role'] == 'heading']
+    focused = cv.focus_leaf(tree)
+    if not heading_rows:
+        require(focused == opener, 'reader')
+        return 'opener-only'
+
+    heading = unique(heading_rows, 'reader')
+    owner = index.get(heading['parent'])
+    require(cv.values(heading) == {READER_HEADING} and qualified(heading)
+            and heading['id'] not in observation.prior_readers
+            and owner is not None and owner['native_role'] in ROLE_GROUPS
+            and owner['parent'] == owner['actual_parent'] == opener['parent']
+            and owner['pid'] == observation.document_pid
+            and visible <= owner['states'] and 'DEFUNCT' not in owner['states']
+            and cv.ancestors(index, heading).count(observation.document) == 1, 'reader')
+
+    scope = cv.children(tree, owner)
+    member = leaf(tree, member_title, 'reader', scope)
+    require(member['parent'] == owner['id'] and qualified(member), 'reader')
+    statuses = READER_UNAVAILABLE | {READER_PENDING, READER_RETRY_CUE, CONFIRMED}
+    status = unique([row for row in scope if row['native_role'] in TEXT
+                     and cv.values(row) & statuses], 'reader')
+    values = cv.values(status)
+    require(len(values) == 1 and status['parent'] == owner['id'] and qualified(status)
+            and focused in [opener, *scope] and qualified(focused), 'reader')
+    message = next(iter(values))
+    retry = [row for row in scope if READER_RETRY in cv.values(row)]
+    if message in READER_UNAVAILABLE:
+        control = unique(retry, 'reader')
+        require(control['native_role'] in cv.BUTTON_ROLES and cv.values(control) == {READER_RETRY}
+                and qualified(control) and READY <= control['states'], 'reader')
+        return 'reader-unavailable'
+    require(not retry, 'reader')
+    if message == READER_PENDING:
+        return 'reader-pending'
+    if message == READER_RETRY_CUE:
+        return 'reader-retry'
+    require(status['id'] not in observation.prior_confirmations, 'reader')
+    return 'reader-confirmed-focused' if focused == status else 'reader-confirmed-unfocused'
+
+
 class ReaderConfirmation:
     """Wait for one owned focus transition without reading the whole native tree in its callback."""
 
@@ -729,6 +806,10 @@ class ReaderConfirmation:
         self.owner = journey.app.process.pid
         self.reader_button = chosen['id']
         self.reader_name = chosen['name']
+        self.reader_parent = chosen['parent']
+        self.reader_position = chosen['position']
+        self.reader_role = chosen['native_role']
+        self.prior_readers = {row['id'] for row in tree if READER_HEADING in cv.values(row)}
         self.need(chosen['native_role'] in cv.BUTTON_ROLES and bool(self.reader_name), 'evidence')
         index = cv.index_nodes(tree)
         self.reader_path = []
@@ -918,7 +999,25 @@ class ReaderConfirmation:
                 return matched
             time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
 
-    def after_return(self):
+    def quiet(self):
+        try:
+            return not self.failed and not self.queue and not self.context.pending()
+        except Exception:
+            return False
+
+    def terminal_surface(self, original_opener, member_title):
+        try:
+            self.current('event')
+            tree, viewport = self.journey.snapshot()
+            self.need(cv.campaign_document_path(tree) == self.path
+                      and self.journey.app.window == self.window
+                      and self.journey.app.process.pid == self.owner, 'evidence')
+            return terminal_reader_surface(tree, viewport, self, original_opener, member_title)
+        except Exception:
+            # This optional observation can only refine the already recorded refusal.
+            return None
+
+    def after_return(self, original_opener, member_title):
         registered = False
         retired = True
         first = None
@@ -953,6 +1052,9 @@ class ReaderConfirmation:
             raise
         finally:
             self.armed = False
+            diagnostic = (registered and isinstance(first, cv.WordConfirmationFailure)
+                          and first.reason == 'word-copy-confirm-event-timeout-no-gain'
+                          and self.quiet())
             self.queue.clear()
             if registered:
                 try:
@@ -962,6 +1064,10 @@ class ReaderConfirmation:
             if first is None:
                 self.need(retired, 'teardown')
                 self.budget()
+            elif diagnostic and retired and self.quiet():
+                surface = self.terminal_surface(original_opener, member_title)
+                if surface is not None:
+                    raise cv.WordConfirmationFailure('event-timeout-' + surface) from None
         return source
 
 
@@ -1063,7 +1169,8 @@ def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42'),
 
     def read_at_the_final_edge(tree, _view, chosen):
         observation = ReaderConfirmation(journey, tree, chosen)
-        return observation, observation.after_return()
+        member_title = f'{packet.document.filename} · Version {packet.document.version}'
+        return observation, observation.after_return(reader_entry, member_title)
 
     label = cv.action_label('Read saved CV', packet.document.version)
     if first_cancel:

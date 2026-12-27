@@ -1226,6 +1226,10 @@ class FirstReaderConfirmation(unittest.TestCase):
               terminal=None, expected_terminal=None, terminal_reads=0):
         from contextlib import nullcontext
 
+        # A missing terminal surface cannot replace the original refusal.
+        if terminal is None and (fault in ('absent', 'stale') or timeout == 'no-gain'):
+            terminal, terminal_reads = 'snapshot-error', 1
+
         packet = saved_cv_packet()
         viewport = (0, 0, 800, 600)
         app = Mock(process=SimpleNamespace(pid=43), window='0x2',
