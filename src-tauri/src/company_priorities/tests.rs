@@ -295,7 +295,11 @@ fn correction_withdrawal_and_recreation_never_inherit_old_judgments() {
         Some(-2)
     );
     for n in 9..=10 {
-        save(&mut history, n, json!({"kind":"criteria","criteria":[]}));
+        save(
+            &mut history,
+            n,
+            json!({"kind":"criteria","criteria":[{"text":format!("Priority {n}"),"team":null,"importance":2}]}),
+        );
     }
     let (page, next) = history.history(id(2), 0).unwrap();
     assert_eq!(page.len(), 8);
@@ -393,5 +397,189 @@ fn goal_and_association_are_independent_even_with_identical_company_text() {
             .unwrap()
             .attention,
         None
+    );
+}
+
+#[test]
+fn full_shelf_retains_real_official_text_and_rechecks_archives() {
+    let source = OfficialEvidence {
+        observation: id(3000),
+        digest: [250; 32],
+        publisher: "P".repeat(256),
+        excerpt: "\"".repeat(16_384),
+        final_url: "https://example.org/actual".into(),
+        observed_at: 1_798_329_600,
+        publisher_date: Some("2026-03-04T10:00:00Z".into()),
+        outcome: OfficialOutcome::Confirmed,
+    };
+    let companies: Vec<_> = (2..=201)
+        .map(|n| CompanyEvidence {
+            association: id(n),
+            company: id(1000 + n),
+            follow_request: id(2000 + n),
+            label: format!("{} · {} · {n}", "P".repeat(256), "Q".repeat(256)),
+            authority_url: "https://example.org/authority".into(),
+            official: Some(OfficialEvidence {
+                observation: id(3000 + n),
+                ..source.clone()
+            }),
+        })
+        .collect();
+    let mut history = GoalHistory::replay(id(1), &[]).unwrap();
+    let draft = |request, change: serde_json::Value| Draft {
+        association: id(2),
+        request: id(request),
+        at: 1_798_329_601,
+        today: today(),
+        change: Change::decode(&change.to_string()).unwrap(),
+        first_save: false,
+    };
+    let criteria = history
+        .preview(
+            draft(
+                500,
+                json!({"kind":"criteria","criteria":[
+        {"text":"Remote","team":null,"importance":2}]}),
+            ),
+            &companies,
+        )
+        .unwrap();
+    let criterion = criteria.assessment.criteria[0].criterion.id;
+    assert_eq!(criteria.event.owner_association(), id(2));
+    history.apply(criteria.event).unwrap();
+    let saved = history
+        .preview(
+            draft(
+                501,
+                json!({"kind":"add","criterion":criterion,
+        "direction":"supports","source":{"kind":"official"}}),
+            ),
+            &companies,
+        )
+        .unwrap();
+    let payload = serde_json::to_vec(&saved.event).unwrap();
+    assert!(payload.len() <= MAX_EVENT_BYTES);
+    assert_eq!(Event::decode(&payload).unwrap(), saved.event);
+    assert_eq!(
+        saved.assessment.criteria[0].judgments[0]
+            .passage
+            .published
+            .as_deref(),
+        Some("2026-03-04T10:00:00Z")
+    );
+    let archived = |association, company, follow, observation| {
+        let row = companies.iter().find(|row| {
+            row.association == association && row.company == company && row.follow_request == follow
+        })?;
+        let mut source = row
+            .official
+            .clone()
+            .filter(|source| source.observation == observation)?;
+        source.outcome = OfficialOutcome::Unavailable;
+        Some(source)
+    };
+    assert!(saved.event.verify_sources(archived).is_ok());
+    assert!(
+        saved
+            .event
+            .verify_sources(|a, c, f, o| {
+                let mut record = archived(a, c, f, o)?;
+                if a == id(2) {
+                    record.publisher = "Substituted".into();
+                }
+                Some(record)
+            })
+            .is_err()
+    );
+    assert!(
+        saved
+            .event
+            .verify_sources(|a, c, f, o| if a == id(201) {
+                None
+            } else {
+                archived(a, c, f, o)
+            })
+            .is_err()
+    );
+    assert!(
+        saved
+            .event
+            .verify_associations(|a, c, f| companies.iter().any(|row| (
+                row.association,
+                row.company,
+                row.follow_request
+            ) == (a, c, f)))
+            .is_ok()
+    );
+    assert!(
+        saved
+            .event
+            .verify_associations(|a, _, _| a != id(201))
+            .is_err()
+    );
+}
+
+#[test]
+fn criteria_history_remains_readable_for_a_company_followed_later() {
+    let mut history = GoalHistory::replay(id(1), &[]).unwrap();
+    let draft = |request, association, criteria: serde_json::Value| Draft {
+        association,
+        request: id(request),
+        at: 1_798_329_601,
+        today: today(),
+        change: Change::decode(&json!({"kind":"criteria","criteria":criteria}).to_string())
+            .unwrap(),
+        first_save: request == 3,
+    };
+    assert!(
+        history
+            .preview(draft(3, id(2), json!([])), &[company()])
+            .is_err()
+    );
+    let first = history
+        .preview(
+            draft(
+                3,
+                id(2),
+                json!([{"text":"Remote","team":null,"importance":2}]),
+            ),
+            &[company()],
+        )
+        .unwrap();
+    let key = first.assessment.criteria[0].criterion.id;
+    history.apply(first.event).unwrap();
+    let later = CompanyEvidence {
+        association: id(91),
+        company: id(92),
+        follow_request: id(93),
+        ..company()
+    };
+    let companies = [company(), later.clone()];
+    assert!(
+        history
+            .preview(
+                draft(
+                    4,
+                    id(2),
+                    json!([{"id":key,"text":"Remote","team":null,"importance":2}])
+                ),
+                &companies
+            )
+            .is_err()
+    );
+    let (prior, next) = history.history(later.association, 0).unwrap();
+    assert_eq!(prior.len(), 1);
+    assert_eq!(next, None);
+    assert!(prior[0].evidence.is_empty());
+    assert_eq!(prior[0].assessment.components.unknown, 2);
+    let remove = history
+        .preview(draft(4, id(2), json!([])), &companies)
+        .unwrap();
+    assert!(remove.assessment.criteria.is_empty());
+    history.apply(remove.event).unwrap();
+    assert!(
+        history
+            .preview(draft(5, id(2), json!([])), &companies)
+            .is_err()
     );
 }

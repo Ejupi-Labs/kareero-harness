@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod wire;
-pub(crate) use wire::{Change, CriterionInput, Date, Direction, SourceInput};
+pub(crate) use wire::{Change, Date};
+use wire::{Direction, SourceInput};
 use wire::{line, official_url, public_url, quotation};
 
 #[cfg(test)]
@@ -112,22 +113,38 @@ pub(crate) struct Passage {
     pub url: String,
     pub quote: String,
     pub accessed: Date,
-    pub published: Option<Date>,
+    pub published: Option<String>,
     pub team: Option<String>,
+}
+
+fn official_identity_text(value: &str, max_bytes: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
 impl Passage {
     fn valid(&self, today: Date, official: bool) -> bool {
-        line(&self.description, 160)
+        let citation = if official {
+            official_identity_text(&self.description, 256)
+                && official_url(&self.url)
+                && self.quote.len() <= 16_384
+                && !self.quote.trim().is_empty()
+                && !self.quote.contains('\0')
+                && self
+                    .published
+                    .as_deref()
+                    .is_none_or(|value| official_identity_text(value, 128))
+        } else {
+            line(&self.description, 160)
+                && public_url(&self.url)
+                && quotation(&self.quote)
+                && self
+                    .published
+                    .as_deref()
+                    .is_none_or(|value| Date::parse(value).is_ok_and(|date| date <= self.accessed))
+        };
+        citation
             && line(&self.source_type, 80)
-            && (if official {
-                official_url(&self.url)
-            } else {
-                public_url(&self.url)
-            })
-            && quotation(&self.quote)
             && self.accessed <= today
-            && self.published.is_none_or(|date| date <= self.accessed)
             && self.team.as_deref().is_none_or(|team| line(team, 80))
     }
 }
@@ -151,11 +168,7 @@ impl OfficialEvidence {
             url: self.final_url.clone(),
             quote: self.excerpt.clone(),
             accessed: Date::at(self.observed_at)?,
-            published: self
-                .publisher_date
-                .as_deref()
-                .map(Date::parse)
-                .transpose()?,
+            published: self.publisher_date.clone(),
             team: None,
         })
     }
@@ -192,6 +205,7 @@ struct Judgment {
     id: Uuid,
     criterion: Uuid,
     direction: Direction,
+    #[serde(with = "stored_passage")]
     passage: Passage,
     official: Option<OfficialKey>,
     at: i64,
@@ -226,6 +240,7 @@ pub(crate) struct Event {
     criteria_head: u32,
     company_head: u32,
     change: Resolved,
+    #[serde(with = "frozen_wire")]
     frozen: Vec<FrozenCompany>,
 }
 
@@ -248,6 +263,64 @@ impl Event {
     pub(crate) fn association(&self) -> Option<Uuid> {
         (!matches!(self.change, Resolved::Criteria { .. })).then_some(self.owner.association)
     }
+    pub(crate) fn owner_association(&self) -> Uuid {
+        self.owner.association
+    }
+
+    pub(crate) fn verify_associations(
+        &self,
+        mut current: impl FnMut(Uuid, Uuid, Uuid) -> bool,
+    ) -> Result<()> {
+        require(
+            self.frozen.iter().any(|row| row.owner == self.owner)
+                && self.frozen.iter().all(|row| {
+                    current(
+                        row.owner.association,
+                        row.owner.company,
+                        row.owner.follow_request,
+                    )
+                }),
+        )
+    }
+
+    pub(crate) fn verify_sources(
+        &self,
+        mut lookup: impl FnMut(Uuid, Uuid, Uuid, Uuid) -> Option<OfficialEvidence>,
+    ) -> Result<()> {
+        let cited = match &self.change {
+            Resolved::Add { judgment } | Resolved::Correct { judgment, .. }
+                if judgment.official.is_some() =>
+            {
+                Some(judgment)
+            }
+            _ => None,
+        };
+        let mut verified_citation = cited.is_none();
+        for row in &self.frozen {
+            if let Some(frozen) = &row.official {
+                let owner = &row.owner;
+                let evidence = lookup(
+                    owner.association,
+                    owner.company,
+                    owner.follow_request,
+                    frozen.key.observation,
+                )
+                .ok_or(Invalid)?;
+                require(evidence.frozen().key == frozen.key)?;
+                if *owner == self.owner
+                    && let Some(judgment) = cited
+                {
+                    require(
+                        judgment.official.as_ref() == Some(&frozen.key)
+                            && judgment.passage == evidence.passage()?,
+                    )?;
+                    verified_citation = true;
+                }
+            }
+        }
+        require(verified_citation)
+    }
+
     pub(crate) fn expected_heads(&self) -> (u32, u32) {
         (self.criteria_head, self.company_head)
     }
@@ -408,7 +481,7 @@ fn valid_criteria(criteria: &[Criterion]) -> bool {
 }
 
 fn freeze(companies: &[CompanyEvidence], now: i64) -> Result<Vec<FrozenCompany>> {
-    require(companies.len() <= MAX_EVENTS)?;
+    require(companies.len() <= 200)?;
     let mut result = Vec::with_capacity(companies.len());
     let mut seen = BTreeSet::new();
     for company in companies {
@@ -418,7 +491,7 @@ fn freeze(companies: &[CompanyEvidence], now: i64) -> Result<Vec<FrozenCompany>>
                 && !owner.company.is_nil()
                 && !owner.follow_request.is_nil()
                 && seen.insert(owner.association)
-                && line(&company.label, 200)
+                && official_identity_text(&company.label, 544)
                 && official_url(&company.authority_url),
         )?;
         let official = company
@@ -515,7 +588,7 @@ impl State {
         };
         match &event.change {
             Resolved::Criteria { criteria } => {
-                require(valid_criteria(criteria))?;
+                require(valid_criteria(criteria) && *criteria != self.criteria)?;
                 for next in criteria {
                     if self.used.contains(&next.id) {
                         let current = self.criterion(next.id)?;
@@ -696,7 +769,7 @@ impl GoalHistory {
                     .events
                     .last()
                     .is_none_or(|previous| event.at >= previous.at)
-                && event.frozen.len() <= MAX_EVENTS,
+                && event.frozen.len() <= 200,
         )?;
         let size = serde_json::to_vec(event).map_err(|_| Invalid)?.len();
         require(size <= MAX_EVENT_BYTES && self.bytes + size <= MAX_GOAL_BYTES)?;
@@ -778,7 +851,7 @@ impl GoalHistory {
                         url,
                         quote,
                         accessed,
-                        published,
+                        published: published.map(Date::text),
                         team,
                     },
                     None,
@@ -916,13 +989,24 @@ impl GoalHistory {
                 Resolved::Correct { .. } => HistoryKind::Correct,
                 Resolved::Withdraw { .. } => HistoryKind::Withdraw,
             };
-            let Some(company) = event
+            let fallback = FrozenCompany {
+                owner: self
+                    .state
+                    .owners
+                    .get(&association)
+                    .cloned()
+                    .unwrap_or(Association {
+                        association,
+                        company: Uuid::nil(),
+                        follow_request: Uuid::nil(),
+                    }),
+                official: None,
+            };
+            let company = event
                 .frozen
                 .iter()
                 .find(|row| row.owner.association == association)
-            else {
-                continue;
-            };
+                .unwrap_or(&fallback);
             if history.len() == 8 {
                 let next = history.last().map(|entry: &HistoryEntry| entry.position);
                 return Ok((history, next));
@@ -976,6 +1060,126 @@ fn compare(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    list.sort_by(|left, right| right.attention.cmp(&left.attention));
+    list.sort_by_key(|row| std::cmp::Reverse(row.attention));
     Ok(list)
+}
+
+mod frozen_wire {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+    use serde::{Deserializer, Serializer, de::Error};
+
+    const WIDTH: usize = 105;
+    const MAX: usize = 200;
+
+    pub(super) fn serialize<S: Serializer>(
+        companies: &[FrozenCompany],
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut bytes = Vec::with_capacity(companies.len() * WIDTH);
+        for row in companies {
+            bytes.extend(row.owner.association.as_bytes());
+            bytes.extend(row.owner.company.as_bytes());
+            bytes.extend(row.owner.follow_request.as_bytes());
+            if let Some(record) = &row.official {
+                bytes.push(match record.outcome {
+                    OfficialOutcome::Confirmed => 1,
+                    OfficialOutcome::Unchanged => 2,
+                    OfficialOutcome::Changed => 3,
+                    OfficialOutcome::Unavailable => 4,
+                    OfficialOutcome::WrongPublisher => 5,
+                });
+                bytes.extend(record.key.observation.as_bytes());
+                bytes.extend(record.key.digest);
+                bytes.extend(record.key.observed_at.to_be_bytes());
+            } else {
+                bytes.extend([0; 57]);
+            }
+        }
+        serializer.serialize_str(&STANDARD_NO_PAD.encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Vec<FrozenCompany>, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        let invalid = || D::Error::custom("invalid frozen company block");
+        if encoded.len() > (WIDTH * MAX * 4).div_ceil(3) {
+            return Err(invalid());
+        }
+        let bytes = STANDARD_NO_PAD.decode(encoded).map_err(|_| invalid())?;
+        if bytes.len() > WIDTH * MAX || !bytes.len().is_multiple_of(WIDTH) {
+            return Err(invalid());
+        }
+        bytes
+            .chunks_exact(WIDTH)
+            .map(|row| {
+                let uuid =
+                    |start: usize| Uuid::from_slice(&row[start..start + 16]).map_err(|_| invalid());
+                let owner = Association {
+                    association: uuid(0)?,
+                    company: uuid(16)?,
+                    follow_request: uuid(32)?,
+                };
+                let outcome = match row[48] {
+                    0 if row[49..].iter().all(|byte| *byte == 0) => {
+                        return Ok(FrozenCompany {
+                            owner,
+                            official: None,
+                        });
+                    }
+                    1 => OfficialOutcome::Confirmed,
+                    2 => OfficialOutcome::Unchanged,
+                    3 => OfficialOutcome::Changed,
+                    4 => OfficialOutcome::Unavailable,
+                    5 => OfficialOutcome::WrongPublisher,
+                    _ => return Err(invalid()),
+                };
+                let key = OfficialKey {
+                    observation: uuid(49)?,
+                    digest: row[65..97].try_into().map_err(|_| invalid())?,
+                    observed_at: i64::from_be_bytes(
+                        row[97..105].try_into().map_err(|_| invalid())?,
+                    ),
+                };
+                Ok(FrozenCompany {
+                    owner,
+                    official: Some(FrozenOfficial { key, outcome }),
+                })
+            })
+            .collect()
+    }
+}
+
+mod stored_passage {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+    use serde::{Deserializer, Serializer, de::Error};
+
+    pub(super) fn serialize<S: Serializer>(
+        passage: &Passage,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let mut stored = passage.clone();
+        stored.quote = STANDARD_NO_PAD.encode(&passage.quote);
+        stored.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Passage, D::Error> {
+        let mut stored = Passage::deserialize(deserializer)?;
+        let invalid = || D::Error::custom("invalid stored quotation");
+        if stored.quote.len() > (16_384usize * 4).div_ceil(3) {
+            return Err(invalid());
+        }
+        let quote = STANDARD_NO_PAD
+            .decode(stored.quote)
+            .map_err(|_| invalid())?;
+        if quote.len() > 16_384 {
+            return Err(invalid());
+        }
+        stored.quote = String::from_utf8(quote).map_err(|_| invalid())?;
+        Ok(stored)
+    }
 }

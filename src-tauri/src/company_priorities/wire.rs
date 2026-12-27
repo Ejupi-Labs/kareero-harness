@@ -23,6 +23,10 @@ impl Date {
         Ok(Self(date))
     }
 
+    pub(super) fn text(self) -> String {
+        self.0.to_string()
+    }
+
     pub(super) fn at(seconds: i64) -> Result<Self> {
         let date = time::OffsetDateTime::from_unix_timestamp(seconds)
             .map_err(|_| Invalid)?
@@ -65,11 +69,11 @@ pub(super) fn public_url(raw: &str) -> bool {
 }
 
 pub(super) fn official_url(raw: &str) -> bool {
-    reference_url(raw, true)
+    raw.len() <= 4096 && reference_url(raw, true)
 }
 
 fn reference_url(raw: &str, allow_parameters: bool) -> bool {
-    if !line(raw, 2048)
+    if !line(raw, if allow_parameters { 4096 } else { 2048 })
         || raw.bytes().any(|c| c.is_ascii_whitespace() || c == b'\\')
         || !raw.starts_with("https://")
         || raw[8..]
@@ -227,9 +231,12 @@ impl Change {
                     items.len() > 12 || items.iter().any(|item| !item.is_object())
                 })
             })
-            || shape
-                .get("source")
-                .is_some_and(|source| !source.is_object())
+            || shape.get("source").is_some_and(|source| {
+                source.as_object().is_none_or(|fields| {
+                    fields.get("kind").and_then(serde_json::Value::as_str) == Some("official")
+                        && fields.len() != 1
+                })
+            })
         {
             return Err(Invalid);
         }
