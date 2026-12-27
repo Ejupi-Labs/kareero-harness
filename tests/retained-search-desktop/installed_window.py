@@ -11,7 +11,7 @@ import stat
 import subprocess
 from time import monotonic, sleep
 
-from journey_protocol import JourneyFailure
+from journey_protocol import JourneyFailure, NATIVE_FAILURES, NativeReadFailure
 from keyboard_window import AccessibleRow
 
 
@@ -45,17 +45,19 @@ def _closed(reason):
         def guarded(*args, **kwargs):
             try:
                 return function(*args, **kwargs)
-            except WindowFailure:
+            except JourneyFailure:
                 raise
             except Exception:
-                raise WindowFailure(reason) from None
+                _require(False, reason)
         return guarded
     return decorate
 
 
 def _require(condition, reason):
     if not condition:
-        raise WindowFailure(reason)
+        if reason in NATIVE_FAILURES:
+            raise NativeReadFailure(reason) from None
+        raise WindowFailure(reason) from None
 
 
 @_closed("command")
@@ -174,91 +176,97 @@ def _children(pid: int) -> tuple[int, ...]:
 
 
 def _bounded_text(value, *, editable: bool = False) -> str:
-    _require(isinstance(value, str) and len(value) <= 8192 and "\x00" not in value, "native")
+    _require(isinstance(value, str) and len(value) <= 8192 and "\x00" not in value, "native-text")
     return value if editable else " ".join(value.split())
 
 
+@_closed("native-text")
 def _node_text(node, role: str, interfaces, states) -> str:
     if "Text" not in interfaces or role not in _TEXT_ROLES:
         return ""
     content = node.queryText()
     length = content.characterCount
-    _require(type(length) is int and 0 <= length <= 8192, "native")
+    _require(type(length) is int and 0 <= length <= 8192, "native-text")
     text = content.getText(0, length) if length else ""
-    _require(isinstance(text, str) and len(text) == length and content.characterCount == length, "native")
+    _require(isinstance(text, str) and len(text) == length and content.characterCount == length, "native-text")
     return _bounded_text(text, editable="EDITABLE" in states)
 
 
+@_closed("native-read")
 def _xml_roles(node) -> str:
     attributes = node.getAttributes()
-    _require(len(attributes) <= 128, "native")
+    _require(len(attributes) <= 128, "native-read")
     if isinstance(attributes, dict):
         roles = attributes.get("xml-roles", "")
     else:
         matches = [item.split(":", 1)[1] for item in attributes if item.startswith("xml-roles:")]
-        _require(len(matches) <= 1, "native")
+        _require(len(matches) <= 1, "native-read")
         roles = matches[0] if matches else ""
-    _require(isinstance(roles, str) and re.fullmatch(r"[A-Za-z0-9_\- ]{0,256}", roles), "native")
+    _require(isinstance(roles, str) and re.fullmatch(r"[A-Za-z0-9_\- ]{0,256}", roles), "native-read")
     return roles
 
 
-@_closed("native")
+@_closed("native-read")
 def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[AccessibleRow]:
     rows: list[AccessibleRow] = []
     deadline = monotonic() + 6
 
     def owned(node):
-        _require(node is not None and belongs(node.get_process_id()), "native")
+        _require(node is not None and belongs(node.get_process_id()), "native-owner")
 
+    @_closed("native-label")
     def labels(node) -> str | None:
         matches = []
         relations = node.getRelationSet()
-        _require(len(relations) <= 32, "native")
+        _require(len(relations) <= 32, "native-label")
         for relation in relations:
             if relation.getRelationType() != library.RELATION_LABELLED_BY:
                 continue
             count = relation.getNTargets()
-            _require(type(count) is int and count == 1 and not matches, "native")
+            _require(type(count) is int and count == 1 and not matches, "native-label")
             related = relation.getTarget(0)
             owned(related)
             label = _bounded_text(related.name or "")
             if not label:
                 label = _node_text(related, related.getRoleName().lower(), related.get_interfaces(), ())
-            _require(label, "native")
+            _require(label, "native-label")
             matches.append(label)
         return matches[0] if matches else None
 
     def scan(node, path, ancestors):
-        _require(len(path) <= 30 and len(rows) < 2400 and monotonic() <= deadline, "native")
+        _require(len(path) <= 30 and len(rows) < 2400 and monotonic() < deadline, "native-limit")
         owned(node)
-        _require(all(node != ancestor for ancestor in ancestors), "native")
+        _require(all(node != ancestor for ancestor in ancestors), "native-read")
         role = node.getRoleName().lower()
-        _require(re.fullmatch(r"[a-z0-9 -]{1,64}", role), "native")
+        _require(re.fullmatch(r"[a-z0-9 -]{1,64}", role), "native-read")
         state = node.getState()
         states = {flag for flag in _STATES if hasattr(library, f"STATE_{flag}")
                   and state.contains(getattr(library, f"STATE_{flag}"))}
-        _require("DEFUNCT" not in states, "native")
+        _require("DEFUNCT" not in states, "native-change")
         name = _bounded_text(node.name or "")
         interfaces = node.get_interfaces()
-        _require(len(interfaces) <= 32, "native")
+        _require(len(interfaces) <= 32, "native-read")
         rect = None
         if "SHOWING" in states and "Component" in interfaces:
             extents = node.queryComponent().getExtents(library.DESKTOP_COORDS)
             rect = (extents.x, extents.y, extents.width, extents.height)
-            _require(all(type(value) is int and abs(value) <= 2**31 for value in rect), "native")
+            _require(all(type(value) is int and abs(value) <= 2**31 for value in rect), "native-read")
         rows.append(dict(path=path, role=role, name=name, text=_node_text(node, role, interfaces, states),
                          states=states, identity=node, rect=rect, labelled_by=labels(node), xml_roles=_xml_roles(node)))
         count = node.childCount
-        _require(type(count) is int and 0 <= count <= 480, "native")
+        _require(type(count) is int and 0 <= count <= 480, "native-limit")
         for index in range(count):
             scan(node[index], path + (index,), (*ancestors, node))
-        _require(node.childCount == count, "native")
+        after = node.childCount
+        _require(type(after) is int and 0 <= after <= 480, "native-limit")
+        _require(after == count, "native-change")
 
     scan(frame, (), ())
+    _require(monotonic() < deadline, "native-limit")
     return rows
 
 
-@_closed("native")
+@_closed("native-read")
 def _installed_tree(pid: int, belongs: Callable[[int], bool]) -> list[AccessibleRow] | None:
     import pyatspi
     from gi.repository import Atspi
@@ -267,22 +275,30 @@ def _installed_tree(pid: int, belongs: Callable[[int], bool]) -> list[Accessible
     # isolated session supervisor retains its independent visit deadline.
     Atspi.set_timeout(1500, 1500)
     desktop = pyatspi.Registry.getDesktop(0)
-    _require(type(desktop.childCount) is int and 0 <= desktop.childCount <= 48, "native")
+    desktop_count = desktop.childCount
+    _require(type(desktop_count) is int and 0 <= desktop_count <= 48, "native-limit")
     apps = [node for node in desktop if node is not None and node.get_process_id() == pid]
-    _require(len(apps) <= 1, "native")
+    _require(len(apps) <= 1, "native-owner")
+    after = desktop.childCount
+    _require(type(after) is int and 0 <= after <= 48, "native-limit")
+    _require(after == desktop_count, "native-change")
     if not apps:
         return None
     app, = apps
-    _require(0 <= app.childCount <= 16, "native")
+    app_count = app.childCount
+    _require(type(app_count) is int and 0 <= app_count <= 16, "native-limit")
     frames = []
     for node in app:
-        _require(node is not None and belongs(node.get_process_id()), "native")
+        _require(node is not None and belongs(node.get_process_id()), "native-owner")
         if node.getRoleName().lower() in ("frame", "window"):
             frames.append(node)
-    if not frames:
-        return None
-    _require(len(frames) == 1 and frames[0].name == _TITLE, "native")
-    return _native_rows(frames[0], pyatspi, belongs)
+    if frames:
+        _require(len(frames) == 1 and frames[0].name == _TITLE, "native-owner")
+    rows = _native_rows(frames[0], pyatspi, belongs) if frames else None
+    after = app.childCount
+    _require(type(after) is int and 0 <= after <= 16, "native-limit")
+    _require(after == app_count, "native-change")
+    return rows
 
 
 class InstalledWindow:
@@ -367,8 +383,25 @@ class InstalledWindow:
         if self._geometry()[2:] != _CLIENT_SIZE:
             _command("wmctrl", "-ir", hex(self._xid), "-e", "0,30,30,960,700")
             _wait(lambda: self._geometry()[2:] == _CLIENT_SIZE, 4, "geometry")
-        _wait(lambda: _installed_tree(self._pid, self._belongs) is not None, 12, "native")
-        self._guard()
+        deadline = monotonic() + 12
+        reason = "native-missing"
+        while True:
+            try:
+                rows = self._read_frame()
+            except NativeReadFailure as error:
+                if not error.transition:
+                    raise JourneyFailure(f"ready-{error.reason}") from None
+                reason = error.reason
+            else:
+                reason = "native-limit" if rows else "native-missing"
+                if rows and monotonic() < deadline:
+                    return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise JourneyFailure(f"ready-{reason}")
+            sleep(min(0.06, remaining))
+            if monotonic() >= deadline:
+                raise JourneyFailure(f"ready-{reason}")
 
     @_closed("geometry")
     def client(self) -> tuple[int, int, int, int]:
@@ -378,12 +411,17 @@ class InstalledWindow:
         self._guard()
         return box
 
-    @_closed("native")
+    @_closed("native-read")
+    def _read_frame(self) -> list[AccessibleRow] | None:
+        self._guard()
+        try:
+            return _installed_tree(self._pid, self._belongs)
+        finally:
+            self._guard()
+
     def snapshot(self) -> list[AccessibleRow]:
-        self._guard()
-        rows = _installed_tree(self._pid, self._belongs)
-        self._guard()
-        _require(rows, "native")
+        rows = self._read_frame()
+        _require(rows, "native-missing")
         return rows
 
     @_closed("input")

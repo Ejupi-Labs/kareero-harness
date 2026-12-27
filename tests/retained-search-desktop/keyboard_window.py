@@ -4,7 +4,7 @@ from collections.abc import Callable
 from time import monotonic, sleep
 from typing import Protocol, TypedDict
 
-from journey_protocol import JourneyFailure, KeyboardFailure, Target
+from journey_protocol import JourneyFailure, KeyboardFailure, NativeReadFailure, Target
 
 
 class AccessibleRow(TypedDict):
@@ -256,7 +256,7 @@ class KeyboardWindow:
     def _frame(self) -> _Frame:
         return _Frame(self._driver.snapshot())
 
-    def _observed(self, target: Target) -> tuple[_Frame, AccessibleRow]:
+    def _observed(self, target: Target, *, passive: bool = False) -> tuple[_Frame, AccessibleRow]:
         deadline = monotonic() + self._observation_timeout
         value_unavailable = False
 
@@ -267,13 +267,26 @@ class KeyboardWindow:
             value_unavailable = True
 
         while True:
-            frame = self._frame()
+            try:
+                frame = self._frame()
+            except NativeReadFailure as error:
+                if not passive or not error.transition:
+                    raise
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise
+                sleep(min(_POLL_INTERVAL, remaining))
+                if monotonic() >= deadline:
+                    raise
+                continue
             value_unavailable = False
             try:
                 matches = frame.find(target, unavailable=mark_unavailable)
             except _OwnerUnavailable:
                 matches = []
             if len(matches) == 1:
+                if monotonic() >= deadline:
+                    raise NativeReadFailure("native-limit")
                 return frame, matches[0]
             if len(matches) > 1:
                 raise KeyboardFailure("observation", "ambiguous")
@@ -300,7 +313,7 @@ class KeyboardWindow:
         )
 
     def observe(self, target: Target, *, require_focus: bool = False) -> str:
-        frame, row = self._observed(target)
+        frame, row = self._observed(target, passive=not require_focus)
         if require_focus and not self._ready(frame.focused_leaf(), row):
             raise KeyboardFailure("control", "recheck")
         return frame.value(row, target)

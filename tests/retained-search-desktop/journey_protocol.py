@@ -49,11 +49,17 @@ _AGENT_CUTS = frozenset((("agent", "preview"), ("agent", "kept"),
                          ("opportunities", "forgotten"), ("opportunities", "acknowledged")))
 _ENTRY_CUTS = dict.fromkeys(("agent-open", "agent-heading", "agent-source", "agent-panta"), _AGENT_CUTS)
 _ENTRY_CUTS["direct-panta"] = frozenset((("opportunities", "preview"), ("opportunities", "kept")))
+NATIVE_FAILURES = frozenset(f"native-{detail}" for detail in (
+    "missing", "change", "owner", "text", "label", "limit", "read",
+))
 _DIAGNOSTICS = {
     f"{task}-{detail}": _ENTRY_CUTS.get(task, _ALL_CUTS)
     & frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
-    for phases, details, tasks in _TASKS for task in tasks for detail in details
+    for phases, details, tasks in _TASKS for task in tasks for detail in details | NATIVE_FAILURES
 }
+_DIAGNOSTICS.update({
+    reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
+})
 _DETAILS = _VALUE | _ABSENCE
 
 
@@ -64,6 +70,11 @@ def accepts_diagnostic(phase: str, reason: str, origin: str | None) -> bool:
 def checked_task(task, check, *args, **kwargs):
     try:
         return check(*args, **kwargs)
+    except NativeReadFailure as error:
+        reason = f"{task}-{error.reason}"
+        if reason not in _DIAGNOSTICS:
+            raise
+        raise JourneyFailure(reason) from None
     except KeyboardFailure as error:
         reason = f"{task}-{error.detail}"
         if reason not in _DIAGNOSTICS:
@@ -77,6 +88,15 @@ class JourneyFailure(RuntimeError):
     def __init__(self, reason: str):
         self.reason = reason if reason in _FAILURES or reason in _DIAGNOSTICS else "driver"
         super().__init__(self.reason)
+
+
+class NativeReadFailure(JourneyFailure):
+    def __init__(self, reason: str):
+        super().__init__(reason if reason in NATIVE_FAILURES else "native-read")
+
+    @property
+    def transition(self):
+        return self.reason == "native-change"
 
 
 class KeyboardFailure(JourneyFailure):

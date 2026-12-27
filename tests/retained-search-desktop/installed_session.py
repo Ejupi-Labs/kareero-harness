@@ -226,7 +226,7 @@ def _visit(launcher, image, digest, phase, origin, previous, receiver):
                                        stderr=counter.writer, start_new_session=True)
         with _step(phase, "poll"):
             counter.attach(process)
-        with _step(phase, "window"):
+        with _step(phase, "window", origin=origin):
             desktop = InstalledWindow(process, image, digest)
             desktop.ready()
 
