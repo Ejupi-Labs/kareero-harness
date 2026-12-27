@@ -186,6 +186,49 @@ class VisitControls(unittest.TestCase):
             action.assert_called_once_with(app)
             app.close.assert_called_once_with()
 
+    def test_window_guard_refusals_require_the_exact_initial_word_prefix(self):
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for phase in ('acquisition', 'today', 'inputs', 'close'):
+                for guard in ('principal', 'inventory', 'changed', 'foreground', 'geometry', 'native-value'):
+                    reason = f'word-copy-window-{phase}-{guard}'
+                    progress = visit.Progress(mode)
+                    for length in (0, 1, 2):
+                        with self.subTest(mode=mode, reason=reason, length=length):
+                            progress.phases = list(progress.expected[:length])
+                            progress.reason = reason
+                            report = visit.result(pins, progress, passed=False)
+                            accepted = mode == 'word-copy' and length == 1 and phase != 'close' and guard != 'native-value'
+                            self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                            if accepted:
+                                visit.validate_result(report, pins, 1)
+                            else:
+                                with self.assertRaises(RuntimeError):
+                                    visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_word_window_guard_is_attributed_to_the_failing_session_phase(self):
+        for word_inputs in (False, True):
+            for phase, guard in (('acquisition', 'principal'), ('today', 'foreground'),
+                                 ('inputs', 'changed'), ('inputs', None), ('close', 'geometry')):
+                with self.subTest(word_inputs=word_inputs, phase=phase, guard=guard):
+                    desktop, app, action = MagicMock(), Mock(), Mock()
+                    desktop.__enter__.return_value = desktop
+                    launch = desktop.launch.return_value.__enter__
+                    launch.return_value = app
+                    operation = {'acquisition': launch, 'today': app.ready_ordinary,
+                                 'inputs': action, 'close': app.close}[phase]
+                    operation.side_effect = visit.windows.WindowFailure('window-identity', identity_guard=guard)
+                    expected = (f'word-copy-window-{phase}-{guard}' if word_inputs and guard and phase != 'close'
+                                else 'window-identity')
+                    with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                            self.assertRaisesRegex(visit.windows.WindowFailure, f'^{expected}$'):
+                        visit.app_session('launcher', 'digest', Mock(), action, empty_today=True, word_inputs=word_inputs)
+                    operation.assert_called_once()
+                    if phase in ('acquisition', 'today'):
+                        action.assert_not_called()
+                    if phase != 'close':
+                        app.close.assert_not_called()
+
     def test_native_reply_requires_the_exact_successful_filtered_entry(self):
         value = {'schema': 'installed-campaign-source-input-v1', 'goalId': 'synthetic'}
         lines = ['running 1 test', f'test {visit.SELECTOR} ... ', json.dumps(value), 'ok',

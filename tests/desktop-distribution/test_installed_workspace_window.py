@@ -170,6 +170,32 @@ class WorkspaceWindowTests(unittest.TestCase):
             app.key('space')
             command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'space', reason='choice-input')
 
+    def test_snapshot_distinguishes_lost_foreground_and_changed_window_without_input(self):
+        app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
+                             Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
+        app.window, app.title = '0x42', 'Kareero'
+        original = [(app.window, OWNER, app.title)]
+        replacement = [('0x43', OWNER, app.title)]
+        for later, foreground, guard in ((original, True, None), (original, False, 'foreground'),
+                                          (replacement, True, 'changed'),
+                                          (original + replacement, True, 'changed')):
+            with self.subTest(later=later, foreground=foreground):
+                app.owned_windows = Mock(side_effect=[original, later])
+                app.foreground = Mock(side_effect=[True, foreground])
+                app.viewport = Mock(return_value=VIEW)
+                with patch.object(desktop, 'accessible_rows', return_value=today()) as read, \
+                        patch.object(desktop, 'command') as command:
+                    if guard:
+                        with self.assertRaisesRegex(desktop.WindowFailure, '^window-identity$') as refusal:
+                            app.snapshot(today=True, interactive=True)
+                        self.assertEqual(refusal.exception.identity_guard, guard)
+                    else:
+                        self.assertEqual(app.snapshot(today=True, interactive=True), (today(), VIEW))
+                    read.assert_called_once_with(OWNER, today=True, interactive=True)
+                    command.assert_not_called()
+                self.assertEqual(app.owned_windows.call_count, 2)
+                self.assertEqual(app.foreground.call_count, 1 if guard == 'changed' else 2)
+
     def test_ready_dialog_does_not_accept_a_replacement_x_window_after_partial_read(self):
         app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
                              Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
