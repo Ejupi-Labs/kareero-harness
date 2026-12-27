@@ -117,7 +117,7 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
       if (event.key === 'Enter' && event.repeat) event.preventDefault();
     };
     control.onclick = () => {
-      if (active() && pending !== control && panel.contains(control) && !control.closest('[hidden], [inert]')) activate(control);
+      if (active() && pending?.trigger !== control && panel.contains(control) && !control.closest('[hidden], [inert]')) activate(control);
     };
     return control;
   };
@@ -127,14 +127,49 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     text.textContent = value; parent.append(text);
   };
   let sequence = 0, disposed = false;
-  let pending: HTMLButtonElement | undefined, listStatus = '';
+  let pending: { trigger: HTMLButtonElement; kind: 'find' | 'open'; restore(): void } | undefined;
+  let listStatus = '';
   const active = () => !disposed && panel.isConnected && !panel.closest('[hidden], [inert]') && current();
   function closeDetail() {
     detail.replaceChildren(); detail.hidden = true; list.hidden = false;
   }
+
+  function rememberCompletedView() {
+    const rows = Array.from(list.childNodes), contents = Array.from(detail.childNodes);
+    const listHidden = list.hidden, detailHidden = detail.hidden;
+    return () => {
+      // Reconnect only the nodes the lookup removed. In particular, keep a
+      // pending Open button and its original row if they are still connected.
+      if (list.childNodes.length !== rows.length || rows.some((node, index) => list.childNodes[index] !== node))
+        list.replaceChildren(...rows);
+      if (detail.childNodes.length !== contents.length || contents.some((node, index) => detail.childNodes[index] !== node))
+        detail.replaceChildren(...contents);
+      list.hidden = listHidden;
+      detail.hidden = detailHidden;
+    };
+  }
+
+  function begin(kind: 'find' | 'open', trigger: HTMLButtonElement) {
+    const restore = pending?.restore ?? rememberCompletedView();
+    pending = { trigger, kind, restore };
+    return ++sequence;
+  }
+
+  function retirePending() {
+    if (!pending || disposed) return;
+    const { kind, restore } = pending;
+    pending = undefined;
+    ++sequence;
+    // The packet is already hidden. This updates its return cue without
+    // making a live announcement over the receipt.
+    restore();
+    status.textContent = kind === 'find'
+      ? 'Looking for saved letters was interrupted. Choose Find saved letters again.'
+      : 'Opening the saved letter was interrupted. Choose Open letter again.';
+  }
+
   async function find(trigger: HTMLButtonElement) {
-    const ticket = ++sequence;
-    pending = trigger;
+    const ticket = begin('find', trigger);
     closeDetail(); list.replaceChildren();
     status.textContent = 'Looking for letters saved separately…';
     const result = await read.list(reference);
@@ -162,8 +197,7 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
     status.textContent = listStatus;
   }
   async function show(pin: LetterPin, opener: HTMLButtonElement) {
-    const ticket = ++sequence, ownsFocus = checkpoint();
-    pending = opener;
+    const ticket = begin('open', opener), ownsFocus = checkpoint();
     closeDetail();
     status.textContent = 'Checking this saved letter…';
     const file = await read.open(reference, pin);
@@ -213,5 +247,8 @@ export function savedPacketLettersPanel(doc: Document, id: string, reference: Sa
   const finder = action('Find saved letters', trigger => void find(trigger));
   closeDetail();
   panel.append(heading, finder, status, list, detail);
-  return { panel, finder, dispose() { disposed = true; closeDetail(); list.replaceChildren(); } };
+  return {
+    panel, finder, retirePending,
+    dispose() { disposed = true; pending = undefined; closeDetail(); list.replaceChildren(); },
+  };
 }

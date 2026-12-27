@@ -13,11 +13,12 @@ type Visit = {
   receipt: Receipt;
   position: ReturnType<typeof captureDocumentScroll>;
   current(): boolean;
+  onSuspend(): void;
   onClose(): void;
 };
 
 /** History owns a fresh file check. The packet supplies only the return destination. */
-export function presentPacketHistoryReceipt({ reader, surface, suspended, check, receipt, current, onClose, position }: Visit) {
+export function presentPacketHistoryReceipt({ reader, surface, suspended, check, receipt, current, onSuspend, onClose, position }: Visit) {
   const doc = reader.ownerDocument;
   const view = doc.createElement('section'), heading = doc.createElement('h1');
   const context = doc.createElement('p'), identity = doc.createElement('p');
@@ -88,6 +89,7 @@ export function presentPacketHistoryReceipt({ reader, surface, suspended, check,
         radio.removeAttribute('name');
       }
       if (!active()) { close(); return; }
+      onSuspend();
       focusWithoutMovingReadingPosition(heading);
       if (active() && doc.activeElement === heading) revealSavedCvControl(heading);
     },
