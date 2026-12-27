@@ -146,7 +146,7 @@ class ComparisonControls(unittest.TestCase):
             self.assertFalse(desktop.controls([{**row, "name": other}], other, desktop.DISCLOSURES))
             self.assertFalse(desktop.controls([row], today.MANUAL_EMPTY, desktop.BUTTONS))
 
-def test_paired_xpi_cannot_be_substituted_after_staging(self):
+    def test_paired_xpi_cannot_be_substituted_after_staging(self):
         output = Path(self.temp)
         addon = output / "paired"
         addon.mkdir()
