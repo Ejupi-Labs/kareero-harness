@@ -173,3 +173,8 @@ fn lend_packet(
     )
     .map_err(|_| unavailable())
 }
+
+#[cfg(feature = "protected-employer-discovery")]
+mod earlier;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use earlier::find_earlier_campaign_mail;

@@ -12,6 +12,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
 mod details;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use details::read_retained_publisher;
 pub(crate) use details::{
     CompanyCheckStatus, CompanyDetail, CompanyObservation, SavedCompany, SourceCheckCut,
     SourceCheckResponse, SourceEvidence, VerifiedEmployerEvidence, apply_source_check,

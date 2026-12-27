@@ -741,6 +741,87 @@ pub(super) fn official_for_prior_application(
         .ok_or(Error::ReviewUnavailable)
 }
 
+fn prior_application_evidence(tx: &Connection, binding: &AssessmentBinding) -> Result<String> {
+    // The private read-only snapshot permits ordinary field reads. Decode the held
+    // plan's goal in Rust, without enabling SQLite JSON functions in that snapshot.
+    const MAX_ATTEMPT_BYTES: i64 = 8 * 1024 * 1024;
+    const MAX_PLAN_BYTES: i64 = 16 * 1024;
+    let original: Option<(String, String)> = tx.query_row(
+        "SELECT attempts.evidence, campaigns.plan FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+         WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
+           AND length(CAST(attempts.evidence AS BLOB)) <= ?4 AND length(CAST(campaigns.plan AS BLOB)) <= ?5",
+        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, MAX_ATTEMPT_BYTES, MAX_PLAN_BYTES],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(database_error)?;
+    let (raw, plan) = original.ok_or(Error::ReviewUnavailable)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CampaignGoal {
+        goal_id: Uuid,
+    }
+    if stored::<CampaignGoal>(&plan)?.goal_id != binding.goal_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(raw)
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) fn employer_opening_for_prior_application(
+    db: &Connection,
+    binding: &AssessmentBinding,
+    version: &crate::vacancy_assessment::matching::ObservationVersion,
+) -> Result<(
+    String,
+    String,
+    crate::vacancy_assessment::official_observation::ApplicationEmail,
+)> {
+    let full: Value = stored(&prior_application_evidence(db, binding)?)?;
+    let id = binding.verification_id.to_string();
+    let mut slots = full["postings"]
+        .as_array()
+        .ok_or(Error::StoreUnavailable)?
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row["id"] == id);
+    let (position, _) = slots.next().ok_or(Error::ReviewUnavailable)?;
+    if slots.next().is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let producer = selected_producer(db, &full, binding)?.ok_or(Error::ReviewUnavailable)?;
+    let evidence = publication_evidence(full, &id)?;
+    let receipt = evidence
+        .postings
+        .iter()
+        .find(|receipt| receipt.id == binding.verification_id && receipt.state == State::Verified)
+        .ok_or(Error::ReviewUnavailable)?;
+    let observation = receipt
+        .observation
+        .as_ref()
+        .ok_or(Error::ReviewUnavailable)?;
+    if version != &crate::vacancy_assessment::matching::ObservationVersion::from(observation) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let checked = employer_opening::checked(
+        employer_opening::ProducerSlot {
+            campaign: binding.campaign_id,
+            operation: binding.operation_id,
+            revision: binding.revision,
+            position,
+        },
+        &producer,
+        receipt,
+    )
+    .ok_or(Error::ReviewUnavailable)?;
+    let digest = observation
+        .application_email_digest()
+        .ok_or(Error::ReviewUnavailable)?;
+    let email = observation
+        .application_email
+        .clone()
+        .ok_or(Error::ReviewUnavailable)?;
+    Ok((checked.company_url().to_owned(), digest, email))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ObservationUse {
     Matching,
@@ -755,27 +836,7 @@ fn load_matching_observation(
     retained_browser: impl FnOnce() -> Result<Option<OfficialObservation>>,
 ) -> Result<Option<OfficialObservation>> {
     let raw = if purpose == ObservationUse::PriorApplication {
-        // The private read-only snapshot permits ordinary field reads. Decode the held
-        // plan's goal in Rust, without enabling SQLite JSON functions in that snapshot.
-        const MAX_ATTEMPT_BYTES: i64 = 8 * 1024 * 1024;
-        const MAX_PLAN_BYTES: i64 = 16 * 1024;
-        let original: Option<(String, String)> = tx.query_row(
-            "SELECT attempts.evidence, campaigns.plan FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
-             WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
-               AND length(CAST(attempts.evidence AS BLOB)) <= ?4 AND length(CAST(campaigns.plan AS BLOB)) <= ?5",
-            params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, MAX_ATTEMPT_BYTES, MAX_PLAN_BYTES],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(database_error)?;
-        let (raw, plan) = original.ok_or(Error::ReviewUnavailable)?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct CampaignGoal {
-            goal_id: Uuid,
-        }
-        if stored::<CampaignGoal>(&plan)?.goal_id != binding.goal_id {
-            return Err(Error::ReviewUnavailable);
-        }
-        raw
+        prior_application_evidence(tx, binding)?
     } else {
         tx.query_row(
             "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign

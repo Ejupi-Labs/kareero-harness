@@ -121,6 +121,8 @@ pub(super) struct ExclusionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     selector: Option<DecisionRowKey>,
     note: NoteRowKey,
+    #[cfg(feature = "protected-employer-discovery")]
+    history: super::ApplicationHistoryKey,
 }
 
 impl ExclusionRow {
@@ -129,11 +131,14 @@ impl ExclusionRow {
         coverage: RemainingCoverage,
         selector: Option<DecisionRowKey>,
         note: NoteRowKey,
+        #[cfg(feature = "protected-employer-discovery")] history: super::ApplicationHistoryKey,
     ) -> Self {
         Self {
             decision,
             selector,
             note,
+            #[cfg(feature = "protected-employer-discovery")]
+            history,
             applicable_coverage: scopes(coverage),
         }
     }

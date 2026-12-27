@@ -127,6 +127,41 @@ pub(crate) fn read_verified_employer(
     Ok((current, evidence))
 }
 
+/// Verify only the saved publisher evidence named by an original decision.
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) fn read_retained_publisher(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+    company: Uuid,
+    association: Uuid,
+    observation: Uuid,
+) -> Result<VerifiedEmployerEvidence> {
+    if [goal, company, association, observation]
+        .iter()
+        .any(Uuid::is_nil)
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    let linked = super::projection::read_scope(rows, ready, goal)?
+        .into_iter()
+        .find(|row| row.company == company && row.id == association)
+        .ok_or(PrivateStoreUnavailable)?;
+    super::super::verify_winner(rows, ready, goal, company, association)?;
+    let retained = read_observation(rows, ready, goal, &linked, observation)?;
+    let cue = super::projection::unique_exclusion_cue(
+        rows,
+        company,
+        retained.observation(),
+        &linked.label,
+    )?;
+    let evidence = VerifiedEmployerEvidence::from_current(&retained, &linked.label, cue);
+    if evidence.opening().is_none() {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(evidence)
+}
+
 impl VerifiedEmployerEvidence {
     fn from_current(
         current: &CompanyObservation,

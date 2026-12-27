@@ -292,23 +292,36 @@ impl<'a> Store<'a> {
 
     #[cfg(target_os = "linux")]
     fn read_compatible<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
-        self.with_compatible_history(|| true, |db, _| read(db))
+        self.with_compatible_history(None, || true, |db, _| read(db))
     }
 
     #[cfg(target_os = "linux")]
     fn with_compatible_history<T>(
         &self,
+        original_directory: Option<&std::fs::File>,
         is_current: impl Fn() -> bool,
         read: impl FnOnce(&Connection, &dyn Fn() -> Result<()>) -> Result<T>,
     ) -> Result<Option<T>> {
-        use std::os::fd::AsFd;
+        use std::os::{fd::AsFd, unix::fs::MetadataExt};
         let Some(admission) = LegacyHistoryAdmission::acquire(self.root)? else {
             return Ok(None);
         };
         let Some(original) = admission.hold_legacy_main()? else {
             return Ok(None);
         };
-        let current = || is_current() && admission.check().is_ok();
+        let same_directory = || {
+            original_directory.is_none_or(|directory| {
+                let (Ok(expected), Ok(actual)) =
+                    (directory.metadata(), admission.held_directory().metadata())
+                else {
+                    return false;
+                };
+                expected.is_dir()
+                    && expected.dev() == actual.dev()
+                    && expected.ino() == actual.ino()
+            })
+        };
+        let current = || is_current() && same_directory() && admission.check().is_ok();
         let result = private_sqlite::read_application_history_with_file_check(
             self.root,
             admission.held_directory().as_fd(),
@@ -370,6 +383,7 @@ impl<'a> Store<'a> {
     pub(super) fn with_complete_mail_population<T>(
         &self,
         goal: &str,
+        original_directory: Option<&std::fs::File>,
         is_current: impl Fn() -> bool,
         read: impl FnOnce(
             &Connection,
@@ -381,7 +395,7 @@ impl<'a> Store<'a> {
         if !is_current() {
             return Err(unavailable());
         }
-        self.with_compatible_history(is_current, |conn, still_original| {
+        self.with_compatible_history(original_directory, is_current, |conn, still_original| {
             if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
                 return Err(unavailable());
             }
@@ -403,7 +417,7 @@ impl<'a> Store<'a> {
         if !is_current() {
             return Err(unavailable());
         }
-        self.with_compatible_history(is_current, |conn, still_original| {
+        self.with_compatible_history(None, is_current, |conn, still_original| {
             if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
                 return Err(unavailable());
             }

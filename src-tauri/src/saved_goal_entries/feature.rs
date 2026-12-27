@@ -85,6 +85,15 @@ pub(crate) trait HeldApplicantSelection {
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
+    /// Borrow both original stores only to read an earlier application from a decision.
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_employer_application_history(
+        &self,
+        _visit: &mut DiscoveryOwnerVisit<'_>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
     /// Lend the same original writing directory only for passive discovery.
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     fn with_discovery_owner(
@@ -172,6 +181,8 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(target_os = "linux")]
     EmployerDecisionHistory,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    EmployerApplicationHistory,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     EmployerDiscovery,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     CampaignApplication,
@@ -216,7 +227,9 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
         #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
         if matches!(
             purpose,
-            ApplicantPurpose::EmployerDiscovery | ApplicantPurpose::CampaignApplication
+            ApplicantPurpose::EmployerDiscovery
+                | ApplicantPurpose::CampaignApplication
+                | ApplicantPurpose::EmployerApplicationHistory
         ) {
             return Err(Unavailable);
         }

@@ -254,6 +254,28 @@ pub(crate) struct DecisionRow {
     pub coverage: RemainingCoverage,
 }
 impl DecisionRow {
+    /// Recover the publisher from the originally reviewed exclusion only.
+    /// An applicant-wide decision from a different goal cannot lend its association.
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(crate) fn original_publisher(&self, account: Account) -> Option<(Uuid, Uuid, Uuid)> {
+        let custody = account.custody();
+        let original = &self.original;
+        if self.issued != custody
+            || !original.readable_by(custody.entry)
+            || original.entry.goal != custody.entry.goal
+            || original.lineage != custody.lineage
+            || original.action != Action::Open
+        {
+            return None;
+        }
+        let evidence = &original.evidence;
+        Some((
+            evidence.employer.0,
+            evidence.source.0,
+            evidence.verification.0,
+        ))
+    }
+
     pub(crate) fn original_request(&self) -> &[u8] {
         &self.original_bytes
     }
