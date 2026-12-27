@@ -162,6 +162,53 @@ describe('saved vacancy source library', () => {
     expect(operations('save')).toHaveLength(1);
   });
 
+  it.each(['remove', 'refresh'] as const)('leaves a different mapping open and selected after a delayed %s', async operation => {
+    const other = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Second company' };
+    call.mockResolvedValueOnce({ state: 'listed', entries: [entry, other] });
+    library(); await flush();
+    const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    if (operation === 'remove') {
+      action('remove-saved-source').click(); action('confirm-source-removal').click();
+    } else action('refresh-saved-sources').click();
+    const remaining = root.querySelectorAll('.saved-source-items article')[1];
+    const mapping = remaining.querySelector('details')!;
+    mapping.open = true;
+    const summary = mapping.querySelector('summary')!;
+    summary.focus();
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(mapping.querySelector('dd')!);
+    selection.removeAllRanges(); selection.addRange(range);
+    const text = selection.toString();
+    expect(text).toBeTruthy();
+    pending.resolve(operation === 'remove' ? { state: 'removed', id: entry.id } : { state: 'listed', entries: [other] });
+    await flush();
+    expect(document.activeElement).toBe(summary);
+    expect(root.querySelector('.saved-source-items article')).toBe(remaining);
+    expect(mapping.open).toBe(true);
+    expect(selection.toString()).toBe(text);
+    expect(action('use-saved-source').getAttribute('aria-label')).toContain('item 1');
+    selection.removeAllRanges();
+    action('remove-saved-source').click();
+    expect(root.querySelector('.saved-source-decision')!.textContent).toContain(other.role);
+  });
+
+  it('keeps recovery visible after closing the list during an uncertain removal', async () => {
+    await check(); library(); await flush();
+    const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    action('remove-saved-source').click(); action('confirm-source-removal').click();
+    library(); pending.resolve({ state: 'unconfirmed' }); await flush();
+    const visibleWarnings = () => Array.from(root.querySelectorAll<HTMLElement>('[role="status"]'))
+      .filter(el => !el.hidden && !el.closest('details:not([open])') && /could not confirm/i.test(el.textContent ?? ''));
+    expect(visibleWarnings()).toHaveLength(1);
+    expect(visibleWarnings()[0].textContent).toMatch(/refresh/i);
+    expect(action('save-source-definition').getAttribute('aria-disabled')).toBe('true');
+    library(); action('refresh-saved-sources').click(); await flush();
+    expect(visibleWarnings()).toHaveLength(0);
+    expect(action('save-source-definition').hasAttribute('aria-disabled')).toBe(false);
+    expect(operations('remove')).toHaveLength(1);
+  });
+
   it.each(['partial', 'empty'] as const)('does not offer Save for a %s check', async kind => {
     call.mockResolvedValueOnce(kind === 'partial' ? { ...complete, coverage: 'partial' } :
       { ...complete, counts: { ...complete.counts, openings: 0 }, openings: [] });

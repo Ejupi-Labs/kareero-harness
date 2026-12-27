@@ -17,6 +17,16 @@ const save: SourceLibraryInput = {
 const reply = (result: unknown) => createSavedSourceLibrary(async () => result);
 
 describe('ordinary vacancy source library replies', () => {
+  it('rejects a saved identity with a different UUID version or variant', async () => {
+    for (const id of ['25815481-e5f5-1efe-a911-15c7f648e594', '25815481-e5f5-4efe-f911-15c7f648e594']) {
+      const bad = { ...entry, id };
+      expect(await reply({ state: 'listed', entries: [bad] })({ operation: 'list' })).toEqual({ state: 'unavailable' });
+      const invoke = vi.fn<Invoke>();
+      expect(await createSavedSourceLibrary(invoke)({ operation: 'remove', entry: bad })).toEqual({ state: 'invalid' });
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  });
+
   it('retains mode, identity and roles without trusting key order', async () => {
     const fields = Object.fromEntries(Object.entries(entry.definition.fields).reverse());
     const echoed = { ...entry, definition: { ...entry.definition, fields } };
