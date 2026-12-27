@@ -154,7 +154,11 @@ describe('changed Browser choice warning', () => {
         case 'selection': {
           const range = document.createRange();
           range.selectNodeContents(visit.warning);
-          document.getSelection()?.addRange(range);
+          const selection = document.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(range);
+          expect(selection.toString()).toBe(changedBrowserChoiceWarning);
+          expect(selection.isCollapsed).toBe(false);
           break;
         }
         case 'reply': visit.warning.textContent = 'Saved session checked.'; visit.invalidate(); break;

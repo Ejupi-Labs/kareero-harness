@@ -1041,8 +1041,37 @@ describe('returning to the same captured application from either view', () => {
         }
       }
 
+      const inspectSelection = route === 'Settings' && entry === 'keyboard' && !same;
+      const heldStatus = inspectSelection ? status()[0] : undefined;
+      const heldText = heldStatus?.textContent;
+      const selectionRange = document.getSelection()!;
+      if (heldStatus) {
+        const range = document.createRange();
+        range.selectNodeContents(heldStatus);
+        selectionRange.removeAllRanges();
+        selectionRange.addRange(range);
+        expect(selectionRange.toString()).toBe(heldText);
+        button(view.root, 'Check session').click();
+        await settle();
+        expect(reads).toBe(3);
+        expect(status()).toEqual([heldStatus]);
+        expect(selectionRange.toString()).toBe(heldText);
+        if (!moveFocus) {
+          selectionRange.removeAllRanges();
+          document.dispatchEvent(new Event('selectionchange'));
+          expect(heldStatus.textContent).toBe('Saved session checked.');
+          expect(status()).toHaveLength(0);
+        }
+      }
+
       await visitSettings();
-      expect(reads).toBe(3);
+      expect(reads).toBe(inspectSelection ? 4 : 3);
+      if (heldStatus && moveFocus) {
+        expect(heldStatus.isConnected).toBe(false);
+        selectionRange.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        expect(heldStatus.textContent).toBe(heldText);
+      }
       expect(document.activeElement).toBe(opener());
       expect(status()).toHaveLength(0);
       expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
