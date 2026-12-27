@@ -1593,9 +1593,11 @@ class FirstReaderConfirmation(unittest.TestCase):
             'details-tab', 'details-return', 'copy-return',
         )]
         self.assertEqual(positions, sorted(positions))
-        for step in ('register', 'deregister', 'reader-return', 'read-confirmation',
+        # The full confirmation inventory and the first navigation read both precede Shift+Tab.
+        self.assertEqual(log.count('read-confirmation'), 2)
+        for step in ('register', 'deregister', 'reader-return', 'focus-delivery',
                      'details-tab', 'details-return', 'copy-return'):
-            self.assertEqual(log.count(step), 1)
+            self.assertEqual(log.count(step), 1, step)
 
     def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
         self.visit()
