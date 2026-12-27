@@ -7,3 +7,8 @@ commands.allow = ["read_saved_campaign_packet_cv"]
 identifier = "allow-compare-saved-campaign-packet-cv-text"
 description = "Compare the original retained CV text for an exact saved Campaign packet member."
 commands.allow = ["compare_saved_campaign_packet_cv_text"]
+
+[[permission]]
+identifier = "allow-read-saved-campaign-packet-letters"
+description = "Read separately saved cover letters for one verified CV-only Campaign packet."
+commands.allow = ["read_saved_campaign_packet_letters"]
