@@ -63,7 +63,7 @@ function check(fault, expected) {
   const arm = () => (ARM);
   const finish = () => (FINISH);
   for (let visit = 0; visit < 2; visit++) {
-    target = button; document.activeElement = owner; here = true; selection = anchor;
+    target = button; document.activeElement = owner; owner.isConnected = true; here = true; selection = anchor;
     assert.equal(arm(), true);
     assert.equal(arm(), false);
     const send = type => handlers.get(type)({type, target:fault === 'other' ? {} : button,
@@ -74,6 +74,7 @@ function check(fault, expected) {
       handlers.get('blur')({type:'blur', target:owner, isTrusted:true});
     };
     if (fault === 'early-blur') blur(body);
+    if (fault === 'lost-owner') owner.isConnected = false;
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
       if (type === 'pointerup') {
         if (fault === 'body-blur') blur(body);
@@ -100,9 +101,10 @@ function check(fault, expected) {
   }
 }
 for (const [fault, expected] of [
-  ['none','complete'], ['body-blur','complete'], ['early-blur','pointer-focus'],
-  ['focus','pointer-focus'], ['peer-focus','pointer-focus'], ['new-document','pointer-focus'],
-  ['selection','pointer-focus'], ['missed','pointer-sequence'], ['synthetic','pointer-sequence'],
+  ['none','complete'], ['body-blur','complete'], ['early-blur','pointer-body-transition'],
+  ['focus','pointer-opener-focus'], ['peer-focus','pointer-other-focus'], ['new-document','pointer-document-focus'],
+  ['selection','pointer-selection'], ['lost-owner','pointer-owner-lost'],
+  ['missed','pointer-sequence'], ['synthetic','pointer-sequence'],
   ['other','pointer-target-changed'], ['replacement','pointer-target-changed'],
   ['incomplete','pointer-incomplete'], ['extra','pointer-extra-activation']
 ]) check(fault, expected);
@@ -339,7 +341,7 @@ class ScrollSettlementTests(unittest.TestCase):
         for data, direction, reason in (
             (good, 'Up', 'settle-scroll-reversed'),
             ({**good, 'viewport': [600, 480, 1, 50]}, 'Down', 'settle-viewport-changed'),
-            ({**good, 'viewport': [600, 480, 0, 100]}, 'Down', 'settle-scroll-overshoot'),
+            ({**good, 'viewport': [600, 480, 0, 100]}, 'Down', 'settle-scroll-distance'),
             ({**good, 'resultBox': [42, 400, 500, 490]}, 'Down', 'settle-viewport-changed'),
         ):
             with self.subTest(data=data, direction=direction), self.assertRaisesRegex(

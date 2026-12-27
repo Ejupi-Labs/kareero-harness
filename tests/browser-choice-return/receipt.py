@@ -147,7 +147,7 @@ def checked_report(value, product, size, method, reply):
            and (13 if pointers else 15) <= keys <= window.MAX_INPUT - pointers)
     rows = value['frames']
     return_focus = 'open-connections' if product == 'original' else 'workspace-settings'
-    focus = ('resume-packet', 'cover-letter-heading', 'cover-letter-heading', return_focus,
+    focus = ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading', return_focus,
              'check-session' if outcome == 'changed-refused' else 'resume-packet', return_focus)
     insist(type(rows) is list and len(rows) == len(visit.FRAMES))
     for row, name, focused in zip(rows, visit.FRAMES, focus, strict=True):

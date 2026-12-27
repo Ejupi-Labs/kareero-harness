@@ -23,13 +23,13 @@ SUBJECTS = {
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
         'index.html': '2168824c2aad19225b30fce6286fbeba7500bcc8f8d74e17aa4e3fdd3d7a662e',
     }),
-    'changed': ('8710aa50d5d08c45b7c08a69364e9ddc69037984', '58eab255e6726f7a9b30da1dd8f02bdaeb7e2f5a', {
+    'changed': ('6fa783d784c29769bc3f927f3d932ace62c0f381', 'bdc6aae3a7a4e0735476cc57f2f17cbea09a5bd4', {
         'assets/index-BQgV2_dc.css': 'a38363430c7e78a7e875b52334f238c9389db8126279536e30e42384951ff1d5',
-        'assets/index-DQTSTQn0.js': '945d712d733be29960694267c9d6e1ea7dd5bcb1578cbdc8bbc04e5f76267634',
+        'assets/index-B_jRjTza.js': '988dec102766a887829dc92c1bef2cf360dfabae283aabee20a5c59d862f00ed',
         'assets/kareero-mark-B3JJ36A4.png': '7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633',
         'assets/vortex-TZ2F-ThR.png': 'ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d',
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
-        'index.html': 'ccd0fa9ad6b8b962941b38f90151028e90093f4b4f2fa59830e4f6c7b25d2c25',
+        'index.html': 'b815d1f116e82c37a2ddd41f527a8b66df0aafbe031394625512da9a9a37951b',
     }),
 }
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
@@ -176,12 +176,12 @@ def verify_run(product, size, method, folder, revision):
                 files[target] = data
             check_app(app, inventory)
     proof = {
-        'schema': 'settings-return-input-v1', 'subject': source, 'tree': tree, 'verifier': revision,
+        'schema': 'settings-return-input-v2', 'subject': source, 'tree': tree, 'verifier': revision,
         'product': product, 'method': method,
         'size': size, 'renderer': inventory, 'lock': LOCK, 'visits': outcome,
         'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }
-    require(len(files) == 12 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
+    require(len(files) == 14 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
     files['report.json'] = (json.dumps(proof, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
     return files
 

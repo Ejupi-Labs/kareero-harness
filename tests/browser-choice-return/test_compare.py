@@ -142,9 +142,11 @@ class ComparisonTests(unittest.TestCase):
                                  [('changed', 'compact', method, reply) for reply in ('changed', 'same')])
                 self.assertNotEqual(private.call_args_list[0].args[0], private.call_args_list[1].args[0])
                 self.assertEqual(check.call_count, 3)
-                self.assertEqual(len(files), 13)
+                self.assertEqual(len(files), 15)
+                for reply in ('changed', 'same'):
+                    self.assertIn(f'{method}-{reply}-focused-version-two.png', files)
                 report = json.loads(files['report.json'])
-                self.assertEqual(report['schema'], 'settings-return-input-v1')
+                self.assertEqual(report['schema'], 'settings-return-input-v2')
                 self.assertEqual(report['subject'], compare.SUBJECTS['changed'][0])
                 self.assertEqual((report['product'], report['size'], report['method']), ('changed', 'compact', method))
                 self.assertEqual(set(report['visits']), {method + '-changed', method + '-same'})
@@ -155,13 +157,15 @@ class ComparisonTests(unittest.TestCase):
             report, files = run(*args)
             if report['reply'] == 'same':
                 if field == 'frame':
-                    files['other.png'] = files.pop(next(iter(files)))
+                    files['other.png'] = files.pop('focused-version-two.png')
+                elif field == 'absent':
+                    files.pop('focused-version-two.png')
                 else:
                     report[field] = replacement
             return report, files
 
         for field, replacement in (('method', 'pointer'), ('size', 'compact'), ('product', 'original'),
-                                   ('reply', 'changed'), ('frame', None),
+                                   ('reply', 'changed'), ('frame', None), ('absent', None),
                                    ('versions', {'gtk': '3.25.0', 'webkit': '2.46.0'})):
             with (self.subTest(field=field), tempfile.TemporaryDirectory() as temporary,
                   patch.object(compare, 'check_app'), patch.object(compare, 'run_private', side_effect=crossed),

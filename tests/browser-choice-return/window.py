@@ -18,7 +18,7 @@ RESULT = Path('/visit/result')
 ORIGIN = 'kareero-review://application'
 START = ORIGIN + '/index.html'
 VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
-FOCUS = ('resume-packet', 'cover-letter-heading', 'workspace-settings', 'open-connections', 'check-session')
+FOCUS = ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'workspace-settings', 'open-connections', 'check-session')
 LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-returned-then-asset', 'load-asset-then-return')
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'capture', 'finished')
@@ -41,6 +41,9 @@ REASONS = (
     'settle-page-overflow', 'settle-arrow-stopped', 'settle-scroll-reversed', 'settle-scroll-overshoot',
     'snapshot-viewport-changed', 'pointer-arm', 'pointer-target-changed', 'pointer-sequence',
     'pointer-focus', 'pointer-incomplete', 'pointer-extra-activation',
+    'pointer-document-focus', 'pointer-opener-focus', 'pointer-other-focus', 'pointer-owner-lost',
+    'pointer-body-transition', 'pointer-selection', 'settle-scroll-distance',
+    'selection-changed',
 )
 REASON_PHASES = {
     **{reason: journey.VERSION_PHASES for reason in (
@@ -48,15 +51,16 @@ REASON_PHASES = {
         'settle-page-overflow',
     )},
     **{reason: ('earlier-reply',) for reason in (
-        'settle-arrow-stopped', 'settle-scroll-reversed', 'settle-scroll-overshoot',
+        'settle-arrow-stopped', 'settle-scroll-reversed', 'settle-scroll-overshoot', 'settle-scroll-distance',
     )},
     'snapshot-viewport-changed': (
         'agent-original', 'returned-pending', 'earlier-reply', 'second-return',
-        'version-one-frame', 'version-two-frame',
+        'version-one-frame', 'version-two-choose', 'version-two-frame',
     ),
     **{reason: ('settings-first', 'settings-second') for reason in (
         'pointer-arm', 'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
-        'pointer-incomplete', 'pointer-extra-activation',
+        'pointer-incomplete', 'pointer-extra-activation', 'pointer-document-focus', 'pointer-opener-focus',
+        'pointer-other-focus', 'pointer-owner-lost', 'pointer-body-transition', 'pointer-selection',
     )},
 }
 INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Up', 'Down')
@@ -134,7 +138,8 @@ ARM_POINTER = """
     const kind = event.type;
     const active = document.activeElement;
     if (kind === 'focus' || kind === 'focusin' || kind === 'blur') {
-      if (event.target === target || !document.hasFocus()) fail('pointer-focus');
+      if (!document.hasFocus()) fail('pointer-document-focus');
+      if (event.target === target) fail('pointer-opener-focus');
       if (position === sequence.length) return;
       if (kind === 'blur' && event.isTrusted && event.target === owner
           && (position === 1 || position === 2) && !blurred
@@ -143,17 +148,20 @@ ARM_POINTER = """
         return;
       }
       if (!(blurred && event.isTrusted && event.target === document.body
-            && (position === 1 || position === 2))) fail('pointer-focus');
+            && (position === 1 || position === 2))) fail(event.target === document.body || (kind === 'blur' && event.target === owner)
+              ? 'pointer-body-transition' : 'pointer-other-focus');
       return;
     }
     if (position === sequence.length) { fail('pointer-extra-activation'); return; }
     if (!sameHit() || !target.contains(event.target) || event.clientX !== x || event.clientY !== y)
       fail('pointer-target-changed');
     const chosen = selection();
-    if (!document.hasFocus() || !owner.isConnected
-        || active !== (position === 0 || !blurred ? owner : document.body)
-        || !chosen || !chosen.every((part, i) => part === savedSelection[i]))
-      fail('pointer-focus');
+    if (!document.hasFocus()) fail('pointer-document-focus');
+    if (!owner.isConnected || (position === 0 && active !== owner)) fail('pointer-owner-lost');
+    if (active === target) fail('pointer-opener-focus');
+    else if (active !== (position === 0 || !blurred ? owner : document.body))
+      fail(active === document.body ? 'pointer-body-transition' : 'pointer-other-focus');
+    if (!chosen || !chosen.every((part, i) => part === savedSelection[i])) fail('pointer-selection');
     if (!event.isTrusted || kind !== sequence[position] || event.button !== 0
         || ((kind === 'pointerdown' || kind === 'pointerup') && (event.pointerType !== 'mouse' || !event.isPrimary))
         || (kind === 'click' && event.detail !== 1)) fail('pointer-sequence');
@@ -164,7 +172,10 @@ ARM_POINTER = """
     for (const kind of events) window.removeEventListener(kind, observe, true);
     delete window[name];
     if (failure) return failure;
-    if (!document.hasFocus() || target.contains(document.activeElement)) return 'pointer-focus';
+    if (!document.hasFocus()) return 'pointer-document-focus';
+    if (target.contains(document.activeElement)) return 'pointer-opener-focus';
+    const chosen = selection();
+    if (!chosen || !chosen.every((part, i) => part === savedSelection[i])) return 'pointer-selection';
     return position === sequence.length ? 'complete' : 'pointer-incomplete';
   };
   return true;
@@ -257,6 +268,7 @@ FOCUS_FACTS = """
 const focusNodes = [
   ['resume-packet', 'button[data-agent-focus="open-packet"]', 'Prepare or reopen CV and letter'],
   ['cover-letter-heading', '.packet-document-heading', 'Cover letter'],
+  ['saved-version-two', '.packet-history button', 'Open saved version 2'],
   ['workspace-settings', 'header .workspace-nav button[data-focus="nav-settings"]', 'Settings'],
   ['open-connections', 'button[data-agent-focus="connections"]', 'Open Connections'],
   ['check-session', 'button[data-agent-focus="check-session"]', 'Check session'],
@@ -736,7 +748,8 @@ class Window:
             current = self.read(pinned)
             require(type(current) is dict and type(current.get('state')) is str, 'pointer-target-changed')
             state = current['state']
-            require(state == 'ready', 'pointer-focus' if state == 'settle-focus-lost' else 'pointer-target-changed')
+            require(state == 'ready', state if state in ('pointer-document-focus', 'pointer-owner-lost',
+                    'pointer-selection') else 'pointer-focus' if state == 'settle-focus-lost' else 'pointer-target-changed')
             require(current == before, 'pointer-target-changed')
 
         check_pinned()
@@ -767,7 +780,8 @@ class Window:
         result = self.read(FINISH_POINTER, POINTER_WORLD)
         require(result == 'complete', result if result in (
             'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
-            'pointer-incomplete', 'pointer-extra-activation',
+            'pointer-incomplete', 'pointer-extra-activation', 'pointer-document-focus', 'pointer-opener-focus',
+            'pointer-other-focus', 'pointer-owner-lost', 'pointer-body-transition', 'pointer-selection',
         ) else 'pointer-incomplete')
 
     def frame_facts(self, predicate, layout, *, version_frame=False):
@@ -824,7 +838,7 @@ class Window:
 
         def observe():
             nonlocal identity
-            value = self.frame_facts(predicate, probe, version_frame=name in ('version-one', 'version-two'))
+            value = self.frame_facts(predicate, probe, version_frame=name in ('version-one', 'focused-version-two', 'version-two'))
             require(identity in (None, value['identity']), 'settle-target-changed')
             identity = value['identity']
             return value
@@ -871,7 +885,7 @@ def arrow_progress(before, after, direction):
         require(before == after, 'settle-viewport-changed')
         return False
     require((change > 0) == (direction == 'Down'), 'settle-scroll-reversed')
-    require(abs(change) <= 64, 'settle-scroll-overshoot')
+    require(abs(change) <= 64, 'settle-scroll-distance')
     for key in ('box', 'resultBox'):
         old, new = before.get(key), after.get(key)
         require(type(old) is list and type(new) is list and len(old) == len(new) == 4

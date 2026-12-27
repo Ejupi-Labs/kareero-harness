@@ -4,7 +4,8 @@ import json
 import subprocess
 
 from visit import (FRAMES, VERSION_STEPS, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
-                   absent, activate, control_probe, enter_settings, exact, expression, result_context, result_probe, reveal_result, visit)
+                   absent, activate, control_probe, enter_settings, exact, expression, result_context, result_probe, reveal_result,
+                   saved_version_context, visit)
 
 
 class Refused(Exception):
@@ -31,7 +32,8 @@ class RecordingWindow:
             state = self.focus_state
             if '!!active?.closest' in expression and 'if (false && owner' in expression:
                 state = 'traverse'
-            return {'state': state, 'identity': 19, 'owner': 17, 'selection': [None, 0, None, 0]}
+            return {'state': state, 'identity': 19, 'owner': 17, 'selection': [None, 0, None, 0], 'box': [10, 20, 200, 60],
+                    'savedRow': [23, 24, 25, 26], 'viewport': [600, 480, 0, 0]}
         if 'resultId:originalResult' in expression:
             return {'state': 'ready', 'resultId': 31}
         if ' ? identify(' in expression:
@@ -235,7 +237,7 @@ process.stdout.write(JSON.stringify(results));
 '''.replace('EXPRESSION', probe)
         outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
         self.assertEqual(json.loads(outcome.stdout),
-                         ['ready', 'settle-target-changed', 'settle-focus-lost', 'settle-session-changed'])
+                         ['ready', 'settle-target-changed', 'pointer-owner-lost', 'settle-session-changed'])
 
 
     def test_saved_control_distinguishes_top_bottom_horizontal_and_hit_refusals(self):
@@ -280,6 +282,66 @@ process.stdout.write(JSON.stringify(results));
         self.assertEqual(ui.phases[-1], 'version-two-choose')
         self.assertNotIn('version-two', ui.frames)
         self.assertEqual(ui.keys, ['Return'] * 6)
+
+    def test_second_choice_frame_precedes_the_same_pinned_return(self):
+        ui = RecordingWindow()
+        visit(ui, False, False, False)
+        self.assertEqual(ui.frames[2], 'focused-version-two')
+        witnesses = [call for call in ui.calls if '2026-12-02T11:01:00.000Z' in call]
+        self.assertGreaterEqual(len(witnesses), 2)
+        self.assertTrue(any('selectionProof()' in call and 'outlineWidth' in call
+                            and 'peer.openedVersions.join' in call for call in witnesses))
+        self.assertTrue(any('if (true && identity' in call and 'selectionProof()' in call
+                            and 'geometry(' in call for call in witnesses))
+
+    def test_exact_row_time_marker_and_ring_are_bound_even_when_a_copy_looks_identical(self):
+        probe = expression(saved_version_context('button', [23, 24, 25, 26]))
+        stub = """
+const time = '2026-12-02T11:01:00.000Z';
+const node = (id, text) => ({id, textContent:text, isConnected:true, disabled:false, closest:() => null,
+  getAttribute:() => null, getClientRects:() => [1], contains:() => false, matches:t => t === 'li',
+  getBoundingClientRect:() => ({left:12,right:280,top:50,bottom:200,width:268,height:150})});
+const history=node(23,''), row=node(24,''), date=node(25,time), marker=node(26,'Selected in Agent · Version 1');
+const button=node(19, 'Open saved version 2'), earlier=node(27, 'Open saved version 1'), previous=node(28, '');
+button.closest = t => t === '.packet-history' ? history : null;
+button.parentElement=row;
+marker.closest=t => t === 'li' ? previous : null;
+date.dateTime=time;
+row.querySelectorAll=t => t === 'time' ? [date] : [button];
+history.querySelectorAll=() => [marker];
+history.contains=() => true;
+previous.querySelectorAll=() => [earlier];
+const document={querySelector:() => ({contains:() => true}),activeElement:button,hasFocus:()=>true};
+const window={choiceVisit:{inspect:()=>({failed:false})},choiceNodes:x => x.id};
+const innerWidth=600,innerHeight=480;
+const getComputedStyle=()=>({display:'block',visibility:'visible',outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px'});
+const read=()=>EXPRESSION;
+const results=[read()];
+for (const part of [history,row,date,marker]) { part.id+=100; results.push(read()); part.id-=100; }
+date.textContent='wrong'; results.push(read()); date.textContent=time;
+marker.textContent='Selected in Agent · Version 2'; results.push(read()); marker.textContent='Selected in Agent · Version 1';
+row.getBoundingClientRect=()=>({left:12,right:280,top:44,bottom:485,width:268,height:441});
+results.push(read());
+row.getBoundingClientRect=()=>({left:12,right:280,top:44,bottom:550,width:268,height:506});
+results.push(read());
+button.getBoundingClientRect=()=>({left:12,right:280,top:5,bottom:120,width:268,height:115});
+results.push(read());
+process.stdout.write(JSON.stringify(results));
+""".replace('EXPRESSION', probe)
+        outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(outcome.stdout), [True, *([False] * 7), True, False])
+
+    def test_failed_focused_choice_capture_never_sends_second_open(self):
+        class BadFrame(RecordingWindow):
+            def frame(self, name, expression, *, layout=None):
+                if name == 'focused-version-two':
+                    raise Refused('snapshot-viewport-changed')
+                super().frame(name, expression, layout=layout)
+        ui = BadFrame()
+        with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
+            visit(ui, False, False, False)
+        self.assertEqual(ui.keys, ['Return'] * 6)
+        self.assertNotIn('version-two', ui.frames)
 
     def test_replaced_result_before_stable_geometry_sends_no_arrow_or_result_capture(self):
         class ReplacedResult(RecordingWindow):

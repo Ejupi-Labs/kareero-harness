@@ -39,7 +39,7 @@ class ReceiptTests(unittest.TestCase):
             'keyCount': 64, 'pointerCount': 0,
             'frames': [{'name': name, 'focus': focus, 'focusWithin': True, 'focusUnobscured': True,
                         'scrollX': 0, 'scrollY': index * 36} for index, (name, focus) in enumerate(zip(
-                            visit.FRAMES, ('resume-packet', 'cover-letter-heading', 'cover-letter-heading',
+                            visit.FRAMES, ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading',
                                            'workspace-settings', 'check-session', 'workspace-settings'), strict=True))],
         }
         self.image = image(600, 480)
@@ -121,8 +121,11 @@ class ReceiptTests(unittest.TestCase):
     def test_new_refusal_categories_are_bound_to_actual_visit_phases(self):
         for phase, reason in (
             ('version-two-choose', 'settle-bottom-edge'),
+            ('version-two-choose', 'snapshot-viewport-changed'),
             ('version-one-read-letter', 'settle-page-overflow'),
             ('settings-first', 'pointer-focus'),
+            ('settings-first', 'pointer-selection'),
+            ('earlier-reply', 'settle-scroll-distance'),
             ('earlier-reply', 'settle-arrow-stopped'),
             ('earlier-reply', 'snapshot-viewport-changed'),
         ):
@@ -134,6 +137,13 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(stop_label(self.directory), 'unconfirmed')
         self.status('version-two', 'settle-hidden-edge')
         self.assertEqual(stop_label(self.directory), 'version-two-settle-hidden-edge')
+
+    def test_focused_second_version_is_required_in_its_exact_frame_position(self):
+        self.assertEqual(self.result['frames'][2]['name'], 'focused-version-two')
+        self.result['frames'][2]['focus'] = 'cover-letter-heading'
+        self.record()
+        with self.assertRaises(ReceiptError):
+            read_case(self.directory, *self.arguments)
 
 
 class ViewerStopTests(unittest.TestCase):

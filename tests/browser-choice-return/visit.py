@@ -11,7 +11,7 @@ MOTIVATIONS = {
     2: 'I want to understand how careful field notes help teams notice changes in water levels.',
 }
 WARNING = 'The previously selected Browser listing is no longer the current choice for this session.'
-FRAMES = ('agent-original', 'version-one', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
+FRAMES = ('agent-original', 'version-one', 'focused-version-two', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
 VERSION_STEPS = ('navigate', 'choose', 'read-cv', 'read-letter', 'frame')
 VERSION_PHASES = tuple(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS)
 PHASES = ('today', 'agent-original', 'version-one', 'version-two', 'pending-handback', 'settings-first',
@@ -109,10 +109,14 @@ def frame(ui, name, *conditions, layout=None):
 
 
 def control_probe(button, guard, *, identity=None, owner=None, focused_only=False, exact_edges=False,
-                  selection=False, held_selection=None):
+                  selection=False, held_selection=None, read_row=False):
+    context = """savedRow: [button.closest('.packet-history'), button.parentElement,
+                     one('time', null, button.parentElement),
+                     one('strong', null, button.closest('.packet-history'))].map(identify),""" if read_row else ''
     return expression(f"""(() => {{
       const button = {button};
       if (!({both('!peer.failed', guard)})) return {{state:'settle-session-changed'}};
+      if ({str(owner is not None).lower()} && !document.hasFocus()) return {{state:'pointer-document-focus'}};
       if (!ownedFocus) return {{state:'settle-focus-lost'}};
       if (!button) return {{state:'settle-target-missing'}};
       const identity = identify(button), owner = identify(active);
@@ -120,15 +124,15 @@ def control_probe(button, guard, *, identity=None, owner=None, focused_only=Fals
         return {{state:'settle-target-changed'}};
       if (!ready(button)) return {{state:'settle-target-disabled'}};
       if ({str(owner is not None).lower()} && owner !== {json.dumps(owner)})
-        return {{state:'settle-focus-lost'}};
+        return {{state:'pointer-owner-lost'}};
       const selection = {str(selection).lower()} ? selectionProof() : null;
       if ({str(selection).lower()} && (selection === null
           || ({str(held_selection is not None).lower()} && JSON.stringify(selection) !==
-             JSON.stringify({json.dumps(held_selection)})))) return {{state:'pointer-focus'}};
+             JSON.stringify({json.dumps(held_selection)})))) return {{state:'{("pointer-selection" if owner is not None else "selection-changed")}'}};
       const isFocused = focused(button);
       if ({str(focused_only).lower()} && !isFocused) return {{state:'settle-focus-lost'}};
       return {{state: isFocused || {str(owner is not None).lower()} ? {('controlEdge' if exact_edges else 'edge')}(button) : 'traverse',
-               identity, owner, selection, box:geometry(button), viewport:viewport()}};
+               {context} identity, owner, selection, box:geometry(button), viewport:viewport()}};
     }})()""")
 
 
@@ -247,9 +251,9 @@ def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
         guard = both(AGENT, pending, settled)
     require(ui, guard, 'settings-departure')
     if pointer:
-        guard = both(guard, f'!focused({SETTINGS})', '!!active?.closest("#main-content .agent-session")')
-        ui.require(ui.read(expression(both('!peer.failed', guard))) is True, 'pointer-settings-target')
-        seed = control(ui, control_probe(SETTINGS, guard, selection=True))
+        pointer_start = both(guard, f'!focused({SETTINGS})', '!!active?.closest("#main-content .agent-session")')
+        ui.require(ui.read(expression(both('!peer.failed', pointer_start))) is True, 'pointer-settings-target')
+        seed = control(ui, control_probe(SETTINGS, pointer_start, selection=True))
         ui.require(seed['state'] == 'traverse', seed['state'])
         identity, owner = seed['identity'], seed['owner']
         pinned = control_probe(SETTINGS, guard, identity=identity, owner=owner,
@@ -260,7 +264,7 @@ def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
         else:
             ui.require(first['state'] in ('ready', 'settle-obscured-center'), first['state'])
         stable = ui.settle(pinned)
-        allowed = both('!peer.failed', guard, f'identify({SETTINGS}) === {identity}', f'identify(active) === {owner}',
+        allowed = both('!peer.failed', pointer_start, f'identify({SETTINGS}) === {identity}', f'identify(active) === {owner}',
                        f'ready({SETTINGS})', f'unobscured({SETTINGS})')
         ui.click(expression(f'{allowed} ? {SETTINGS} : null'), pinned, stable)
     else:
@@ -325,6 +329,34 @@ def reveal_result(ui, button, target, correct, control_id):
         current = ui.settle(probe, after=current, direction=arrow)
 
 
+def saved_version_context(select, context):
+    """The original row, date and Agent selection must survive the capture."""
+    history, row, date, marker = context
+    return f"""(() => {{
+      const button = {select};
+      if (!ready(button)) return false;
+      const history = button.closest('.packet-history'), row = button.parentElement;
+      const date = one('time', null, row), marker = one('strong', null, history);
+      const time = '2026-12-02T11:01:00.000Z';
+      if (identify(history) !== {history} || identify(row) !== {row}
+          || identify(date) !== {date} || identify(marker) !== {marker}
+          || !shown(row) || !row.matches('li') || !history.contains(row)
+          || row.querySelectorAll('button').length !== 1 || row.querySelectorAll('time').length !== 1
+          || date.dateTime !== time || date.textContent !== time
+          || marker.textContent !== 'Selected in Agent · Version 1'
+          || !one('button', 'Open saved version 1', marker.closest('li'))
+          || row.contains(marker)) return false;
+      const r = button.getBoundingClientRect(), outer = row.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const edge = parseFloat(style.outlineWidth) + Math.max(0, parseFloat(style.outlineOffset));
+      if (style.outlineStyle === 'none' || !Number.isFinite(edge) || edge <= 0 ||
+          r.left < edge || r.top < edge || r.right + edge > innerWidth || r.bottom + edge > innerHeight)
+        return false;
+      const required = Math.max(outer.bottom, r.bottom + edge) - Math.min(outer.top, r.top - edge);
+      return required > innerHeight || (inView(row) && inView(date));
+    }})()"""
+
+
 def visit(ui, changed, pointer, original):
     """Observe exactly one synthetic goal and two Settings returns."""
     ui.require(all(type(value) is bool for value in (changed, pointer, original)), 'invalid-visit-case')
@@ -359,8 +391,30 @@ def visit(ui, changed, pointer, original):
         select = node(PACKET + ' .packet-history button', f'Open saved version {version}')
         opening = both(f'!!{PACKET_HEADING}', f'peer.openedVersion === {"null" if version == 1 else 1}',
                        'peer.sessionReads === 1', 'peer.updateCount === 0')
-        activate(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
-                 on_focused=lambda: ui.phase(f'{label}-choose'))
+        if version == 1:
+            activate(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
+                     on_focused=lambda: ui.phase(f'{label}-choose'))
+        else:
+            identity = focus(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
+                             on_focused=lambda: ui.phase(f'{label}-choose'))
+            observed = control(ui, control_probe(select, opening, identity=identity, focused_only=True,
+                                                 exact_edges=True, selection=True, read_row=True))
+            ui.require(observed['state'] == 'ready', observed['state'])
+            context = observed.get('savedRow')
+            ui.require(type(context) is list and len(context) == 4 and all(type(n) is int and n > 0 for n in context)
+                       and len(set(context + [identity])) == 5 and type(observed.get('box')) is list
+                       and type(observed.get('selection')) is list and type(observed.get('viewport')) is list,
+                       'settle-target-changed')
+            box, selection = observed['box'], observed['selection']
+            held = both(opening, packet_version(1), 'peer.openedVersions.join(",") === "1"',
+                        saved_version_context(select, context),
+                        f'JSON.stringify(geometry({select})) === {json.dumps(json.dumps(box, separators=(",", ":")))}',
+                        f'JSON.stringify(viewport()) === {json.dumps(json.dumps(observed["viewport"], separators=(",", ":")))}')
+            pinned = control_probe(select, held, identity=identity, focused_only=True, exact_edges=True,
+                                   selection=True, held_selection=selection)
+            frame(ui, 'focused-version-two', held, f'identify({select}) === {identity}', f'focused({select})',
+                  f'unobscured({select})', f'JSON.stringify(selectionProof()) === {json.dumps(json.dumps(selection, separators=(",", ":")))}')
+            ui.key('Return', pinned=pinned)
         wait(ui, packet_version(version), 'matching-saved-version')
         proof = read_documents(ui, version, label)
         ui.phase(f'{label}-frame')
