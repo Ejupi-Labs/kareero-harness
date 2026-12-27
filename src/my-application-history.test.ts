@@ -21,9 +21,10 @@ let abort: AbortController;
 let root: HTMLElement;
 function visible(element: Element) { return !element.closest('[hidden], [inert], [aria-hidden="true"]'); }
 function button(name: string | RegExp) {
-  const found = [...root.querySelectorAll('button')].find(item => visible(item) &&
-    (typeof name === 'string' ? (item.getAttribute('aria-label') || item.textContent?.trim()) === name :
-      name.test(item.getAttribute('aria-label') || item.textContent?.trim() || ''));
+  const found = [...root.querySelectorAll('button')].find(item => {
+    const label = item.getAttribute('aria-label') || item.textContent?.trim() || '';
+    return visible(item) && (typeof name === 'string' ? label === name : name.test(label));
+  });
   expect(found, `visible button ${String(name)}`).toBeTruthy();
   return found!;
 }
