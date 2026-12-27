@@ -99,6 +99,19 @@ class BoundQualificationTests(unittest.TestCase):
             call.payload("launch-before-witness", "a" * 64, "b" * 64),
         ])
 
+    def test_claim_release_uses_the_original_completed_reply_descriptor_probe(self):
+        from unittest.mock import Mock, patch
+        import bound_launch_claim as claim
+        import bound_reservation as bound
+
+        case, actor, inventory = Mock(), Mock(), {}
+        with (patch.object(claim.interrupted, "verify_released"),
+              patch.object(bound, "require_parent_release"),
+              patch.object(bound, "require_stale_released_descriptors"),
+              patch.object(claim.publication, "require_retired_descriptors") as probe):
+            claim.released(case, actor, inventory)
+        probe.assert_called_once_with(actor, case, "before-reply")
+
     def test_word_launch_carriers_join_only_the_exact_completed_row(self):
         import bound_launch_claim as claim
         import observe
