@@ -4,6 +4,7 @@ use crate::{
     campaign_document_packet::{
         self, GoalPackets, Member, Operation, Receipt, Reviews,
         saved_cv::{CompareLookup, Lookup, Reason, Reply},
+        saved_letters,
     },
     vacancy_assessment::Selection,
 };
@@ -158,6 +159,28 @@ pub(crate) async fn read_saved_campaign_packet_cv<R: Runtime>(
         tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
             .await
             .unwrap_or_else(|_| unavailable()),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn read_saved_campaign_packet_letters<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<saved_letters::Reply, Error> {
+    let tauri::ipc::InvokeBody::Json(envelope) = request.body() else {
+        return Ok(saved_letters::Reply::Unavailable);
+    };
+    let Some(lookup) = saved_letters::Lookup::parse(window.label(), envelope) else {
+        return Ok(saved_letters::Reply::Unavailable);
+    };
+    let Ok(path) = root(window.app_handle()) else {
+        return Ok(saved_letters::Reply::Unavailable);
+    };
+    let config = window.path().app_config_dir().ok();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.read(&path, config.as_deref()))
+            .await
+            .unwrap_or(saved_letters::Reply::Unavailable),
     )
 }
 

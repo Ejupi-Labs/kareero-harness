@@ -616,6 +616,36 @@ impl DocumentStore {
         self.with_generated_file(expected, |_, custody| Ok(custody))
     }
 
+    /// Verify custody for an independently recorded letter receipt. On a
+    /// byte failure the normal reader suppresses duplicate equality, so match
+    /// the original stored pointer separately without implying byte equality.
+    pub(crate) fn read_recorded_letter_file(
+        &self,
+        expected: GeneratedFileBinding<'_>,
+        recorded: &StoredDocument,
+    ) -> Result<GeneratedFileCustody, VacancyError> {
+        self.with_generated_file(expected, |db, custody| {
+            match &custody {
+                GeneratedFileCustody::Verified(file) if file == recorded => {}
+                GeneratedFileCustody::Unavailable(file, _) => {
+                    let duplicate: Option<String> = db.query_row(
+                        "SELECT duplicate_of FROM document_versions WHERE version_id=?1
+                         AND (duplicate_of IS NULL OR length(CAST(duplicate_of AS BLOB))=36)",
+                        [&recorded.file_version_id],
+                        |row| row.get(0),
+                    )?;
+                    let mut expected = recorded.clone();
+                    expected.duplicate_of = None;
+                    if file != &expected || duplicate != recorded.duplicate_of {
+                        return Err(conflict());
+                    }
+                }
+                _ => return Err(conflict()),
+            }
+            Ok(custody)
+        })
+    }
+
     /// Check the selected CV and its direct duplicate reference in the same
     /// snapshot that verified the generated origin, import token and bytes.
     pub(crate) fn read_saved_campaign_cv(

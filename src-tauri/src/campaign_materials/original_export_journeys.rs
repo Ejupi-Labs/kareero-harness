@@ -888,12 +888,13 @@ pub(super) fn qualify_writer(root: &Path, receipts: &[ExportReceipt], route: &st
                 let id = Uuid::new_v4();
                 let continuing = std::cell::Cell::new(false);
                 Box::new(move || {
-                    let shown = serde_json::to_value(views.review(
+                    let shown = serde_json::to_value(views.review_with_access(
                         root,
                         "main",
                         Some(generation),
                         Some(Uuid::new_v4()),
                         selected_input.clone(),
+                        crate::campaign_materials::prepared_letter::OriginalAccess::plain(),
                     )?)
                     .unwrap();
                     assert_eq!(shown["canSave"], true);

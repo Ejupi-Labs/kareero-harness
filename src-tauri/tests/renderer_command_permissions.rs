@@ -227,7 +227,10 @@ fn word_copy_has_exactly_the_local_linux_main_window_commands() {
     );
     assert_eq!(
         main_command_inventory().linux,
-        WORD_COPY_COMMANDS.into_iter().chain([WRITING_COMMAND]).collect()
+        WORD_COPY_COMMANDS
+            .into_iter()
+            .chain([WRITING_COMMAND])
+            .collect()
     );
 
     let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
@@ -277,7 +280,10 @@ fn personal_writing_registration_is_only_for_linux() {
         "applicant_enrollment_review::manage_writing_preference,",
     ];
     assert_eq!(
-        lines.windows(2).filter(|lines| *lines == expected.as_slice()).count(),
+        lines
+            .windows(2)
+            .filter(|lines| *lines == expected.as_slice())
+            .count(),
         1
     );
     assert_eq!(HOST.matches(WRITING_COMMAND).count(), 1);
@@ -637,6 +643,14 @@ fn saved_cv_binding_has_one_local_main_read_permission() {
         }
     }
     assert!(registered_main_commands().contains(command));
+    assert_eq!(HOST.matches(command).count(), 1);
+}
+
+#[test]
+fn saved_packet_letters_has_one_local_main_read_permission() {
+    let permission = "allow-read-saved-campaign-packet-letters";
+    let command = "read_saved_campaign_packet_letters";
+    assert_local_presentation_command(permission, command);
     assert_eq!(HOST.matches(command).count(), 1);
 }
 

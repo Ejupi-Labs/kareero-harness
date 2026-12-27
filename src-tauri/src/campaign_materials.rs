@@ -30,8 +30,8 @@ pub(crate) mod historical_inspection;
 pub(crate) mod letter_draft;
 pub(crate) mod local_letter;
 pub(crate) mod local_letter_preparation;
-pub(crate) mod prepared_letter;
 pub(crate) mod packet_saved_cv;
+pub(crate) mod prepared_letter;
 // The dedicated Cover letter entry will expose this after native verification.
 #[allow(dead_code)]
 pub(crate) mod local_letter_disclosure;
