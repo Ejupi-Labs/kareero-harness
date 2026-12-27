@@ -33,7 +33,7 @@ class RecordingWindow:
             if '!!active?.closest' in expression and 'if (false && owner' in expression:
                 state = 'traverse'
             return {'state': state, 'identity': 19, 'owner': 17, 'selection': [None, 0, None, 0], 'box': [10, 20, 200, 60],
-                    'savedRow': [23, 24, 25, 26], 'viewport': [600, 480, 0, 0]}
+                    'savedRow': {'identities': [23, 24, 25, 26], 'labels': [], 'readingBoxes': [], 'outline': 6}, 'viewport': [600, 480, 0, 0]}
         if 'resultId:originalResult' in expression:
             return {'state': 'ready', 'resultId': 31}
         if ' ? identify(' in expression:
@@ -343,67 +343,137 @@ process.stdout.write(JSON.stringify(results));
         self.assertNotIn('version-two', ui.frames)
         self.assertEqual(ui.keys, ['Return'] * 6)
 
-    def test_second_choice_frame_precedes_the_same_pinned_return(self):
-        ui = RecordingWindow()
-        visit(ui, False, False, False)
-        self.assertEqual(ui.frames[2], 'focused-version-two')
-        witnesses = [call for call in ui.calls if '2026-12-02T11:01:00.000Z' in call]
-        self.assertGreaterEqual(len(witnesses), 2)
-        self.assertTrue(any('selectionProof()' in call and 'outlineWidth' in call
-                            and 'peer.openedVersions.join' in call for call in witnesses))
-        self.assertTrue(any('if (true && identity' in call and 'selectionProof()' in call
-                            and 'geometry(' in call for call in witnesses))
+    def test_each_choice_frame_precedes_its_pinned_return(self):
+        for original in (False, True):
+            with self.subTest(original=original):
+                ui = RecordingWindow()
+                visit(ui, False, False, original)
+                self.assertEqual(ui.frames[1:5], ['focused-version-one', 'version-one',
+                                                 'focused-version-two', 'version-two'])
+                for version in (1, 2):
+                    guards = [item for item in ui.calls if 'readingBoxes' in item and
+                              f'if (number === {version})' in item]
+                    self.assertTrue(any('selectionProof()' in item and 'outlineWidth' in item and
+                                        'peer.openedVersions' in item for item in guards))
+                    self.assertTrue(any('if (true && identity' in item and 'selectionProof()' in item
+                                        and 'geometry(' in item for item in guards))
 
-    def test_exact_row_time_marker_and_ring_are_bound_even_when_a_copy_looks_identical(self):
-        probe = expression(saved_version_context('savedButton', [23, 24, 25, 26]))
-        self.assertNotIn('const button = button;', probe)
+    def test_both_rows_require_own_dates_and_only_the_selected_marker(self):
         stub = """
-const time = '2026-12-02T11:01:00.000Z';
-const node = (id, text) => ({id, textContent:text, isConnected:true, disabled:false, closest:() => null,
-  getAttribute:() => null, getClientRects:() => [1], contains:() => false, matches:t => t === 'li',
-  getBoundingClientRect:() => ({left:12,right:280,top:50,bottom:200,width:268,height:150})});
-const history=node(23,''), row=node(24,''), date=node(25,time), marker=node(26,'Selected in Agent · Version 1');
-const button=node(19, 'Open saved version 2'), earlier=node(27, 'Open saved version 1'), previous=node(28, '');
-button.closest = t => t === '.packet-history' ? history : null;
-button.parentElement=row;
-marker.closest=t => t === 'li' ? previous : null;
-date.dateTime=time;
-row.querySelectorAll=t => t === 'time' ? [date] : [button];
-history.querySelectorAll=() => [marker];
-history.contains=() => true;
-previous.querySelectorAll=() => [earlier];
-const document={querySelector:() => ({contains:() => true}),activeElement:button,hasFocus:()=>true};
-const window={choiceVisit:{inspect:()=>({failed:false})},choiceNodes:x => x.id};
+let serial = 0, hidden = null, overlay = null, replacement = null;
+const make = (tag, text, left, top, right, bottom) => ({
+  serial: ++serial, tag, textContent:text, children:[], isConnected:true, disabled:false, id:'',
+  attrs:{}, getAttribute(name){return this.attrs[name] ?? null;},
+  hasAttribute(name){return Object.hasOwn(this.attrs,name);},
+  closest(selector){return selector === '.packet-history' ? history : this === hidden ? this : null;},
+  matches(selector){return selector === this.tag;},
+  contains(node){return node === this || this.children.some(child => child.contains(node));},
+  getClientRects(){return [this.getBoundingClientRect()];},
+  getBoundingClientRect(){return {left,top,right,bottom,width:right-left,height:bottom-top};},
+  querySelectorAll(selector){
+    if (selector === ':scope > ol') return this.children.filter(n=>n.tag === 'ol');
+    const all = this.children.flatMap(n=>[n,...n.querySelectorAll(selector + ' ')]);
+    return selector.endsWith(' ') ? all : all.filter(n=>n.tag === selector);
+  },
+  get firstElementChild(){return this.children[0];},
+  get lastElementChild(){return this.children.at(-1);},
+});
+const history=make('section','',24,20,590,340), list=make('ol','',24,20,590,340);
+history.children=[list];
+const markerText='Selected in Agent · Version 1';
+const marker=make('strong',markerText,240,190,420,210);
+const build=(number, y, original)=>{
+  const row=make('li','',24,y,570,y+110);
+  const open=make('button','Open saved version '+number,32,y+35,200,y+82);
+  const time='2026-12-0'+number+'T11:01:00.000Z';
+  const date=make('time',time,270,y+20,410,y+46);
+  date.dateTime=time;
+  const text=(number === 1 ? 'Saved · ' : 'Latest · ')+time;
+  const label=make('span',text,240,y+15,420,y+48);
+  const caption=make('span',text+(number === 1 ? markerText : ''),240,y+15,420,y+81);
+  label.children=[date];
+  caption.children=[original ? date : label,...(number === 1 ? [marker] : [])];
+  row.children=[open,caption];
+  if (!original) {
+    label.id='application-packet-saved-date-'+number;
+    marker.id='application-packet-selected-version-3';
+    open.attrs={'data-packet-saved-version':'','aria-describedby':label.id+(number===1?' '+marker.id:'')};
+  }
+  return {row,open,caption,label,date};
+};
+const latest=build(2,30,ORIGINAL), earlier=build(1,150,ORIGINAL);
+list.children=[latest.row,earlier.row];
+const app={contains:n=>history.contains(n),querySelectorAll:()=>[]};
+const docIds=()=>[earlier.label,latest.label,marker,...(replacement?[replacement]:[])].filter(n=>n.id);
+const document={querySelector:()=>app,activeElement:earlier.open,hasFocus:()=>true,
+  querySelectorAll:()=>docIds(),getElementById:value=>docIds().find(n=>n.id===value),
+  elementFromPoint:(x,y)=>overlay || [marker,earlier.date,latest.date,earlier.label,latest.label,earlier.caption,latest.caption,
+    earlier.open,latest.open].find(n=>{const b=n.getBoundingClientRect();return history.contains(n) &&
+      b.left<=x&&x<=b.right&&b.top<=y&&y<=b.bottom;})};
+const window={choiceVisit:{inspect:()=>({failed:false})},choiceNodes:x=>x.serial};
 const innerWidth=600,innerHeight=480;
 const getComputedStyle=()=>({display:'block',visibility:'visible',outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px'});
-const savedButton=button;
-const read=()=>EXPRESSION;
-const results=[read()];
-for (const part of [history,row,date,marker]) { part.id+=100; results.push(read()); part.id-=100; }
-date.textContent='wrong'; results.push(read()); date.textContent=time;
-marker.textContent='Selected in Agent · Version 2'; results.push(read()); marker.textContent='Selected in Agent · Version 1';
-row.getBoundingClientRect=()=>({left:12,right:280,top:44,bottom:485,width:268,height:441});
-results.push(read());
-row.getBoundingClientRect=()=>({left:12,right:280,top:44,bottom:550,width:268,height:506});
-results.push(read());
-button.getBoundingClientRect=()=>({left:12,right:280,top:5,bottom:120,width:268,height:115});
-results.push(read());
+const readOne=()=>FIRST;
+const readTwo=()=>SECOND;
+const snapshot=readOne();
+const results=[!!snapshot,!!readTwo()];
+const initial=latest.date.textContent;
+latest.date.textContent='wrong'; results.push(!!readOne()); latest.date.textContent=initial;
+hidden=latest.date; results.push(!!readOne()); hidden=null;
+const saved=earlier.open.attrs['aria-describedby'];
+earlier.open.attrs['aria-describedby']=latest.label.id; results.push(!!readOne());
+if (ORIGINAL) delete earlier.open.attrs['aria-describedby']; else earlier.open.attrs['aria-describedby']=saved;
+if (!ORIGINAL) {
+  replacement={...earlier.label}; results.push(!!readOne()); replacement=null;
+  earlier.open.attrs['aria-describedby'] += ' '+marker.id; results.push(!!readOne());
+  earlier.open.attrs['aria-describedby']=saved;
+}
+const oldGeometry=latest.caption.getBoundingClientRect;
+latest.caption.getBoundingClientRect=()=>({left:240,top:520,right:420,bottom:560,width:180,height:40});
+results.push(!!readOne(), !!readTwo());
+latest.caption.getBoundingClientRect=oldGeometry;
+overlay=latest.open; results.push(!!readOne()); overlay=null;
+earlier.caption.serial+=100; results.push(JSON.stringify(snapshot)===JSON.stringify(readOne()));
 process.stdout.write(JSON.stringify(results));
-""".replace('EXPRESSION', probe)
-        outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
-        self.assertEqual(json.loads(outcome.stdout), [True, *([False] * 7), True, False])
+"""
+        for original in (False, True):
+            with self.subTest(original=original):
+                source = stub.replace('ORIGINAL', json.dumps(original))
+                source = source.replace('FIRST', expression(saved_version_context('earlier.open', 1, original)))
+                source = source.replace('SECOND', expression(saved_version_context('latest.open', 2, original)))
+                result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(json.loads(result.stdout), [
+                    True, True, False, False, False, *([] if original else [False, False]), True, False, False, False,
+                ])
 
-    def test_failed_focused_choice_capture_never_sends_second_open(self):
+    def test_failed_focused_choice_capture_never_sends_either_open(self):
         class BadFrame(RecordingWindow):
             def frame(self, name, expression, *, layout=None):
-                if name == 'focused-version-two':
+                if name == self.stop:
                     raise Refused('snapshot-viewport-changed')
                 super().frame(name, expression, layout=layout)
-        ui = BadFrame()
-        with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
-            visit(ui, False, False, False)
-        self.assertEqual(ui.keys, ['Return'] * 6)
-        self.assertNotIn('version-two', ui.frames)
+        for label, returns in (('version-one', 3), ('version-two', 6)):
+            with self.subTest(label=label):
+                ui = BadFrame(stop=f'focused-{label}')
+                with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
+                    visit(ui, False, False, False)
+                self.assertEqual(ui.keys, ['Return'] * returns)
+                self.assertNotIn(label, ui.frames)
+
+    def test_changed_rows_at_the_input_boundary_do_not_open_a_version(self):
+        class ChangedRows(RecordingWindow):
+            def key(self, key, *, pinned=None):
+                if pinned and 'readingBoxes' in pinned and self.frames[-1] == self.stop:
+                    raise Refused('settle-session-changed')
+                super().key(key, pinned=pinned)
+
+        for label, returns in (('version-one', 3), ('version-two', 6)):
+            with self.subTest(label=label):
+                ui = ChangedRows(stop=f'focused-{label}')
+                with self.assertRaisesRegex(Refused, '^settle-session-changed$'):
+                    visit(ui, True, False, False)
+                self.assertEqual(ui.frames[-1], f'focused-{label}')
+                self.assertEqual(ui.keys, ['Return'] * returns)
 
     def test_replaced_result_before_stable_geometry_sends_no_arrow_or_result_capture(self):
         class ReplacedResult(RecordingWindow):

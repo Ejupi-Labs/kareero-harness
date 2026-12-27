@@ -18,7 +18,7 @@ RESULT = Path('/visit/result')
 ORIGIN = 'kareero-review://application'
 START = ORIGIN + '/index.html'
 VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
-FOCUS = ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'workspace-settings', 'open-connections', 'check-session')
+FOCUS = ('resume-packet', 'cover-letter-heading', 'saved-version-one', 'saved-version-two', 'workspace-settings', 'open-connections', 'check-session')
 LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
                'load-returned-then-asset', 'load-asset-then-return')
 PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'capture', 'finished')
@@ -55,7 +55,7 @@ REASON_PHASES = {
     )},
     'snapshot-viewport-changed': (
         'agent-original', 'returned-pending', 'earlier-reply', 'second-return',
-        'version-one-frame', 'version-two-choose', 'version-two-frame',
+        'version-one-choose', 'version-one-frame', 'version-two-choose', 'version-two-frame',
     ),
     **{reason: ('settings-first', 'settings-second') for reason in (
         'pointer-arm', 'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
@@ -294,6 +294,7 @@ FOCUS_FACTS = """
 const focusNodes = [
   ['resume-packet', 'button[data-agent-focus="open-packet"]', 'Prepare or reopen CV and letter'],
   ['cover-letter-heading', '.packet-document-heading', 'Cover letter'],
+  ['saved-version-one', '.packet-history button', 'Open saved version 1'],
   ['saved-version-two', '.packet-history button', 'Open saved version 2'],
   ['workspace-settings', 'header .workspace-nav button[data-focus="nav-settings"]', 'Settings'],
   ['open-connections', 'button[data-agent-focus="connections"]', 'Open Connections'],
@@ -866,7 +867,7 @@ class Window:
 
         def observe():
             nonlocal identity
-            value = self.frame_facts(predicate, probe, version_frame=name in ('version-one', 'focused-version-two', 'version-two'))
+            value = self.frame_facts(predicate, probe, version_frame=name in ('focused-version-one', 'version-one', 'focused-version-two', 'version-two'))
             require(identity in (None, value['identity']), 'settle-target-changed')
             identity = value['identity']
             return value

@@ -11,7 +11,7 @@ MOTIVATIONS = {
     2: 'I want to understand how careful field notes help teams notice changes in water levels.',
 }
 WARNING = 'The previously selected Browser listing is no longer the current choice for this session.'
-FRAMES = ('agent-original', 'version-one', 'focused-version-two', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
+FRAMES = ('agent-original', 'focused-version-one', 'version-one', 'focused-version-two', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
 VERSION_STEPS = ('navigate', 'choose', 'read-cv', 'read-letter', 'frame')
 VERSION_PHASES = tuple(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS)
 PHASES = ('today', 'agent-original', 'version-one', 'version-two', 'pending-handback', 'settings-first',
@@ -109,10 +109,8 @@ def frame(ui, name, *conditions, layout=None):
 
 
 def control_probe(button, guard, *, identity=None, owner=None, focused_only=False, exact_edges=False,
-                  selection=False, held_selection=None, read_row=False):
-    context = """savedRow: [button.closest('.packet-history'), button.parentElement,
-                     one('time', null, button.parentElement),
-                     one('strong', null, button.closest('.packet-history'))].map(identify),""" if read_row else ''
+                  selection=False, held_selection=None, row_reader=None):
+    context = f'savedRow: ({row_reader}),' if row_reader is not None else ''
     return expression(f"""(() => {{
       const button = {button};
       if (!({both('!peer.failed', guard)})) return {{state:'settle-session-changed'}};
@@ -346,31 +344,89 @@ def reveal_result(ui, button, target, correct, control_id):
         current = ui.settle(probe, after=current, direction=arrow)
 
 
-def saved_version_context(select, context):
-    """The original row, date and Agent selection must survive the capture."""
-    history, row, date, marker = context
+def saved_version_context(select, version, original, *, layout=True):
+    """Prove both rows and return the focused row's pinned layout and document identities."""
     return f"""(() => {{
       const button = {select};
-      if (!ready(button)) return false;
-      const history = button.closest('.packet-history'), row = button.parentElement;
-      const date = one('time', null, row), marker = one('strong', null, history);
-      const time = '2026-12-02T11:01:00.000Z';
-      if (identify(history) !== {history} || identify(row) !== {row}
-          || identify(date) !== {date} || identify(marker) !== {marker}
-          || !shown(row) || !row.matches('li') || !history.contains(row)
-          || row.querySelectorAll('button').length !== 1 || row.querySelectorAll('time').length !== 1
-          || date.dateTime !== time || date.textContent !== time
-          || marker.textContent !== 'Selected in Agent · Version 1'
-          || !one('button', 'Open saved version 1', marker.closest('li'))
-          || row.contains(marker)) return false;
-      const r = button.getBoundingClientRect(), outer = row.getBoundingClientRect();
+      if (!ready(button)) return null;
+      const history = button.closest('.packet-history');
+      const lists = history?.querySelectorAll(':scope > ol');
+      if (lists?.length !== 1 || !shown(history)) return null;
+      const list = lists[0], rows = [...list.children], nodes = [history, list], labels = [];
+      if (rows.length !== 2 || history.querySelectorAll('time').length !== 2 ||
+          history.querySelectorAll('strong').length !== 1) return null;
+      const descriptions = {str(not original).lower()};
+      const visibleId = (node, kind) => {{
+        if (!shown(node) || !new RegExp('^application-packet-' + kind + '-[1-9][0-9]*$').test(node.id)) return false;
+        const matches = [...document.querySelectorAll('[id]')].filter(candidate => candidate.id === node.id);
+        return matches.length === 1 && matches[0] === node && document.getElementById(node.id) === node;
+      }};
+      let focusedRow, focusedCaption, focusedDate, focusedTime, focusedMarker, otherButton;
+      for (let index = 0; index < rows.length; index++) {{
+        const row = rows[index], number = 2 - index, selected = number === 1;
+        const [open, caption] = row.children;
+        if (!shown(row) || !row.matches('li') || row.children.length !== 2 ||
+            !shown(open) || !open.matches('button') || open.textContent !== 'Open saved version ' + number ||
+            !shown(caption) || !caption.matches('span') || row.querySelectorAll('button').length !== 1 ||
+            row.querySelectorAll('time').length !== 1 || row.querySelectorAll('strong').length !== Number(selected)) return null;
+        const dateLabel = descriptions ? caption.firstElementChild : caption;
+        const date = dateLabel?.firstElementChild, marker = selected ? caption.lastElementChild : null;
+        const time = number === 1 ? '2026-12-01T11:01:00.000Z' : '2026-12-02T11:01:00.000Z';
+        const prefix = number === 1 ? 'Saved · ' : 'Latest · ';
+        const markerText = 'Selected in Agent · Version 1';
+        if (!shown(date) || !date.matches('time') || date.dateTime !== time || date.textContent !== time ||
+            caption.children.length !== 1 + Number(selected) ||
+            caption.textContent !== prefix + time + (selected ? markerText : '') ||
+            (selected && (!shown(marker) || !marker.matches('strong') || marker.textContent !== markerText))) return null;
+        if (descriptions) {{
+          if (!open.hasAttribute('data-packet-saved-version') || !dateLabel.matches('span') ||
+              dateLabel.children.length !== 1 || dateLabel.textContent !== prefix + time ||
+              !visibleId(dateLabel, 'saved-date') || (selected && !visibleId(marker, 'selected-version'))) return null;
+          const expected = dateLabel.id + (selected ? ' ' + marker.id : '');
+          if (open.getAttribute('aria-describedby') !== expected) return null;
+          labels.push(expected);
+        }} else if (open.hasAttribute('aria-describedby') || open.hasAttribute('data-packet-saved-version')) return null;
+        nodes.push(row, open, caption, date);
+        if (descriptions) nodes.push(dateLabel);
+        if (selected) nodes.push(marker);
+        if (number === {version}) {{
+          if (open !== button) return null;
+          [focusedRow, focusedCaption, focusedDate, focusedTime, focusedMarker] = [row, caption, dateLabel, date, marker];
+        }} else otherButton = open;
+      }}
+      const identities = nodes.map(identify);
+      if (identities.some(value => !Number.isSafeInteger(value) || value <= 0) ||
+          new Set(identities).size !== nodes.length) return null;
+      if (!{str(layout).lower()}) return {{identities, labels}};
       const style = getComputedStyle(button);
-      const edge = parseFloat(style.outlineWidth) + Math.max(0, parseFloat(style.outlineOffset));
-      if (style.outlineStyle === 'none' || !Number.isFinite(edge) || edge <= 0 ||
-          r.left < edge || r.top < edge || r.right + edge > innerWidth || r.bottom + edge > innerHeight)
+      const outline = parseFloat(style.outlineWidth) + Math.max(0, parseFloat(style.outlineOffset));
+      const r = button.getBoundingClientRect(), outer = focusedRow.getBoundingClientRect();
+      if (style.outlineStyle === 'none' || !Number.isFinite(outline) || outline <= 0 ||
+          r.left < outline || r.top < outline || r.right + outline > innerWidth || r.bottom + outline > innerHeight)
+        return null;
+      const intersects = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const readings = [...new Set([focusedCaption, focusedDate, focusedTime, focusedMarker].filter(Boolean))];
+      const clipped = (node, box) => {{
+        for (let ancestor = node.parentElement; ancestor && ancestor !== document.scrollingElement;
+             ancestor = ancestor.parentElement) {{
+          const css = getComputedStyle(ancestor), bounds = ancestor.getBoundingClientRect();
+          const left = bounds.left + ancestor.clientLeft, top = bounds.top + ancestor.clientTop;
+          if ((/^(auto|scroll|hidden|clip)$/.test(css.overflowX) &&
+               (box.left < left || box.right > left + ancestor.clientWidth)) ||
+              (/^(auto|scroll|hidden|clip)$/.test(css.overflowY) &&
+               (box.top < top || box.bottom > top + ancestor.clientHeight))) return true;
+        }}
         return false;
-      const required = Math.max(outer.bottom, r.bottom + edge) - Math.min(outer.top, r.top - edge);
-      return required > innerHeight || (inView(row) && inView(date));
+      }};
+      const other = otherButton.getBoundingClientRect();
+      const ring = {{left:r.left-outline, top:r.top-outline, right:r.right+outline, bottom:r.bottom+outline}};
+      if (clipped(button, ring) || intersects(other, ring) || readings.some(node => {{
+        const box = node.getBoundingClientRect();
+        return !unobscured(node) || clipped(node, box) || intersects(other, box) || intersects(r, box);
+      }})) return null;
+      const required = Math.max(outer.bottom, ring.bottom) - Math.min(outer.top, ring.top);
+      if (required <= innerHeight && !inView(focusedRow)) return null;
+      return {{identities, labels, readingBoxes:readings.map(geometry), outline}};
     }})()"""
 
 
@@ -408,31 +464,34 @@ def visit(ui, changed, pointer, original):
         select = node(PACKET + ' .packet-history button', f'Open saved version {version}')
         opening = both(f'!!{PACKET_HEADING}', f'peer.openedVersion === {"null" if version == 1 else 1}',
                        'peer.sessionReads === 1', 'peer.updateCount === 0')
-        if version == 1:
-            activate(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
-                     on_focused=lambda: ui.phase(f'{label}-choose'))
+        if version == 2:
+            opening = both(opening, packet_version(1), 'peer.openedVersions.join(",") === "1"')
         else:
-            identity = focus(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
-                             on_focused=lambda: ui.phase(f'{label}-choose'))
-            observed = control(ui, control_probe(select, opening, identity=identity, focused_only=True,
-                                                 exact_edges=True, selection=True, read_row=True))
-            ui.require(observed['state'] == 'ready', observed['state'])
-            context = observed.get('savedRow')
-            ui.require(type(context) is list and len(context) == 4 and all(type(n) is int and n > 0 for n in context)
-                       and len(set(context + [identity])) == 5 and type(observed.get('box')) is list
-                       and type(observed.get('selection')) is list and type(observed.get('viewport')) is list,
-                       'settle-target-changed')
-            box, selection = observed['box'], observed['selection']
-            held = both(opening, packet_version(1), 'peer.openedVersions.join(",") === "1"',
-                        saved_version_context(select, context),
-                        f'JSON.stringify(geometry({select})) === {json.dumps(json.dumps(box, separators=(",", ":")))}',
-                        f'JSON.stringify(viewport()) === {json.dumps(json.dumps(observed["viewport"], separators=(",", ":")))}')
-            pinned = control_probe(select, held, identity=identity, focused_only=True, exact_edges=True,
-                                   selection=True, held_selection=selection)
-            frame(ui, 'focused-version-two', held, f'identify({select}) === {identity}', f'focused({select})',
-                  f'unobscured({select})', f'JSON.stringify(selectionProof()) === {json.dumps(json.dumps(selection, separators=(",", ":")))}')
-            ui.key('Return', pinned=pinned)
-        wait(ui, packet_version(version), 'matching-saved-version')
+            opening = both(opening, 'peer.openedVersions.length === 0')
+        identity = focus(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
+                         on_focused=lambda: ui.phase(f'{label}-choose'))
+        rows = saved_version_context(select, version, original)
+        observed = control(ui, control_probe(select, opening, identity=identity, focused_only=True,
+                                             exact_edges=True, selection=True, row_reader=rows))
+        ui.require(observed['state'] == 'ready', observed['state'])
+        context = observed.get('savedRow')
+        ui.require(type(context) is dict and type(observed.get('box')) is list
+                   and type(observed.get('selection')) is list and type(observed.get('viewport')) is list,
+                   'settle-target-changed')
+        box, selection = observed['box'], observed['selection']
+        def unchanged(value, expected):
+            return f'JSON.stringify({value}) === {json.dumps(json.dumps(expected, separators=(",", ":"), ensure_ascii=False))}'
+
+        row_pin = unchanged(rows, context)
+        held = both(opening, row_pin, unchanged(f'geometry({select})', box),
+                    unchanged('viewport()', observed['viewport']))
+        pinned = control_probe(select, held, identity=identity, focused_only=True, exact_edges=True,
+                               selection=True, held_selection=selection)
+        frame(ui, f'focused-{label}', held, f'identify({select}) === {identity}', f'focused({select})',
+              f'unobscured({select})', unchanged('selectionProof()', selection))
+        ui.key('Return', pinned=pinned)
+        redrawn_rows = saved_version_context(select, version, original, layout=False)
+        wait(ui, both(packet_version(version), f'!!({redrawn_rows})'), 'matching-saved-version')
         proof = read_documents(ui, version, label, original=original)
         ui.phase(f'{label}-frame')
         frame(ui, label, proof, f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}')

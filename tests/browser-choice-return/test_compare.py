@@ -142,8 +142,9 @@ class ComparisonTests(unittest.TestCase):
                                  [('changed', 'compact', method, reply) for reply in ('changed', 'same')])
                 self.assertNotEqual(private.call_args_list[0].args[0], private.call_args_list[1].args[0])
                 self.assertEqual(check.call_count, 3)
-                self.assertEqual(len(files), 15)
+                self.assertEqual(len(files), 17)
                 for reply in ('changed', 'same'):
+                    self.assertIn(f'{method}-{reply}-focused-version-one.png', files)
                     self.assertIn(f'{method}-{reply}-focused-version-two.png', files)
                 report = json.loads(files['report.json'])
                 self.assertEqual(report['schema'], 'settings-return-input-v2')

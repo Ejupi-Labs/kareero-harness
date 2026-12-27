@@ -23,13 +23,13 @@ SUBJECTS = {
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
         'index.html': '2168824c2aad19225b30fce6286fbeba7500bcc8f8d74e17aa4e3fdd3d7a662e',
     }),
-    'changed': ('00ec0fc3917df7422d84be91de58c9f943fdf67d', 'b5d17da514c830bb2eca6d3a533da2b45f929569', {
-        'assets/index-BXWfR5KP.js': 'bc20e30298117a07f694b0a9ee8bb7c893b88c59eb8620eaa6f7195f7777e816',
+    'changed': ('04491aa674ddd83096e080c6714739ccf100fb90', '27dbb5c7208c83a8e7559e54c555adabc59c29f6', {
+        'assets/index-DeEkkUAh.js': '27fb11a12b6114fab9215fa31694bfb01de0bcd269cb757fd116abdd167c31f1',
         'assets/index-Cd_mmSy_.css': '27fb50fc0caee1adafd893c9fadb7eeb4c874cf8cabdcde12186566a52b6bb9a',
         'assets/kareero-mark-B3JJ36A4.png': '7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633',
         'assets/vortex-TZ2F-ThR.png': 'ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d',
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
-        'index.html': 'fa15aaeb889260a07be0c7075d80d024ce3262e7b8bf4e6655a46ba50846c770',
+        'index.html': 'ab63777b89c859f390bc06c290b6685e33beb4656f014b3a16e13d241c7d6145',
     }),
 }
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
@@ -181,7 +181,7 @@ def verify_run(product, size, method, folder, revision):
         'size': size, 'renderer': inventory, 'lock': LOCK, 'visits': outcome,
         'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }
-    require(len(files) == 14 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
+    require(len(files) == 16 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
     files['report.json'] = (json.dumps(proof, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
     return files
 

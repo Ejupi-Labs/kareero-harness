@@ -39,7 +39,7 @@ class ReceiptTests(unittest.TestCase):
             'keyCount': 64, 'pointerCount': 0, 'pointerPaths': [],
             'frames': [{'name': name, 'focus': focus, 'focusWithin': True, 'focusUnobscured': True,
                         'scrollX': 0, 'scrollY': index * 36} for index, (name, focus) in enumerate(zip(
-                            visit.FRAMES, ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading',
+                            visit.FRAMES, ('resume-packet', 'saved-version-one', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading',
                                            'workspace-settings', 'check-session', 'workspace-settings'), strict=True))],
         }
         self.image = image(600, 480)
@@ -139,6 +139,8 @@ class ReceiptTests(unittest.TestCase):
 
     def test_new_refusal_categories_are_bound_to_actual_visit_phases(self):
         for phase, reason in (
+            ('version-one-choose', 'settle-bottom-edge'),
+            ('version-one-choose', 'snapshot-viewport-changed'),
             ('version-two-choose', 'settle-bottom-edge'),
             ('version-two-choose', 'snapshot-viewport-changed'),
             ('version-one-read-letter', 'settle-page-overflow'),
@@ -157,9 +159,24 @@ class ReceiptTests(unittest.TestCase):
         self.status('version-two', 'settle-hidden-edge')
         self.assertEqual(stop_label(self.directory), 'version-two-settle-hidden-edge')
 
+    def test_focused_first_version_cannot_be_omitted_reordered_or_substituted(self):
+        self.assertEqual(self.result['frames'][1]['name'], 'focused-version-one')
+        original = json.loads(json.dumps(self.result))
+        for change in ('omit', 'swap', 'wrong-focus'):
+            self.result = json.loads(json.dumps(original))
+            if change == 'omit':
+                del self.result['frames'][1]
+            elif change == 'swap':
+                self.result['frames'][1], self.result['frames'][2] = self.result['frames'][2], self.result['frames'][1]
+            else:
+                self.result['frames'][1]['focus'] = 'saved-version-two'
+            self.record()
+            with self.subTest(change=change), self.assertRaises(ReceiptError):
+                read_case(self.directory, *self.arguments)
+
     def test_focused_second_version_is_required_in_its_exact_frame_position(self):
-        self.assertEqual(self.result['frames'][2]['name'], 'focused-version-two')
-        self.result['frames'][2]['focus'] = 'cover-letter-heading'
+        self.assertEqual(self.result['frames'][3]['name'], 'focused-version-two')
+        self.result['frames'][3]['focus'] = 'cover-letter-heading'
         self.record()
         with self.assertRaises(ReceiptError):
             read_case(self.directory, *self.arguments)

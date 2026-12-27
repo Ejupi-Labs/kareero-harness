@@ -150,7 +150,7 @@ def checked_report(value, product, size, method, reply):
            and all(type(path) is str and path in ('no-focus', 'opener-transfer') for path in paths))
     rows = value['frames']
     return_focus = 'open-connections' if product == 'original' else 'workspace-settings'
-    focus = ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading', return_focus,
+    focus = ('resume-packet', 'saved-version-one', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading', return_focus,
              'check-session' if outcome == 'changed-refused' else 'resume-packet', return_focus)
     insist(type(rows) is list and len(rows) == len(visit.FRAMES))
     for row, name, focused in zip(rows, visit.FRAMES, focus, strict=True):

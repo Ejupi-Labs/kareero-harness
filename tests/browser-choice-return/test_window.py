@@ -145,6 +145,28 @@ for (const [fault, expected] of [
         source = stub.replace('(ARM)', '(' + ARM_POINTER + ')').replace('(FINISH)', '(' + FINISH_POINTER + ')')
         subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
 
+    def test_first_and_second_open_controls_have_distinct_focus_projections(self):
+        from window import FOCUS_FACTS
+        stub = r"""
+const assert = require('node:assert/strict');
+let title = 'Open saved version 1', attached = true, focused = true;
+const active = { matches: selector => selector === '.packet-history button',
+  get textContent() { return title; }, closest: () => attached ? null : {},
+  getBoundingClientRect: () => ({left:10, top:10, right:110, bottom:50, width:100, height:40}),
+  contains: value => value === active };
+const document = { activeElement: active, hasFocus: () => focused,
+  querySelector: () => ({contains: value => value === active}), elementFromPoint: () => active };
+const innerWidth = 600, innerHeight = 480, scrollX = 0, scrollY = 0;
+const matchMedia = () => ({matches:true});
+const observe = () => { FACTS };
+assert.equal(observe().focus, 'saved-version-one');
+title = 'Open saved version 2'; assert.equal(observe().focus, 'saved-version-two');
+title = 'Open saved version 3'; assert.equal(observe(), null);
+title = 'Open saved version 1'; focused = false; assert.equal(observe(), null);
+focused = true; attached = false; assert.equal(observe(), null);
+""".replace('FACTS', FOCUS_FACTS)
+        subprocess.run(['node', '-'], input=stub, text=True, capture_output=True, check=True, timeout=5)
+
     def test_only_exact_scheme_authority_and_ordinary_packaged_asset(self):
         origin = 'kareero-review://application'
         self.assertEqual(asset_path(origin + '/index.html'), 'index.html')
