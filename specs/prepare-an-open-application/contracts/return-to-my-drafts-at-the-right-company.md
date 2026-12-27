@@ -390,3 +390,11 @@ Keep the exact pre-Return inventory, idle note, original form, focused visible a
 Only the live visible successor schedules the two complete saved-note inventories. Require the exact private text, status, employer, privacy, absent editor and progress, original anchors and enabled Edit each time. Preserve the later dirty edit decision and both saved applications. Distinguish the existing state refusals before and after input with finite phase-specific reasons that carry no text or native references. Keep historical receipts readable and restrict every new reason to this step.
 
 Check immediate and delayed visibility, permanent invisibility, changed successor, original returning, renewed busy state, foreign or broken ancestry and failed reads. Assert the exact number of Returns, existing deadlines, unchanged confirmation requirements and rejection of reasons in other phases. No product hooks or timing changes.
+
+## Check the second company without disclosing its contents
+
+An installed first visit saved the private note and two different drafts. A cold read verified the original company, its two drafts and its note. The other company shares the first company's display name. Its single refusal at that moment cannot establish which check failed. The visit remains incomplete.
+
+On that same keyboard route retain four distinct closed reasons for the existing checks. Use `peer-channel` for the unknown application channel, `peer-history` for the empty drafts cue in the scoped history, `peer-content` for detecting private material or either original introduction there, and `peer-note` for the empty private note on the exact opened region. Keep previous `peer` reports readable. Retain all lower-level refusals and require every check before recording `namesake-empty`.
+
+Keep the same two identities, normal actions, order, bounded reads, deadlines, matching rules and success criteria. Add no observation of private text, identity, tree data, counts, timings or additional screenshots to the result. Test each refusal at its own call site, valid and historical reports, nearby invalid spellings and the unchanged complete path. A more precise reason supplies no evidence for the missing company check.
