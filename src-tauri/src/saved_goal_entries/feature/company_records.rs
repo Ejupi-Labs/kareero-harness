@@ -15,7 +15,7 @@ mod commands;
 mod official_page;
 mod open_application;
 mod priorities;
-pub(crate) use application_history::visit_my_application_history;
+pub(crate) use application_history::*;
 pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
