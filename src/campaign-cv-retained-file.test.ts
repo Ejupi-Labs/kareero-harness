@@ -14,6 +14,7 @@ const kinds = ['plain', 'authored'] as const;
 const reviewCommand = 'present_campaign_cv_draft_export';
 const saveCommand = 'save_campaign_cv_draft_export';
 const checkCommand = 'check_campaign_cv_draft_export';
+const previewCommand = 'preview_campaign_cv_layout';
 const stageOrder = 'stage_campaign_cv_order_save', saveOrder = 'save_campaign_cv_order';
 const closes: Array<() => void> = [];
 
@@ -71,6 +72,10 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       if (name === reviewCommand) return present();
       if (name === saveCommand) return save();
       if (name === checkCommand) return check();
+      if (name === previewCommand) {
+        return { ...args!.input as object, paragraphs: structuredClone(current.review.draft.paragraphs),
+          contentDigest: '8'.repeat(64), byteLength: 4157 };
+      }
       if (name === stageOrder) {
         return { request: args!.input, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
       }
@@ -504,7 +509,7 @@ it.each(entries)('keeps already saved or review-only cold file actions on %s', a
 });
 
 
-it.each(entries)('saves the reordered authored revision once and checks that exact file after reopening from %s', async entry => {
+it.each(entries)('compares the saved order and wording after recovering an original Word Save started in %s', async entry => {
   const f = fixture(entry, 'authored'), { host, dispose } = await f.mount(entry);
   const [first, second, third] = f.view.head.order;
   const order = [second, first, third];
@@ -562,24 +567,121 @@ it.each(entries)('saves the reordered authored revision once and checks that exa
     await click(host, 'save-file');
     expect(cvControl(host, 'file-check')).toBeTruthy();
     expect(cvControl(host, 'down-' + second.id).getAttribute('aria-disabled')).toBe('true');
+    const obsoleteCompare = cvControl(host, 'compare-layouts');
+    expect(obsoleteCompare.getAttribute('aria-disabled')).toBe('true');
+    obsoleteCompare.click();
+    expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
     dispose();
 
     f.setCurrent({ ...next, review: { ...next.review, state: 'save_pending', document: null } });
     const reopened = await f.mount(opposite(entry));
+    const editor = reopened.host;
+    const comparison = () => editor.querySelector<HTMLElement>('.campaign-cv-comparison');
+    const hold = () => {
+      const current = cvControl(editor, 'compare-layouts');
+      expect(current.getAttribute('aria-disabled')).toBe('true');
+      current.click(); obsoleteCompare.click();
+      expect(comparison()).toBeNull();
+      expect(f.requests.some(([name]) => name === previewCommand)).toBe(false);
+    };
+    const exactHistory = { ...next.review, state: 'saved' as const, document: receipt.document };
+    const crossed = { ...receipt, document: { ...receipt.document, fileVersionId: fixtureId(853) } };
+    const incomplete = structuredClone(receipt);
+    delete incomplete.document.duplicateOf;
+    const observe = SavedCvReceipts.prototype.observe;
+    const refusals: boolean[] = [];
+    let releaseCheck!: (result: ExportReceipt) => void;
+    const delayedCheck = new Promise<ExportReceipt>(resolve => { releaseCheck = resolve; });
+    const shared = vi.spyOn(SavedCvReceipts.prototype, 'observe').mockImplementation(function (this: SavedCvReceipts, item, entry) {
+      if (item.document?.fileVersionId === crossed.document.fileVersionId) {
+        // Seed the independently recorded history into this actual goal's
+        // shared registry, then pass the conflicting Check through unchanged.
+        expect(observe.call(this, exactHistory)).toBe(true);
+        const accepted = observe.call(this, item, entry);
+        refusals.push(accepted);
+        return accepted;
+      }
+      return observe.call(this, item, entry);
+    });
     try {
-      expect(renderedSections(reopened.host)).toEqual(order.map(ref => ref.id));
-      expect(file(reopened.host).textContent).toContain('Revision 3');
-      f.check.mockResolvedValueOnce(f.receipt);
-      await click(reopened.host, 'file-check');
-      expect(cvControl(reopened.host, 'file-check')).toBeTruthy();
-      expect(cvControl(reopened.host, 'file-saved')).toBeNull();
+      expect(renderedSections(editor)).toEqual(order.map(ref => ref.id));
+      expect(file(editor).textContent).toContain('Revision 3');
+      hold();
+      f.check.mockReturnValueOnce(delayedCheck);
+      await click(editor, 'file-check');
+      hold();
+      releaseCheck(f.receipt);
+      await flushRestore();
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
+      f.check.mockResolvedValueOnce(incomplete);
+      await click(editor, 'file-check');
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
+      f.check.mockResolvedValueOnce(crossed);
+      await click(editor, 'file-check');
+      expect(refusals).toEqual([false]);
+      expect(cvControl(editor, 'file-check')).toBeTruthy();
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
       f.check.mockResolvedValueOnce(receipt);
-      await click(reopened.host, 'file-check');
-      expect(cvControl(reopened.host, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
-      expect(f.requests.slice(2)).toEqual([[reviewCommand, input], [saveCommand, input],
-        [checkCommand, input], [checkCommand, input]]);
+      await click(editor, 'file-check');
+      expect(cvControl(editor, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+      expect(cvControl(editor, 'file-check')).toBeNull();
+      const afterRecovery = [[reviewCommand, input], [saveCommand, input],
+        [checkCommand, input], [checkCommand, input], [checkCommand, input], [checkCommand, input]];
+      expect(f.requests.slice(2)).toEqual(afterRecovery);
+
+      const opener = cvControl(editor, 'compare-layouts');
+      const words = next.review.draft.paragraphs.map(p => p.text);
+      expect(words).toContain(paragraph.text);
+      const readWords = () => [...comparison()!.querySelectorAll('.cv-layout-sheet [data-layout-paragraph]')]
+        .map(row => row.textContent);
+      const open = () => {
+        opener.focus();
+        enter(); enter(false, 'Enter', 'keyup');
+        expect(comparison()).toBeTruthy();
+        expect(comparison()!.contains(document.activeElement)).toBe(true);
+        expect(comparison()!.textContent).toContain('Saved revision 3');
+        expect(readWords()).toEqual(words);
+      };
+      const named = (label: string) => [...comparison()!.querySelectorAll<HTMLButtonElement>('button')]
+        .find(action => action.textContent === label)!;
+      const back = () => {
+        const action = named('Back to CV');
+        action.focus(); action.click();
+        expect(comparison()).toBeNull();
+        expect(document.activeElement).toBe(opener);
+        expect(cvControl(editor, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+        expect(renderedSections(editor)).toEqual(order.map(ref => ref.id));
+      };
+      open();
+      const graphical = [...comparison()!.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+        .find(radio => radio.labels?.[0]?.textContent?.trim() === 'Graphical')!;
+      graphical.click();
+      expect(f.requests.slice(2)).toEqual(afterRecovery);
+      named('Preview layout').click();
+      await flushRestore();
+      expect(readWords()).toEqual(words);
+      expect(comparison()!.querySelector('.cv-layout-columns')).toBeTruthy();
+      expect(f.requests.slice(2)).toEqual([...afterRecovery, [previewCommand, {
+        binding: next.binding, root: next.root, revision: next.head.operation,
+        layout: { profile: 'two_columns_v1', widths: 'equal', startNext: null },
+      }]]);
+      back();
+      const calls = [...f.requests];
+      open(); back();
+      expect(f.requests).toEqual(calls);
       expect(f.save).toHaveBeenCalledTimes(1);
-    } finally { reopened.dispose(); }
+      expect(f.writeOrder).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseCheck(f.receipt);
+      shared.mockRestore();
+      reopened.dispose();
+    }
   } finally { release(); dispose(); }
 });
 
