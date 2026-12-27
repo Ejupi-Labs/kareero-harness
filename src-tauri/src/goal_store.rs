@@ -304,12 +304,17 @@ impl GoalStore {
                 let normalized = normalize_input(CreateGoalInput {
                     id: summary.id.clone(), title: summary.title.clone(), aim: None,
                 }).map_err(&map_error)?;
-                if summary.id != *id || summary.title != normalized.title
-                    || !summary.created_at.ends_with('Z')
-                    || OffsetDateTime::parse(
-                        &summary.created_at,
-                        &time::format_description::well_known::Rfc3339,
-                    ).is_err()
+                let date = &summary.created_at;
+                let calendar = OffsetDateTime::parse(
+                    date,
+                    &time::format_description::well_known::Rfc3339,
+                );
+                if summary.id != *id
+                    || summary.title != normalized.title
+                    || date.as_bytes().get(10) != Some(&b'T')
+                    || !date.ends_with('Z')
+                    || !date.get(17..19).is_some_and(|seconds| seconds <= "59")
+                    || !calendar.is_ok_and(|at| at.unix_timestamp() >= 0)
                 {
                     return Err(unavailable());
                 }
