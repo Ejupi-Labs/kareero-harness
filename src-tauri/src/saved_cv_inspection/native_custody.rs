@@ -1353,8 +1353,20 @@ mod tests {
             snapshot_digest: "d".repeat(64),
         };
         let tx = db.transaction().unwrap();
-        advance(&tx, profile.generation, &original, ReservationPhase::Unpublished).unwrap();
-        advance(&tx, profile.generation, &original, ReservationPhase::PublicationFenced).unwrap();
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::Unpublished,
+        )
+        .unwrap();
+        advance(
+            &tx,
+            profile.generation,
+            &original,
+            ReservationPhase::PublicationFenced,
+        )
+        .unwrap();
         complete(&tx, profile.generation, &original, &proof).unwrap();
         tx.commit().unwrap();
         let (phase, completed, digest) = publication_row(&db);
@@ -1365,20 +1377,27 @@ mod tests {
             original.requested_configuration,
         );
         let install = |payload: &str| {
-            assert_eq!(db.execute(
-                "UPDATE inspection_reservations SET payload=?1,digest=?2 WHERE ordinal=1",
-                params![payload, sha256(payload.as_bytes())],
-            ).unwrap(), 1);
+            assert_eq!(
+                db.execute(
+                    "UPDATE inspection_reservations SET payload=?1,digest=?2 WHERE ordinal=1",
+                    params![payload, sha256(payload.as_bytes())],
+                )
+                .unwrap(),
+                1
+            );
         };
         install(&claimed);
         let operation = &original.request.operation_id;
         assert_eq!(recorded_reservation(&db, operation).unwrap(), original);
-        assert_eq!(publication_row(&db), (phase, claimed.clone(), sha256(claimed.as_bytes())));
+        assert_eq!(
+            publication_row(&db),
+            (phase, claimed.clone(), sha256(claimed.as_bytes()))
+        );
         assert!(recorded_reservation(&db, "another-operation").is_err());
         for malformed in [
             claimed.replace(&digest, &"a".repeat(64)),
             claimed.replace(&original.requested_configuration, &"e".repeat(64)),
-            claimed.replace(""witness":13", ""witness":11"),
+            claimed.replace(r#""witness":13"#, r#""witness":11"#),
             claimed.replace(&id.to_string(), &Uuid::nil().to_string()),
         ] {
             install(&malformed);
