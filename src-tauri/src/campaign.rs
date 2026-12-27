@@ -5,6 +5,7 @@ use crate::{
     vacancy_assessment::matching::MatchingPlan,
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+pub(crate) mod activity;
 pub mod browser;
 pub(crate) mod gmail_candidates;
 mod job_posting;
@@ -25,6 +26,9 @@ pub use verify::application_channel;
 mod advance;
 mod verify;
 pub(crate) mod worker;
+#[cfg(test)]
+#[path = "campaign/activity/tests.rs"]
+mod activity_tests;
 
 use crate::vacancy_assessment;
 use provider_connections::{
