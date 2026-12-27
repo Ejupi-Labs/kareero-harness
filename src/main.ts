@@ -899,19 +899,22 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function leaveSettings() {
     if (!isSettingsRoute(route)) return;
     const { from, focus, entry } = route;
+    const fromWorkspaceSettings = from.kind === 'agent' && !route.direct && focus === 'nav-settings';
     if (from.kind === 'agent' || from.kind === 'agent-tool') {
       const session = entry?.move('enter_person_agent');
       from.entry = from.kind === 'agent' ? session : session?.move(from.tool.kind === 'panta' ? 'enter_agent_panta_search' : 'suspend_person_agent_view');
     }
     epoch++;
     route = from;
-    if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
+    if (fromWorkspaceSettings) delete from.view.returnFocus;
+    else if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
       void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
       return;
     }
     if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
     else render(focus ?? 'nav-settings');
+    if (fromWorkspaceSettings && route === from) restoreFocus('nav-settings');
     if (from.kind === 'today') void loadToday();
   }
 

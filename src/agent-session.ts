@@ -1812,14 +1812,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }, check);
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
-    if (snapshot && view.returnFocus) {
+    // Settings can restore its own focus before this read completes. The
+    // pending Browser choice still has to match before we use its packet.
+    if (snapshot && current && (view.returnFocus || view.returnPacketVacancy)) {
       const returnedPacket = view.returnPacketVacancy;
       const currentChoice = selected(snapshot);
       const matches = !returnedPacket || !!currentChoice && sameSummary(returnedPacket, currentChoice);
       if (!matches) {
         if (view.handback?.kind === 'use_reviewed_packet') delete view.handback;
         setStatus('The previously selected Browser listing is no longer the current choice for this session.');
-      } else if (doc.activeElement === title) focusKey(view.returnFocus);
+      } else if (view.returnFocus && doc.activeElement === title) focusKey(view.returnFocus);
       delete view.returnPacketVacancy;
       delete view.returnFocus;
     }
