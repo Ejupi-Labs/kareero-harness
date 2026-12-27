@@ -82,10 +82,13 @@ function lead(value: unknown): value is Lead {
 function verification(value: unknown): value is Verification {
   return object(value) && text(value.sourceUrl, 2048) && text(value.status, 50);
 }
+function attemptStatus(value: unknown): value is keyof typeof attemptStates {
+  return typeof value === 'string' && Object.hasOwn(attemptStates, value);
+}
 function attempt(value: unknown): value is Attempt {
   return object(value) && isGoalId(value.operationId) && integer(value.startedAt, 1, 253402300799)
     && (value.revision === undefined || integer(value.revision, 1))
-    && typeof value.status === 'string' && Object.hasOwn(attemptStates, value.status) && list(value.leads, 20, lead)
+    && attemptStatus(value.status) && list(value.leads, 20, lead)
     && (value.postings === undefined || list(value.postings, 20, verification));
 }
 function campaign(value: unknown): value is Campaign {
@@ -179,13 +182,13 @@ export function createOnlineDiscovery(call: Invoke = invoke) {
       if (reply.status !== 'authorized' || reply.campaignId !== review.campaignId
           || reply.revision !== 1 || !integer(reply.nextDue, 1)) throw new Error('Campaign authorization was not confirmed');
     },
-    async run(goalId: string, item: Campaign, requestId: string) {
+    async run(goalId: string, item: Campaign, requestId: string): Promise<keyof typeof attemptStates | 'idle'> {
       const reply = await send(goalId, 'run_due', {
         version: 1, requestId, campaignId: item.campaignId, expectedRevision: item.revision, expectedDue: item.nextDue,
       });
       if (reply.status === 'idle') return 'idle';
       if (reply.operationId !== requestId || reply.campaignId !== item.campaignId || reply.revision !== item.revision
-          || typeof reply.status !== 'string' || !Object.hasOwn(attemptStates, reply.status)) {
+          || !attemptStatus(reply.status)) {
         throw new Error('Campaign run was not confirmed');
       }
       return reply.status;

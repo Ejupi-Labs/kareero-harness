@@ -120,6 +120,8 @@ it.each([
   [{ ...attempt, operationId: id(8) }, 'unconfirmed'],
   [{ ...attempt, campaignId: id(8) }, 'unconfirmed'],
   [{ ...attempt, revision: 2 }, 'unconfirmed'],
+  [{ ...attempt, status: 'finished' }, 'unconfirmed'],
+  [{ ...attempt, status: 'constructor' }, 'unconfirmed'],
   [{ status: 'completed' }, 'unconfirmed'],
 ])('returns only the bounded outcome for %j', async (reply, outcome) => {
   const test = visit();
