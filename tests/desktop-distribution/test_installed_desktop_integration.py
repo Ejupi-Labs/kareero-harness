@@ -196,15 +196,16 @@ class IntegratedVisitControls(unittest.TestCase):
         workflow = (DRIVER.parents[1] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
         firefox = workflow.split('elif [ "$INSTALLED_VISIT" = firefox ]', 1)[1].split('Unexpected installed visit', 1)[0]
         reviewed = expected_pins()
-        for (key, earlier, current), variable in zip(PAIRED_PINS[:2], ('extension_revision', 'extension_tree'), strict=True):
+        for (key, *earlier, current), variable in zip(PAIRED_PINS[:2], ('extension_revision', 'extension_tree'), strict=True):
             with self.subTest(variable=variable):
                 self.assertEqual(re.findall(rf"^\s*{variable}=([0-9a-f]{{40}})$", firefox, re.MULTILINE), [current])
                 self.assertEqual(reviewed[key], current)
-                self.assertNotIn(earlier, firefox)
-        for key, earlier, current in PAIRED_PINS[2:]:
+                for retired in earlier:
+                    self.assertNotIn(retired, firefox)
+        for key, *earlier, current in PAIRED_PINS[2:]:
             with self.subTest(key=key):
                 self.assertEqual(reviewed[key], current)
-                self.assertNotEqual(reviewed[key], earlier)
+                self.assertNotIn(reviewed[key], earlier)
         self.assertIn('= "$extension_revision"', firefox)
         self.assertIn('= "$extension_tree"', firefox)
         self.assertIn('-OutputDirectory "$output/paired" -FirefoxDelivery', firefox)
