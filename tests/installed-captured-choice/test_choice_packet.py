@@ -257,6 +257,21 @@ class ChoicePacketControls(unittest.TestCase):
             packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
         window.key.assert_not_called()
 
+    def test_first_indexed_bridge_refusal_prevents_activation(self):
+        from choice_owners import BRIDGE_FAILURES, OWNER_IDENTITY, OwnerFailure
+
+        before = saved_rows(heading=False)
+        for reason in (*BRIDGE_FAILURES, OWNER_IDENTITY):
+            with self.subTest(reason=reason):
+                window = Mock()
+                window.wait.return_value = before
+                with patch.object(packet, 'verify_indexed_history', side_effect=OwnerFailure(reason)) as indexed:
+                    with self.assertRaisesRegex(CheckFailure, '^' + reason + '$'):
+                        packet.open_version(window, 2, (2, 1), TIMES, selected_version=2, indexed_restore=True)
+                    indexed.assert_called_once_with(window, TIMES)
+                window.key.assert_not_called()
+                window.snapshot.assert_not_called()
+
     def test_a_focus_change_during_the_indexed_read_cancels_return(self):
         before = saved_rows(heading=False)
         moved = saved_rows(heading=False)

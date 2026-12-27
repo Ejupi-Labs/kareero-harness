@@ -310,26 +310,74 @@ class NativeFailureAttribution(unittest.TestCase):
             self.assert_refusal(subject.OWNER_WINDOW, lambda: subject.verify_indexed_history(owned, TIMES))
             launch.assert_not_called()
 
-    def test_owned_reciprocal_webkit_projection_passes_and_crossed_returns_stop(self):
+    def test_owned_reciprocal_projection_uses_both_frozen_checks_in_order(self):
         dependencies, _, _ = native_fixture(embedded=True)
-        with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
+        calls = []
+
+        class MeasuredBridge(dependencies[-1]):
+            def observe(self, *args):
+                calls.append('initial')
+                return super().observe(*args)
+
+            def verify(self, *args):
+                calls.append('final')
+                return super().verify(*args)
+
+        with patch.object(subject, 'native_dependencies', return_value=(*dependencies[:-1], MeasuredBridge)), \
+                patch.object(os, 'geteuid', return_value=1000):
             self.assertIsNotNone(subject.prove_owners(subject.capture_native(100, '10', PrivateReads().owners()), TIMES))
-        for fault in ('foreign', 'same-identity', 'wrong-application', 'another-child'):
+        self.assertEqual(calls, ['initial', 'final'])
+
+    def test_bridge_refuses_the_first_specific_condition(self):
+        for fault, reason in (
+                ('shape', subject.BRIDGE_SHAPE), ('foreign', subject.BRIDGE_PROCESS),
+                ('wrong-host', subject.BRIDGE_HOST), ('same-identity', subject.BRIDGE_REPEAT),
+                ('same-parent-alias', subject.BRIDGE_PARENT_ALIAS),
+                ('foreign-sender', subject.BRIDGE_SENDER), ('wrong-application', subject.BRIDGE_INITIAL),
+                ('another-child', subject.BRIDGE_INITIAL), ('nested-identity', subject.OWNER_IDENTITY),
+                ('changed-final-identity', subject.BRIDGE_IDENTITY_CHANGED), ('changed-final-state', subject.BRIDGE_FINAL)):
             with self.subTest(fault=fault):
                 dependencies, nodes, _ = native_fixture(embedded=True)
                 returned = nodes['returned']
-                if fault == 'foreign':
+                pane = returned.children[0]
+                forward = returned.parent.children[0]
+                reads = PrivateReads()
+                if fault == 'shape':
+                    forward.role = 'section'
+                elif fault == 'foreign':
                     returned.pid = 102
-                elif fault == 'same-identity':
-                    returned.path = '/forward'
+                elif fault == 'wrong-host':
+                    forward.get_parent = Mock(side_effect=[returned.parent, returned])
+                elif fault in ('same-identity', 'same-parent-alias'):
+                    returned.path = forward.path
+                    if fault == 'same-parent-alias':
+                        returned.app.bus_name = 'example.Toolkit.WebProcess-42'
+                elif fault == 'foreign-sender':
+                    returned.app.bus_name = ':1.12'
+                    reads.credits[':1.12'] = (101, 1000, '11')
                 elif fault == 'wrong-application':
                     returned.other_application = True
-                else:
+                elif fault == 'another-child':
                     returned.children.append(Native('/different', 'scroll pane', pid=101))
-                with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
-                    self.assert_refusal(subject.OWNER_BRIDGE, lambda: subject.capture_native(100, '10', PrivateReads().owners()))
-                if fault == 'foreign':
+                elif fault == 'nested-identity':
+                    returned.app.bus_name = ':1.30'
+                    # Also invalid at the frozen check, which must not run.
+                    returned.other_application = True
+
+                class MeasuredBridge(dependencies[-1]):
+                    def observe(self, *args):
+                        super().observe(*args)
+                        if fault == 'changed-final-identity':
+                            returned.path = '/changed_after_first_check'
+                        elif fault == 'changed-final-state':
+                            returned.flags = {'VISIBLE'}
+
+                with patch.object(subject, 'native_dependencies', return_value=(*dependencies[:-1], MeasuredBridge)), \
+                        patch.object(os, 'geteuid', return_value=1000):
+                    self.assert_refusal(reason, lambda: subject.capture_native(100, '10', reads.owners()))
+                if fault in ('foreign', 'same-parent-alias', 'foreign-sender', 'nested-identity'):
                     self.assertEqual(returned.flushes, 0)
+                    self.assertIs(pane.parent, returned)
 
     def test_native_first_failed_operations_are_closed_and_ordered(self):
         for fault, reason in (('roots', subject.OWNER_ROOTS), ('owner', subject.OWNER_DESCENDANT),

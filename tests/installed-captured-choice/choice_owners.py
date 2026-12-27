@@ -29,11 +29,24 @@ OWNER_STATE = 'choice-packet-history-owner-state'
 OWNER_GEOMETRY = 'choice-packet-history-owner-geometry'
 OWNER_FINAL = 'choice-packet-history-owner-final'
 OWNER_BRIDGE = 'choice-packet-history-owner-bridge'
+BRIDGE_SHAPE = OWNER_BRIDGE + '-shape'
+BRIDGE_PROCESS = OWNER_BRIDGE + '-process'
+BRIDGE_HOST = OWNER_BRIDGE + '-host'
+BRIDGE_REPEAT = OWNER_BRIDGE + '-repeat'
+BRIDGE_PARENT_ALIAS = OWNER_BRIDGE + '-parent-alias'
+BRIDGE_SENDER = OWNER_BRIDGE + '-sender'
+BRIDGE_INITIAL = OWNER_BRIDGE + '-initial'
+BRIDGE_IDENTITY_CHANGED = OWNER_BRIDGE + '-identity-changed'
+BRIDGE_FINAL = OWNER_BRIDGE + '-final'
+BRIDGE_FAILURES = frozenset({
+    BRIDGE_SHAPE, BRIDGE_PROCESS, BRIDGE_HOST, BRIDGE_REPEAT, BRIDGE_PARENT_ALIAS,
+    BRIDGE_SENDER, BRIDGE_INITIAL, BRIDGE_IDENTITY_CHANGED, BRIDGE_FINAL,
+})
 OWNER_FAILURES = frozenset({
     OWNER_READ, OWNER_BINDING, OWNER_CHANGED, OWNER_WINDOW, OWNER_START, OWNER_DEADLINE, OWNER_ENVELOPE,
     OWNER_IMPORT, OWNER_ROOTS, OWNER_DESCENDANT, OWNER_IDENTITY, OWNER_TRAVERSAL, OWNER_CHILD,
     OWNER_TEXT, OWNER_STATE, OWNER_GEOMETRY, OWNER_FINAL, OWNER_BRIDGE,
-})
+}) | BRIDGE_FAILURES
 MAX_NODES, MAX_DEPTH, MAX_TEXT = 2200, 55, 14000
 BUTTONS = {'button', 'push button'}
 LABEL_ROLES = {'label', 'paragraph', 'section-text', 'static', 'text', 'time'}
@@ -438,7 +451,7 @@ class OwnedBridgeReference:
 
     def __init__(self, node, identify):
         self.node, self.identify = node, identify
-        self.key = identify(node, OWNER_BRIDGE)
+        self.key = identify(node)
 
     def __eq__(self, other):
         return isinstance(other, OwnedBridgeReference) and self.key == other.key
@@ -487,16 +500,20 @@ def capture_native(pid, generation, owners):
     root_count, (root_path, root_node) = owned_roots(OWNER_ROOTS)
     bridge = bridge_type(pid, at)
 
-    def identity(node, reason=OWNER_IDENTITY):
+    def reference(node, reason):
         with operation(reason):
             raw, path = node.app.bus_name, node.path
             require(type(path) is str and len(path) <= 180 and re.fullmatch(r'(?:/[A-Za-z0-9_]+)+', path), reason)
             pid = process(node, reason)
-            return owners.bind(raw, pid), path
+            return (owners.bind(raw, pid), path), raw
+
+    def identity(node, reason=OWNER_IDENTITY):
+        return reference(node, reason)[0]
 
     observed, nodes, seen = {}, {}, set()
     states = ('VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'EDITABLE', 'BUSY')
     bridge_pin = None
+    bridge_inspection = BRIDGE_INITIAL
 
     def process(node, reason=OWNER_DESCENDANT):
         with operation(reason):
@@ -526,23 +543,33 @@ def capture_native(pid, generation, owners):
                 require(same_reference(returned, parent, OWNER_CHILD) and
                         node.get_index_in_parent() == path[-1], OWNER_CHILD)
                 return
-        with operation(OWNER_BRIDGE):
-            require(bridge_pin is None and path[-1] == 0 and parent.getRoleName() == 'filler', OWNER_BRIDGE)
-            embedded = process(node, OWNER_BRIDGE)
-            require(embedded != pid and process(parent, OWNER_BRIDGE) == embedded and
-                    process(returned, OWNER_BRIDGE) == embedded, OWNER_BRIDGE)
+        with operation(BRIDGE_SHAPE):
+            require(bridge_pin is None and path[-1] == 0 and parent.getRoleName() == 'filler', BRIDGE_SHAPE)
+        with operation(BRIDGE_PROCESS):
+            embedded = process(node, BRIDGE_PROCESS)
+            require(embedded != pid and process(parent, BRIDGE_PROCESS) == embedded and
+                    process(returned, BRIDGE_PROCESS) == embedded, BRIDGE_PROCESS)
+        with operation(BRIDGE_HOST):
             host_path = path[:-2]
-            require(host_path in nodes, OWNER_BRIDGE)
+            require(host_path in nodes, BRIDGE_HOST)
             host = nodes[host_path][0]
-            require(same_reference(parent.get_parent(), host, OWNER_BRIDGE) and process(host, OWNER_BRIDGE) == pid,
-                    OWNER_BRIDGE)
-            handles = tuple(identity(member, OWNER_BRIDGE) for member in (host, parent, returned, node))
-            require(len(set(handles)) == 4 and handles[2] not in seen and handles[1][0] == handles[2][0] == handles[3][0],
-                    OWNER_BRIDGE)
-            forward, peer, pane = (OwnedBridgeReference(member, identity) for member in (parent, returned, node))
+            require(same_reference(parent.get_parent(), host, BRIDGE_HOST) and process(host, BRIDGE_HOST) == pid,
+                    BRIDGE_HOST)
+        with operation(BRIDGE_REPEAT):
+            refs = tuple(reference(member, BRIDGE_REPEAT) for member in (host, parent, returned, node))
+            handles = tuple(key for key, _ in refs)
+            if handles[1] == handles[2] and refs[1][1] != refs[2][1]:
+                raise OwnerFailure(BRIDGE_PARENT_ALIAS)
+            require(len(set(handles)) == 4 and handles[2] not in seen, BRIDGE_REPEAT)
+        require(handles[1][0] == handles[2][0] == handles[3][0], BRIDGE_SENDER)
+        with operation(BRIDGE_INITIAL):
+            def identify_bridge(member):
+                return identity(member, bridge_inspection)
+
+            forward, peer, pane = (OwnedBridgeReference(member, identify_bridge) for member in (parent, returned, node))
             bridge.observe(pane, forward, peer, path[-1])
-            bridge_pin = handles
-            return handles
+        bridge_pin = handles
+        return handles
 
     def walk(path, node, parent=None):
         require(node is not None and len(nodes) < MAX_NODES and len(path) <= MAX_DEPTH + 1, OWNER_TRAVERSAL)
@@ -630,11 +657,14 @@ def capture_native(pid, generation, owners):
                         row['tags'] = tuple(item for item in attributes if item.startswith('tag:'))
     require(len(frames) == 1 and inside(history, frames[0]) and
             nodes[frames[0]][1]['name'] == 'Kareero', OWNER_BINDING)
-    with operation(OWNER_BRIDGE):
-        if bridge_pin is not None:
+    if bridge_pin is not None:
+        with operation(BRIDGE_IDENTITY_CHANGED):
             host, forward, returned, pane = bridge.edge
             require(all(ref.key in seen for ref in (host, forward, pane)) and returned.key not in seen and
-                    tuple(identity(ref.node, OWNER_BRIDGE) for ref in bridge.edge) == bridge_pin, OWNER_BRIDGE)
+                    tuple(identity(ref.node, BRIDGE_IDENTITY_CHANGED) for ref in bridge.edge) == bridge_pin,
+                    BRIDGE_IDENTITY_CHANGED)
+        bridge_inspection = BRIDGE_FINAL
+        with operation(BRIDGE_FINAL):
             bridge.verify([host, forward, pane])
     final_count, (final_path, final_node) = owned_roots(OWNER_FINAL)
     with operation(OWNER_FINAL):

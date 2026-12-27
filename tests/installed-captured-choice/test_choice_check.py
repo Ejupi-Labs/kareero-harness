@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import choice_check as check
+from choice_owners import BRIDGE_FAILURES, OWNER_BRIDGE
 from choice_inputs import DRIVER, HELPERS, SOURCES, inventory
 
 
@@ -44,6 +45,16 @@ class ComparisonChecks(unittest.TestCase):
                                                            self.pins, 0))
         report = self.visit(8)
         self.assertIsNone(check.checked_result(report | {'reason': 'unexpected text'}, self.pins, 0))
+
+    def test_restored_visit_reports_only_a_closed_first_bridge_reason(self):
+        prefix = check.STEPS.index('same-agent-choice-restored') + 1
+        report = self.visit(prefix)
+        for reason in (*BRIDGE_FAILURES, OWNER_BRIDGE):
+            with self.subTest(reason=reason):
+                refused = report | {'reason': reason, 'outcome': 'INCOMPLETE'}
+                self.assertEqual(check.checked_result(refused, self.pins, 0), refused)
+                self.assertIsNone(check.checked_result(refused | {'reason': reason + ': private'}, self.pins, 0))
+                self.assertIsNone(check.checked_result(refused | {'outcome': 'PASS'}, self.pins, 0))
 
     def test_a_crossed_identity_missing_return_or_duplicate_selection_cannot_pass(self):
         original = self.visit(len(check.STEPS))
