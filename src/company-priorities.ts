@@ -51,6 +51,7 @@ export function mountCompanyPriorities(options: Options) {
   let active: Operation | null = null;
   let view: PriorityView | undefined;
   let rereadForDraft: PriorityView | undefined;
+  let unreadBasis = false;
   let pending: string | null = null;
   const submitted = new Set<string>();
   let editor: PriorityEditor | undefined;
@@ -198,6 +199,7 @@ export function mountCompanyPriorities(options: Options) {
     } else if (!active) {
       const retry = button(doc, 'Read current priorities', () => { void read(retry); });
       content.append(retry);
+      destination = retry;
     }
     if (move) focus(destination);
   }
@@ -266,6 +268,13 @@ export function mountCompanyPriorities(options: Options) {
 
   async function read(trigger?: HTMLButtonElement) {
     if (!live() || active) return;
+    // The native read may already have changed the basis for Review even
+    // when the reply is lost. Keep the form until its owner decides to leave.
+    if (screen === 'edit') {
+      unreadBasis = true;
+      rereadForDraft = undefined;
+      needsRead = true;
+    }
     const token = start('read');
     const restore = trigger && captureFocus(trigger);
     trigger?.setAttribute('aria-disabled', 'true');
@@ -283,6 +292,7 @@ export function mountCompanyPriorities(options: Options) {
           tell('The save is unconfirmed.');
           return;
         }
+        unreadBasis = false;
         if (result.assessment.criteriaRevision !== view.assessment.criteriaRevision
           || result.assessment.evidenceRevision !== view.assessment.evidenceRevision
           || !sameOfficial(view.official, result.official)) {
@@ -298,6 +308,7 @@ export function mountCompanyPriorities(options: Options) {
         return;
       }
       view = result;
+      unreadBasis = false;
       needsRead = false;
       tell(pending ? 'The save is unconfirmed.' : '');
       showCurrent(restore?.());
@@ -310,7 +321,7 @@ export function mountCompanyPriorities(options: Options) {
   }
 
   function edit(next: EditorIntent) {
-    if (!live() || !view || active || pending) return;
+    if (!live() || !view || unreadBasis || active || pending) return;
     changeScreen('edit');
     intent = next;
     draft = 0;
@@ -532,6 +543,7 @@ export function mountCompanyPriorities(options: Options) {
     pending = null;
     if (outcome.kind === 'saved') {
       view = outcome.view;
+      unreadBasis = false;
       rereadForDraft = undefined;
       dirty = false;
       needsRead = false;
@@ -552,7 +564,7 @@ export function mountCompanyPriorities(options: Options) {
       tell('Change saved.');
       return;
     }
-    needsRead = outcome.kind === 'stale';
+    needsRead = unreadBasis || outcome.kind === 'stale';
     if (screen === 'edit' && editor) {
       restoreEditor();
       // Keep the retired review mounted while somebody may still be reading it.
@@ -569,7 +581,8 @@ export function mountCompanyPriorities(options: Options) {
   function clearDraft() {
     // The verified reread is already the native basis. The old view only
     // remains authoritative for displaying the draft until its decision.
-    if (rereadForDraft) view = rereadForDraft;
+    if (unreadBasis) view = undefined;
+    else if (rereadForDraft) view = rereadForDraft;
     rereadForDraft = undefined;
     editor = undefined;
     intent = undefined;
