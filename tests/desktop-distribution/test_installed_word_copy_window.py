@@ -1139,3 +1139,66 @@ class PacketWindow(unittest.TestCase):
         open_reader.assert_called_once_with(journey, packet, IDENTITY)
         choose.assert_called_once_with(journey, packet, folder, 'check')
         self.assertEqual(timeline, ['reader', 'check'])
+
+
+class FirstWordCopyTreeControls(unittest.TestCase):
+    def setUp(self):
+        self.packet = saved_cv_packet()
+        self.folder = Path('/synthetic/home/word-copy')
+        self.viewport = (0, 0, 800, 600)
+        self.app = Mock(process=SimpleNamespace(pid=43), campaign_ancestry=None, campaign_document_ancestry=None)
+        self.journey = actor.cv.Journey(self.app, Mock())
+        self.journey.key = Mock()
+        self.cancel = Mock()
+        self.frame = [row('application', None, 'application'), row('window', 'application', 'frame', 'Kareero')]
+
+    def test_first_reader_tree_refuses_before_input_and_never_resamples(self):
+        for fault, detail in (('acquisition', 'acquisition'), ('recheck', 'recheck'), ('hidden', 'extra-window-hidden'),
+                              ('showing', 'extra-window-showing'), ('ancestry', 'ancestry'), ('projection', 'projection')):
+            with self.subTest(fault=fault):
+                self.app.snapshot.reset_mock(side_effect=True)
+                self.journey.ancestry = None
+                if fault in ('acquisition', 'recheck'):
+                    self.app.snapshot.side_effect = actor.WindowFailure(
+                        'today-tree' if fault == 'acquisition' else 'campaign-draft-tree-recheck-content')
+                else:
+                    tree = list(self.frame)
+                    if fault in ('hidden', 'showing'):
+                        tree.append(row('extra', 'application', 'dialog',
+                                        states={'VISIBLE', 'SHOWING'} if fault == 'showing' else set()))
+                    elif fault == 'ancestry':
+                        self.journey.ancestry = ('wrong retained frame',)
+                    else:
+                        tree[1] = dict(tree[1], parent=None)
+                    self.app.snapshot.return_value = (tree, self.viewport)
+                with self.assertRaisesRegex(actor.WindowFailure, '^word-copy-tree-reader-' + detail + '$'):
+                    actor.copy_from_packet(self.journey, self.packet, self.folder, self.cancel)
+                self.assertEqual(self.app.snapshot.call_count, 1)
+                self.journey.key.assert_not_called()
+                self.cancel.assert_not_called()
+
+    def test_cancel_result_tree_failure_preserves_the_single_native_cancellation(self):
+        control = row('save', 'window', 'push button', actor.SAVE)
+        control['states'].add('FOCUSED')
+        self.app.snapshot.side_effect = [([*self.frame, control], self.viewport)] * 4 + [
+            actor.WindowFailure('campaign-draft-tree-recheck-state'),
+        ]
+        with (patch.object(actor, 'open_copy_panel'),
+              patch.object(actor, 'copy_panel', side_effect=lambda tree, packet: tree),
+              patch.object(actor.gtk, 'pin_main'), patch.object(actor.gtk, 'choose_folder') as chooser,
+              self.assertRaisesRegex(actor.WindowFailure, '^word-copy-tree-cancel-result-recheck$')):
+            actor.copy_from_packet(self.journey, self.packet, self.folder, self.cancel)
+        chooser.assert_called_once_with(self.app, 'cancel', self.packet.packet_id, self.packet.document.filename, self.folder)
+        self.journey.key.assert_called_once_with('Return')
+        self.assertEqual(self.app.snapshot.call_count, 5)
+        self.cancel.assert_not_called()
+
+    def test_save_and_cold_check_keep_the_historical_tree_refusal(self):
+        for action in ('save', 'check'):
+            with self.subTest(action=action):
+                self.app.snapshot.reset_mock()
+                self.app.snapshot.side_effect = actor.WindowFailure('today-tree')
+                with self.assertRaisesRegex(actor.WindowFailure, '^campaign-tree$'):
+                    actor.use_chooser(self.journey, self.packet, self.folder, action)
+                self.app.snapshot.assert_called_once_with(today=True, interactive=True)
+                self.journey.key.assert_not_called()

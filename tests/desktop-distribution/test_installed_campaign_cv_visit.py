@@ -412,3 +412,48 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
+class FirstWordCopyTreeReceiptControls(unittest.TestCase):
+    def test_tree_diagnostics_require_the_exact_first_copy_receipt(self):
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            progress = visit.Progress(mode)
+            bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+            for stage in ('reader', 'details', 'panel', 'cancel-opener', 'cancel-result', 'save', 'check'):
+                for guard in ('acquisition', 'recheck', 'projection', 'ancestry', 'document', 'extra-window-hidden',
+                              'extra-window-showing', 'unknown'):
+                    reason = f'word-copy-tree-{stage}-{guard}'
+                    for length in (bound - 1, bound, bound + 1):
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        with self.subTest(mode=mode, reason=reason, length=length):
+                            report = visit.result(pins, progress, passed=False)
+                            accepted = mode == 'word-copy' and length == bound and stage not in ('save', 'check') and guard != 'unknown'
+                            self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                            if accepted:
+                                visit.validate_result(report, pins, 1)
+                            else:
+                                with self.assertRaises(RuntimeError):
+                                    visit.validate_result(dict(report, reason=reason), pins, 1)
+            progress.phases = list(progress.expected[:bound])
+            progress.reason = 'campaign-tree'
+            visit.validate_result(visit.result(pins, progress, passed=False), pins, 1)
+
+    def test_first_copy_tree_failure_survives_later_window_retirement_failure(self):
+        from installed_word_copy_window import FirstCopyTreeFailure
+
+        desktop, app = MagicMock(), Mock()
+        desktop.__enter__.return_value = desktop
+        launched = desktop.launch.return_value
+        launched.__enter__.return_value = app
+        launched.__exit__.side_effect = visit.windows.WindowFailure('application-retirement')
+        desktop.__exit__.side_effect = visit.windows.WindowFailure('window-manager-retirement')
+        first = FirstCopyTreeFailure('details', 'recheck')
+        with patch.object(visit.windows, 'Desktop', return_value=desktop), self.assertRaises(FirstCopyTreeFailure) as caught:
+            visit.app_session('launcher', 'digest', Mock(), Mock(side_effect=first))
+        self.assertIs(caught.exception, first)
+        app.close.assert_not_called()
+        launched.__exit__.assert_called_once()
+        desktop.__exit__.assert_called_once()
