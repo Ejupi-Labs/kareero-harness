@@ -24,15 +24,24 @@ import published_save_records
 class StagedObserverImports(unittest.TestCase):
     def test_observers_import_reservation_with_only_their_staged_helpers(self):
         source = Path(__file__).resolve().parent
-        for runner, inventory, entry in (
-            ("qualify.sh", account_bootstrap.ORIGINAL, "observe"),
-            ("qualify_bound.sh", account_bootstrap.BOUND, "bound_reservation"),
+        claim = "bound_launch_claim.py"
+        self.assertEqual(account_bootstrap.CLAIM_BOUND - account_bootstrap.BOUND, {claim})
+        self.assertLess(account_bootstrap.BOUND, account_bootstrap.CLAIM_BOUND)
+        for runner, inventory, entry, extension in (
+            ("qualify.sh", account_bootstrap.ORIGINAL, "observe", False),
+            ("qualify_bound.sh", account_bootstrap.BOUND, "bound_reservation", False),
+            ("qualify_bound.sh", account_bootstrap.CLAIM_BOUND, "bound_reservation", True),
         ):
-            with self.subTest(runner=runner), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(runner=runner, extension=extension), tempfile.TemporaryDirectory() as directory:
                 script = (source / runner).read_text(encoding="utf-8")
                 loop = re.search(r"^for helper in ([^;]+); do$", script, re.MULTILINE)
                 self.assertIsNotNone(loop)
-                names = set(loop.group(1).replace("\\", "").split())
+                names = set(loop.group(1).replace(chr(92), "").split())
+                self.assertNotIn(claim, names)
+                if extension:
+                    self.assertIn('if [[ ${#selector[@]} == 1 ]]; then\n', script)
+                    self.assertIn('stage_helper bound_launch_claim.py "$fixed/helpers/bound_launch_claim.py" 0444', script)
+                    names.add(claim)
                 staged = Path(directory)
                 self.assertEqual(names, {name for name in inventory if name.endswith(".py")})
                 for name in names:
@@ -41,16 +50,52 @@ class StagedObserverImports(unittest.TestCase):
                     (staged / "bound-source").touch()
                 self.assertEqual({path.name for path in staged.iterdir()}, inventory)
 
-                # Both entries can defer importing first_reservation until later in the visit.
+                modules = [entry, "first_reservation"]
+                if entry == "bound_reservation":
+                    modules.extend(("bound_recorded_snapshot", "bound_receipt"))
+                if extension:
+                    modules.append("bound_launch_claim")
+                forbidden = ((account_bootstrap.ORIGINAL | account_bootstrap.CLAIM_BOUND) - inventory)
                 command = (
-                    "import importlib, sys; sys.path.append(sys.argv[1]); "
-                    "importlib.import_module(sys.argv[2]); import first_reservation"
+                    "import importlib, importlib.util, sys; sys.path.append(sys.argv[1]); "
+                    "modules, forbidden = sys.argv[2:]; "
+                    "[importlib.import_module(name) for name in modules.split(',')]; "
+                    "assert all(importlib.util.find_spec(name) is None for name in forbidden.split(','))"
                 )
                 result = subprocess.run(
-                    [sys.executable, "-I", "-S", "-B", "-c", command, directory, entry],
+                    [sys.executable, "-I", "-S", "-B", "-c", command, directory, ",".join(modules),
+                     ",".join(sorted(Path(name).stem for name in forbidden if name.endswith(".py")))],
                     cwd=directory, capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_inventory_refuses_mixed_missing_or_unexpected_helpers(self):
+        clean = SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o100444, st_nlink=1)
+        for inventory, expected in (
+            (account_bootstrap.ORIGINAL, "original"), (account_bootstrap.BOUND, "bound"),
+            (account_bootstrap.CLAIM_BOUND, "recorded-launch"),
+            (account_bootstrap.ORIGINAL | {"bound_launch_claim.py"}, None),
+            (account_bootstrap.BOUND | {"later_word_save.py"}, None),
+            (account_bootstrap.CLAIM_BOUND - {"bound_receipt.py"}, None),
+            (account_bootstrap.CLAIM_BOUND | {"extra.py"}, None),
+        ):
+            with (self.subTest(expected=expected),
+                patch.object(account_bootstrap.os, "listdir", return_value=inventory),
+                patch.object(account_bootstrap.os, "lstat", return_value=clean),
+                patch.object(account_bootstrap.os.path, "lexists", return_value=False),
+            ):
+                self.assertEqual(account_bootstrap.observer_inventory(), expected)
+
+    def test_extended_inventory_refuses_links_and_reorder_images(self):
+        with patch.object(account_bootstrap.os, "listdir", return_value=account_bootstrap.CLAIM_BOUND):
+            for mode, links, images in ((0o120777, 1, False), (0o100444, 2, False), (0o100444, 1, True)):
+                with (self.subTest(mode=mode, links=links, images=images),
+                    patch.object(account_bootstrap.os, "lstat", return_value=SimpleNamespace(
+                        st_uid=0, st_gid=0, st_mode=mode, st_nlink=links,
+                    )),
+                    patch.object(account_bootstrap.os.path, "lexists", return_value=images),
+                ):
+                    self.assertIsNone(account_bootstrap.observer_inventory())
 
 
 class ReservationProcessDiagnostics(unittest.TestCase):

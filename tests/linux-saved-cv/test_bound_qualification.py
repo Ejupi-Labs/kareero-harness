@@ -205,8 +205,10 @@ class BoundQualificationTests(unittest.TestCase):
                         "github.ref == 'refs/heads/feature/verify-original-saved-cv'",
                         "github.workflow_sha == github.sha", "runs-on: ubuntu-26.04", "timeout-minutes: 50",
                         "persist-credentials: false", "RUSTUP_TOOLCHAIN: 1.96.0",
-                        "run: bash tests/linux-saved-cv/qualify_bound.sh\n"):
+                        "run: bash tests/linux-saved-cv/qualify_bound.sh --recorded-launch\n"):
             self.assertIn(literal, job)
+        self.assertNotIn("run: bash tests/linux-saved-cv/qualify_bound.sh\n", job)
+        self.assertIn('selector=()\nif [[ $# == 1 && $1 == --recorded-launch ]]; then', runner)
         self.assertNotIn("inputs.", job)
         self.assertNotIn("upload-artifact", job)
         for literal in ("$# == 0", "GITHUB_WORKFLOW_SHA", "GITHUB_RUN_ATTEMPT", "require_source",
