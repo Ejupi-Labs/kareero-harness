@@ -47,7 +47,7 @@ NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 NOTE_SAVING = 'Saving private note…'
 NOTE_SAVED = 'Private note saved.'
 NOTE_CONTENT = 'Note content'
-NOTE_GROUP_ROLES = ('group', 'grouping')
+NOTE_GROUP_ROLES = ('group', 'grouping', 'panel')
 NOTE_STATUSES = ('status', 'status bar')
 NOTE_OUTCOMES = frozenset((
     NOTE_SAVED, 'Private note removed.',
@@ -695,6 +695,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             if busy:
                 row['states'].add('BUSY')
             if save_observation and role in NOTE_GROUP_ROLES and name == NOTE_CONTENT:
+                row['observed_name'] = name
                 row['states'].update(flag for flag in ('SHOWING', 'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED')
                                      if (native := getattr(desktop.pyatspi, 'STATE_' + flag, None)) is not None
                                      and retained_read('state', lambda: state.contains(native)))
@@ -1203,6 +1204,7 @@ class NoteSaveRoute(NamedTuple):
     replacement: tuple | None = None
     content: tuple | None = None
     inputs: tuple = ()
+    content_role: str | None = None
 
 
 def note_save_route(tree, panel, current, text):
@@ -1277,7 +1279,8 @@ def note_save_route(tree, panel, current, text):
                 inputs.append(item)
     return NoteSaveRoute(native_binding(company, 'slot-identity'), native_binding(note, 'slot-identity'),
                          native_binding(current, 'slot-identity'), pinned, progress, description_paths, text,
-                         form_route, content=native_binding(parent, 'slot-identity'), inputs=tuple(inputs))
+                         form_route, content=native_binding(parent, 'slot-identity'),
+                         inputs=tuple(inputs), content_role=role)
 
 
 def activate_note_save(app, binding, save, deadline):
@@ -1328,7 +1331,7 @@ def activate_note_save(app, binding, save, deadline):
             if kind == 'note':
                 note_state = state
             if kind == 'group':
-                need(parent.getRoleName() in NOTE_GROUP_ROLES
+                need(parent.getRoleName() == binding.content_role
                      and desktop.normalize(parent.name or '') == NOTE_CONTENT, 'slot-owner')
                 need(has_state(state, api.STATE_SHOWING, kind) and not any(
                     has_state(state, flag, kind) for name in ('STATE_EDITABLE', 'STATE_FOCUSABLE', 'STATE_FOCUSED')
@@ -1430,7 +1433,8 @@ def note_save_observation(tree, panel, binding, text):
     content = None
     if binding.content is not None:
         content = only((row for row in local if row['role'] in NOTE_GROUP_ROLES and row['name'] == NOTE_CONTENT), stage)
-        need(native_binding(content, stage) == binding.content and VISIBLE <= content['states']
+        need(native_binding(content, stage) == binding.content and content['role'] == binding.content_role
+             and content.get('observed_name') == NOTE_CONTENT and VISIBLE <= content['states']
              and not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & content['states'], stage)
     if binding.replacement is not None:
         identity, path = binding.replacement
