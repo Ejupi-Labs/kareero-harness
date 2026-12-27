@@ -685,3 +685,275 @@ it('does not move the reader back to a replaced card after scrolling during retu
   expect(focus).not.toHaveBeenCalled();
   expect(open.isConnected).toBe(false);
 });
+
+const controlsCommand = 'list_goal_campaign_controls';
+const workerCommand = 'manage_installed_campaign_worker';
+const settingsFor = (row: Pick<typeof first, 'campaignId' | 'revision' | 'paused' | 'revoked'>, unsettled: boolean) => ({
+  version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: row.campaignId,
+    revision: row.revision, controlRevision: 1, backgroundEnabled: false, paused: row.paused,
+    revoked: row.revoked, unsettled }],
+});
+
+it('reviews the earlier blocker from checked settings and returns to the same settings and Activity page', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  // Fresh settings find a blocker even though the previous Activity snapshot did not.
+  const selected = { ...second, paused: true };
+  const confirmedPage = page([selected], true);
+  const runs = { ...unconfirmedRuns, row: { ...selected, unresolvedEarlier: true, last: first.last } };
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page([first], false, true))
+    .mockResolvedValueOnce(confirmedPage)
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: selected })
+    .mockResolvedValueOnce(runs).mockResolvedValueOnce(confirmedPage);
+  const settings = vi.fn<Invoke>(async name => {
+    if (name === controlsCommand) return settingsFor(selected, true);
+    if (name === workerCommand) throw 'platform_unsupported';
+    throw Error('Unexpected settings operation');
+  });
+  const view = openApp(activity, settings);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Next'));
+  const activityOpener = view.button('Run settings');
+  await view.key(activityOpener);
+  const settingsPanel = view.host.querySelector<HTMLElement>('.campaign-activity-settings')!;
+  const opener = view.button('Review unconfirmed runs');
+  const resume = view.button('Resume campaign');
+  expect(settingsPanel.textContent).toContain('Resuming the plan does not settle that search.');
+  expect(settingsPanel.textContent).toContain(selected.goal.id);
+  expect(settingsPanel.textContent).not.toContain(first.goal.id);
+  await view.key(opener);
+  expect(settingsPanel.hidden).toBe(true);
+  expect(document.activeElement?.textContent).toBe('Recorded runs');
+  expect(view.host.querySelector('.campaign-run-history')?.textContent).toContain('Earlier plan · Revision 2');
+  expect(view.button('Unconfirmed').getAttribute('aria-pressed')).toBe('true');
+  opener.click();
+  resume.click();
+  expect(view.host.querySelectorAll('.campaign-run-history')).toHaveLength(1);
+  await view.key(view.button('Back to run settings'));
+  expect(settingsPanel.hidden).toBe(false);
+  expect(document.activeElement).toBe(opener);
+  expect(view.button('Resume campaign')).toBeTruthy();
+  await view.key(view.button('Back to campaign activity'));
+  expect(document.activeElement).toBe(activityOpener);
+  expect(view.button('Previous').getAttribute('aria-disabled')).not.toBe('true');
+  const selectedScope = { goalId: selected.goal.id, campaignId: selected.campaignId, revision: selected.revision };
+  expect(activity.mock.calls).toEqual([
+    [command, envelope('first')], [command, envelope('after', { campaignId: first.campaignId })],
+    [command, envelope('select', selectedScope)],
+    [command, envelope('runs', { ...selectedScope, group: 'unconfirmed', cursor: null })],
+    [command, envelope('after', { campaignId: first.campaignId })],
+  ]);
+  const controls = [controlsCommand, { input: { goalId: selected.goal.id, campaignId: selected.campaignId } }];
+  const worker = [workerCommand, { input: { version: 1, action: 'status' } }];
+  expect(settings.mock.calls).toEqual([controls, worker, controls, worker]);
+});
+
+it.each(['settled', 'stale', 'unavailable'])('withholds the unconfirmed-run action on a %s settings read', async state => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: first });
+  const view = openApp(activity, async name => {
+    if (name !== controlsCommand || state === 'unavailable') throw 'platform_unsupported';
+    return settingsFor(state === 'stale' ? { ...first, revision: first.revision + 1 } : first, false);
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.buttons('Run settings')[0]);
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(0);
+  expect(activity).toHaveBeenCalledTimes(2);
+});
+
+it.each(['settled', 'stale', 'unavailable'])('returns focus to the settings heading when the blocker becomes %s', async state => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: first })
+    .mockResolvedValueOnce(unconfirmedRuns);
+  let checks = 0;
+  const view = openApp(activity, async name => {
+    if (name !== controlsCommand) throw 'platform_unsupported';
+    if (checks++ === 0) return settingsFor(first, true);
+    if (state === 'unavailable') throw Error('Settings unavailable');
+    return settingsFor(state === 'stale' ? { ...first, campaignId: second.campaignId } : first, false);
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.buttons('Run settings')[0]);
+  await view.key(view.button('Review unconfirmed runs'));
+  await view.key(view.button('Back to run settings'));
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(0);
+  expect(document.activeElement?.textContent).toBe('Campaign run settings');
+  expect(view.host.querySelector('.campaign-activity-settings [role="status"]')?.textContent).toMatch(
+    state === 'settled' ? /No unconfirmed search remains/ : /changed or could not be read/);
+  expect(activity).toHaveBeenCalledTimes(3);
+});
+
+it('dismisses pending history and does not steal focus while rechecking the same settings', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let deliverRuns!: (value: unknown) => void;
+  let deliverSettings!: (value: unknown) => void;
+  const runs = new Promise<unknown>(resolve => { deliverRuns = resolve; });
+  const reread = new Promise<unknown>(resolve => { deliverSettings = resolve; });
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: first }).mockReturnValueOnce(runs);
+  let checks = 0;
+  const view = openApp(activity, async name => {
+    if (name !== controlsCommand) throw 'platform_unsupported';
+    return checks++ === 0 ? settingsFor(first, true) : reread;
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.buttons('Run settings')[0]);
+  await view.key(view.button('Review unconfirmed runs'));
+  expect(view.host.querySelector('.campaign-run-history [role="status"]')?.textContent).toMatch(/Checking/);
+  await view.key(view.button('Back to run settings'));
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(0);
+  const back = view.button('Back to campaign activity');
+  expect(back.disabled).toBe(false);
+  back.focus();
+  deliverRuns(unconfirmedRuns);
+  deliverSettings(settingsFor(first, true));
+  await flush();
+  expect(document.activeElement).toBe(back);
+  expect(view.host.querySelector('.campaign-run-history')).toBeNull();
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(1);
+  expect(activity).toHaveBeenCalledTimes(3);
+});
+
+it('disposes the settings recheck on return to Activity before a late reply', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let deliver!: (value: unknown) => void;
+  const late = new Promise<unknown>(resolve => { deliver = resolve; });
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: first })
+    .mockResolvedValueOnce({ version: 1, status: 'stale' }).mockResolvedValueOnce(page());
+  let checks = 0;
+  const view = openApp(activity, async name => {
+    if (name !== controlsCommand) throw 'platform_unsupported';
+    return checks++ === 0 ? settingsFor(first, true) : late;
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.buttons('Run settings')[0]);
+  await view.key(view.button('Review unconfirmed runs'));
+  expect(view.host.querySelector('.campaign-run-history [role="status"]')?.textContent).toMatch(/changed/);
+  await view.key(view.button('Back to run settings'));
+  await view.key(view.button('Back to campaign activity'));
+  const focus = document.activeElement;
+  deliver(settingsFor(first, true));
+  await flush();
+  expect(document.activeElement).toBe(focus);
+  expect(view.host.querySelector('.campaign-activity-settings, .campaign-run-history')).toBeNull();
+  expect(activity).toHaveBeenCalledTimes(4);
+});
+
+it('keeps the settings reading position and selected feedback through a closed-run handback', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const position = document.documentElement;
+  const previous = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+  Object.defineProperty(document, 'scrollingElement', { configurable: true, value: position });
+  mounted.push(() => {
+    position.scrollTop = 0;
+    if (previous) Object.defineProperty(document, 'scrollingElement', previous);
+    else Reflect.deleteProperty(document, 'scrollingElement');
+  });
+  const revoked = { ...first, revoked: true };
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page([revoked]))
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: revoked })
+    .mockResolvedValueOnce({ ...unconfirmedRuns, row: revoked });
+  let deliver!: (value: unknown) => void;
+  const late = new Promise<unknown>(resolve => { deliver = resolve; });
+  let checks = 0;
+  const view = openApp(activity, async name => {
+    if (name !== controlsCommand) throw 'platform_unsupported';
+    return checks++ === 0 ? settingsFor(revoked, true) : late;
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Run settings'));
+  expect(view.buttons('Resume campaign')).toHaveLength(0);
+  position.scrollTop = 160;
+  await view.key(view.button('Review unconfirmed runs'));
+  position.scrollTop = 21;
+  await view.key(view.button('Back to run settings'));
+  expect(position.scrollTop).toBe(160);
+  const feedback = view.host.querySelector<HTMLElement>('.campaign-activity-settings [role="status"]')!;
+  const selected = document.getSelection()!;
+  selected.selectAllChildren(feedback);
+  const words = selected.toString();
+  expect(words).toMatch(/Checking/);
+  position.scrollTop = 202;
+  window.dispatchEvent(new Event('scroll'));
+  deliver(settingsFor(revoked, true));
+  await flush();
+  expect(selected.toString()).toBe(words);
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(0);
+  selected.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  await flush();
+  expect(position.scrollTop).toBe(202);
+  expect(document.activeElement?.textContent).toBe('Campaign run settings');
+  expect(view.buttons('Review unconfirmed runs')).toHaveLength(1);
+  expect(feedback.textContent).toBe('Campaign settings checked.');
+});
+
+it('keeps unconfirmed-run navigation off ordinary Run settings even when a blocker exists', async () => {
+  const { mountCampaignRunSettings } = await import('./campaign-run-settings');
+  const { createCampaignRunSettings } = await import('./local-campaign-run-settings');
+  const service = createCampaignRunSettings(async name => {
+    if (name === controlsCommand) return settingsFor(first, true);
+    throw 'platform_unsupported';
+  });
+  const host = document.body.appendChild(document.createElement('main'));
+  const review = vi.fn(() => true);
+  mounted.push(mountCampaignRunSettings(host, {
+    service, campaign: { campaignId: first.campaignId, revision: first.revision,
+      plan: { goalId: first.goal.id, query: first.query, expiresAt: first.expiresAt } },
+    back: vi.fn(), makeId: () => id(59), reviewUnconfirmed: review,
+  }));
+  await flush();
+  expect(host.textContent).toContain('An existing search is in progress or its outcome is uncertain.');
+  expect(host.textContent).not.toContain('Review unconfirmed runs');
+  expect(review).not.toHaveBeenCalled();
+});
+
+it.each(['confirmed blocker', 'settled', 'unavailable', 'stale'])(
+  'uses the fresh settings warning until the initial history check is %s', async outcome => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise<unknown>(value => { resolve = value; });
+    const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+      .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second })
+      .mockReturnValueOnce(pending);
+    const view = openApp(activity, async name => {
+      if (name === controlsCommand) return settingsFor(second, true);
+      throw 'platform_unsupported';
+    });
+    await flush();
+    await view.key(view.button('Campaign activity'));
+    await view.key(view.buttons('Run settings')[1]);
+    await view.key(view.button('Review unconfirmed runs'));
+    const history = view.host.querySelector<HTMLElement>('.campaign-run-history')!;
+    const warning = history.querySelector<HTMLElement>('.campaign-run-warning')!;
+    expect(warning.hidden).toBe(false);
+    expect(warning.textContent).toContain('may already have reached the provider');
+    expect(warning.textContent).toContain('blocks another automatic search');
+    expect(history.querySelector('[role="status"]')?.textContent).toMatch(/Checking recorded runs/);
+    const fresh = { ...unconfirmedRuns, row: second, runs: [] };
+    if (outcome === 'confirmed blocker') {
+      resolve({ ...fresh, row: { ...second, unresolvedEarlier: true, last: first.last }, runs: [earlierBlocker] });
+    } else if (outcome === 'settled') {
+      resolve(fresh);
+    } else {
+      resolve({ version: 1, status: outcome });
+    }
+    await flush();
+    expect(warning.hidden).toBe(outcome === 'settled');
+    expect(view.button('Back to run settings')).toBeTruthy();
+    if (outcome === 'settled') expect(history.textContent).toContain('No unconfirmed runs');
+    if (outcome === 'unavailable') expect(history.querySelector('[role="status"]')?.textContent).toMatch(/could not check/);
+    if (outcome === 'stale') expect(history.querySelector('[role="status"]')?.textContent).toContain('go back to run settings');
+    expect(activity).toHaveBeenLastCalledWith(command, envelope('runs', {
+      goalId: second.goal.id, campaignId: second.campaignId, revision: second.revision, group: 'unconfirmed', cursor: null,
+    }));
+  },
+);

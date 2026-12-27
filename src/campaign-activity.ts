@@ -289,12 +289,27 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     const panel = el('div');
     root.hidden = true;
     host.append(panel);
+    let closeRuns: (() => void) | undefined;
     const close = mountCampaignRunSettings(panel, {
       campaign: { campaignId: selected.campaignId, revision: selected.revision, plan: {
         goalId: selected.goal.id, query: selected.query, expiresAt: selected.expiresAt, maxRuns: selected.maxRuns,
       } },
       activityGoal: selected.goal,
       service: options.settings, makeId: options.makeId, backLabel: 'Back to campaign activity',
+      reviewUnconfirmed: resume => {
+        if (!live || !panel.isConnected || closeRuns) return false;
+        const history = el('div');
+        host.append(history);
+        const closeHistory = mountRecordedRuns(history, selected, options.activity, trigger => {
+          if (!live || !panel.isConnected || !closeRuns) return;
+          const ownsReturn = doc.hasFocus() && doc.activeElement === trigger && doc.getSelection()?.isCollapsed !== false;
+          closeRuns();
+          closeRuns = undefined;
+          resume(ownsReturn);
+        }, { fromUnconfirmedSettings: true });
+        closeRuns = () => { closeHistory(); history.remove(); };
+        return true;
+      },
       back: () => {
         closeDetail?.();
         closeDetail = undefined;
@@ -303,7 +318,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
         void load(cursor, heading, selected);
       },
     });
-    closeDetail = () => { close(); panel.remove(); };
+    closeDetail = () => { closeRuns?.(); closeRuns = undefined; close(); panel.remove(); };
   }
 
   void load(first);

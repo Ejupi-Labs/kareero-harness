@@ -2,13 +2,15 @@ import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
   type WorkerState, type WorkerReview, type WorkerAction, workerRecoveryMessage,
 } from './local-campaign-run-settings';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type CampaignSummary = { campaignId: string; revision: number; plan: {
   goalId: string; query: string; expiresAt: number; maxRuns?: number;
 } };
 type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string;
-  activityGoal?: { id: string; title: string; createdAt: string } };
+  activityGoal?: { id: string; title: string; createdAt: string };
+  reviewUnconfirmed?: (resume: (ownsReturn: boolean) => void) => boolean;
+};
 
 export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const { campaign, service } = options;
@@ -22,6 +24,8 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const root = element('section');
   root.className = 'detail agent-session';
   const activityGoal = options.activityGoal;
+  const reviewUnconfirmed = activityGoal ? options.reviewUnconfirmed : undefined;
+  const position = reviewUnconfirmed ? watchReadingPosition(doc) : undefined;
   let focusVersion = 0;
   let focusTracking: AbortController | undefined;
   if (activityGoal) {
@@ -48,17 +52,34 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   let busy = false;
   let active = true;
   let campaignToggle: HTMLButtonElement | undefined;
+  let suspended = false, checkingReturn = false;
+  let applyAfterSelection: (() => void) | undefined;
+  const currentView = () => active && !suspended && (!reviewUnconfirmed || root.isConnected);
 
-  function button(label: string, handler: (control: HTMLButtonElement) => void) {
+  function button(label: string, handler: (control: HTMLButtonElement) => void, exit = false) {
     const control = element('button', label);
     control.type = 'button';
     control.className = 'button button-secondary';
     control.disabled = busy;
-    control.addEventListener('click', () => { if (active && !busy && root.contains(control)) handler(control); });
+    control.addEventListener('click', event => {
+      if (currentView() && (!busy || (exit && checkingReturn)) && root.contains(control)
+          && !control.hidden && !control.disabled && control.getAttribute('aria-disabled') !== 'true'
+          && (control !== unconfirmed || event.detail <= 1)) handler(control);
+    });
     return control;
   }
   const refresh = button('Check run settings', reload);
-  const back = button(options.backLabel ?? 'Back to search', options.back);
+  const back = button(options.backLabel ?? 'Back to search', options.back, true);
+  const unconfirmed = button('Review unconfirmed runs', inspectUnconfirmed);
+  if (reviewUnconfirmed) {
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) focusVersion++;
+      if (!applyAfterSelection || selectingSettingsFeedback()) return;
+      const apply = applyAfterSelection;
+      applyAfterSelection = undefined;
+      apply();
+    }, { signal: focusTracking?.signal });
+  }
   const runLimit = campaign.plan.maxRuns === undefined ? '' : ` · ${campaign.plan.maxRuns} maximum runs`;
   let expires = new Date(campaign.plan.expiresAt * 1000).toLocaleString();
   const query = element('p', campaign.plan.query);
@@ -92,8 +113,82 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     focusWorkspaceControl(heading);
   }
 
+  function selectingSettingsFeedback() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let index = 0; index < selection.rangeCount; index++) {
+      const range = selection.getRangeAt(index);
+      if (range.intersectsNode(body) || range.intersectsNode(notice)) return true;
+    }
+    return false;
+  }
+
+  function inspectUnconfirmed() {
+    if (!reviewUnconfirmed || !campaignState?.unsettled || !currentView() || busy) return;
+    if (doc.getSelection()?.isCollapsed === false) return;
+    const scroll = doc.scrollingElement;
+    const top = scroll?.scrollTop, left = scroll?.scrollLeft;
+    suspended = true;
+    root.hidden = true;
+    const opened = reviewUnconfirmed(ownsReturn => {
+      if (!active || !root.isConnected || !suspended) return;
+      suspended = false;
+      root.hidden = false;
+      const restore = ownsReturn && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
+      if (restore) {
+        heading.focus({ preventScroll: true });
+        if (scroll && doc.scrollingElement === scroll) {
+          if (top !== undefined) scroll.scrollTop = top;
+          if (left !== undefined) scroll.scrollLeft = left;
+        }
+      }
+      const version = focusVersion;
+      const unmoved = position?.capture();
+      const owns = () => restore && doc.hasFocus() && doc.activeElement === heading && focusVersion === version
+        && doc.getSelection()?.isCollapsed !== false && unmoved?.() === true;
+      void checkAfterRuns(owns);
+    });
+    if (!opened && active) {
+      suspended = false;
+      root.hidden = false;
+    }
+  }
+
+  async function checkAfterRuns(owns: () => boolean) {
+    if (!currentView() || busy) return;
+    checkingReturn = busy = true;
+    refresh.disabled = true;
+    back.disabled = false;
+    // Keep the earlier reading position and text while no settings action can run.
+    for (const control of body.querySelectorAll('button')) control.disabled = true;
+    unconfirmed.hidden = true;
+    if (!selectingSettingsFeedback()) notice.textContent = 'Checking the original campaign settings…';
+    const [local, worker] = await Promise.allSettled([service.read(scope), service.workerStatus()]);
+    if (!currentView() || !checkingReturn) return;
+    const apply = () => {
+      if (!currentView() || !checkingReturn) return;
+      const handBack = owns();
+      confirmRevoke = false;
+      review = null;
+      campaignState = local.status === 'fulfilled' ? local.value : null;
+      device = worker.status === 'fulfilled' ? worker.value : null;
+      deviceAvailable = worker.status === 'fulfilled';
+      checkingReturn = busy = false;
+      draw();
+      notice.textContent = !campaignState
+        ? 'The campaign revision has changed or could not be read. Return and refresh to check its current settings.'
+        : campaignState.unsettled ? 'Campaign settings checked.' : 'No unconfirmed search remains for this campaign.';
+      if (handBack && owns()) focusWorkspaceControl(unconfirmed.isConnected ? unconfirmed : heading);
+    };
+    if (selectingSettingsFeedback()) {
+      // Releasing copied text permits the redraw, but cannot restore an older focus intent.
+      focusVersion++;
+      applyAfterSelection = apply;
+    } else apply();
+  }
+
   async function perform(task: () => Promise<string>, errorText: string, pause?: HTMLButtonElement) {
-    if (busy || !active) return;
+    if (busy || !currentView()) return;
     const version = focusVersion;
     const owned = pause !== undefined && doc.hasFocus() && doc.activeElement === pause;
     busy = true;
@@ -195,7 +290,14 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     if (campaignState) {
       const current = campaignState;
       plan.append(element('p', current.revoked ? 'Authorization revoked.' : current.paused ? 'Paused.' : 'Authorized.'));
-      if (current.unsettled) plan.append(element('p', 'An existing search is in progress or its outcome is uncertain.'));
+      if (current.unsettled) {
+        plan.append(element('p', 'An existing search is in progress or its outcome is uncertain.'));
+        if (reviewUnconfirmed && !busy) {
+          unconfirmed.disabled = false;
+          unconfirmed.hidden = false;
+          plan.append(element('p', 'Resuming the plan does not settle that search.'), unconfirmed);
+        }
+      }
       if (!current.revoked) {
         campaignToggle = button(current.paused ? 'Resume campaign' : 'Pause campaign',
           control => change(current.paused ? 'resume' : 'pause', control));
@@ -257,5 +359,5 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     body.append(worker);
   }
   reload();
-  return () => { active = false; focusTracking?.abort(); root.remove(); };
+  return () => { active = false; applyAfterSelection = undefined; focusTracking?.abort(); position?.dispose(); root.remove(); };
 }

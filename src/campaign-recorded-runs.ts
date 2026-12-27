@@ -10,7 +10,10 @@ const stamp = new Intl.DateTimeFormat(undefined, {
 const when = (seconds: number) => stamp.format(seconds * 1000);
 const shortId = (id: string) => id.slice(0, 8) + '…' + id.slice(-8);
 
-export function mountRecordedRuns(host: HTMLElement, original: ActivityRow, reader: RunReader, back: () => void) {
+export function mountRecordedRuns(
+  host: HTMLElement, original: ActivityRow, reader: RunReader,
+  back: (trigger: HTMLButtonElement) => void, options: { fromUnconfirmedSettings?: true } = {},
+) {
   const doc = host.ownerDocument;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
     const node = doc.createElement(tag);
@@ -27,7 +30,9 @@ export function mountRecordedRuns(host: HTMLElement, original: ActivityRow, read
   const lifetime = new AbortController();
   const live = () => !lifetime.signal.aborted && root.isConnected && !root.hidden;
   let read = 0, focusVersion = 0, busy = false, usable = false;
-  let group: RunGroup = original.unresolvedEarlier || original.unresolvedCurrent ? 'unconfirmed' : 'all';
+  const fromSettings = options.fromUnconfirmedSettings === true;
+  const hasUnconfirmed = fromSettings || original.unresolvedEarlier || original.unresolvedCurrent;
+  let group: RunGroup = hasUnconfirmed ? 'unconfirmed' : 'all';
   let cursor: RunCursor = null;
   let page: RunPage | undefined;
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
@@ -69,7 +74,7 @@ export function mountRecordedRuns(host: HTMLElement, original: ActivityRow, read
     el('p', 'Goal ' + original.goal.id), el('p', 'Campaign ' + original.campaignId));
   const owner = el('p', original.goal.title + ' · Current plan ' + original.revision);
   intro.append(owner, query, references);
-  const exit = button('Back to activity', back);
+  const exit = button(fromSettings ? 'Back to run settings' : 'Back to activity', back);
   exit.classList.add('campaign-back');
   const checks = el('div'), status = el('p'), checked = el('p');
   checks.className = 'campaign-checks';
@@ -79,7 +84,8 @@ export function mountRecordedRuns(host: HTMLElement, original: ActivityRow, read
   checks.append(status, checked);
   const reason = el('p', 'An unconfirmed search may already have reached the provider. It blocks another automatic search, even if a later run finished.');
   reason.className = 'campaign-run-warning';
-  reason.hidden = !original.unresolvedCurrent && !original.unresolvedEarlier;
+  // This route starts from a fresh settings read, independent of the older Activity row.
+  reason.hidden = !hasUnconfirmed;
   const navigation = el('div');
   navigation.className = 'actions campaign-pages';
   navigation.setAttribute('role', 'group');
@@ -124,7 +130,7 @@ export function mountRecordedRuns(host: HTMLElement, original: ActivityRow, read
   function failed(stale: boolean) {
     usable = false;
     status.textContent = stale
-      ? 'This plan or run changed. Refresh the history or go back to activity.'
+      ? 'This plan or run changed. Refresh the history or go back to ' + (fromSettings ? 'run settings.' : 'activity.')
       : 'Kareero could not check this history. Choose Refresh to try again.';
     if (page) checked.textContent = 'Earlier check · ' + when(page.checkedAt);
     controls();
