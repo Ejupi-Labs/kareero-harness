@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{
     App, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    ipc::{CallbackFn, InvokeBody, InvokeResponseBody},
+    ipc::{CallbackFn, InvokeBody, InvokeError, InvokeResponse, InvokeResponseBody},
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
     webview::InvokeRequest,
 };
@@ -66,6 +66,13 @@ const PRIVATE_COMMAND: &str = "visit_private_experience";
 const DRAFT_COMMAND: &str = "visit_open_application";
 const PRIORITIES: &str = "visit_company_priorities";
 const COMPANY_NOTE: &str = "visit_company_note";
+const DISPATCH_PROBE: &str = "company_note_dispatch_probe";
+
+#[tauri::command]
+fn company_note_dispatch_probe() -> bool {
+    true
+}
+
 const DISTINCT_EXPERIENCE: &str = "Ask the other workshop about evening shifts.";
 
 fn employer_window(
@@ -85,7 +92,8 @@ fn employer_window(
             super::super::employer_decisions::experience::visit_private_experience,
             super::open_application::visit_open_application,
             super::priorities::visit_company_priorities,
-            super::super::employer_decisions::experience::visit_company_note
+            super::super::employer_decisions::experience::visit_company_note,
+            company_note_dispatch_probe
         ])
         .build(employer_context())
         .unwrap();
@@ -105,26 +113,126 @@ fn enter(entries: &Entries, caller: &Caller, issuer: &dyn ApplicantAuthority, go
     parent
 }
 
-fn native_response(
-    main: &WebviewWindow<MockRuntime>,
-    command: &str,
-    input: Value,
-) -> Result<InvokeResponseBody, Value> {
+fn native_request(command: &str, input: Value) -> InvokeRequest {
     let envelope = if matches!(command, DRAFT_COMMAND | PRIORITIES) {
         json!({"request":input})
     } else {
         json!({"input":input})
     };
-    get_ipc_response(
-        main,
-        InvokeRequest {
-            cmd: command.into(),
-            callback: CallbackFn(0),
-            error: CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
-            body: InvokeBody::Json(envelope),
-            headers: Default::default(),
-            invoke_key: INVOKE_KEY.into(),
+    InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: "tauri://localhost".parse().unwrap(),
+        body: InvokeBody::Json(envelope),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.into(),
+    }
+}
+
+fn native_response(
+    main: &WebviewWindow<MockRuntime>,
+    command: &str,
+    input: Value,
+) -> Result<InvokeResponseBody, Value> {
+    get_ipc_response(main, native_request(command, input))
+}
+
+fn save_note_while_dispatch_stays_live(
+    main: &WebviewWindow<MockRuntime>,
+    company: Uuid,
+    input: Value,
+) -> Value {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    const DISPATCH_LIMIT: Duration = Duration::from_secs(3);
+    const WORK_LIMIT: Duration = Duration::from_secs(15);
+    let (entered, entered_rx) = mpsc::channel();
+    let (permit_probe, permit_probe_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let (returned, returned_rx) = mpsc::channel();
+    let (saved, saved_rx) = mpsc::channel();
+    let (probed, probed_rx) = mpsc::channel();
+    let (finished, finished_rx) = mpsc::channel();
+
+    experience_store::with_write_pause(
+        company,
+        move || {
+            if entered.send(()).is_ok() && permit_probe.send(()).is_ok() {
+                let _ = release_rx.recv_timeout(WORK_LIMIT);
+            }
+        },
+        || {
+            let webview: &tauri::Webview<MockRuntime> = main.as_ref();
+            let webview = webview.clone();
+            let dispatch = thread::spawn(move || {
+                webview.clone().on_message(
+                    native_request(COMPANY_NOTE, input),
+                    Box::new(move |_, _, reply, _, _| {
+                        let _ = saved.send(reply);
+                    }),
+                );
+                let _ = returned.send(());
+                // Only the writer inside the verified store can enable this probe.
+                if permit_probe_rx.recv_timeout(WORK_LIMIT).is_err() {
+                    let _ = finished.send(());
+                    return;
+                }
+                let mut probe = native_request(DISPATCH_PROBE, Value::Null);
+                probe.callback = CallbackFn(2);
+                probe.error = CallbackFn(3);
+                webview.on_message(
+                    probe,
+                    Box::new(move |_, _, reply, _, _| {
+                        let _ = probed.send(reply);
+                    }),
+                );
+                let _ = finished.send(());
+            });
+            let work_entered = entered_rx.recv_timeout(WORK_LIMIT);
+            let dispatch_returned = returned_rx.recv_timeout(DISPATCH_LIMIT);
+            let independent_reply = if dispatch_returned.is_ok() {
+                probed_rx.recv_timeout(DISPATCH_LIMIT).ok()
+            } else {
+                None
+            };
+            let premature_reply = saved_rx.try_recv();
+            let work_released = release.send(());
+            let save_reply = saved_rx.recv_timeout(WORK_LIMIT);
+            if finished_rx.recv_timeout(DISPATCH_LIMIT).is_ok() {
+                dispatch.join().expect("The controlled dispatcher failed");
+            } else {
+                panic!("The controlled dispatcher did not retire");
+            }
+            // The synchronous baseline can finish normally after release,
+            // while still failing its earlier dispatch proof.
+            assert!(
+                work_entered.is_ok(),
+                "Save did not reach the protected write"
+            );
+            assert!(
+                dispatch_returned.is_ok(),
+                "The real Save blocked desktop IPC dispatch"
+            );
+            assert!(matches!(premature_reply, Err(mpsc::TryRecvError::Empty)));
+            assert!(
+                work_released.is_ok(),
+                "Save exited the protected pause before release"
+            );
+            let independent_ok = match independent_reply {
+                Some(InvokeResponse::Ok(body)) => body.deserialize::<bool>().ok() == Some(true),
+                _ => false,
+            };
+            assert!(
+                independent_ok,
+                "Independent IPC did not finish on the same dispatcher while Save was pending"
+            );
+            let reply = match save_reply.expect("Save did not settle after release") {
+                InvokeResponse::Ok(body) => Ok(body),
+                InvokeResponse::Err(InvokeError(value)) => Err(value),
+            };
+            decode_employer_reply(COMPANY_NOTE, reply)
         },
     )
 }
@@ -262,7 +370,12 @@ impl Entries {
         let editor = &original_note["editor"];
         assert_ne!(editor, &stale_note["editor"]);
         assert_eq!(write_note(editor, "   ")["status"], "invalid");
-        let saved = write_note(editor, PERSONAL_EXPERIENCE);
+        let saved = save_note_while_dispatch_stays_live(
+            &main,
+            employer.original.company,
+            json!({"entry":entry,"action":"save","location":"company",
+                   "editor":editor,"text":PERSONAL_EXPERIENCE}),
+        );
         assert_eq!(saved["status"], "recorded");
         assert_ne!(editor, &saved["editor"]);
         assert!(saved.get("text").is_none());
@@ -776,6 +889,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             DRAFT_COMMAND,
             PRIORITIES,
             COMPANY_NOTE,
+            DISPATCH_PROBE,
         ]
         .into_iter()
         .map(|command| (command.into(), vec![local_main.clone()]))
@@ -827,7 +941,7 @@ fn assert_production_employer_permissions(context: &mut tauri::Context<MockRunti
             .resolve_access(PRIORITIES, "main", "main", &tauri::ipc::Origin::Local)
             .is_some()
     );
-    for command in ["visit_employer_decisions", PRIVATE_COMMAND] {
+    for command in ["visit_employer_decisions", PRIVATE_COMMAND, DISPATCH_PROBE] {
         assert!(
             authority
                 .resolve_access(command, "main", "main", &tauri::ipc::Origin::Local)

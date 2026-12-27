@@ -1874,6 +1874,32 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.check_original_save_slot('labelled', True, fault)
 
+    def test_unsupported_save_slot_roles_refuse_with_bounded_same_row_name(self):
+        for route in ('described', 'labelled', 'structural'):
+            for role, bucket in (('panel', 'panel'), ('section', 'section'),
+                                 ('filler', 'filler'), ('paragraph', 'other')):
+                for observed, resolved, name_bucket in (
+                    ('Note content', 'Note content', 'named'),
+                    ('', 'Note content', 'unnamed'),
+                    ('Note content', '', 'unnamed'),
+                    ('Other', 'Note content', 'unnamed'),
+                    ('Note content', 'Other', 'unnamed'),
+                    (None, 'Note content', 'unnamed'),
+                ):
+                    with self.subTest(route=route, role=role, observed=observed, resolved=resolved):
+                        if role == 'panel' and name_bucket == 'named':
+                            continue
+                        self.check_original_save_slot(route, True, 'unsupported slot',
+                                                      (role, observed, resolved, bucket, name_bucket))
+
+    def test_named_panel_and_both_group_roles_hold_the_exact_native_save_slot(self):
+        for role in ('panel', 'group', 'grouping'):
+            for fault in ('prompt', 'visibility delay', 'role before', 'role after',
+                          'name before', 'name after', 'wrapper hidden', 'editable wrapper',
+                          'duplicate group', 'changed owner'):
+                with self.subTest(role=role, fault=fault):
+                    self.check_original_save_slot('described', True, fault, content_role=role)
+
     def test_note_save_rejects_missing_anonymous_duplicate_foreign_or_replaced_content_groups(self):
         for fault, wrapped in (('no group', False), ('anonymous group', True), ('duplicate group', True),
                                ('wrong group membership', True), ('foreign group', True), ('swapped group before', True),
@@ -1933,7 +1959,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertEqual(record.get('observed_name'), observed)
                 self.assertEqual('observed_name' in record, isinstance(raw, str))
 
-    def check_original_save_slot(self, route, wrapped, fault):
+    def test_save_uses_current_equal_handles_for_original_owners_descriptions_and_controls(self):
+        for route in ('described', 'labelled', 'structural'):
+            with self.subTest(route=route):
+                self.check_original_save_slot(route, True, 'equal proxies', content_role='panel')
+
+    def test_save_reports_the_first_fresh_ancestor_refusal_without_another_key(self):
+        for phase in ('before', 'after'):
+            for boundary in ('outer', 'inner'):
+                for defect in ('missing', 'defunct', 'collapsed', 'visibility', 'read', 'replaced', 'skipped'):
+                    if defect == 'visibility' and boundary == 'outer':
+                        continue
+                    with self.subTest(phase=phase, boundary=boundary, defect=defect):
+                        self.check_original_save_slot(
+                            'structural', True, 'ancestor observation', (phase, boundary, defect),
+                            content_role='panel')
+
+    def check_original_save_slot(self, route, wrapped, fault, slot_case=None, *, content_role='grouping'):
         app, desktop, display, _, _, node = self.native_tree()
         app.window = '0x29'
         keys, waits, after_save_slot_reads = [], [], []
@@ -1945,7 +1987,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
             setattr(desktop.pyatspi, f'STATE_{state}', state)
         title = driver.company_heading(driver.ORIGINAL)
         panel = (title, driver.NOTE_REGION)
-        note_path = (0, 0, 1)
+        inner_fault = fault == 'ancestor observation' and slot_case[1] == 'inner'
+        company_path = (0, 0, 0) if fault in ('ancestor observation', 'equal proxies') else (0, 0)
+        note_path = (*company_path, 1, 0) if inner_fault else (*company_path, 1)
         slot_path = (*note_path, 3)
         form_path = (*slot_path, 0) if wrapped else slot_path
         rows = []
@@ -1973,13 +2017,15 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 child.getIndexInParent.return_value = index
 
         root, _ = native((0,), 'application')
-        company, _ = native((0, 0), 'landmark', driver.COMPANY_REGION)
-        heading, _ = native((0, 0, 0), 'heading', title)
+        frame = native((0, 0), 'frame')[0] if len(company_path) == 3 else None
+        company, _ = native(company_path, 'landmark', driver.COMPANY_REGION)
+        heading, _ = native((*company_path, 0), 'heading', title)
+        intermediate = native(note_path[:-1], 'panel')[0] if inner_fault else None
         note, _ = native(note_path, 'landmark', driver.NOTE_REGION)
         note_heading, _ = native((*note_path, 0), 'heading', driver.NOTE_REGION)
         employer, _ = native((*note_path, 1), 'paragraph', title)
         privacy, _ = native((*note_path, 2), 'paragraph', driver.NOTE_PRIVACY)
-        holder, holder_row = native(slot_path, 'grouping', 'Note content',
+        holder, holder_row = native(slot_path, content_role, 'Note content',
                                     owner=8 if fault == 'foreign group' else 7) if wrapped else (note, None)
         if holder_row is not None:
             holder_row['observed_name'] = 'Note content'
@@ -1988,7 +2034,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         field, current = native((*form_path, 1), 'entry', 'Your private note', editable=True)
         save, save_row = native((*form_path, 2), 'push button', 'Save note')
         cancel, _ = native((*form_path, 3), 'push button', 'Cancel')
-        progress, _ = native((0, 0, 2), 'status')
+        progress, _ = native((*company_path, 2), 'status')
         targets = ((employer, (*note_path, 1)), (privacy, (*note_path, 2)))
         if route == 'described':
             current['note_description_targets'] = tuple(identity for identity, _ in targets)
@@ -2005,8 +2051,17 @@ class CompanyDraftWindowTests(unittest.TestCase):
         children(note, note_heading, employer, privacy, holder if wrapped else form)
         if wrapped:
             children(holder, form)
-        children(company, heading, note, progress)
-        children(root, company)
+        if intermediate is not None:
+            children(intermediate, note, progress)
+            children(company, heading, intermediate)
+            rows[-1]['path'] = (*note_path[:-1], 1)
+        else:
+            children(company, heading, note, progress)
+        if frame is None:
+            children(root, company)
+        else:
+            children(root, frame)
+            children(frame, company)
         children(display, root)
         replacement = node(owner=8 if fault == 'foreign replacement' else 7)
         replacement.name = ''
@@ -2026,7 +2081,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'named wrapper': 'wrapper-name',
             'missing name': 'wrapper-name',
             'invalid name': 'wrapper-name',
-            'wrapper role': 'wrapper-role',
+            'wrapper role': 'wrapper-other-named',
             'wrapper hidden': 'visibility',
             'form hidden': 'visibility',
             'focusable wrapper': 'wrapper-state',
@@ -2043,7 +2098,15 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'duplicate group': 'group-inventory',
             'wrong group membership': 'membership',
         }
-        if fault == 'anonymous group':
+        if fault == 'unsupported slot':
+            role, observed, resolved, bucket, name_bucket = slot_case
+            holder_row.update(role=role, name=resolved)
+            if observed is None:
+                del holder_row['observed_name']
+            else:
+                holder_row['observed_name'] = observed
+            route_faults[fault] = 'wrapper-name' if role == 'panel' else f'wrapper-{bucket}-{name_bucket}'
+        elif fault == 'anonymous group':
             holder.name = ''
             holder_row.update(name='', observed_name='')
         elif fault == 'duplicate group':
@@ -2105,6 +2168,12 @@ class CompanyDraftWindowTests(unittest.TestCase):
             ancestor.getChildAtIndex.side_effect = lambda index: (
                 replacement if bool(keys) == (fault == 'changed owner') and index == branch_index
                 else original_branch(index))
+        if fault in ('role before', 'role after'):
+            substituted = 'grouping' if content_role != 'grouping' else 'panel'
+            holder.getRoleName.side_effect = lambda: (
+                substituted if bool(keys) == (fault == 'role after') else content_role)
+        elif fault == 'name before':
+            holder.name = ''
         if fault in ('read group state before', 'read group state after'):
             current_state = holder.getState.return_value
 
@@ -2142,6 +2211,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         def press(key):
             keys.append(key)
+            if fault == 'name after':
+                holder.name = ''
             for accessor in (form.clear_cache, form.get_process_id, form.getRoleName,
                              form.getState, form.getChildAtIndex):
                 accessor.side_effect = AssertionError('the displaced or still-held form must never be dereferenced')
@@ -2158,11 +2229,73 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'hidden owner': 'state-after-return-group', 'defunct replacement': 'state-after-return-successor',
             'renewed busy': 'state-after-return-note', 'invisible': 'deadline',
             'changed successor': 'owner', 'returned form': 'owner',
+            'role before': 'owner', 'role after': 'owner', 'name before': 'owner', 'name after': 'owner',
             'foreign group': 'owner', 'swapped group before': 'owner',
             'read group state before': 'state-before-return-group',
             'read group state after': 'state-after-return-group',
-            'collapsed ancestor': 'state-after-return-ancestor', 'hidden company': 'state-after-return-company',
+            'collapsed ancestor': 'state-after-return-outer-ancestor-collapsed', 'hidden company': 'state-after-return-company',
         }
+
+        if fault == 'ancestor observation':
+            phase, boundary, defect = slot_case
+            target = intermediate if inner_fault else frame
+
+            def at_boundary():
+                return bool(keys) == (phase == 'after')
+
+            if defect in ('replaced', 'skipped'):
+                parent, index = (company, 1) if inner_fault else (root, 0)
+                original = parent.getChildAtIndex.side_effect
+                parent.getChildAtIndex.side_effect = lambda position: (
+                    replacement if defect == 'replaced' else None
+                ) if position == index and at_boundary() else original(position)
+                slot_faults[fault] = 'owner' if defect == 'replaced' else 'missing'
+            else:
+                original_state = target.getState.return_value
+                original_state.contains.side_effect = lambda state: (
+                    state == defect.upper() if at_boundary() and defect in ('collapsed', 'defunct')
+                    else state in ('VISIBLE', 'SHOWING') and not (at_boundary() and defect == 'visibility')
+                )
+
+                def read_state():
+                    if at_boundary():
+                        if defect == 'missing':
+                            return None
+                        if defect == 'read':
+                            raise RuntimeError('private native access detail')
+                    return original_state
+
+                target.getState.side_effect = read_state
+                slot_faults[fault] = f'state-{phase}-return-{boundary}-ancestor-{defect}'
+
+        if fault == 'equal proxies':
+            class Captured:
+                def __init__(self, physical):
+                    self.physical = physical
+
+                def __eq__(self, other):
+                    return self.physical is (other.physical if isinstance(other, Captured) else other)
+
+                def __hash__(self):
+                    return hash(self.physical)
+
+                def __getattr__(self, name):
+                    raise AssertionError(f'cached handle was dereferenced for {name}')
+
+            # Start with the captured application. Each descendant must come from its live parent.
+            aliases = {record['identity']: Captured(record['identity']) for record in rows}
+            aliases[root] = root
+            for record in rows:
+                record['identity'] = aliases[record['identity']]
+            for field_name in ('note_description_targets', 'note_form_targets'):
+                if field_name in current:
+                    current[field_name] = tuple(aliases[identity] for identity in current[field_name])
+            if 'note_form_proof' in current:
+                proof = current['note_form_proof']
+                remap = lambda bindings: tuple((aliases[identity], path) for identity, path in bindings)
+                current['note_form_proof'] = driver.NoteFormProof(route, remap(proof[1]),
+                                                                 remap(proof[2]), remap(proof[3]))
+            positive = True
 
         def activate():
             binding = driver.note_save_route(rows, panel, current, driver.NOTE)
@@ -2182,8 +2315,20 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertIn(str(error.exception), driver.NOTE_REFUSALS)
         before_input = fault in route_faults or fault in (
             'lost focus', 'changed before Return', 'busy before', 'foreign group', 'swapped group before',
-            'read group state before')
+            'read group state before', 'role before', 'name before')
+        before_input |= fault == 'ancestor observation' and slot_case[0] == 'before'
         self.assertEqual(keys, [] if before_input else ['Return'])
+        desktop.pyatspi.Registry.getDesktop.assert_not_called()
+        display.getChildAtIndex.assert_not_called()
+        if fault in ('ancestor observation', 'equal proxies'):
+            inspections = 1 + len(keys)
+            self.assertEqual(root.getChildAtIndex.call_count, inspections)
+            stopped_at_frame = fault == 'ancestor observation' and boundary == 'outer'
+            self.assertEqual(frame.getChildAtIndex.call_count, inspections - int(stopped_at_frame))
+        if fault == 'ancestor observation':
+            self.assertEqual(waits, [])
+            self.assertEqual(target.getState.call_count,
+                             int(phase == 'after') + int(defect not in ('replaced', 'skipped')))
         if positive:
             self.assertEqual(bool(waits), fault in ('idle delay', 'busy delay', 'replacement while busy', 'visibility delay'))
         if fault == 'read error':
@@ -2214,7 +2359,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         saved_text = 'Private note saved.'
         saving_text = 'Saving private note…'
-        for fault in ('immediate', 'reverted editor', 'changed editor', 'substituted editor', 'replacement company',
+        for fault in ('immediate', 'panel immediate', 'group immediate', 'passive role', 'final role',
+                      'passive direct name', 'final direct name', 'reverted editor', 'changed editor', 'substituted editor', 'replacement company',
                       'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
                       'unsettled', 'wrong passive text', 'missing passive Edit', 'disabled passive Edit',
                       'changed passive slot', 'same-name replacement group', 'peer Edit outside group',
@@ -2226,6 +2372,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 app._word_draft_exact_inventory = False
 
                 def tree(state):
+                    group_role = {'panel immediate': 'panel', 'group immediate': 'group'}.get(fault, 'grouping')
                     records = [
                         row((0,), 'landmark', driver.COMPANY_REGION),
                         row((0, 0), 'heading', company),
@@ -2233,7 +2380,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         row((0, 1, 0), 'heading', driver.NOTE_REGION),
                         row((0, 1, 1), 'paragraph', company),
                         row((0, 1, 2), 'paragraph', driver.NOTE_PRIVACY),
-                        dict(row((0, 1, 3), 'grouping', 'Note content'), observed_name='Note content'),
+                        dict(row((0, 1, 3), group_role, 'Note content'), observed_name='Note content'),
                     ]
                     if state == 'editing':
                         field = row((0, 1, 3, 0, 0), 'entry', 'Your private note')
@@ -2285,6 +2432,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     settled[-3]['states'].discard('ENABLED')
                 elif fault == 'changed passive slot':
                     settled[-4]['identity'] = 'substitute successor'
+                elif fault == 'passive role':
+                    settled[-5]['role'] = 'group'
+                elif fault == 'final role':
+                    final[-5]['role'] = 'group'
+                elif fault == 'passive direct name':
+                    settled[-5]['observed_name'] = ''
+                elif fault == 'final direct name':
+                    final[-5]['observed_name'] = ''
                 elif fault == 'same-name replacement group':
                     settled[-5]['identity'] = 'substitute group'
                 elif fault == 'peer Edit outside group':
@@ -2335,6 +2490,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     'full read failure': 'tree-read',
                     'replaced final slot': 'tree-inventory',
                     'replaced final group': 'tree-inventory',
+                    'final role': 'tree-inventory',
+                    'final direct name': 'tree-inventory',
                     'replaced final status': 'tree-inventory',
                     'replaced final text element': 'tree-inventory',
                     'replaced final Edit': 'tree-inventory',
@@ -2351,7 +2508,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
                       patch.object(driver.time, 'monotonic', side_effect=lambda: current_time),
                       patch.object(driver.time, 'sleep')):
-                    if fault == 'immediate':
+                    if fault in ('immediate', 'panel immediate', 'group immediate'):
                         driver.private_save(app, company)
                     else:
                         reason = ('passive-tree-inventory' if fault == 'passive inventory failure'
@@ -2364,7 +2521,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 open_editor.assert_called_once_with(app, panel)
                 focus_save.assert_called_once_with(app, panel, 'Save note')
                 self.assertEqual(observe.call_count, len(probes))
-                if fault == 'immediate' or fault in full_faults:
+                if fault in ('immediate', 'panel immediate', 'group immediate') or fault in full_faults:
                     inventory.assert_called_once_with(app)
                 else:
                     inventory.assert_not_called()

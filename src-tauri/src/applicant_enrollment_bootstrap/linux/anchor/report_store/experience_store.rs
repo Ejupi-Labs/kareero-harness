@@ -7,6 +7,10 @@ use private_sqlite::{
 mod schema;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_pause;
+#[cfg(test)]
+pub(crate) use write_pause::with_write_pause;
 
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_PAIR_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -185,6 +189,8 @@ fn write(
         .identity
         .private_experience
         .ok_or(Unconfirmed)?;
+    #[cfg(test)]
+    write_pause::before_commit(company);
     let committed = write_prepared_pair(pair.write()?, custody, |rows| {
         if first {
             schema::initialize(rows, owner, domain)?;
