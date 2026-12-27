@@ -768,6 +768,9 @@ describe('saved listings from the browser', () => {
     const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this === toggle) return new DOMRect(40, start, 840, 46);
       if (this === actions) return new DOMRect(40, top, 840, actionsEnd - top);
+      if (this === actions.querySelector('[data-focus-identity]')) {
+        return new DOMRect(40, top, 840, Math.min(300, actionsEnd - top));
+      }
       if (this === article) return new DOMRect(40, top, 840, end - top);
       if (this === other) return new DOMRect(40, end + 18, 840, 250);
       return new DOMRect();
