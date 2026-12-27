@@ -399,6 +399,7 @@ pub fn run() {
             campaign::goal_campaign_search,
             campaign::packet_picker::manage_goal_packet_candidate,
             campaign::worker::list_goal_campaign_controls,
+            campaign::activity::read_campaign_activity,
             campaign::worker::update_goal_campaign_control,
             campaign::worker::manage_installed_campaign_worker,
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
