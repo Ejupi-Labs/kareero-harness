@@ -329,6 +329,124 @@ class CompanyDraftWindowTests(unittest.TestCase):
         app._word_draft_company = None
         return app, desktop, display, root, leaf, node
 
+    def test_refresh_reads_the_owned_heading_without_visiting_the_retiring_native_detail(self):
+        for fault in (None, 'wrong region identity', 'wrong heading identity', 'foreign heading owner',
+                      'heading never focused', 'focus observed after deadline'):
+            with self.subTest(fault=fault):
+                app, desktop, display, _, _, node = self.native_tree()
+                title = driver.company_heading(driver.ORIGINAL)
+                phase = 'waiting'
+                clock = 100
+                roles = {}
+                visited_children = []
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.pyatspi.STATE_FOCUSED = 'focused'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = lambda item, **_kwargs: item.name
+
+                def accessible(role, name='', *children, owner=7):
+                    item = node(*children, owner=owner)
+                    item.name = name
+                    item.getRoleName.return_value = role
+                    item.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+                    roles[item] = role
+                    return item
+
+                heading = accessible('heading', title)
+                prepare = accessible('push button', 'Prepare an open application')
+                application_title = accessible('heading', driver.APPLICATION_HEADING)
+                application = accessible('landmark', driver.APPLICATION_HEADING, application_title, prepare)
+                reason = accessible('paragraph', driver.REASON)
+                source = accessible('paragraph', driver.ORIGINAL_SOURCE_CONFIRMED)
+                outcome = accessible('status', f'Saved company evidence refreshed for {title}.')
+                ready = (heading, application, reason, source, outcome)
+                region = accessible('landmark', driver.COMPANY_REGION, *ready)
+                observed_heading = (accessible('heading', title, owner=8 if fault == 'foreign heading owner' else 7)
+                                    if fault in ('wrong heading identity', 'foreign heading owner') else heading)
+                observed_region = (accessible('landmark', driver.COMPANY_REGION, *ready)
+                                   if fault == 'wrong region identity' else region)
+                root = accessible('application', '', observed_region)
+
+                def native_focus(state):
+                    nonlocal clock
+                    if state == 'focused' and fault == 'focus observed after deadline':
+                        clock = 115
+                        return True
+                    return state == 'visible' or state == 'focused' and phase != 'waiting'
+
+                observed_heading.getState.return_value.contains.side_effect = native_focus
+
+                def child_at(index):
+                    visited_children.append((phase, index))
+                    if phase != 'full':
+                        self.assertEqual(index, 0, 'read of a retiring company detail')
+                        return observed_heading
+                    return ready[index]
+
+                observed_region.getChildAtIndex.side_effect = child_at
+
+                def describe(item, **_kwargs):
+                    observed = row((), roles[item], item.name)
+                    if item is heading:
+                        observed['states'].add('FOCUSED')
+                    return observed
+
+                desktop.describe.side_effect = describe
+                opener = dict(row((0, 0, 3), 'push button', 'Read saved company evidence'), identity=node())
+                opener['states'].add('FOCUSED')
+                before = [
+                    dict(row((0, 0), 'landmark', driver.COMPANY_REGION), identity=region),
+                    dict(row((0, 0, 0), 'heading', title), identity=heading),
+                    dict(row((0, 0, 1), 'landmark', driver.APPLICATION_HEADING), identity=application),
+                    dict(row((0, 0, 1, 0), 'heading', driver.APPLICATION_HEADING), identity=application_title),
+                    opener,
+                ]
+                snapshot = driver.snapshot
+
+                def full_inventory(window):
+                    nonlocal phase
+                    phase = 'full'
+                    return snapshot(window)
+
+                def wait(seconds):
+                    nonlocal phase, clock
+                    self.assertEqual(seconds, .10)
+                    phase = 'focused'
+                    if fault == 'heading never focused':
+                        clock = 115
+
+                # Registry returns the same application at every fresh inventory.
+                display.getChildAtIndex.side_effect = (root,).__getitem__
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'focus', return_value=(opener, before)),
+                      patch.object(driver, 'destination_tree', wraps=driver.destination_tree) as passive,
+                      patch.object(driver, 'snapshot', side_effect=full_inventory) as full,
+                      patch.object(driver, 'keyboard') as keyboard,
+                      patch.object(driver.time, 'monotonic', side_effect=lambda: clock),
+                      patch.object(driver.time, 'sleep', side_effect=wait) as sleep):
+                    if fault is None:
+                        driver.refresh_company_after_draft(app, title)
+                        sleep.assert_called_once_with(.10)
+                        full.assert_called_once_with(app)
+                        keyboard.assert_called_once_with(app, stage='company')
+                        self.assertEqual(passive.call_count, 2)
+                        self.assertIn(('full', 1), visited_children)
+                        self.assertIn(('full', 4), visited_children)
+                    else:
+                        expected = 'tree' if fault == 'foreign heading owner' else 'company'
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-' + expected + '$') as failure:
+                            driver.refresh_company_after_draft(app, title)
+                        if fault == 'foreign heading owner':
+                            self.assertEqual(failure.exception.invariant, 'owner')
+                        full.assert_not_called()
+                        keyboard.assert_not_called()
+                        passive.assert_called_once()
+                        self.assertEqual(visited_children, [('waiting', 0)])
+                        self.assertEqual(sleep.call_count, int(fault == 'heading never focused'))
+                    self.assertTrue(all(call.kwargs['deadline'] == 115 for call in passive.call_args_list))
+                app.key.assert_called_once_with('Return')
+
     def test_editable_note_text_has_one_authoritative_raw_read_per_inventory(self):
         for role in ('text', 'paragraph'):
             with self.subTest(role=role):
