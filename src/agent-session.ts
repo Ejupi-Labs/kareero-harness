@@ -1862,7 +1862,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }, check);
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
-    if (snapshot && view.returnFocus) {
+    // Settings can restore its own focus before this read completes. The
+    // pending Browser choice still has to match before we use its packet.
+    if (snapshot && current && (view.returnFocus || view.returnPacketVacancy)) {
       const key = view.returnFocus;
       cancelHistoryReturn?.();
       const returnedPacket = view.returnPacketVacancy;
@@ -1874,7 +1876,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
       delete view.returnPacketVacancy;
       delete view.returnFocus;
-      if (matches && doc.activeElement === title) focusKey(key);
+      if (matches && key && doc.activeElement === title) focusKey(key);
     }
     restorePassage?.();
   }
