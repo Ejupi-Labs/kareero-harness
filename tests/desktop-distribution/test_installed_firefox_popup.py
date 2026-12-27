@@ -5618,6 +5618,31 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.click_permission_offer.assert_not_called()
                 self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:5]))
 
+    def test_inconsistent_repeated_permission_menu_is_unclassified_before_any_approval(self):
+        original = self.pre_request_view("Allow local delivery")
+        first = self.complete_offer_for_comparison(paired=True)
+        owner = first.notification[2]
+        node = (first.notification[0] + (1,), "/menu", owner)
+        flags = frozenset()
+        menu = firefox.PermissionMenu(node, "menu", flags, ("Component",), "none")
+        vertex = (node[0], (node[1], owner, menu.role), False)
+        tree = first.pair.tree._replace(nodes=first.pair.tree.nodes + (vertex,))
+        record = (node, menu.role, "", flags, None, "", "", None, "complete-marked", None)
+        first = first._replace(evidence=first.evidence + (record,), pair=first.pair._replace(tree=tree, menu=menu))
+        moved = self.complete_offer_for_comparison(paired=True, target_overrides={"rect": (25, 24, 80, 44)})
+        second = moved._replace(context=first.context, evidence=moved.evidence + (record,), pair=first.pair)
+        self.assertEqual(firefox.complete_offer_mismatch(first, second).value,
+                         "firefox-permission-request-complete-mismatch-geometry")
+        changed = second._replace(pair=second.pair._replace(menu=menu._replace(states=frozenset({"FOCUSED"}))))
+        session, question = self.interruptible_permission_session(
+            original, [("live", first), ("live", changed), ("live", first)])
+        with self.permission_clock(), self.failure("firefox-permission-request-complete-mismatch-unclassified"):
+            session.grant_native_offer(original, STAMP)
+        self.assertEqual(question.call_count, 2)
+        session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+        session.click_permission_offer.assert_not_called()
+        self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:5]))
+
     def test_two_complete_samples_refuse_changed_focus_and_accept_an_exact_repeat(self):
         original = self.pre_request_view("Allow local delivery")
         complete = self.complete_offer_for_comparison(paired=True)
