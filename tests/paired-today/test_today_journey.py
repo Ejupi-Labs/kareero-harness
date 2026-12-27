@@ -2,13 +2,17 @@
 
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
-
-from installed_inbox_check import CheckFailure
+import sys
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import today_journey as journey
+from installed_inbox_check import CheckFailure
+
+# The pure observations use the original desktop module, without a desktop bus.
+with patch.dict(sys.modules, {"pyatspi": ModuleType("pyatspi"),
+                              "gi.repository": SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))}):
+    import today_journey as journey
 
 
 VISIBLE = {"VISIBLE", "SHOWING"}
