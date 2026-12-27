@@ -119,11 +119,11 @@ const general: JudgmentView = {
   ...support, id: 's3', criterion: 'remote', official: true, passage: official,
 };
 const empty: Assessment = {
-  criteriaRevision: 0, evidenceRevision: 0, attention: null, criteria: [],
+  criteriaRevision: 0, criteriaEffectiveAt: null, evidenceRevision: 0, attention: null, criteria: [],
   components: { favorable: 0, contrary: 0, conflicting: 0, unknown: 0 },
 };
 const assessed: Assessment = {
-  criteriaRevision: 1, evidenceRevision: 3, attention: 1,
+  criteriaRevision: 1, criteriaEffectiveAt: at, evidenceRevision: 3, attention: 1,
   components: { favorable: 3, contrary: 2, conflicting: 1, unknown: 2 },
   criteria: [
     { criterion: { id: 'remote', team: null, text: 'Remote work', importance: 3 }, outcome: 'favorable', judgments: [general] },
