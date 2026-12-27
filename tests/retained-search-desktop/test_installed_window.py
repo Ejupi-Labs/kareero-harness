@@ -149,7 +149,9 @@ class InstalledIdentityTests(unittest.TestCase):
         keep_name = "Keep this search on this device"
         keep_states = (*visible, "SENSITIVE") if available else ()
         keep = NativeNode("check box", keep_name, states=keep_states)
-        keep_label = NativeNode("label", keep_name, children=(keep,), states=keep_states)
+        keep_literal = NativeNode("static", text=keep_name, states=keep_states)
+        keep_children = (keep_literal, keep) if available else (keep,)
+        keep_label = NativeNode("label", keep_name, children=keep_children, states=keep_states)
         keep.labels = (keep_label,)
         form = NativeNode("form", children=(heading, wrapper, keep_label), states=visible)
         frame = NativeNode("frame", _TITLE, children=(form,), states=visible)
@@ -198,6 +200,26 @@ class InstalledIdentityTests(unittest.TestCase):
                     self.assertEqual(failure.exception.reason, "native-label")
                     self.assertEqual(failure.exception.label_detail, expected)
                 self.assertNotIn("private", str(failure.exception))
+
+    def test_refuses_equal_count_replacement_of_the_literal_child(self):
+        class ChangedLabel(NativeNode):
+            def __getitem__(self, index):
+                value = super().__getitem__(index)
+                if index == 1:
+                    if self.qualified:
+                        return NativeNode("static", text=value.text, states=value.states)
+                    self.qualified = True
+                return value
+
+        frame, heading, control, _, label, _, keep_label = self.search_form()
+        replacement = ChangedLabel("label", children=label.children, states=label.states)
+        replacement.qualified = False
+        frame.children[0].children = (heading, replacement, keep_label)
+        control.labels = (replacement,)
+        with self.assertRaises(NativeReadFailure) as failure:
+            _native_rows(frame, native_library(), lambda pid: pid == _PID)
+        self.assertEqual(failure.exception.reason, "native-label")
+        self.assertEqual(failure.exception.label_detail, "conflict")
 
     def test_native_tree_distinguishes_valid_changing_count_from_malformed_count_and_defunct(self):
         class Counted(NativeNode):
