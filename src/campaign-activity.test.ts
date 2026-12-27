@@ -645,14 +645,18 @@ it('leaves selected campaign text in place during a delayed return until the sel
   await view.key(view.button('Review recorded runs'));
   await view.key(view.button('Back to activity'));
   const subject = view.host.querySelector<HTMLElement>('.campaign-schedules .campaign-search-name')!;
-  const selected = document.getSelection()!;
-  selected.selectAllChildren(subject);
   const refresh = view.button('Refresh');
   refresh.focus();
+  // Focusing a control collapses the current selection in this DOM.
+  const selected = document.getSelection()!;
+  selected.selectAllChildren(subject);
+  expect(selected.toString()).toBe(first.query);
+  expect(document.activeElement).toBe(refresh);
   deliver(page([second]));
   await flush();
   expect(selected.toString()).toBe(first.query);
   expect(subject.isConnected).toBe(true);
+  expect(view.button('Review recorded runs').getAttribute('aria-disabled')).toBe('true');
   expect(document.activeElement).toBe(refresh);
   selected.removeAllRanges();
   document.dispatchEvent(new Event('selectionchange'));
