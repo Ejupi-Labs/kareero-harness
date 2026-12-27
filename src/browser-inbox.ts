@@ -326,6 +326,18 @@ export function mountGoalBrowserListings(
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
+    // Name saved text facts independently of the action that also names the employer.
+    for (const term of article.querySelectorAll(':scope > dl > dt')) {
+      if (!term.childElementCount && term.textContent) {
+        term.setAttribute('aria-label', term.textContent);
+      }
+    }
+    for (const value of article.querySelectorAll(':scope > dl > dd')) {
+      const text = value.textContent;
+      if (!value.childElementCount && text && !/[\t\r\n\p{Zl}\p{Zp}]/u.test(text) && [...text].length <= 200) {
+        value.setAttribute('aria-label', text);
+      }
+    }
     const caption = doc.createElement('p');
     caption.className = 'saved-caption';
     caption.textContent = label;
