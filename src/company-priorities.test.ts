@@ -250,6 +250,58 @@ it('shows exact scoped accounts and wider context, and treats namesakes and zero
   expect(api.review).not.toHaveBeenCalled();
 });
 
+it('shows the source type limit and associates the visible hint with the personal citation field', async () => {
+  const api = port(async () => view(assessed));
+  await opened(api);
+  button('Record evidence').click();
+  change('Criterion', 'shifts');
+
+  const sourceType = field('Source type');
+  const descriptions = (sourceType.getAttribute('aria-describedby') ?? '').split(/\s+/)
+    .map(id => document.getElementById(id))
+    .filter(node => node && host.contains(node) && !node.closest('[hidden], [aria-hidden="true"]'));
+  expect(descriptions.map(node => node?.textContent).join(' ')).toMatch(/\b80 characters\b/i);
+  expect(api.review).not.toHaveBeenCalled();
+});
+
+it('keeps an overlong personal source intact and reviews the same statement after a scalar-count correction', async () => {
+  const api = port(async () => view(assessed));
+  api.review.mockResolvedValue({ requestId, firstSave: false, assessment: assessed, comparison: view(assessed).comparison });
+  await opened(api);
+  button('Record evidence').click();
+  const sourceType = '📚' + 'a'.repeat(79);
+  const overlong = sourceType + 'b';
+  const description = '📚' + 'd'.repeat(159);
+  change('Criterion', 'shifts');
+  change('Direction', 'supports');
+  change('Attributed team', 'Platform');
+  change('Source description', description);
+  change('Source type', overlong);
+  change('Public HTTPS citation', timing.url);
+  change('Quotation', timing.quote);
+  change('Consulted on', timing.accessed);
+  button('Review changes').click();
+
+  expect(api.review).not.toHaveBeenCalled();
+  await vi.waitFor(() => {
+    expect(host.querySelector('[role="alert"], [role="status"]')?.textContent)
+      .toMatch(/source type.*80 characters/i);
+  });
+  expect(field('Source type').value).toBe(overlong);
+  expect(field('Source description').value).toBe(description);
+  expect(field('Criterion').value).toBe('shifts');
+  expect(field('Attributed team').value).toBe('Platform');
+  for (const context of [goalTitle, company]) expect(host.textContent).toContain(context);
+
+  change('Source type', sourceType);
+  button('Review changes').click();
+  await vi.waitFor(() => expect(api.review).toHaveBeenCalledExactlyOnceWith({
+    kind: 'add', criterion: 'shifts', direction: 'supports',
+    source: { kind: 'personal', ...timing, sourceType, description },
+  }));
+  expect(api.save).not.toHaveBeenCalled();
+});
+
 it('requires explicit team attribution instead of promoting the official excerpt, then allows a deliberate correction', async () => {
   const api = port(async () => view(assessed));
   await opened(api);

@@ -2019,6 +2019,7 @@ it('retires a late private detail with website opening enabled on its own', asyn
 
 it('ignores an admitted handoff that settles after the reader leaves the original company', async () => {
   const opening = deferred<unknown>();
+  const priorities = vi.fn<Invoke>().mockResolvedValue(emptyPriorityView);
   const hotelSource = { ...source, ...hotelCompany, sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/jobs' };
   const { company: _company, ...observation } = hotelSource;
   const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: observation, current: observation };
@@ -2032,7 +2033,7 @@ it('ignores an admitted handoff that settles after the reader leaves the origina
       default: return nativeCompanyRoute(command);
     }
   });
-  await openCompanyDetail(call, railCompany, false, true);
+  await openCompanyDetail(call, railCompany, false, true, undefined, priorities);
   await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
   companyButton('Open source website').click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith('open_company_source_website',
@@ -2041,11 +2042,19 @@ it('ignores an admitted handoff that settles after the reader leaves the origina
   root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!.click();
   await vi.waitFor(() => expectCompanyIdentity(companyButton('Open source website'), hotelCompany, 'Open source website'));
   const hotelOpen = companyButton('Open source website');
-  hotelOpen.focus();
+  const hotelPriorities = companyButton('Priorities for this goal');
+  hotelPriorities.focus();
   opening.resolve({ status: 'stale' });
   await new Promise<void>(resolve => setTimeout(resolve, 0));
   expect(root.querySelector('[data-company-website-note]')?.textContent).toBe('');
-  expect(document.activeElement).toBe(hotelOpen);
+  expect(document.activeElement).toBe(hotelPriorities);
+  expect(companyButton('Priorities for this goal')).toBe(hotelPriorities);
+  expect(hotelPriorities.getAttribute('aria-disabled')).toBeNull();
+  expect(priorities).not.toHaveBeenCalled();
+  hotelPriorities.click();
+  await vi.waitFor(() => expect(priorities).toHaveBeenCalledExactlyOnceWith('visit_company_priorities', {
+    request: { operation: 'read', entry: id(3), evidence: hotelDetail.evidence },
+  }));
   expect(hotelOpen.getAttribute('aria-disabled')).toBeNull();
   expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toHaveLength(1);
 });
@@ -4848,3 +4857,61 @@ it.each(['saved', 'unconfirmed', 'later focus', 'retry'] as const)(
       .toEqual(outcome === 'unconfirmed' ? ['read', 'review', 'save', 'check'] : ['read', 'review', 'save']);
   },
 );
+
+it.each([
+  { sourceAction: 'official', status: 'unconfirmed' },
+  { sourceAction: 'website', status: 'stale' },
+  { sourceAction: 'website', status: 'handed_off' },
+])('gates the original priority opener during $sourceAction and after $status', async ({ sourceAction, status }) => {
+  const operation = deferred<unknown>();
+  const fresh = deferred<unknown>();
+  const priorities = vi.fn<Invoke>().mockResolvedValue(emptyPriorityView);
+  const sourceCommand = sourceAction === 'official' ? 'check_company_official_source' : 'open_company_source_website';
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return ++reads === 1 ? beforeOfficialCheck : fresh.promise;
+    if (command === sourceCommand) return operation.promise;
+    if (command === 'retire_company_evidence') return null;
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, sourceAction === 'official', sourceAction === 'website', undefined, priorities);
+  const opener = await vi.waitFor(() => companyButton('Priorities for this goal'));
+  const action = companyButton(sourceAction === 'official' ? 'Check official source' : 'Open source website');
+  action.focus();
+  action.click();
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === sourceCommand)).toHaveLength(1));
+  expect(companyButton('Priorities for this goal')).toBe(opener);
+  expect(opener.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(action);
+  opener.click();
+  expect(priorities).not.toHaveBeenCalled();
+  operation.resolve({ status });
+  const retained = status === 'handed_off';
+  if (retained) {
+    await vi.waitFor(() => expect(action.getAttribute('aria-disabled')).toBeNull());
+    expect(reads).toBe(1);
+    expect(companyButton('Priorities for this goal')).toBe(opener);
+    expect(document.activeElement).toBe(action);
+  } else {
+    const recovery = await vi.waitFor(() => companyButton('Read saved evidence'));
+    expect(opener.getAttribute('aria-disabled')).toBe('true');
+    opener.click();
+    expect(priorities).not.toHaveBeenCalled();
+    recovery.focus();
+    recovery.click();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    expect(opener.getAttribute('aria-disabled')).toBe('true');
+    fresh.resolve(afterOfficialCheck);
+    await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+      .toContain(currentSource.excerpt));
+  }
+  expect(priorities).not.toHaveBeenCalled();
+  const current = companyButton('Priorities for this goal');
+  expect(current.getAttribute('aria-disabled')).toBeNull();
+  current.click();
+  await vi.waitFor(() => expect(priorities).toHaveBeenCalledExactlyOnceWith('visit_company_priorities', {
+    request: { operation: 'read', entry: id(3), evidence: retained ? beforeOfficialCheck.evidence : afterOfficialCheck.evidence },
+  }));
+  expect(call.mock.calls.filter(([name]) => name === sourceCommand)).toHaveLength(1);
+});
