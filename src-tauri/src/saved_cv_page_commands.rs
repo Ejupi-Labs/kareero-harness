@@ -366,7 +366,7 @@ pub(super) async fn discover(
     result
 }
 
-pub(super) async fn request(
+pub(crate) async fn request(
     workspace: impl FnOnce() -> Option<PathBuf>,
     window: &str,
     entries: &Arc<Entries>,

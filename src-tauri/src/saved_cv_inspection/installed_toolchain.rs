@@ -379,6 +379,16 @@ impl Selection {
         Ok(())
     }
 
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(super) fn worker(&self) -> io::Result<InstalledWorker<'_>> {
+        // SAFETY: this reads the effective uid of the current native process.
+        if !self.system_root || self.owner != 0 || unsafe { libc::geteuid() } == 0 {
+            return Err(unavailable());
+        }
+        self.reverify()?;
+        Ok(InstalledWorker(self))
+    }
+
     #[cfg(all(
         target_arch = "aarch64",
         any(test, feature = "cv-inspection-workspace")
@@ -390,4 +400,66 @@ impl Selection {
         selected.verify_root()?;
         Ok(selected)
     }
+}
+
+/// Test-only access to the exact objects held by the recognized system selection.
+#[cfg(all(test, target_arch = "aarch64"))]
+#[derive(Clone, Copy)]
+pub(super) struct InstalledWorker<'a>(&'a Selection);
+
+#[cfg(all(test, target_arch = "aarch64"))]
+impl<'a> InstalledWorker<'a> {
+    pub(super) fn configuration(self) -> io::Result<&'a str> {
+        self.0.verified_configuration()
+    }
+
+    pub(super) fn member(self, role: Roles) -> (Component<'static>, &'a File) {
+        let index = Roles::ALL
+            .iter()
+            .position(|candidate| *candidate == role)
+            .expect("fixed installed component role");
+        (fedora::MANIFEST[index], &self.0.held[index].original.handle)
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn a_valid_synthetic_selection_cannot_supply_an_installed_worker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let digest = sha256(b"fixture");
+    let names = Roles::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("member-{index}"))
+        .collect::<Vec<_>>();
+    let manifest = Roles::ALL
+        .into_iter()
+        .zip(&names)
+        .map(|(role, path)| {
+            let file = root.path().join(path);
+            std::fs::write(&file, b"fixture").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Component {
+                role,
+                package: "fixture",
+                path,
+                size: 7,
+                mode: 0o755,
+                digest: &digest,
+            }
+        })
+        .collect::<Vec<_>>();
+    // SAFETY: this reads the effective uid of the current native process.
+    let uid = unsafe { libc::geteuid() };
+    let selection = Selection::recognize(
+        File::open(root.path()).unwrap(),
+        uid,
+        &manifest,
+        "fixture policy",
+    )
+    .unwrap();
+    selection.reverify().unwrap();
+    assert!(selection.worker().is_err());
 }

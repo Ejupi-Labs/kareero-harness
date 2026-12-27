@@ -82,7 +82,7 @@ impl Decoder<'_> {
             label,
             self.deadline,
             self.interrupted,
-            Some(self.pdf),
+            process::RunInput::Decoder(self.pdf),
         )?;
         self.work.observe(super::Observation::CapturedDecoder {
             label,

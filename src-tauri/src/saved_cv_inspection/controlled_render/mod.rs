@@ -74,6 +74,7 @@ pub(super) struct Work<'a> {
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     captured: RefCell<BTreeMap<String, String>>,
+    runtime: process::Runtime<'a>,
     pub(super) captured_physical: Option<RefCell<BTreeMap<String, Option<(u64, u64)>>>>,
 }
 
@@ -88,6 +89,7 @@ impl<'a> Work<'a> {
             observer: None,
             cleanup_wait: Duration::from_secs(2),
             captured: RefCell::default(),
+            runtime: process::Runtime::Controlled,
             captured_physical: None,
         }
     }
@@ -441,6 +443,7 @@ impl Rendering<'_> {
             ordered,
             roles,
             WorkerSettings {
+                runtime: process::Runtime::Controlled,
                 configuration,
                 stage_limits,
                 observer,
@@ -503,6 +506,7 @@ struct Worker<'a> {
 }
 
 struct WorkerSettings<'a> {
+    runtime: process::Runtime<'a>,
     configuration: String,
     stage_limits: [Duration; 2],
     observer: Option<Observer<'a>>,
@@ -536,6 +540,7 @@ impl Worker<'_> {
         deliver: impl FnOnce(Completed<'_>, &Publication<'_>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let WorkerSettings {
+            runtime,
             configuration,
             stage_limits,
             observer,
@@ -546,6 +551,7 @@ impl Worker<'_> {
         authorize()?;
         let mut work = Work::create(self.artifacts.root, attempt)?;
         work.observer = observer;
+        work.runtime = runtime;
         work.cleanup_wait = cleanup_wait;
         if retain {
             work.captured_physical = Some(RefCell::default());
@@ -555,6 +561,16 @@ impl Worker<'_> {
         let font_config = file_identity(&work.path.join("fonts.conf"))?;
         let staged_path = work.path.join("saved.docx");
         let staged_identity = file_identity(&staged_path)?;
+        let original_input = if matches!(runtime, process::Runtime::Installed(_)) {
+            let file = process::open_bounded(&staged_path, Limits::TEXT as u64)?;
+            let info = file.metadata()?;
+            if (info.dev(), info.ino()) != staged_identity {
+                return Err(Failure::custody());
+            }
+            Some(file)
+        } else {
+            None
+        };
         let staged = || {
             if file_identity(&staged_path)? != staged_identity {
                 return Err(io::Error::other("staged file identity changed"));
@@ -575,6 +591,20 @@ impl Worker<'_> {
             return Err(Failure::custody());
         }
         fonts.current()?;
+        let font_directory = original_input
+            .as_ref()
+            .map(|_| fonts.hold_directory())
+            .transpose()?;
+        let verify_launch = || {
+            authorize()?;
+            if staged().map_err(|_| Failure::custody())? != ordered.input_digest()
+                || fonts.observed()?.into_iter().any(|opened| opened)
+            {
+                return Err(Failure::custody());
+            }
+            fonts.current()?;
+            Ok(())
+        };
         process::run(
             &work,
             process::Tool::Writer,
@@ -582,7 +612,14 @@ impl Worker<'_> {
             "writer",
             start + stage_limits[0],
             self.interrupted,
-            None,
+            process::RunInput::Writer(original_input.as_ref().zip(font_directory.as_ref()).map(
+                |(source, directory)| process::InstalledInput {
+                    source,
+                    directory,
+                    fonts: &fonts,
+                    current: &verify_launch,
+                },
+            )),
         )?;
         let opened = fonts.observed()?;
         fonts.current()?;
@@ -665,7 +702,7 @@ impl Worker<'_> {
             .ok_or_else(Failure::custody)?;
         let staged_digest = staged().map_err(|_| Failure::custody())?;
         if staged_digest != fresh.binding().content_digest
-            || self.artifacts.configuration()? != configuration
+            || runtime.configuration()? != configuration
         {
             return Err(Failure::custody());
         }
@@ -682,19 +719,22 @@ impl Worker<'_> {
             interrupted: self.interrupted,
             sealed,
         };
-        let effective_fonts = process::FONTS
+        let effective_fonts = decoded
+            .font_members
             .into_iter()
-            .zip(decoded.font_members)
             .enumerate()
-            .filter(|(_, (_, observed))| *observed)
-            .map(|(index, ((_, name, digest), _))| EffectiveFont {
-                face: identity(name, "Liberation Serif 2.1.5", digest),
-                face_index: 0,
-                role: if index == 0 {
-                    FontRole::Regular
-                } else {
-                    FontRole::Bold
-                },
+            .filter(|(_, observed)| *observed)
+            .map(|(index, _)| {
+                let (name, version, digest) = runtime.font(index);
+                EffectiveFont {
+                    face: identity(name, version, digest),
+                    face_index: 0,
+                    role: if index == 0 {
+                        FontRole::Regular
+                    } else {
+                        FontRole::Bold
+                    },
+                }
             })
             .collect();
         let text = TextEvidence {
@@ -719,6 +759,7 @@ impl Worker<'_> {
                 &publication,
             );
         }
+        let (renderer, decoder, decoder_library) = runtime.render_tools();
         let mut pages = PageSet {
             key: EvidenceKey {
                 attempt_id: attempt.clone(),
@@ -730,21 +771,9 @@ impl Worker<'_> {
             render: RenderIdentity {
                 configuration_digest: configuration,
                 artifact_manifest_digest: Some(manifest.clone()),
-                renderer: identity(
-                    "LibreOffice Writer",
-                    process::WRITER_VERSION,
-                    process::renderer_digest(),
-                ),
-                decoder: identity(
-                    "Poppler utilities",
-                    process::POPPLER_VERSION,
-                    &process::decoder_digest(),
-                ),
-                decoder_library: identity(
-                    "libpoppler",
-                    process::POPPLER_VERSION,
-                    process::decoder_library_digest(),
-                ),
+                renderer,
+                decoder,
+                decoder_library,
                 effective_fonts,
                 output_format: OutputFormat::Pdf,
             },
@@ -823,6 +852,7 @@ type RecordedPublication<'a> = dyn FnOnce(
     + 'a;
 
 pub(crate) struct RecordedRendering<'a> {
+    pub(crate) installed: Option<&'a crate::saved_cv_inspection::installed_toolchain::Selection>,
     pub(crate) artifacts: &'a Artifacts<'a>,
     pub(crate) root: &'a Path,
     pub(crate) lookup: &'a Lookup,
@@ -843,7 +873,13 @@ impl RecordedRendering<'_> {
         publish: Box<RecordedPublication<'_>>,
     ) -> Result<PageSet, Failure> {
         let reservation = permit.reservation();
-        let configuration = self.artifacts.configuration()?;
+        let runtime = match self.installed {
+            Some(selection) => {
+                process::Runtime::Installed(selection.worker().map_err(|_| Failure::custody())?)
+            }
+            None => process::Runtime::Controlled,
+        };
+        let configuration = runtime.configuration()?;
         validate_recorded_input(
             reservation,
             expected,
@@ -858,10 +894,7 @@ impl RecordedRendering<'_> {
             if self.interrupted.load(Ordering::Acquire) {
                 return Err(Failure::exited(EndReason::Interrupted));
             }
-            if !live()
-                || !permit.current()
-                || self.artifacts.configuration()? != configuration
-                || !live()
+            if !live() || !permit.current() || runtime.configuration()? != configuration || !live()
             {
                 return Err(Failure::custody());
             }
@@ -883,6 +916,7 @@ impl RecordedRendering<'_> {
             ordered,
             Some(&passages.roles),
             WorkerSettings {
+                runtime,
                 configuration: configuration.clone(),
                 stage_limits: [Limits::STAGE; 2],
                 observer: self.observer,
@@ -974,8 +1008,7 @@ impl RecordedRendering<'_> {
         let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
         let same_configuration = || {
             current()
-                && self
-                    .artifacts
+                && runtime
                     .configuration()
                     .is_ok_and(|value| value == configuration)
                 && current()
@@ -1004,7 +1037,8 @@ impl RecordedRendering<'_> {
             )
             .map_err(|_| Failure::custody())?;
         check_active(ready.deadline, self.interrupted)?;
-        if !current() {
+        if !current() || matches!(runtime, process::Runtime::Installed(_)) && !same_configuration()
+        {
             return Err(Failure::custody());
         }
         Ok(ready.pages)

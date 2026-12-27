@@ -387,16 +387,15 @@ fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str
     result
 }
 
+#[cfg(target_arch = "aarch64")]
+#[path = "ordinary_recorded_worker.rs"]
+mod recorded_worker;
+
 fn recorded_word_configuration() -> String {
     if std::env::var_os("KAREERO_CONTROLLED_RECORDED_WORD").is_some() {
         #[cfg(target_arch = "aarch64")]
         {
-            controlled_recorded_case();
-            return crate::saved_cv_inspection::controlled_render::Artifacts {
-                root: Path::new("/"),
-            }
-            .configuration()
-            .expect("exact controlled Word tools");
+            return recorded_worker::Case::selected().open().configuration();
         }
         #[cfg(not(target_arch = "aarch64"))]
         panic!("controlled recorded Word needs the pinned ARM64 worker");
@@ -406,11 +405,7 @@ fn recorded_word_configuration() -> String {
 
 #[cfg(target_arch = "aarch64")]
 fn controlled_recorded_case() -> bool {
-    match std::env::var("KAREERO_CONTROLLED_RECORDED_WORD").as_deref() {
-        Ok("short") => false,
-        Ok("multipage") => true,
-        _ => panic!("a closed controlled recorded Word selector is required"),
-    }
+    recorded_worker::Case::selected().flowing
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -424,7 +419,7 @@ fn verify_saved_page_entries(
     use super::ordinary::inspection::passages::{SavedPages, read_selected_page};
     use crate::{
         campaign_materials::draft_order::saved_binding::Lookup,
-        saved_cv_inspection::{controlled_render::Artifacts, native_custody::LaunchConfiguration},
+        saved_cv_inspection::native_custody::LaunchConfiguration,
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -433,9 +428,9 @@ fn verify_saved_page_entries(
         &json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt}),
     )
     .unwrap();
-    let expected = recorded_word_configuration();
-    let artifacts = Artifacts { root };
-    let verify = || artifacts.configuration().is_ok_and(|hash| hash == expected);
+    let worker = recorded_worker::Case::selected().open();
+    let expected = worker.configuration();
+    let verify = || worker.verified().is_some_and(|hash| hash == expected);
     let configuration = LaunchConfiguration::for_controlled_configuration(&expected, &verify);
     let mut from_receipt = None;
     let direct = json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt});
@@ -486,6 +481,14 @@ fn verify_saved_page_entries(
                 "requestedConfiguration":reservation.requested_configuration,
                 "reservationDigest":digest,"textEvidence":text,"pages":verified})
         );
+        let view = worker.installed.as_ref().map(|_| {
+            let other = sha256(b"a different verified tool configuration");
+            let crossed = LaunchConfiguration::for_controlled_configuration(&other, &|| true);
+            assert!(SavedPages::open(root, entry, binding, &crossed, &|| true).is_err());
+            let view = recorded_worker::View::check(root, goal, reference, binding, &digest);
+            assert_eq!(view.read(&request).as_ref(), Some(&metadata));
+            view
+        });
         let mut unexpected = request.clone();
         unexpected["path"] = json!("not-an-input");
         assert!(query(&unexpected, &|| true).is_none());
@@ -512,6 +515,9 @@ fn verify_saved_page_entries(
             other_result["evidence"]["pageSetDigest"] = json!(sha256(b"another set"));
             assert!(query(&other_result, &|| true).is_none());
             let visible = query(&read, &|| true).expect("verified selected page");
+            if let Some(view) = &view {
+                assert_eq!(view.read(&read).as_ref(), Some(&visible));
+            }
             let display = &visible["page"];
             let data = display["imageData"].as_str().unwrap();
             let image = STANDARD
@@ -528,6 +534,11 @@ fn verify_saved_page_entries(
                 "height":page.height,"evidence":verified.key,"imageData":data,"text":ordered}})
             );
         }
+        if let Some(view) = view {
+            assert!(view.read(&replacement).is_none());
+            view.close(&request);
+            assert!(verify());
+        }
     }
 }
 
@@ -537,6 +548,7 @@ fn exercise_recorded_render(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
     mode: &str,
+    installed: Option<&crate::saved_cv_inspection::installed_toolchain::Selection>,
 ) {
     use crate::saved_cv_inspection::controlled_render::{
         Artifacts, Observation, RecordedRendering,
@@ -630,6 +642,7 @@ fn exercise_recorded_render(
         }
     };
     let renderer = RecordedRendering {
+        installed,
         staging_directory: &staging,
         attempt_directory: &attempt,
         artifacts: &artifacts,
@@ -947,13 +960,13 @@ fn exercise_recorded_launch(
             | "launch-controlled-font"
             | "launch-controlled-font-config"
     ) {
-        controlled_recorded_case();
-        let artifacts = crate::saved_cv_inspection::controlled_render::Artifacts { root };
+        let worker = recorded_worker::Case::selected().open();
         let recheck = || {
-            artifacts
-                .configuration()
-                .is_ok_and(|hash| hash == expected_configuration)
+            worker
+                .verified()
+                .is_some_and(|hash| hash == expected_configuration)
         };
+        assert!(recheck());
         let configuration =
             LaunchConfiguration::for_controlled_configuration(&expected_configuration, &recheck);
         let permit = claim_confirmed_launch(
@@ -966,7 +979,7 @@ fn exercise_recorded_launch(
         )
         .ok()
         .unwrap();
-        exercise_recorded_render(permit, root, original, mode);
+        exercise_recorded_render(permit, root, original, mode, worker.installed.as_ref());
         if mode == "launch-controlled-render" {
             let released = bytes();
             verify_saved_page_entries(root, original, receipt, goal, reservation);

@@ -4,6 +4,8 @@
 mod consent;
 #[path = "saved_cv_page_commands.rs"]
 mod pages;
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) use pages::request as inspect_page_request;
 #[path = "saved_cv_passage_commands.rs"]
 pub(crate) mod passage_actions;
 
