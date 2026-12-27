@@ -9,3 +9,9 @@
 7. With the earlier client verify ordinary reading before first use and refusal without modification after upgrade. Reopen using the updated client and compare original shelf, drafts, notes and assessment history. Perform no live provider, employer or email action.
 8. Verify entry, change, review, return and unsaved recovery in the installed app by keyboard at 960 × 700 and 600 × 480 with ordinary and doubled type, both themes and the accessibility service. Confirm the application action still follows the private note. Check no focus reclamation after a delayed response.
 9. Record the exact revision and artifact, independent result, environment and limits for each scenario. Keep untested combinations open.
+
+## First comparison immediately after the second saved draft
+
+Complete the same uninterrupted installed visit. After the second draft is read back, keep the deliberate fresh Read saved company evidence action. Verify the original company and the absence of the namesake, the saved reason, source status, quoted text and original address. Check the original Priorities control, its focus and visibility before one activation. Check the correct named region, heading and focus on arrival, then the explicit empty state and all four zero values.
+
+If the step fails, retain the first unsatisfied check as a predefined category without recording field contents, control names from the desktop or personal data. Keep the existing success sequence, exact document, company and goal identity, wait budgets, negative controls and cold readback. A failure grants no success for this step or any later one. Do not retry an activation, weaken any comparison or infer a write from a screen. Test the original route, wrong source or owner, failed focus, failed arrival, incorrect empty assessment and rejection of unknown categories.
