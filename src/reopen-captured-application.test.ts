@@ -856,12 +856,14 @@ describe('returning to the same captured application from either view', () => {
   });
 
   it.each([
-    ['Settings', 'missing', false],
-    ['Open Connections', 'replacement', false],
-    ['Settings', 'changed summary', true],
-    ['Open Connections', 'unchanged', true],
-    ['Settings', 'unchanged', false],
-  ] as const)('settles a %s return with a %s Browser selection and moved focus %s', async (route, selection, moveFocus) => {
+    ['Settings', 'missing', false, 'keyboard'],
+    ['Open Connections', 'replacement', false, 'keyboard'],
+    ['Settings', 'changed summary', true, 'keyboard'],
+    ['Open Connections', 'unchanged', true, 'keyboard'],
+    ['Settings', 'unchanged', false, 'keyboard'],
+    ['Settings', 'replacement', true, 'click without focus'],
+    ['Open Connections', 'missing', false, 'click without focus'],
+  ] as const)('returns from %s with selection %s and moved focus %s via %s', async (route, selection, moveFocus, entry) => {
     const peer = capturedApplicationPeer(true);
     const external = installPeer(peer);
     const original = peer.session();
@@ -901,7 +903,11 @@ describe('returning to the same captured application from either view', () => {
     const elsewhere = document.body.appendChild(document.createElement('button'));
     const opener = () => button(view.root, route);
     const visitSettings = async () => {
-      await press(opener());
+      if (entry === 'click without focus') {
+        elsewhere.focus();
+        opener().click();
+        await settle();
+      } else await press(opener());
       const back = route === 'Settings'
         ? action(view.root, '[data-action="back-settings"]')
         : button(view.root, 'Back to Settings');
