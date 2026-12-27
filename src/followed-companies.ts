@@ -889,7 +889,12 @@ export function mountFollowedCompanies(
             resetNote?.();
             return true;
           },
-          onSave() {
+          onSave(reason) {
+            // A second personal outcome can use a freshly read historical draft.
+            // Live source actions and new drafts still need a new company read.
+            if (reason === 'personal-record' && sourceRetired) {
+              return sameEvidence() && !refreshing && !sourceReadPending && !privateNote;
+            }
             if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
             sourceRetired = true;
             retireExclusion();

@@ -1,10 +1,11 @@
 import type { CaptureEditorActivation } from './private-experience';
 import { escapeHtml } from './workspace-controls';
+import { openMyApplicationHistory } from './my-application-history';
 import type { CompanySource } from './native-followed-companies';
-import { validIntroduction, type OpenApplicationCv, type OpenApplicationHold, type OpenApplicationIntent,
+import { validIntroduction, type OpenApplicationCv, type OpenApplicationDraft, type OpenApplicationHold, type OpenApplicationIntent,
   type OpenApplicationNative, type OpenApplicationReview } from './open-application-native';
 
-type Stage = 'home' | 'editing' | 'review' | 'result' | 'history';
+type Stage = 'home' | 'editing' | 'review' | 'result' | 'history' | 'personal';
 type FocusLease = { owns(): boolean; release(): void };
 type Options = {
   root: HTMLElement;
@@ -18,7 +19,7 @@ type Options = {
   current(): boolean;
   canPrepare(): boolean;
   onPrepare(): boolean;
-  onSave(): boolean;
+  onSave(reason?: 'personal-record'): boolean;
   focusLease(trigger: HTMLElement): FocusLease;
   protect(controls: ReadonlySet<EventTarget>): CaptureEditorActivation | void;
   showSource(source: CompanySource, historical?: boolean): string;
@@ -106,6 +107,7 @@ export function mountOpenApplication(options: Options) {
       <ol data-open-history></ol>
       <div class="actions">${buttonMarkup('more', 'Load earlier drafts')}${buttonMarkup('history-back', 'Back to company')}</div>
     </section>
+    <section data-open-stage="personal" class="personal-application" hidden></section>
     <section data-open-discard hidden aria-labelledby="open-discard-heading"><h4 id="open-discard-heading" tabindex="-1">Leave this draft?</h4>
       <p data-open-discard-copy></p>
       <div class="actions">${buttonMarkup('keep', 'Keep working')}${buttonMarkup('discard', 'Discard local changes')}</div>
@@ -117,6 +119,10 @@ export function mountOpenApplication(options: Options) {
   const select = find<HTMLSelectElement>('select'), introduction = find<HTMLTextAreaElement>('textarea');
   const status = find('[data-open-status]');
   const historyHeading = find('#open-application-history');
+  const personalPanel = find('[data-open-stage="personal"]');
+  const draftControls = new Set<EventTarget>();
+  let personal: ReturnType<typeof openMyApplicationHistory> | undefined;
+  options.protect(draftControls);
   const emptyHistory = find('#open-application-no-drafts');
   function clearEmptyHistory() {
     historyHeading.removeAttribute('aria-describedby');
@@ -184,6 +190,7 @@ export function mountOpenApplication(options: Options) {
   function mayLeave() {
     if (!current()) return true;
     if (settling) return false;
+    if (personal) return personal.mayLeave();
     if (!dirty()) return true;
     discard = true;
     find('[data-open-discard-copy]').textContent = frozen
@@ -346,6 +353,41 @@ export function mountOpenApplication(options: Options) {
   });
   command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
 
+  function historyAction(draft: OpenApplicationDraft) {
+    const trigger = doc.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'button button-secondary';
+    trigger.textContent = 'My application history';
+    trigger.setAttribute('aria-label', 'My application history for revision ' + draft.revision);
+    draftControls.add(trigger);
+    trigger.addEventListener('click', event => {
+      if (busy || personal || stage !== 'history' || !canAct() || event.detail > 1 ||
+          !trigger.isConnected || trigger.closest('[hidden], [inert], [aria-disabled="true"]')) return;
+      const selected = structuredClone(draft);
+      say('');
+      show('personal');
+      const opened: ReturnType<typeof openMyApplicationHistory> = openMyApplicationHistory({
+        host: personalPanel, draft: selected, goal, identity, evidence, signal, port: port.myHistory,
+        active: () => current() && stage === 'personal' && personal === opened,
+        canAct, visit: () => foreground, announce: say, focusLease: options.focusLease, protect: options.protect,
+        busy(value) { busy = value; update(); },
+        savedInstructions: () => options.showSource(selected.source, true),
+        beforeSave() {
+          if (!options.onSave('personal-record')) return false;
+          invalidated = true;
+          return true;
+        },
+        releaseToDraft() {
+          personal = undefined;
+          show('history', trigger);
+        },
+      });
+      personal = opened;
+      opened.start();
+    });
+    return trigger;
+  }
+
   async function readHistory(trigger: HTMLButtonElement, before: number | null) {
     if (busy) return;
     trigger.focus({ preventScroll: true });
@@ -372,7 +414,10 @@ export function mountOpenApplication(options: Options) {
       return;
     }
     const list = find('[data-open-history]');
-    if (before === null) list.replaceChildren();
+    if (before === null) {
+      draftControls.clear();
+      list.replaceChildren();
+    }
     for (const draft of result.drafts) {
       const row = doc.createElement('li');
       const heading = doc.createElement('h5'); heading.textContent = `Revision ${draft.revision} · ${formatTime.format(draft.savedAt * 1000)} UTC`;
@@ -382,6 +427,7 @@ export function mountOpenApplication(options: Options) {
       words.textContent = draft.introduction;
       row.append(heading, cv, words);
       row.insertAdjacentHTML('beforeend', options.showSource(draft.source, true));
+      row.append(historyAction(draft));
       list.append(row);
     }
     cursor = result.more;
