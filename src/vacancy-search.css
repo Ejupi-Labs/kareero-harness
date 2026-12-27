@@ -12,6 +12,8 @@
 .vacancy-search select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .vacancy-search .vacancy-check { display: flex; align-items: center; gap: .6rem; margin-block: .75rem; }
 .vacancy-check input { width: auto; accent-color: var(--action); }
+.panta-fields .vacancy-check > input { flex: none; }
+.panta-fields .vacancy-check > label { min-inline-size: 0; overflow-wrap: anywhere; cursor: pointer; }
 .vacancy-facts { display: grid; grid-template-columns: fit-content(11rem) minmax(0, 1fr); gap: .3rem 1rem; margin-block: .75rem; }
 .vacancy-facts dt { color: var(--muted); } .vacancy-facts dd { margin: 0; }
 .vacancy-saved-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-block: .65rem; }

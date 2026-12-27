@@ -856,6 +856,15 @@ mod linux {
 
     mod prepared_pair;
     pub use prepared_pair::*;
+    #[cfg(test)]
+    pub(crate) use prepared_pair::{
+        PantaFollowupAttempt, PantaFollowupCharge, PantaFollowupForget, PantaLateSettlement,
+        PantaLiveAttempt, PantaLiveSettlement, PantaReviewedDisposition, PantaReviewedLink,
+        charge_panta_followup_fixture, forget_panta_followups_fixture,
+        initialize_followup_panta_history_fixture, initialize_prior_panta_history_fixture,
+        read_followup_panta_history_fixture, settle_panta_live_fixture,
+        settle_removed_panta_followup_fixture,
+    };
 
     /// Release a read only while the original product authority, directory and
     /// SQLite-owned main still agree. Unproved journal or recovery paths close admission.
@@ -970,13 +979,15 @@ pub use linux::{
     AssessmentReceiptReader, AssessmentReceiptRow, CampaignPacketRead, CampaignPacketRecord,
     CampaignVacancyRead, CampaignVacancyRecord, CampaignVacancySchema, HeldMailSnapshots,
     MailAdmissionClock, MailAdmissionCommit, MailAdmissionPhase, MailHistoryBinding,
-    MailStoreBinding, PacketReadPhase, PreparedPair, PreparedPairCustody, PreparedPairResult,
-    PreparedPairUse, PreparedRows, PrivateStore, VacancyReadPhase, commit_mail_admission,
-    read_application_history, read_application_history_with_file_check,
-    read_original_campaign_packet, read_original_campaign_vacancy, read_prepared_pair,
-    read_snapshot, read_snapshot_with_campaign_assessments, read_snapshot_with_file_check,
-    with_existing_mail_snapshots, with_original_mail_catalog, with_original_mail_history,
-    write_prepared_pair,
+    MailStoreBinding, PacketReadPhase, PantaFirstIdentity, PantaForget, PantaOutcomeWitness,
+    PantaRemovedAccounting, PantaRemovedSettlement, PreparedPair, PreparedPairCustody,
+    PreparedPairResult, PreparedPairUse, PreparedRows, PrivateStore, VacancyReadPhase,
+    commit_mail_admission, forget_panta_first, initialize_panta_history, read_application_history,
+    read_application_history_with_file_check, read_original_campaign_packet,
+    read_original_campaign_vacancy, read_panta_history, read_prepared_pair, read_snapshot,
+    read_snapshot_with_campaign_assessments, read_snapshot_with_file_check,
+    settle_removed_panta_first, with_existing_mail_snapshots, with_original_mail_catalog,
+    with_original_mail_history, write_panta_history, write_prepared_pair,
 };
 
 #[cfg(all(test, target_os = "linux"))]

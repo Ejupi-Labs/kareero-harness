@@ -18,6 +18,8 @@ on:
           - linux-recovery-arm64
           - windows-installed-data
           - offline-observations
+          - installed-retained-search
+          - offline-retained-history
 
 permissions:
   contents: read
@@ -446,3 +448,279 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tests/historical-desktop/startup -p 'test_*.py'
           node --test tests/historical-desktop/inbox/paired-popup-witness.seam.mjs tests/linux-desktop/switch-goals.seam.mjs
+
+  installed-retained-search:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/retain-the-first-response-on-the-original-search-budget' &&
+      github.run_attempt == 1 && inputs.check == 'installed-retained-search'
+    name: Installed Linux retained search qualification
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Check controlled inputs and refusals before building
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -eu
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          bash -n tests/retained-search-desktop/run_account.sh
+          python3 -B -m unittest discover -s tests/retained-search-desktop -p 'test_*.py'
+      - name: Install ordinary Linux build and session dependencies
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config \
+            libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox \
+            libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Verify the original package and both isolated returns
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -eu
+          umask 077
+          python3 -B tests/retained-search-desktop/controlled_build.py
+
+  offline-retained-history:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/retain-the-first-response-on-the-original-search-budget' &&
+      github.run_attempt == 1 && inputs.check == 'offline-retained-history'
+    name: Offline Linux retained history qualification
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compare both native owners in one disposable history
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 2>/dev/null
+          stage=source
+          scratch=
+          stamp=
+          observation=null
+          finish() {
+            local status=$? cleanup=false outcome=INCOMPLETE
+            trap - EXIT
+            if [[ -z "$scratch" ]]; then
+              cleanup=true
+            elif [[ "$scratch" = "$temp_base"/kareero-retained-history.* && -d "$scratch" && ! -L "$scratch" ]] &&
+                 [[ "$(/usr/bin/stat -c '%d:%i:%u:%a' -- "$scratch" 2>/dev/null)" = "$stamp" ]] &&
+                 /usr/bin/rm -rf --one-file-system -- "$scratch" >/dev/null 2>&1 &&
+                 test ! -e "$scratch" && test ! -L "$scratch"; then
+              cleanup=true
+            fi
+            if [[ "$status" = 0 && "$stage" = complete && "$cleanup" = true ]]; then
+              outcome=PASS
+            elif [[ "$status" = 0 ]]; then
+              status=1
+            fi
+            printf '{"schema":"hosted-retained-panta-history-v1","outcome":"%s","stage":"%s","workflowCleanup":%s,"observation":%s}\n' \
+              "$outcome" "$stage" "$cleanup" "$observation"
+            exit "$status"
+          }
+          trap finish EXIT
+
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/feature/retain-the-first-response-on-the-original-search-budget
+          test "$GITHUB_WORKFLOW_REF" = "Ejupi-Labs/kareero-harness/.github/workflows/historical-desktop.yml@$GITHUB_REF"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          uid="$(/usr/bin/id -u)"
+          gid="$(/usr/bin/id -g)"
+          test "$uid" -ne 0
+          source_root="$(/usr/bin/realpath -e -- "$GITHUB_WORKSPACE")"
+          test "$source_root" = "$GITHUB_WORKSPACE"
+          test "$(/usr/bin/git -C "$source_root" rev-parse --show-toplevel 2>/dev/null)" = "$source_root"
+          revision="$(/usr/bin/git -C "$source_root" rev-parse --verify HEAD 2>/dev/null)"
+          test "$revision" = "$GITHUB_SHA"
+          tree="$(/usr/bin/git -C "$source_root" rev-parse --verify 'HEAD^{tree}' 2>/dev/null)"
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          test "$tree" = "$(/usr/bin/git -C "$source_root" rev-parse --verify "$revision^{tree}" 2>/dev/null)"
+          if /usr/bin/git -C "$source_root" config --local --no-includes --get-regexp '^http\..*extraheader$' >/dev/null 2>&1; then
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+
+          stage=toolchain
+          /usr/bin/timeout --kill-after=5s 120s rustup toolchain install 1.96.0 --profile minimal >/dev/null 2>&1
+          cargo="$(rustup which --toolchain 1.96.0 cargo 2>/dev/null)"
+          rustc="$(rustup which --toolchain 1.96.0 rustc 2>/dev/null)"
+          test "$cargo" = "$(/usr/bin/realpath -e -- "$cargo")"
+          test "$rustc" = "$(/usr/bin/realpath -e -- "$rustc")"
+          test "$rustc" = "${cargo%/*}/rustc"
+          test -x "$cargo" && test -x "$rustc"
+
+          stage=workspace
+          temp_base="$(/usr/bin/realpath -e -- "$RUNNER_TEMP")"
+          test "$temp_base" = "$RUNNER_TEMP"
+          scratch="$(/usr/bin/mktemp -d -- "$temp_base/kareero-retained-history.XXXXXXXX" 2>/dev/null)"
+          stamp="$(/usr/bin/stat -c '%d:%i:%u:%a' -- "$scratch" 2>/dev/null)"
+          [[ "$stamp" = *:"$uid":700 ]]
+          comparison="$scratch/comparison"
+          cache="$scratch/cargo-home"
+          fetch_home="$scratch/fetch-home"
+          fetch_tmp="$scratch/fetch-tmp"
+          /usr/bin/mkdir -m 700 -- "$cache" "$fetch_home" "$fetch_tmp"
+          test ! -e "$comparison" && test ! -L "$comparison"
+          verifier="$source_root/tests/linux-retained-pages/verify_history.py"
+          prepared="$scratch/prepared-result.json"
+          final="$scratch/verify-result.json"
+
+          validate_report() {
+            /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -EsB - "$@" <<'PY'
+          import json, re, sys
+
+          path, mode, exit_code, revision, tree, prepared_path = sys.argv[1:]
+          reason_sets = set("""arguments isolation directory deadline retained-output receipt cargo-home
+              cargo-config custody toolchain child-output child-retirement artifact inventory test build
+              sources filesystem interrupted internal cleanup incomplete""".split())
+          phases = {"prepare": {"setup", "prepare", "prepared"},
+                    "verify": {"setup", "build", "inventory", "tests", "custody", "cleanup", "complete"}}
+          test_names = set("""the_next_paid_read_reopens_the_original_page_with_or_without_a_repeat
+              both_paid_retries_preserve_the_first_success_and_exact_provider_hold
+              an_unpaid_or_substituted_worker_cannot_settle_the_original_history
+              a_rate_limit_and_forget_keep_exact_accounting_in_both_orders
+              only_the_positive_removal_fence_withdraws_an_unpolled_later_charge
+              the_original_profile_and_inactive_journal_are_required_for_cold_access
+              a_terminal_first_page_and_a_read_callback_cannot_advance_the_history""".split())
+          files = set("""budget.rs protected.rs retained_search.rs retained_settlement.rs retained_next_read.rs
+              retained_progression.rs history_owner.rs history_owner_tests.rs history_domain.rs
+              history_scenarios.rs lib.rs prepared_pair.rs panta_history.rs followup.rs removal.rs""".split())
+
+          def unique_object(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  raise ValueError
+              return result
+
+          def load(filename):
+              with open(filename, "rb") as stream:
+                  raw = stream.read(4097)
+              if not 0 < len(raw) <= 4096 or raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+                  raise ValueError
+              data = json.loads(raw, object_pairs_hook=unique_object)
+              if not isinstance(data, dict):
+                  raise ValueError
+              return data
+
+          def source_proof(value):
+              widths = {"revision": 40, "tree": 40, "inputSha256": 64, "derivativeSha256": 64}
+              return isinstance(value, dict) and value.keys() == widths.keys() and all(
+                  isinstance(value[key], str) and re.fullmatch(r"[a-f0-9]{%s}" % width, value[key])
+                  for key, width in widths.items()
+              ) and value["revision"] == revision and value["tree"] == tree
+
+          try:
+              report = load(path)
+              required = {"schema", "mode", "outcome", "phase", "completed", "cleanup"}
+              optional = {"source", "reason", "test", "diagnostic"}
+              if not required <= report.keys() <= required | optional:
+                  raise ValueError
+              passed = report["outcome"] == "PASS"
+              phase, count = report["phase"], report["completed"]
+              has_source = "source" in report
+              if (report["schema"] != "retained-panta-history-v1" or report["mode"] != mode
+                      or report["outcome"] not in ("PASS", "INCOMPLETE") or phase not in phases[mode]
+                      or exit_code != ("0" if passed else "1") or type(count) is not int or not 0 <= count <= 7
+                      or type(report["cleanup"]) is not bool
+                      or (has_source and not source_proof(report["source"]))):
+                  raise ValueError
+              if passed:
+                  expected = ("prepared", 0, False) if mode == "prepare" else ("complete", 7, True)
+                  if set(report) != required | {"source"} or (phase, count, report["cleanup"]) != expected:
+                      raise ValueError
+              elif report.get("reason") not in reason_sets or (mode == "prepare" and count != 0):
+                  raise ValueError
+              if mode == "verify" and has_source and report["source"] != load(prepared_path)["source"]:
+                  raise ValueError
+              if "test" in report and (phase != "tests" or report["test"] not in test_names):
+                  raise ValueError
+              if "diagnostic" in report:
+                  diagnostic = report["diagnostic"]
+                  if (phase != "build" or report.get("reason") != "build" or not isinstance(diagnostic, dict)
+                          or set(diagnostic) != {"code", "file", "line"}
+                          or not isinstance(diagnostic["code"], str) or not re.fullmatch(r"E[0-9]{4}", diagnostic["code"])
+                          or diagnostic["file"] not in files or type(diagnostic["line"]) is not int
+                          or not 1 <= diagnostic["line"] <= 100_000):
+                      raise ValueError
+              print(json.dumps(report, separators=(",", ":"), sort_keys=True))
+          except (OSError, ValueError, TypeError, KeyError, RecursionError):
+              sys.exit(1)
+          PY
+          }
+
+          stage=prepare
+          status=0
+          /usr/bin/timeout --kill-after=5s 120s /usr/bin/env -i PATH=/usr/bin:/bin \
+            /usr/bin/python3 -EsB "$verifier" prepare --source "$source_root" --root "$comparison" \
+            --revision "$revision" --tree "$tree" >"$prepared" 2>/dev/null || status=$?
+          if validated="$(validate_report "$prepared" prepare "$status" "$revision" "$tree" "$prepared")"; then
+            observation="$validated"
+          elif [[ "$status" = 0 ]]; then
+            exit 1
+          fi
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
+
+          stage=fetch
+          observation=null
+          provider="$comparison/source/src-tauri/crates/panta-source"
+          (
+            cd -- "$provider"
+            /usr/bin/timeout --kill-after=5s 180s /usr/bin/env -i "PATH=${cargo%/*}:/usr/bin:/bin" \
+              "HOME=$fetch_home" "TMPDIR=$fetch_tmp" "CARGO_HOME=$cache" "RUSTC=$rustc" \
+              "$cargo" fetch --locked --manifest-path "$provider/Cargo.toml"
+          ) >/dev/null 2>&1
+
+          stage=verify
+          status=0
+          /usr/bin/timeout --kill-after=10s 1320s /usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin \
+            /usr/bin/unshare --net --mount --propagation private --pid --fork --mount-proc --kill-child=SIGKILL -- \
+            /usr/bin/bash --noprofile --norc -euc '
+              /usr/bin/mount --bind "$1" "$1"
+              /usr/bin/mount -o remount,bind,ro "$1"
+              exec /usr/bin/setpriv --reuid "$7" --regid "$8" --clear-groups \
+                --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
+                /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -EsB \
+                "$1/tests/linux-retained-pages/verify_history.py" verify --source "$1" --root "$2" \
+                --revision "$3" --tree "$4" --cargo "$6" --cargo-home "$5"
+            ' offline-retained-history "$source_root" "$comparison" "$revision" "$tree" "$cache" "$cargo" "$uid" "$gid" \
+            >"$final" 2>/dev/null || status=$?
+          if validated="$(validate_report "$final" verify "$status" "$revision" "$tree" "$prepared")"; then
+            observation="$validated"
+          elif [[ "$status" = 0 ]]; then
+            exit 1
+          fi
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
+          test ! -e "$comparison" && test ! -L "$comparison"
+          stage=complete

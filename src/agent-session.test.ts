@@ -760,6 +760,134 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
   });
 
+  const modelChoiceLabels = [
+    'Search saved vacancies before asking the model',
+    'Include the saved session note',
+    'Include the selected saved vacancy',
+  ] as const;
+
+  function modelChoices(root: HTMLElement) {
+    return modelChoiceLabels.map(text => {
+      const labels = Array.from(root.querySelectorAll('label')).filter(label => label.textContent === text);
+      expect(labels).toHaveLength(1);
+      const [label] = labels;
+      const input = label.control as HTMLInputElement;
+      expect(input?.type).toBe('checkbox');
+      expect(label.htmlFor).not.toBe('');
+      expect(input.id).toBe(label.htmlFor);
+      expect(input.nextElementSibling).toBe(label);
+      expect(label.parentElement).toBe(input.parentElement);
+      expect(Array.from(input.labels ?? [])).toEqual([label]);
+      expect(document.getElementById(input.id)).toBe(input);
+      return { label, input };
+    });
+  }
+
+  it('binds distinct visible Agent labels across coexisting views and reopening', async () => {
+    const saved = { ...empty(), context: { note: 'Private session note',
+      selectedVacancyId: vacancy.id, selectedVacancy: vacancy }, vacancies: [vacancy] };
+    const native = vi.fn<Call>(async () => saved);
+    const vacancies = vi.fn<Call>(async name => {
+      if (name === 'list_goal_vacancies') return { vacancies: [] };
+      throw new Error('Unexpected provider request');
+    });
+    const first = setup(native, undefined, { vacancyAdapter: createVacancyAdapter(vacancies) });
+    const second = setup(native);
+    await first.open();
+    await second.open();
+    const firstChoices = modelChoices(first.root);
+    const secondChoices = modelChoices(second.root);
+    expect(new Set([...firstChoices, ...secondChoices].map(choice => choice.input.id)).size).toBe(6);
+    for (const choice of firstChoices) {
+      expect(choice.label.closest('[hidden]')).toBeNull();
+      expect(choice.input.tabIndex).toBe(0);
+    }
+    firstChoices[2].label.click();
+    expect(firstChoices.map(choice => choice.input.checked)).toEqual([false, false, true]);
+    expect(secondChoices.map(choice => choice.input.checked)).toEqual([false, false, false]);
+
+    firstChoices[0].label.click();
+    edit(first.root, 'agent-model-search-terms', 'field research');
+    first.button('Choose a source').click();
+    first.button('Open Panta search').click();
+    await flush();
+    expect(firstChoices.every(choice => !choice.input.isConnected)).toBe(true);
+    first.button('Back to agent session').click();
+    await flush();
+    expect(document.activeElement).toBe(first.button('Open Panta search'));
+    const localList = ['list_goal_vacancies', { input: { goalId } }];
+    expect(vacancies.mock.calls).toEqual([localList, localList]);
+    const reopened = modelChoices(first.root);
+    expect(new Set([...reopened, ...secondChoices].map(choice => choice.input.id)).size).toBe(6);
+    expect(reopened[0].input.checked).toBe(true);
+    expect(first.root.querySelector<HTMLInputElement>('#agent-model-search-terms')?.value).toBe('field research');
+    expect(secondChoices.map(choice => choice.input.checked)).toEqual([false, false, false]);
+    expect(native.mock.calls.every(([command]) => command === 'get_goal_agent_session')).toBe(true);
+  });
+
+  it('invalidates an Agent review on each deliberate choice and keeps hidden choices inert', async () => {
+    const saved = { ...empty(), context: { note: 'Private session note',
+      selectedVacancyId: vacancy.id, selectedVacancy: vacancy }, vacancies: [vacancy] };
+    const native = vi.fn<Call>(async () => saved);
+    const view = setup(native);
+    await view.open();
+    const [search, note, selected] = modelChoices(view.root);
+    const choose = view.root.querySelector<HTMLSelectElement>('#agent-model')!;
+    choose.value = model.generation;
+    choose.dispatchEvent(new Event('change'));
+    edit(view.root, 'agent-instruction', 'Find a job');
+    const review = () => {
+      view.button('Review model request').click();
+      return view.button('Ask the agent').closest('section')!;
+    };
+    expect(review().textContent).not.toContain(vacancy.title);
+    selected.label.click();
+    expect(view.root.querySelector('.agent-review')).toBeNull();
+    expect([note.input.checked, selected.input.checked]).toEqual([false, true]);
+    const vacancyReview = review();
+    expect(vacancyReview.textContent).toContain(vacancy.title);
+    expect(vacancyReview.textContent).not.toContain(saved.context.note);
+    note.label.click();
+    expect(view.root.querySelector('.agent-review')).toBeNull();
+    expect(review().textContent).toContain(saved.context.note);
+
+    search.input.focus();
+    search.label.click();
+    expect(document.activeElement).toBe(search.input);
+    expect(view.root.querySelector('.agent-review')).toBeNull();
+    expect(note.label.closest('[hidden]')).not.toBeNull();
+    expect(selected.label.closest('[hidden]')).not.toBeNull();
+    for (const choice of [note, selected]) {
+      expect(choice.input.disabled).toBe(true);
+      choice.label.click();
+      expect(choice.input.checked).toBe(true);
+    }
+    const searchReview = review();
+    expect(searchReview.textContent).not.toContain(saved.context.note);
+    expect(searchReview.textContent).not.toContain(vacancy.title);
+    search.input.focus();
+    search.label.click();
+    expect(document.activeElement).toBe(search.input);
+    expect(view.root.querySelector('.agent-review')).toBeNull();
+    expect([note.input.checked, selected.input.checked]).toEqual([true, true]);
+    expect(native).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not activate a labelled Agent choice without its saved input', async () => {
+    const native = vi.fn<Call>(async () => empty());
+    const view = setup(native);
+    await view.open();
+    const [search, note, selected] = modelChoices(view.root);
+    expect(search.input.disabled).toBe(false);
+    for (const choice of [note, selected]) {
+      expect(choice.input.disabled).toBe(true);
+      choice.label.click();
+      expect(choice.input.checked).toBe(false);
+    }
+    expect(search.input.checked).toBe(false);
+    expect(native).toHaveBeenCalledTimes(1);
+  });
+
   it('reviews an exact local search before one model request and reopens the native result', async () => {
     let saved = {
       ...empty(),
@@ -787,7 +915,7 @@ describe('goal agent session through the normal desktop shell', () => {
     choose.dispatchEvent(new Event('change'));
     for (const label of ['Include the saved session note', 'Include the selected saved vacancy']) {
       const field = Array.from(view.root.querySelectorAll('label')).find(item => item.textContent === label)!;
-      field.querySelector('input')!.click();
+      field.click();
     }
     edit(view.root, 'agent-instruction', 'Summarize the result');
     const searchFirst = view.root.querySelector<HTMLInputElement>('[data-agent-focus="agent-search-first"]')!;

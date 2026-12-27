@@ -438,6 +438,7 @@ impl OperationCustody {
 }
 
 /// Retained budget mutations require the qualified platform custody.
+#[cfg(any(not(windows), test))]
 pub(crate) fn require_retention_custody() -> Result<(), AccessError> {
     if cfg!(target_os = "linux") {
         Ok(())
@@ -447,6 +448,7 @@ pub(crate) fn require_retention_custody() -> Result<(), AccessError> {
 }
 
 /// No supported target can bind DELETE-mode journal finalization through commit.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn require_guarded_journal_writer() -> Result<(), AccessError> {
     Err(UNAVAILABLE)
 }

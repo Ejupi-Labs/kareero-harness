@@ -1,3 +1,6 @@
+mod forget;
+mod row_actions;
+
 use super::*;
 use crate::{goal_store::GoalStore, goals::CreateGoalInput};
 use rusqlite::{Connection, params};
@@ -533,4 +536,828 @@ fn a_continuously_absent_provider_can_return_empty_but_reappearing_storage_retir
     assert_eq!(present.rows[0].collection, f.collection.to_string());
     assert!(entries.release_list(&f.caller, handle, present).is_ok());
     assert_eq!(original_files(profile), before);
+}
+
+fn open_first_search(f: &Fixture, entries: &Entries, agent: bool) -> Uuid {
+    let direct = f.open(entries, f.first);
+    if !agent {
+        return direct;
+    }
+    let parent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, check_session)
+            .unwrap(),
+    )
+    .unwrap();
+    Uuid::parse_str(
+        &entries
+            .transition(&f.caller, parent, Move::OpenSearch, |_, _| Err(Unavailable))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn first_fields(terms: &str, retain: bool) -> crate::saved_goal_entries::RetainedReviewFields<'_> {
+    crate::saved_goal_entries::RetainedReviewFields {
+        terms,
+        canton: None,
+        location: None,
+        internship_only: true,
+        retain,
+    }
+}
+
+#[tokio::test]
+async fn retained_first_review_and_departure_remain_passive_for_direct_and_agent() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = receiver.local_addr().unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let before = original_files(&f.caller.profile);
+        let old = owner
+            .review_retained_first(&f.caller, entry, first_fields("geology", true))
+            .unwrap()
+            .unwrap();
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert_ne!(old.consent, current.consent);
+        assert!(
+            owner
+                .dismiss_retained_first(&f.caller, entry, old.consent)
+                .is_err()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, old.consent, endpoint)
+                .is_err()
+        );
+        owner
+            .dismiss_retained_first(&f.caller, entry, current.consent)
+            .unwrap();
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert!(
+            owner
+                .review_retained_first(&f.caller, entry, first_fields("", true))
+                .is_err()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, current.consent, endpoint)
+                .is_err()
+        );
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        assert!(
+            owner
+                .review_retained_first(&f.caller, entry, first_fields("", false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, entry, current.consent, endpoint)
+                .is_err()
+        );
+        let current = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let failed_open = owner.begin_open().unwrap();
+        assert!(
+            owner
+                .accept_goal(&f.caller, failed_open, Uuid::new_v4())
+                .is_err()
+        );
+        let reopened = open_first_search(&f, &owner, agent);
+        assert!(
+            owner
+                .confirm_retained_fixture(&f.caller, reopened, current.consent, endpoint)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), before);
+        assert!(!f.caller.profile.join("swiss-listing-access").exists());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_departure() {
+    for agent in [false, true] {
+        exercise_retained_first_dispatch(agent, None, None, Some("10")).await;
+    }
+}
+
+#[tokio::test]
+async fn retained_first_prepoll_review_changes_keep_the_original_request_and_cold_page() {
+    for agent in [false, true] {
+        for replacement in [("", true), ("surveying", true), ("", false)] {
+            let snapshot = match replacement {
+                ("", true) => Some("2026-12-01T01:30:45.123+01:30"),
+                ("surveying", true) => Some("2026-12-01T00:00:00Z"),
+                _ => None,
+            };
+            exercise_retained_first_dispatch(agent, Some(replacement), snapshot, None).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_first_passive_reply_distinguishes_indefinite_provider_wait_from_no_wait() {
+    for agent in [false, true] {
+        exercise_retained_first_dispatch(agent, None, None, Some("18446744073709551616")).await;
+        exercise_retained_first_dispatch(agent, None, None, None).await;
+    }
+}
+
+fn released_first_json(
+    owner: &Entries,
+    caller: &Caller,
+    handle: Uuid,
+    selection: (Uuid, Uuid),
+) -> serde_json::Value {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    let pending = owner
+        .compute_first_result(caller, handle, selection)
+        .unwrap();
+    let released = owner
+        .release_first_result(caller, handle, selection, pending)
+        .unwrap();
+    let InvokeResponseBody::Json(body) = released.body().unwrap() else {
+        panic!("expected a serialized native first result");
+    };
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn exercise_retained_first_dispatch(
+    agent: bool,
+    replacement: Option<(&str, bool)>,
+    snapshot: Option<&'static str>,
+    retry_header: Option<&'static str>,
+) {
+    use panta_source::{
+        ProviderFailure, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
+        RetryDelay,
+    };
+    use std::{
+        io::{BufRead, BufReader, Write},
+        time::Duration,
+    };
+    let f = Fixture::new();
+    fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let owner = Arc::new(Entries::default());
+    let entry = open_first_search(&f, &owner, agent);
+    let reviewed = owner
+        .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+        .unwrap()
+        .unwrap();
+    let waiting = owner
+        .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+        .unwrap();
+    assert!(
+        owner
+            .confirm_retained_fixture(&f.caller, entry, reviewed.consent, endpoint)
+            .is_err()
+    );
+    if let Some((terms, retain)) = replacement {
+        let replaced = owner.review_retained_first(&f.caller, entry, first_fields(terms, retain));
+        if retain {
+            // Invalid input or the shared single in-flight admission refuses a new review.
+            assert!(replaced.is_err());
+        } else {
+            assert!(replaced.unwrap().is_none());
+        }
+    }
+    let keep_original_page = replacement.is_some();
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let socket = socket.into_std().unwrap();
+    let (arrived, request) = tokio::sync::oneshot::channel();
+    let (release, reply) = std::sync::mpsc::channel();
+    let receiver = std::thread::spawn(move || {
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship HTTP/1.1\r\n"
+        );
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        arrived.send(()).unwrap();
+        reply.recv_timeout(Duration::from_secs(3)).unwrap();
+        if keep_original_page {
+            let body = r#"{"count":null,"page_count":2,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"SNAPSHOT_FIXTURE","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch","employment_type":"Internship","job_url":"https://example.invalid/match","source_url":"https://example.invalid/match"},{"id":"native-unresolved","title":"Synthetic lead","source_enabled":true,"location_class":"physical_ch","job_url":"https://example.invalid/unresolved","source_url":"https://example.invalid/unresolved"}]}"#.replace("SNAPSHOT_FIXTURE", snapshot.unwrap_or("not recorded"));
+            write!(&socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()).unwrap();
+            (&socket).write_all(body.as_bytes()).unwrap();
+            return;
+        }
+        if let Some(retry) = retry_header {
+            write!(&socket, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        } else {
+            (&socket)
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .unwrap()
+        .unwrap();
+    let selection = (reviewed.collection, reviewed.consent);
+    let before = released_first_json(&owner, &f.caller, entry, selection);
+    assert_eq!(before["result"]["status"], "unresolvedDebit");
+    let wrong = (selection.0, Uuid::new_v4());
+    assert!(owner.compute_first_result(&f.caller, entry, wrong).is_err());
+    let wrong_caller = Caller {
+        window: "other".into(),
+        profile: f.caller.profile.clone(),
+    };
+    let wrong_reply = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    assert!(
+        owner
+            .release_first_result(&wrong_caller, entry, selection, wrong_reply)
+            .is_err()
+    );
+    let wrong_reply = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    assert!(
+        owner
+            .release_first_result(&f.caller, entry, wrong, wrong_reply)
+            .is_err()
+    );
+    // No other lookup supersedes this one before the held reply arrives.
+    let stale = owner
+        .compute_first_result(&f.caller, entry, selection)
+        .unwrap();
+    if !keep_original_page {
+        owner.leave(&f.caller, entry).unwrap();
+    }
+    release.send(()).unwrap();
+    assert_eq!(
+        waiting.wait().await,
+        panta_source::RetainedDispatchStatus::Settled
+    );
+    receiver.join().unwrap();
+    assert!(
+        owner
+            .release_first_result(&f.caller, entry, selection, stale)
+            .is_err()
+    );
+    if keep_original_page {
+        let next = owner
+            .review_retained_first(&f.caller, entry, first_fields("surveying", true))
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.consent, reviewed.consent);
+        assert!(
+            owner
+                .dismiss_retained_first(&f.caller, entry, reviewed.consent)
+                .is_err()
+        );
+        owner
+            .dismiss_retained_first(&f.caller, entry, next.consent)
+            .unwrap();
+        owner.leave(&f.caller, entry).unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    let cold = Entries::default();
+    let handle = open_first_search(&f, &cold, agent);
+    assert_eq!(cold.list(&f.caller, handle, || ()).unwrap().rows.len(), 1);
+    let bytes = original_files(&f.caller.profile);
+    let cold_reply = released_first_json(&cold, &f.caller, handle, selection);
+    let independently_opened = Entries::default();
+    let independent_handle = open_first_search(&f, &independently_opened, agent);
+    assert_eq!(
+        cold_reply,
+        released_first_json(
+            &independently_opened,
+            &f.caller,
+            independent_handle,
+            selection
+        )
+    );
+    assert_eq!(cold_reply["header"]["collection"], selection.0.to_string());
+    assert_eq!(
+        cold_reply["header"]["originalRead"],
+        selection.1.to_string()
+    );
+    if keep_original_page {
+        assert_eq!(cold_reply["result"]["status"], "page");
+        assert_eq!(
+            cold_reply["result"]["leads"][0]["listingId"],
+            "native-original"
+        );
+        assert_eq!(
+            cold_reply["result"]["unresolvedLeads"][0]["lead"]["listingId"],
+            "native-unresolved"
+        );
+        assert_eq!(
+            cold_reply["result"]["unresolvedLeads"][0]["reasons"][0],
+            "engagement"
+        );
+        let ordinary_snapshot = crate::vacancies::source_time(snapshot);
+        assert_eq!(
+            cold_reply["result"]["snapshotAt"],
+            serde_json::json!(ordinary_snapshot)
+        );
+        if snapshot == Some("2026-12-01T01:30:45.123+01:30") {
+            assert_eq!(
+                cold_reply["result"]["snapshotAt"],
+                "2026-12-01T00:00:45.123Z"
+            );
+        }
+        assert!(cold_reply["result"]["receivedAt"].is_string());
+        assert!(cold_reply["result"]["observedMs"].is_string());
+        let serialized = cold_reply.to_string();
+        for forbidden in [
+            "jobOpenKey",
+            "openKey",
+            "nextOffset",
+            "nextPageUrl",
+            "requestId",
+        ] {
+            assert!(!serialized.contains(forbidden));
+        }
+    } else {
+        assert_eq!(cold_reply["result"]["status"], "responseFailure");
+        let result = &cold_reply["result"];
+        match retry_header {
+            Some("10") => {
+                let observed: i64 = result["observedMs"].as_str().unwrap().parse().unwrap();
+                assert_eq!(result["reason"], "rateLimited");
+                assert_eq!(
+                    result["wait"],
+                    serde_json::json!({
+                        "kind": "until",
+                        "deadlineMs": (observed + 10_001).to_string(),
+                    })
+                );
+            }
+            Some(_) => {
+                assert_eq!(result["reason"], "rateLimited");
+                assert_eq!(result["wait"], serde_json::json!({ "kind": "indefinite" }));
+            }
+            None => {
+                assert_eq!(result["reason"], "invalidBrief");
+                assert_eq!(result["wait"], serde_json::json!({ "kind": "none" }));
+            }
+        }
+    }
+    assert_eq!(original_files(&f.caller.profile), bytes);
+    let original = cold.get(&f.caller, handle).unwrap();
+    original
+        .with_current(
+            || true,
+            |active| {
+                let origin = active.pin_shelf()?;
+                active.with_original_first_result(
+                    &origin,
+                    reviewed.collection,
+                    reviewed.consent,
+                    |result| {
+                        if keep_original_page {
+                            let RetainedFirstResult::Settled {
+                                outcome: RetainedFirstOutcome::Page { page, .. },
+                                ..
+                            } = result
+                            else {
+                                panic!("expected the original retained page");
+                            };
+                            // Storage keeps the source's civil time and offset. The reply
+                            // applies the same UTC presentation as the ordinary vacancy read.
+                            assert_eq!(page.snapshot_at.as_deref(), snapshot);
+                        } else {
+                            let RetainedFirstResult::Settled {
+                                observed,
+                                outcome:
+                                    RetainedFirstOutcome::Failure {
+                                        failure:
+                                            RetainedFirstFailure::Response { failure, retry_at },
+                                        request_id: None,
+                                    },
+                            } = result
+                            else {
+                                panic!("expected the original receiver's recorded response");
+                            };
+                            let expected = match retry_header {
+                                Some("10") => (
+                                    ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                                    Some(observed + 10_001),
+                                ),
+                                Some(_) => (
+                                    ProviderFailure::RateLimited(RetryDelay::Indefinite),
+                                    Some(i64::MAX),
+                                ),
+                                None => (ProviderFailure::InvalidBrief, None),
+                            };
+                            assert_eq!((failure, retry_at), expected);
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let moved = if agent {
+        cold.transition(&f.caller, handle, Move::LeaveAgentView, |_, _| {
+            Err(Unavailable)
+        })
+        .unwrap()
+    } else {
+        let parent = cold
+            .transition(&f.caller, handle, Move::OpenAgent, check_session)
+            .unwrap();
+        cold.transition(
+            &f.caller,
+            Uuid::parse_str(&parent).unwrap(),
+            Move::OpenSearch,
+            |_, _| Err(Unavailable),
+        )
+        .unwrap()
+    };
+    let moved = Uuid::parse_str(&moved).unwrap();
+    assert!(
+        cold.release_first_result(&f.caller, moved, selection, stale)
+            .is_err()
+    );
+    if agent {
+        assert!(
+            cold.compute_first_result(&f.caller, moved, selection)
+                .is_err()
+        );
+    }
+    let handle = open_first_search(&f, &cold, agent);
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let other = f.open(&cold, f.other);
+    assert!(
+        cold.release_first_result(&f.caller, other, selection, stale)
+            .is_err()
+    );
+    assert!(
+        cold.compute_first_result(&f.caller, other, selection)
+            .is_err()
+    );
+    let handle = open_first_search(&f, &cold, agent);
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let returned = open_first_search(&f, &cold, agent);
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
+    let stale = cold
+        .compute_first_result(&f.caller, returned, selection)
+        .unwrap();
+    let goals = f.caller.profile.join("goals.sqlite3");
+    Connection::open(&goals)
+        .unwrap()
+        .execute(
+            "UPDATE goals SET title=?1 WHERE id=?2",
+            params!["Changed after Check", f.first.to_string()],
+        )
+        .unwrap();
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
+    let returned = open_first_search(&f, &cold, agent);
+    let stale = cold
+        .compute_first_result(&f.caller, returned, selection)
+        .unwrap();
+    let main = f
+        .caller
+        .profile
+        .join("swiss-listing-access/request-budget-v3.sqlite3");
+    let original_main = f._temp.path().join("original-history.sqlite3");
+    fs::rename(&main, &original_main).unwrap();
+    fs::copy(&original_main, &main).unwrap();
+    assert_eq!(fs::read(&main).unwrap(), fs::read(&original_main).unwrap());
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn retained_first_refuses_changed_saved_content_and_physical_profile_without_a_charge() {
+    for agent in [false, true] {
+        for replace_profile in [false, true] {
+            let f = Fixture::new();
+            let profile = &f.caller.profile;
+            fs::remove_dir_all(profile.join("swiss-listing-access")).unwrap();
+            let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = receiver.local_addr().unwrap();
+            let owner = Arc::new(Entries::default());
+            let entry = open_first_search(&f, &owner, agent);
+            let review = owner
+                .review_retained_first(&f.caller, entry, first_fields("research", true))
+                .unwrap()
+                .unwrap();
+            let goals = profile.join("goals.sqlite3");
+            if replace_profile {
+                let previous = profile.with_extension("previous");
+                fs::rename(profile, &previous).unwrap();
+                fs::DirBuilder::new().mode(0o700).create(profile).unwrap();
+                fs::copy(previous.join("goals.sqlite3"), goals).unwrap();
+            } else {
+                Connection::open(goals)
+                    .unwrap()
+                    .execute(
+                        "UPDATE goals SET title=?1 WHERE id=?2",
+                        params!["Changed goal", f.first.to_string()],
+                    )
+                    .unwrap();
+            }
+            let bytes = original_files(profile);
+            assert!(
+                owner
+                    .confirm_retained_fixture(&f.caller, entry, review.consent, endpoint)
+                    .is_err()
+            );
+            assert!(
+                owner
+                    .dismiss_retained_first(&f.caller, entry, review.consent)
+                    .is_err()
+            );
+            assert_eq!(original_files(profile), bytes);
+            assert!(!profile.join("swiss-listing-access").exists());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_first_teardown_before_the_worker_polls_records_only_withdrawal() {
+    use panta_source::{RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult};
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = receiver.local_addr().unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let review = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let other_window = Caller {
+            window: "other".into(),
+            profile: f.caller.profile.clone(),
+        };
+        assert!(
+            owner
+                .confirm_retained_fixture(&other_window, entry, review.consent, endpoint)
+                .is_err()
+        );
+        let waiter = owner
+            .confirm_retained_fixture(&f.caller, entry, review.consent, endpoint)
+            .unwrap();
+        // This current-thread runtime has not yielded to the detached worker.
+        owner.teardown("main");
+        assert_eq!(
+            waiter.wait().await,
+            panta_source::RetainedDispatchStatus::Settled
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+        let cold = Entries::default();
+        let reopened = open_first_search(&f, &cold, agent);
+        let reply = released_first_json(
+            &cold,
+            &f.caller,
+            reopened,
+            (review.collection, review.consent),
+        );
+        assert_eq!(reply["result"]["status"], "withdrawn");
+        assert!(reply["result"].get("leads").is_none());
+        assert!(reply["result"].get("wait").is_none());
+        let original = cold.get(&f.caller, reopened).unwrap();
+        original
+            .with_current(
+                || true,
+                |active| {
+                    let origin = active.pin_shelf()?;
+                    active.with_original_first_result(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |result| {
+                            assert!(matches!(
+                                result,
+                                RetainedFirstResult::Settled {
+                                    outcome: RetainedFirstOutcome::Failure {
+                                        failure: RetainedFirstFailure::Withdrawn,
+                                        request_id: None,
+                                    },
+                                    ..
+                                }
+                            ));
+                            Ok(())
+                        },
+                    )
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn retained_first_lost_goal_evidence_before_poll_stays_uncertain_and_passively_visible() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        fs::remove_dir_all(f.caller.profile.join("swiss-listing-access")).unwrap();
+        let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owner = Arc::new(Entries::default());
+        let entry = open_first_search(&f, &owner, agent);
+        let review = owner
+            .review_retained_first(&f.caller, entry, first_fields("research", true))
+            .unwrap()
+            .unwrap();
+        let waiting = owner
+            .confirm_retained_fixture(
+                &f.caller,
+                entry,
+                review.consent,
+                receiver.local_addr().unwrap(),
+            )
+            .unwrap();
+        Connection::open(f.caller.profile.join("goals.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE goals SET title=?1 WHERE id=?2",
+                params!["Changed before handoff", f.first.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            waiting.wait().await,
+            panta_source::RetainedDispatchStatus::Uncertain
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), receiver.accept())
+                .await
+                .is_err()
+        );
+        let bytes = original_files(&f.caller.profile);
+        let cold = Entries::default();
+        let reopened = open_first_search(&f, &cold, agent);
+        let reply = released_first_json(
+            &cold,
+            &f.caller,
+            reopened,
+            (review.collection, review.consent),
+        );
+        assert_eq!(reply["result"]["status"], "unresolvedDebit");
+        assert!(reply["result"].get("leads").is_none());
+        assert!(reply["result"].get("wait").is_none());
+        assert_eq!(cold.list(&f.caller, reopened, || ()).unwrap().rows.len(), 1);
+        let entry = cold.get(&f.caller, reopened).unwrap();
+        entry
+            .with_current(
+                || true,
+                |active| {
+                    let origin = active.pin_shelf()?;
+                    active.with_original_first_result(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |result| {
+                            assert!(matches!(
+                                result,
+                                panta_source::RetainedFirstResult::InFlight
+                            ));
+                            Ok(())
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(original_files(&f.caller.profile), bytes);
+    }
+}
+
+#[test]
+fn first_use_eligibility_distinguishes_an_ordinary_store_from_absence_and_partial_history() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let owner = Entries::default();
+        let entry = open_first_search(&f, &owner, agent);
+        let provider = f.caller.profile.join("swiss-listing-access");
+        let probe = || {
+            owner
+                .compute_retained_eligibility(&f.caller, entry)
+                .and_then(|pending| owner.release_retained_eligibility(&f.caller, entry, pending))
+        };
+
+        let ordinary = original_files(&f.caller.profile);
+        assert_eq!(probe().unwrap(), RetainedEligibility::Ordinary);
+        assert_eq!(original_files(&f.caller.profile), ordinary);
+        fs::remove_dir_all(&provider).unwrap();
+        let absent = original_files(&f.caller.profile);
+        let reviewed = owner
+            .review_retained_first(&f.caller, entry, first_fields("synthetic engineer", true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(probe().unwrap(), RetainedEligibility::Fresh);
+        owner
+            .dismiss_retained_first(&f.caller, entry, reviewed.consent)
+            .unwrap();
+        assert_eq!(original_files(&f.caller.profile), absent);
+        assert!(!provider.exists());
+
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, entry)
+            .unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
+        assert!(probe().is_err());
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, entry, pending)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), absent);
+        assert_eq!(fs::read_dir(&provider).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn retained_eligibility_refuses_a_replaced_goal_entry_and_history_even_if_restored() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let owner = Entries::default();
+        let entry = open_first_search(&f, &owner, agent);
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, entry)
+            .unwrap();
+        let replacement = open_first_search(&f, &owner, agent);
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, replacement, pending)
+                .is_err()
+        );
+
+        let pending = owner
+            .compute_retained_eligibility(&f.caller, replacement)
+            .unwrap();
+        let provider = f.caller.profile.join("swiss-listing-access");
+        let moved = f._temp.path().join("moved-history");
+        fs::rename(&provider, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
+        fs::remove_dir(&provider).unwrap();
+        fs::rename(&moved, &provider).unwrap();
+        let before = original_files(&f.caller.profile);
+        assert!(
+            owner
+                .release_retained_eligibility(&f.caller, replacement, pending)
+                .is_err()
+        );
+        assert_eq!(original_files(&f.caller.profile), before);
+    }
 }

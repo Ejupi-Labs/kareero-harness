@@ -49,6 +49,9 @@ import { createGoalSearch } from './goal-search';
 import type { SearchAdapter } from './local-search';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
+import type { RetainedSearchRequests } from './retained-search-requests';
+import type { RetainedSearchActions } from './retained-search-actions';
+import type { RetainedDestinationChecks } from './retained-destination-checks';
 import { mountVacancySearch } from './vacancy-search';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
@@ -84,6 +87,9 @@ type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<Ret
 type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
+  retainedSearch?: (entry: RetainedSearchEntry) => RetainedSearchRequests;
+  retainedSearchActions?: (entry: RetainedSearchEntry) => RetainedSearchActions;
+  retainedDestinationChecks?: (entry: RetainedSearchEntry) => RetainedDestinationChecks;
   profileAdapter?: ProfileAdapter;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
@@ -147,6 +153,23 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
+
+  const freeStartupFocus = () => root.isConnected && root.ownerDocument === doc
+    && !root.closest('[hidden], [inert], [aria-hidden="true"]')
+    && doc.visibilityState === 'visible' && !doc.hidden && doc.hasFocus()
+    && doc.activeElement === doc.body && doc.getSelection()?.isCollapsed === true;
+  // Check before replacing the old shell. Removing a focused or selected
+  // node can otherwise make this document look unoccupied at the end.
+  const startupFocus = freeStartupFocus() ? new AbortController() : null;
+  if (startupFocus) {
+    const retire = () => startupFocus.abort();
+    const capture = { capture: true, signal: startupFocus.signal };
+    for (const event of ['focusin', 'keydown', 'keyup', 'pointerdown', 'pointerup', 'click',
+      'beforeinput', 'input', 'wheel', 'selectionchange', 'visibilitychange']) {
+      doc.addEventListener(event, retire, capture);
+    }
+    doc.defaultView?.addEventListener('blur', retire, capture);
+  }
 
   root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="32" height="32"><p>Kareero</p></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
@@ -575,7 +598,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = place('.listing-entry');
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
-      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined,
+        place('.panta-shelf'), mountedEntry, mountedEntry && options.retainedSearch
+          ? { goalTitle: searchGoal.title, requests: options.retainedSearch(mountedEntry),
+              rowActions: options.retainedSearchActions?.(mountedEntry),
+              destinationChecks: options.retainedDestinationChecks?.(mountedEntry) } : undefined);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
@@ -856,7 +883,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onUseSaved: item => {
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
-    }, undefined, page.entry);
+    }, undefined, page.entry, page.entry && options.retainedSearch
+      ? { goalTitle: from.goal.title, requests: options.retainedSearch(page.entry),
+          rowActions: options.retainedSearchActions?.(page.entry),
+          destinationChecks: options.retainedDestinationChecks?.(page.entry) } : undefined);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
@@ -1252,7 +1282,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
-        '.agent-heading, .agent-saved');
+        '.agent-heading, .agent-saved, .agent-check');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
@@ -1268,6 +1298,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   doc.addEventListener('focusin', onFocusIn, true);
   render();
+  const canFocusToday = startupFocus && !startupFocus.signal.aborted && !disposed
+    && route.kind === 'today' && shell.parentElement === root && shell.contains(todayNav)
+    && todayNav.getAttribute('aria-current') === 'page' && !todayNav.disabled
+    && !todayNav.closest('[hidden], [inert], [aria-hidden="true"]') && freeStartupFocus();
+  startupFocus?.abort();
+  if (canFocusToday) focusWithoutMovingReadingPosition(todayNav);
   void loadToday();
   return { async listRetainedCollections() {
     if (disposed) return null;

@@ -1,7 +1,21 @@
 //! Passive Panta provider policy for Direct goal and person-operated Agent search routes.
+#[cfg(target_os = "linux")]
+mod first_result;
+#[cfg(target_os = "linux")]
+pub(crate) mod recovery_requests;
+#[cfg(target_os = "linux")]
+pub(crate) mod requests;
+
+#[cfg(target_os = "linux")]
+mod command_bridge;
+#[cfg(target_os = "linux")]
+pub(crate) mod display_requests;
+
 use crate::saved_goal_entries::{
     Caller, Entries, Entry, EntryInput, Move, Route, Unavailable, handle, transition,
 };
+#[cfg(target_os = "linux")]
+use panta_source::RetainedEligibility;
 use panta_source::{
     AccessError, CurrentRetainedGoal, RetainedSearchHeader, RetainedSearches, RetainedShelfOrigin,
 };
@@ -106,6 +120,72 @@ impl Entries {
                 |active| active.verify_shelf_origin(&computed.origin),
             )?;
             Ok(response)
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "The internal eligibility probe is not registered for IPC"
+)]
+struct ComputedEligibility {
+    owner: Entry,
+    handle: Uuid,
+    origin: RetainedShelfOrigin,
+    kind: RetainedEligibility,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "The internal eligibility probe is not registered for IPC"
+)]
+impl Entries {
+    fn compute_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+    ) -> Result<ComputedEligibility, Unavailable> {
+        let owner = self.get(caller, handle)?;
+        let current = || self.get(caller, handle).is_ok();
+        let (origin, kind) = owner.with_original_retained(current, |active| {
+            let origin = active.pin_shelf()?;
+            let kind = active.retained_eligibility(&origin)?;
+            Ok((origin, kind))
+        })?;
+        self.get(caller, handle)?;
+        Ok(ComputedEligibility {
+            owner,
+            handle,
+            origin,
+            kind,
+        })
+    }
+
+    fn release_retained_eligibility(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        pending: ComputedEligibility,
+    ) -> Result<RetainedEligibility, Unavailable> {
+        if &pending.owner.caller != caller || pending.handle != handle {
+            return Err(Unavailable);
+        }
+        self.with_locked_entry(caller, handle, |entry| {
+            if !Arc::ptr_eq(&entry.goal, &pending.owner.goal) {
+                return Err(Unavailable);
+            }
+            entry.with_original_retained(
+                || true,
+                |active| {
+                    let kind = active.retained_eligibility(&pending.origin)?;
+                    if kind != pending.kind {
+                        return Err(AccessError::NoCurrentReview);
+                    }
+                    Ok(kind)
+                },
+            )
         })
     }
 }

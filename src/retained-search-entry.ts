@@ -35,7 +35,8 @@ export class RetainedSearchEntry {
   private state: 'current' | 'transferred' | 'closed' = 'current';
   private firstSession?: Promise<AgentSnapshot | null>;
   constructor(private call: Invoke, private goalId: string, private handle: Promise<string | null>, private cancelParent?: () => void,
-    private featureParent: 'saved_goal' | 'person_agent' | null = 'saved_goal') {}
+    private featureParent: 'saved_goal' | 'person_agent' | null = 'saved_goal',
+    private retainedSearch = featureParent === 'saved_goal') {}
 
   async readAgent(readOrdinary: () => Promise<AgentResult>): Promise<AgentResult> {
     const opening = this.firstSession;
@@ -95,7 +96,8 @@ export class RetainedSearchEntry {
       })
       : next;
     const owner = new RetainedSearchEntry(this.call, this.goalId, usable.then(value => value?.entry ?? null),
-      () => { cancelled = true; void this.release(); }, command === 'enter_person_agent' ? 'person_agent' : null);
+      () => { cancelled = true; void this.release(); }, command === 'enter_person_agent' ? 'person_agent' : null,
+      command === 'enter_agent_panta_search');
     if (command === 'enter_person_agent') owner.firstSession = usable.then(value => value?.session ?? null);
     return owner;
   }
@@ -183,6 +185,15 @@ export class RetainedSearchEntry {
       },
       close,
     };
+  }
+
+  async useRetainedSearch<T>(work: (entry: string) => Promise<T>): Promise<T> {
+    const current = () => this.state === 'current' && this.retainedSearch;
+    const entry = await this.handle;
+    if (!current() || !isGoalId(entry)) throw new Error('Retained search entry unavailable');
+    const result = await work(entry);
+    if (!current()) throw new Error('Retained search entry unavailable');
+    return result;
   }
 
   async list(): Promise<RetainedHeader[] | null> {

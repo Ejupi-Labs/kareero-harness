@@ -160,6 +160,7 @@ impl Entries {
         if let Some((handle, route)) = change {
             entry.handle = handle;
             entry.route = route;
+            state.clear_retained();
         }
         Ok(value)
     }
