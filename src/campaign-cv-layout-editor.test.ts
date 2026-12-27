@@ -9,6 +9,8 @@ import type { CvDraftService, DraftView, ExportReceipt, Result } from './campaig
 import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
 import type { MaterialReview } from './campaign-reviewed-material';
+import { SavedCvReceipts } from './saved-cv-receipt';
+import { validDocument } from './campaign-material-document';
 
 const receipt = (view: DraftView, layout: CvLayout, token = 'a'): Result<CvLayoutPreview> => ({
   ok: true, value: structuredClone({
@@ -27,7 +29,7 @@ afterEach(() => {
 });
 
 function openEditor(initial = structuredClone(draftFixture()), overrides: Partial<CvDraftService> = {},
-  documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean = () => false) {
+  documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean = () => false, receipts?: SavedCvReceipts) {
   const host = document.body.appendChild(document.createElement('main'));
   const previewLayout = vi.fn<NonNullable<CvDraftService['previewLayout']>>(async (view, layout) => receipt(view, layout));
   const other = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected operation' }));
@@ -37,7 +39,7 @@ function openEditor(initial = structuredClone(draftFixture()), overrides: Partia
   };
   const editor = mountCampaignCvDraft(host, { initial, service, makeId: () => fixtureId(912), onBack: vi.fn(),
     reviewIsValid: value => validHistoricalMaterial(value, draftContext.selection.goalId),
-    documentIsValid });
+    documentIsValid, receipts });
   const dispose = () => { editor.dispose(); closers.delete(dispose); };
   closers.add(dispose);
   const panel = () => host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
@@ -402,9 +404,101 @@ it('keeps unsaved movement and unresolved recovery ahead of comparison', () => {
 function retainedReceipt(view: DraftView): ExportReceipt {
   return { binding: view.binding, revision: view.head.operation,
     origin: { kind: 'generated', review: view.head.operation },
-    document: { fileVersionId: fixtureId(851), filename: 'CV.docx', format: 'docx', interpretation: 'document',
+    document: { fileVersionId: fixtureId(851), filename: 'CV variant.docx', format: 'docx', interpretation: 'document',
       byteLength: 2310, contentDigest: view.review.contentDigest, parentVersionId: null, duplicateOf: null } };
 }
+
+it.each(['fresh', 'known', 'conflicting file', 'conflicting words', 'held', 'incomplete'] as const)(
+  'requires read-only agreement with the shared original before comparing a cold %s record', async scenario => {
+    const initial = draftFixture();
+    const original = retainedReceipt(initial);
+    const history = { ...initial.review, state: 'saved' as const, document: original.document };
+    const nativeRead = vi.fn(async () => { throw Error('A comparison must not inspect the original file'); });
+    const receipts = new SavedCvReceipts(draftContext.selection.goalId, nativeRead);
+    if (scenario !== 'fresh' && scenario !== 'incomplete') expect(receipts.observe(history)).toBe(true);
+    if (scenario === 'held') receipts.hold(history.operation.operationId);
+    initial.review = structuredClone(history);
+    if (scenario === 'conflicting file') initial.review.document!.fileVersionId = fixtureId(852);
+    if (scenario === 'conflicting words') initial.review.draft.paragraphs[1].text = 'Other retained wording.';
+    if (scenario === 'incomplete') delete initial.review.document!.duplicateOf;
+    const f = openEditor(initial, {}, validDocument, receipts);
+    if (scenario === 'fresh' || scenario === 'known') {
+      f.open(); f.show('Graphical'); f.generate(); await flushRestore();
+      expect(f.previewLayout).toHaveBeenCalledTimes(1);
+      expect(f.panel().textContent).toContain('a'.repeat(64));
+      f.back();
+    } else {
+      expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+      expect(f.host.textContent).toContain('Recheck the file in Document review history');
+      f.opener().removeAttribute('aria-disabled');
+      f.opener().click();
+      expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+      expect(f.panel()).toBeNull();
+      expect(f.previewLayout).not.toHaveBeenCalled();
+    }
+    expect(receipts.held(history.operation.operationId)).toBe(scenario === 'held');
+    expect(receipts.last(history.operation.operationId)).toEqual(
+      scenario === 'fresh' || scenario === 'incomplete' ? undefined : original.document);
+    expect(nativeRead).not.toHaveBeenCalled();
+    expect(f.other).not.toHaveBeenCalled();
+  });
+
+it('blocks a stale Compare and late layout result when the original is held before the action or reply', async () => {
+  const view = draftFixture(), original = retainedReceipt(view);
+  const receipts = new SavedCvReceipts(draftContext.selection.goalId, vi.fn());
+  view.review = { ...view.review, state: 'saved', document: original.document };
+  expect(receipts.observe(view.review)).toBe(true);
+  const cold = openEditor(view, {}, validDocument, receipts);
+  const stale = cold.opener();
+  expect(stale.getAttribute('aria-disabled')).toBeNull();
+  receipts.hold(view.review.operation.operationId);
+  stale.click();
+  expect(cold.panel()).toBeNull();
+  expect(stale.getAttribute('aria-disabled')).toBe('true');
+  expect(cold.previewLayout).not.toHaveBeenCalled();
+
+  expect(receipts.observe(view.review)).toBe(true);
+  const f = openEditor(view, {}, validDocument, receipts), late = pending();
+  f.previewLayout.mockReturnValueOnce(late.wait);
+  f.open(); f.show('Graphical'); f.generate();
+  const [source, layout] = f.previewLayout.mock.calls[0];
+  receipts.hold(view.review.operation.operationId);
+  late.answer(receipt(source, layout, 'd'));
+  await flushRestore();
+  expect(f.panel().textContent).not.toContain('d'.repeat(64));
+  f.generate(); await flushRestore();
+  expect(f.previewLayout).toHaveBeenCalledTimes(1);
+  f.back();
+  stale.click();
+  expect(cold.panel()).toBeNull();
+  expect(receipts.held(view.review.operation.operationId)).toBe(true);
+  expect(f.other).not.toHaveBeenCalled();
+});
+
+it('uses an exact deliberate Check to clear a shared hold for the current pending head', async () => {
+  const view = draftFixture();
+  const publication = { ...view.binding.scope.publication, sourceUrl: 'https://example.test/position',
+    apiUrl: 'https://example.test/observation', title: 'Warehouse role', observedAt: 123, organization: null, location: null };
+  view.binding.scope.publication = publication;
+  view.review.draft.eligibility.observationRevision = publication;
+  const original = retainedReceipt(view);
+  const receipts = new SavedCvReceipts(draftContext.selection.goalId, vi.fn());
+  expect(receipts.observe({ ...view.review, state: 'saved', document: original.document })).toBe(true);
+  receipts.hold(view.review.operation.operationId);
+  view.review.state = 'save_pending';
+  const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: original }));
+  const f = openEditor(view, { checkFile }, validDocument, receipts);
+  f.opener().click();
+  expect(f.panel()).toBeNull();
+  expect(receipts.held(view.review.operation.operationId)).toBe(true);
+  activateCv(f.host, 'file-check'); await flushRestore();
+  expect(checkFile).toHaveBeenCalledExactlyOnceWith({ binding: view.binding, revision: view.head.operation });
+  expect(receipts.held(view.review.operation.operationId)).toBe(false);
+  expect(f.editor.confirmedFileReceipt()).toEqual(original);
+  f.open(); f.back();
+  expect(document.activeElement).toBe(f.opener());
+  expect(f.other).not.toHaveBeenCalled();
+});
 
 it('withholds layout comparison after a same-head refresh of an unresolved original, until the exact file is checked', async () => {
   const original = draftFixture();

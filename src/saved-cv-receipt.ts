@@ -245,6 +245,17 @@ export class SavedCvReceipts {
     return true;
   }
 
+  // Comparison reads the current projection without admitting it as a new
+  // receipt or changing a hold established by a separate reader.
+  agreesForComparison(review: MaterialReview): boolean {
+    const known = this.records.get(review.operation.operationId);
+    if (!review.document) return !known;
+    const candidate = originalOf(review, this.goalId);
+    if (!candidate) return false;
+    return known ? !known.held && this.matches(known, candidate)
+      : distinctGeneratedVersion(candidate.document, this.records.values());
+  }
+
   observe(review: MaterialReview, immediate?: Exclude<Entry, string>): boolean {
     const id = review.operation.operationId;
     const known = this.records.get(id);
