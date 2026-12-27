@@ -606,6 +606,50 @@ class ForegroundTodayTests(unittest.TestCase):
                 self.assertEqual(driver.keys, [])
                 self.assertEqual(dispatches, [True] if fault == "lost-dispatch" else [])
 
+    def test_startup_owner_reports_first_closed_failure_without_an_extra_read(self):
+        for fault, detail in (
+            ("window", "root-window"), ("panel", "root-other"),
+            ("hidden", "owner-hidden"), ("inactive", "root-inactive"),
+            ("competing", "focus-competing"), ("multiple", "documents-multiple"),
+            ("editable", "owner-editable"), ("heading", "heading-changed"),
+            ("action", "action-owner"), ("second", "owner-changed"),
+        ):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(document=False), complete=False)
+                driver.rows[0]["states"].add("ACTIVE")
+                reads = []
+                real_snapshot = driver.snapshot
+                driver.snapshot = lambda: reads.append(True) or real_snapshot()
+                if fault in ("window", "panel"):
+                    driver.rows[0]["role"] = fault
+                window = self.window(driver)
+                if fault == "hidden":
+                    driver.rows[1]["states"].discard("VISIBLE")
+                if fault == "inactive":
+                    driver.rows[0]["states"].discard("ACTIVE")
+                if fault == "competing":
+                    driver.rows.append(row((1,), "panel", focused=True))
+                if fault == "multiple":
+                    driver.rows.append(row((1,), "document web", visible=False))
+                if fault == "editable":
+                    driver.rows[2]["states"].add("EDITABLE")
+                if fault == "heading":
+                    driver.rows[3]["identity"] = "new-heading"
+                if fault == "action":
+                    driver.rows[6]["identity"] = None
+
+                def owner():
+                    if fault == "second":
+                        driver.rows[0]["states"].discard("FOCUSED")
+                    return True
+
+                driver.keyboard_owner = owner
+                with self.assertRaises(JourneyFailure) as failure:
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(failure.exception.detail, detail)
+                self.assertEqual(len(reads), 3 if fault == "second" else 2)
+                self.assertEqual(driver.keys, [])
+
     def test_foreground_document_refusals_never_input(self):
         for fault in ("unfocused", "competing", "editable", "foreign", "substituted-owner", "duplicate"):
             with self.subTest(fault=fault):
