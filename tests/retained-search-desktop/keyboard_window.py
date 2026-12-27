@@ -116,6 +116,10 @@ class _Frame:
             return None
         return leaf
 
+    def focus_path(self, row: AccessibleRow) -> tuple[object, ...]:
+        path = row["path"]
+        return tuple(self.rows[path[:depth]]["identity"] for depth in range(len(path) + 1))
+
     def visible(self, row: AccessibleRow) -> bool:
         if "VISIBLE" not in row["states"]:
             return False
@@ -305,7 +309,7 @@ class KeyboardWindow:
         if self._frame().find(target):
             raise KeyboardFailure("observation", "present")
 
-    def _reach(self, target: Target) -> AccessibleRow:
+    def _reach(self, target: Target) -> tuple[AccessibleRow, tuple[object, ...]]:
         frame, row = self._observed(target)
         seen = []
         for step in range(self._tab_limit + 1):
@@ -313,7 +317,7 @@ class KeyboardWindow:
             if focused is None or focused["identity"] in seen:
                 break
             if self._ready(focused, row):
-                return row
+                return row, frame.focus_path(row)
             if step == self._tab_limit:
                 break
             seen.append(focused["identity"])
@@ -329,7 +333,10 @@ class KeyboardWindow:
             row = matches[0]
         raise KeyboardFailure("control", "reach")
 
-    def _recheck(self, target: Target, original: AccessibleRow) -> AccessibleRow:
+    def _recheck(
+        self, target: Target, original: tuple[AccessibleRow, tuple[object, ...]],
+    ) -> AccessibleRow:
+        before, path = original
         frame = self._frame()
         try:
             matches = frame.find(target)
@@ -338,7 +345,10 @@ class KeyboardWindow:
         if len(matches) != 1:
             raise KeyboardFailure("control", "recheck")
         row = matches[0]
-        if row["path"] != original["path"] or row["identity"] != original["identity"] or not self._ready(frame.focused_leaf(), row):
+        if (
+            row["path"] != before["path"] or row["identity"] != before["identity"]
+            or not self._ready(frame.focused_leaf(), row) or frame.focus_path(row) != path
+        ):
             raise KeyboardFailure("control", "recheck")
         return row
 
@@ -369,7 +379,7 @@ class KeyboardWindow:
         if target.role != "checkbox":
             raise JourneyFailure("control")
         row = self._reach(target)
-        if ("CHECKED" in row["states"]) == checked:
+        if ("CHECKED" in row[0]["states"]) == checked:
             return
         self._driver.key("space")
         if ("CHECKED" in self._recheck(target, row)["states"]) != checked:
