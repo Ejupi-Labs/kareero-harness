@@ -1,5 +1,6 @@
 import type { CaptureEditorActivation } from './private-experience';
 import { escapeHtml } from './workspace-controls';
+import { revealWorkspaceControl } from './workspace-focus';
 import { openMyApplicationHistory } from './my-application-history';
 import type { CompanySource } from './native-followed-companies';
 import { validIntroduction, type OpenApplicationCv, type OpenApplicationDraft, type OpenApplicationHold, type OpenApplicationIntent,
@@ -173,7 +174,10 @@ export function mountOpenApplication(options: Options) {
       section.hidden = section.dataset.openStage !== next;
     }
     update();
-    if (target && canAct()) target.focus();
+    if (target && canAct()) {
+      if (draftControls.has(target)) target.focus({ preventScroll: true });
+      else target.focus();
+    }
   }
 
   function visibleHeading(next: Stage) {
@@ -353,12 +357,14 @@ export function mountOpenApplication(options: Options) {
   });
   command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
 
-  function historyAction(draft: OpenApplicationDraft) {
+  function historyAction(draft: OpenApplicationDraft, heading: HTMLElement) {
     const trigger = doc.createElement('button');
     trigger.type = 'button';
     trigger.className = 'button button-secondary';
-    trigger.textContent = 'My application history';
-    trigger.setAttribute('aria-label', 'My application history for revision ' + draft.revision);
+    trigger.textContent = 'My application history for revision ' + draft.revision;
+    trigger.addEventListener('focus', () => {
+      if (stage === 'history' && doc.activeElement === trigger) revealWorkspaceControl(trigger, heading);
+    });
     draftControls.add(trigger);
     trigger.addEventListener('click', event => {
       if (busy || personal || stage !== 'history' || !canAct() || event.detail > 1 ||
@@ -425,9 +431,8 @@ export function mountOpenApplication(options: Options) {
       cv.textContent = `${documentLabel(draft.document)} · ${draft.document.format.toUpperCase()} · SHA-256 ${draft.document.contentDigest}`;
       const words = doc.createElement('p'); words.dir = 'auto'; words.className = 'company-exact-text open-application-introduction';
       words.textContent = draft.introduction;
-      row.append(heading, cv, words);
+      row.append(heading, historyAction(draft, heading), cv, words);
       row.insertAdjacentHTML('beforeend', options.showSource(draft.source, true));
-      row.append(historyAction(draft));
       list.append(row);
     }
     cursor = result.more;

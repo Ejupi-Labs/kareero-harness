@@ -105,7 +105,13 @@
 }
 .company-open-application [tabindex="-1"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 
-.company-open-application [data-open-history] > li > .button { margin-block-start: .8rem; }
+.company-open-application [data-open-history] > li > .button {
+  max-inline-size: 100%;
+  margin-block: .1rem .45rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
 .personal-application { max-inline-size: 68ch; min-inline-size: 0; }
 .personal-application .supporting { margin-block: 0; }
 .personal-application-revision { font-weight: 600; margin-block: .2rem .55rem; }
