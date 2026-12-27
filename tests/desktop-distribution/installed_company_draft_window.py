@@ -26,6 +26,9 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
+DRAFT_SAVE_REFUSALS = frozenset(f'company-draft-save-{condition}' for condition in (
+    'before', 'binding', 'pending', 'status', 'result', 'revision',
+))
 NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
 EDIT_REFUSALS = frozenset('company-draft-private-edit-' + action for action in (
     'edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original',
@@ -1996,51 +1999,142 @@ def draft_revision_time(text, revision):
     return False
 
 
+def _rebase(binding, original, current):
+    identity, path = binding
+    return identity, (*current, *path[len(original):])
+
+
+def _direct_siblings(tree, parent, index, stage):
+    siblings = sorted((row for row in tree if len(row['path']) == len(parent) + 1 and row['path'][:-1] == parent
+                       and row['path'][-1] < index), key=lambda row: row['path'])
+    need([row['path'][-1] for row in siblings] == list(range(index)), stage)
+    return siblings
+
+
+def _quiet_note_progress(tree, status):
+    return status['role'] in NOTE_STATUSES and not any(
+        values(row) for row in tree if inside(row, status['path']) and 'VISIBLE' in row['states']
+    )
+
+
+def _note_block(tree, company, application):
+    stage = 'save-before'
+    parent, index = application[:-1], application[-1]
+    matches = [row for row in tree if inside(row, company) and row['role'] in NAMED_REGIONS
+               and row['name'] == NOTE_REGION and 'VISIBLE' in row['states']]
+    if not matches:
+        return None
+    note = only(matches, stage)
+    if not inside(note, parent) or len(note['path']) <= len(parent) or note['path'][len(parent)] >= index:
+        return None
+    named_region([row for row in tree if inside(row, note['path'])], NOTE_REGION, stage)
+    direct = _direct_siblings(tree, parent, index, stage)
+    start = note['path'][len(parent)]
+    block = direct[start:]
+    need(bool(block), stage)
+    if block[0] is note:
+        need(len(block) == 1 or len(block) == 2 and _quiet_note_progress(tree, block[1]), stage)
+    else:
+        need(len(block) == 1 and block[0]['role'] in (*NAMED_REGIONS, 'panel', 'filler')
+             and not block[0].get('name') and note['path'][:-1] == block[0]['path']
+             and note['path'][-1] == 0, stage)
+        children = [row for row in tree if row['path'][:-1] == block[0]['path']]
+        others = [row for row in children if row is not note]
+        need(not others or len(others) == 1 and others[0]['path'][-1] == 1
+             and _quiet_note_progress(tree, others[0]), stage)
+    ancestry = tuple(native_binding(only((row for row in tree if row['path'] == parent[:length]), stage), stage)
+                     for length in range(len(company), len(parent) + 1))
+    return (
+        native_binding(note, stage), ancestry,
+        tuple(native_binding(row, stage) for row in direct),
+        tuple(native_binding(row, stage)[0] for row in block), len(block),
+    )
+
+
+def _save_route(tree, current, original, note_block, previous):
+    stage = 'save-binding'
+    new = anchor_bindings(current, stage)
+    app = new[2][1]
+    old = original[2][1]
+    need(new[:2] == original[:2] and app[:-1] == old[:-1], stage)
+    need(new[2:] == tuple(_rebase(binding, old, app) for binding in original[2:]), stage)
+    need(previous == old or app == previous, stage)
+    if note_block is None:
+        need(app == old, stage)
+        return app, False
+
+    original_note, ancestry, preceding, removed_ids, removed_count = note_block
+    for binding in ancestry:
+        parent = only((row for row in tree if row['path'] == binding[1]), stage)
+        need(native_binding(parent, stage) == binding, stage)
+    current_prefix = tuple(native_binding(row, stage) for row in _direct_siblings(tree, app[:-1], app[-1], stage))
+    current_notes = [row for row in tree if inside(row, new[0][1]) and row['role'] in NAMED_REGIONS
+                     and row['name'] == NOTE_REGION and 'VISIBLE' in row['states']]
+    if app == old:
+        need(current_prefix == preceding, stage)
+        need(not current_notes or [native_binding(row, stage) for row in current_notes] == [original_note], stage)
+    else:
+        need(app[-1] == old[-1] - removed_count and current_prefix == preceding[:-removed_count], stage)
+        need(not current_notes and not any(row.get('identity') in (*removed_ids, original_note[0]) for row in tree), stage)
+    return app, not current_notes
+
+
 def save_verified_draft(app, company, review, revision, prepared):
-    stage = 'save'
-    with exact_inventory(app):
-        action, before = focus(app, review, 'Save draft')
+    stage = 'save-before'
+    try:
+        with exact_inventory(app):
+            action, before = focus(app, review, 'Save draft')
+    except CheckFailure:
+        raise CheckFailure('company-draft-save-before') from None
     anchors = application_anchors(before, company, stage)
-    _, _, application, heading = anchors
+    company_region, _, application, heading = anchors
     review_region = named_region(before, review[1], stage)
-    need(inside(review_region, application['path']) and inside(action, review_region['path']), stage)
+    original_path = application['path']
+    need(inside(review_region, original_path) and inside(action, review_region['path']), stage)
     original_anchors, original_status = prepared
     observed_status, words = application_status(before, application, heading, stage)
     need(anchor_bindings(anchors, stage) == original_anchors and not words, stage)
     need(original_status is None or observed_status is None or observed_status == original_status, stage)
     original_status = observed_status or original_status
+    note_block = _note_block(before, company_region['path'], original_path)
+    old_review = native_binding(review_region, stage)
 
     pending = 'Saving this private draft…'
     confirmation = 'Saved on this device. Nothing sent.'
     result_name = 'Draft result'
     deadline = time.monotonic() + 15
+    previous_path, retired_note = original_path, False
     app.key('Return')
     while time.monotonic() < deadline:
         with exact_inventory(app):
             tree = snapshot(app)
-        current = application_anchors(tree, company, stage)
-        need(anchor_bindings(current, stage) == original_anchors and time.monotonic() < deadline, stage)
-        status, words = application_status(tree, *current[-2:], stage)
-        need(status is not None and (original_status is None or status == original_status), stage)
-        original_status = status
+        current = application_anchors(tree, company, 'save-binding')
+        path, retired = _save_route(tree, current, original_anchors, note_block, previous_path)
+        need((not retired_note or retired) and time.monotonic() < deadline, 'save-binding')
+        previous_path, retired_note = path, retired_note or retired
+        status, words = application_status(tree, *current[-2:], 'save-status')
+        expected_status = _rebase(original_status, original_path, path) if original_status else None
+        need(status is not None and (expected_status is None or status == expected_status), 'save-status')
+        if original_status is None:
+            original_status = _rebase(status, path, original_path)
         if words == {pending}:
-            active_review = named_region(tree, review[1], stage)
-            need(native_binding(active_review, stage) == native_binding(review_region, stage)
-                 and not present(tree, result_name), stage)
+            active_review = named_region(tree, review[1], 'save-pending')
+            need(native_binding(active_review, 'save-pending') == _rebase(old_review, original_path, path)
+                 and not present(tree, result_name), 'save-pending')
             time.sleep(.10)
             continue
 
-        need(words == {confirmation}, stage)
-        result = named_region(tree, result_name, stage)
-        need(inside(result, application['path']) and not present(tree, review[1]), stage)
+        need(words == {confirmation}, 'save-status')
+        result = named_region(tree, result_name, 'save-result')
+        need(inside(result, path) and not present(tree, review[1]), 'save-result')
         local = [row for row in tree if inside(row, result['path']) and 'VISIBLE' in row['states']]
         revisions = {word for row in local if row['role'] in TEXT_CUES
                      for word in values(row) if word.startswith('Revision ')}
         need(len(revisions) == 1 and draft_revision_time(next(iter(revisions)), revision)
-             and not has_private_material(local), stage)
-        need(time.monotonic() < deadline, stage)
+             and not has_private_material(local), 'save-revision')
+        need(time.monotonic() < deadline, 'save-revision')
         return
-    raise CheckFailure('company-draft-save')
+    raise CheckFailure('company-draft-save-pending')
 
 
 def save_introduction(app, company, documents, target, words, revision):
