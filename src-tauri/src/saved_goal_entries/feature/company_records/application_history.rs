@@ -124,17 +124,20 @@ fn decode(window: &str, body: &InvokeBody) -> Result<Action, Unavailable> {
 pub(super) struct Session(Mutex<Stage>);
 
 #[derive(Default)]
-enum Stage {
-    #[default]
-    Idle,
-    Offered {
-        request_id: Uuid,
-        original: Box<History>,
-    },
-    Submitted {
-        report: u32,
-        request: Box<Request>,
-    },
+struct Stage {
+    offered: Option<Offer>,
+    submitted: Option<Submission>,
+}
+
+struct Offer {
+    request_id: Uuid,
+    original: Box<History>,
+}
+
+struct Submission {
+    report: u32,
+    request: Box<Request>,
+    unresolved: bool,
 }
 
 fn status(name: &'static str) -> Value {
@@ -175,7 +178,8 @@ impl Visit<'_> {
     }
 
     fn history(&self, draft: Value, stage: &mut Stage) -> Result<Value, Unavailable> {
-        *stage = Stage::Idle;
+        // A late or invalid read must never consume the pending Check.
+        stage.offered = None;
         let expected = &self.detail.expected;
         let revision = draft["revision"]
             .as_u64()
@@ -192,15 +196,20 @@ impl Visit<'_> {
         let request_id = Uuid::new_v4();
         let events = history.events.iter().map(event_value).collect::<Vec<_>>();
         let output = json!({"status":"history","requestId":request_id,"events":events});
-        *stage = Stage::Offered {
+        stage.offered = Some(Offer {
             request_id,
             original: Box::new(history),
-        };
+        });
         Ok(output)
     }
 
-    fn check(&self, input: Intent, stage: &Stage) -> Result<Value, Unavailable> {
-        let Stage::Submitted { report, request } = stage else {
+    fn check(&self, input: Intent, stage: &mut Stage) -> Result<Value, Unavailable> {
+        let Some(Submission {
+            report,
+            request,
+            unresolved,
+        }) = &mut stage.submitted
+        else {
             return Ok(status("unconfirmed"));
         };
         if *report != input.report
@@ -210,23 +219,30 @@ impl Visit<'_> {
         {
             return Ok(status("unconfirmed"));
         }
-        Ok(
-            match self.read(Read::Check {
-                expected: &self.detail.expected,
-                request,
-            })? {
-                Answer::Check(Check::Saved(event)) => saved(&event),
-                Answer::Check(Check::Absent) => status("not_saved"),
-                _ => return Err(Unavailable),
-            },
-        )
+        let result = match self.read(Read::Check {
+            expected: &self.detail.expected,
+            request,
+        })? {
+            Answer::Check(Check::Saved(event)) => saved(&event),
+            Answer::Check(Check::Absent) => status("not_saved"),
+            _ => return Err(Unavailable),
+        };
+        *unresolved = false;
+        Ok(result)
     }
 
     fn save(&self, input: Intent, stage: &mut Stage) -> Result<Value, Unavailable> {
-        let Stage::Offered {
+        if stage
+            .submitted
+            .as_ref()
+            .is_some_and(|prior| prior.unresolved)
+        {
+            return Ok(status("stale"));
+        }
+        let Some(Offer {
             request_id,
             original,
-        } = stage
+        }) = &stage.offered
         else {
             return Ok(status("unconfirmed"));
         };
@@ -250,7 +266,7 @@ impl Visit<'_> {
             }
             Some(input.report)
         };
-        let Stage::Offered { original, .. } = std::mem::take(stage) else {
+        let Some(Offer { original, .. }) = stage.offered.take() else {
             return Err(Unavailable);
         };
         let request = Box::new(Request {
@@ -262,22 +278,21 @@ impl Visit<'_> {
             date: input.date,
         });
         // Retain the exact request even if the worker loses the write reply.
-        *stage = Stage::Submitted {
+        let submitted = stage.submitted.insert(Submission {
             report: input.report,
             request,
-        };
-        let Stage::Submitted { request, .. } = stage else {
-            return Err(Unavailable);
-        };
+            unresolved: true,
+        });
         let outcome = ApplicationHistoryWrite {
             root: self.root,
             expected: &self.detail.expected,
             goal: self.goal,
-            request,
+            request: &submitted.request,
             recorded_at: now.unix_timestamp(),
             latest_date: &latest,
         }
         .append(self.owner, self.live);
+        submitted.unresolved = outcome.is_err();
         Ok(match outcome {
             Ok(Append::Saved(event)) => saved(&event),
             Ok(Append::Stale) => status("stale"),
@@ -296,7 +311,7 @@ impl Visit<'_> {
         match action {
             Action::Read { draft, .. } => self.history(draft, &mut stage),
             Action::Save(input) => self.save(input, &mut stage),
-            Action::Check(input) => self.check(input, &stage),
+            Action::Check(input) => self.check(input, &mut stage),
         }
     }
 }
