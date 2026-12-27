@@ -417,13 +417,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     next.splice(restoredPosition(next, { target, orderAtOmission: block.orderAtOmission }), 0, target);
     return next;
   }
+  function originalFileAgrees() {
+    if (recordedFileOnly || (savedFile && savedFile.duplicateOf === undefined)) return false;
+    const current = savedFile ? { ...view.review, state: 'saved' as const, document: savedFile } : view.review;
+    return options.receipts?.agreesForComparison(current) !== false;
+  }
   function comparisonHold() {
-    if (recordedFileOnly)
-      return 'Recheck the file in Document review history before comparing layouts.';
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
     if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
       return 'Check the earlier save before comparing layouts.';
+    if (!originalFileAgrees())
+      return 'Recheck the file in Document review history before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
     // the exact receipt. A receipt for any other head cannot release the hold.
     const claimed = fileReview?.state === 'save_pending' || view.review.state === 'save_pending';
@@ -437,15 +442,22 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
     return '';
   }
-  function compareLayouts(opener: HTMLButtonElement) {
-    const original = mountedSection;
-    if (!original || !service.previewLayout || layoutVisit || comparisonHold() || !original.contains(opener)) return;
+  function compareLayouts(opener: HTMLButtonElement, update: () => void) {
+    const original = mountedSection, preview = service.previewLayout;
+    if (!original || !preview || layoutVisit || !original.contains(opener)) return;
+    if (comparisonHold()) { update(); return; }
     const position = captureDocumentScroll(doc);
     const revision = view;
     original.hidden = true;
     original.inert = true;
     const visit = mountCvLayoutComparison(host, {
-      draft: revision, preview: service.previewLayout,
+      draft: revision,
+      async preview(source, layout) {
+        const unavailable = { ok: false, reason: 'unavailable' } as const;
+        if (!originalFileAgrees()) return unavailable;
+        const result = await preview(source, layout);
+        return originalFileAgrees() ? result : unavailable;
+      },
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
         if (layoutVisit !== visit) return;
@@ -1382,7 +1394,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
     }
     if (service.previewLayout) {
-      const compare = button('Compare CV layouts', 'compare-layouts', compareLayouts);
+      const compare = button('Compare CV layouts', 'compare-layouts', opener =>
+        compareLayouts(opener, () => updateComparison?.()));
       const help = text('p', '', 'layout-comparison-step');
       help.id = 'cv-layout-comparison-step';
       help.className = 'hint';
