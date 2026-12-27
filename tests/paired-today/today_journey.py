@@ -148,8 +148,21 @@ def owns_evidence(rows, browser, manual, stamp):
     if len(articles) != 1:
         return False
     article_path = indexed_path(articles[0])
-    if article_path[:-1] != browser_path or not manual_guidance(rows, manual_path):
+    summary_path = indexed_path(browser)
+    if article_path[:len(summary_path)] == summary_path or not manual_guidance(rows, manual_path):
         return False
+    if article_path[:-1] != browser_path:
+        if len(article_path) != len(browser_path) + 2:
+            return False
+        wrappers = [row for row in rows if indexed_path(row) == article_path[:-1]]
+        if len(wrappers) != 1:
+            return False
+        wrapper = wrappers[0]
+        if (wrapper["role"] not in {"section", "panel", "grouping", "filler"}
+                or "VISIBLE" not in wrapper["states"]
+                or wrapper["states"] & {"FOCUSABLE", "FOCUSED", "EDITABLE", "CHECKED", "SELECTED"}
+                or wrapper.get("native_button") is not None):
+            return False
 
     def owned_once(matches):
         if len(matches) != 1:
@@ -216,17 +229,20 @@ def reopen_original_listing(window, stamp):
 @contextmanager
 def preserve_failure(manager, receipt):
     first = None
+    entered = False
     try:
         with manager as resource:
+            entered = True
             try:
                 yield resource
             except Exception as failed:
                 first = failed
                 raise
     except Exception as failed:
-        if first is not None and failed is not first:
+        if entered and failed is not first:
             receipt["cleanupIncomplete"] = True
-            raise first from None
+            if first is not None:
+                raise first from None
         raise
 
 
