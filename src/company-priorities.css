@@ -96,6 +96,25 @@
   background: var(--surface);
 }
 
+.company-priority-review :is(h5, h6) {
+  margin-block: 1.15rem .4rem;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.company-priority-review > ol {
+  margin-block: .4rem 1rem;
+}
+
+.company-priority-review > section[aria-labelledby] {
+  margin-block: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.company-priority-review h6 {
+  font-weight: 650;
+}
+
 .company-priority-passage blockquote {
   margin-inline: 0;
   padding-inline-start: .7rem;

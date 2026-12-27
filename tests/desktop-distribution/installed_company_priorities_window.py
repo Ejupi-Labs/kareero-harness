@@ -48,6 +48,10 @@ FIRST_COMPARISON_REFUSALS = frozenset(CONTROL + '-' + detail for detail in (
     'empty-favorable', 'empty-contrary', 'empty-conflicting', 'empty-unknown',
 ))
 CRITERIA_CONTROL = 'company-priorities-' + WRITE_STEPS[1]
+REVIEW_PROPOSAL_FAILURES = (
+    'summary-group', 'summary-items', 'summary-wording', 'assessment-group',
+    'question-items', 'question-wording', 'question-scope',
+)
 FIRST_CRITERIA_REFUSALS = frozenset(CRITERIA_CONTROL + '-' + detail for detail in (
     'set', 'first-wording', 'first-weight', 'add', 'second-wording', 'second-scope',
     'team-name', 'second-weight', 'submit', 'review-arrival',
@@ -55,7 +59,7 @@ FIRST_CRITERIA_REFUSALS = frozenset(CRITERIA_CONTROL + '-' + detail for detail i
         'old-view', 'editor', 'target', 'focus', 'editable', 'value', 'input', 'readback',
     )),
     *('review-' + reason for reason in (
-        'acquisition', 'owner', 'ready-state', 'first-save-notice', 'scope-warning', 'questions', 'totals', 'comparison',
+        'acquisition', 'owner', 'ready-state', 'first-save-notice', 'scope-warning', 'questions', 'totals', 'comparison', *REVIEW_PROPOSAL_FAILURES,
     )),
 ))
 REASONS = (frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
@@ -289,12 +293,17 @@ class KeyboardJourney:
 
     def acquire(self, label, roles=draft.BUTTONS, *, section=None):
         def read(tree):
-            _, branch = self.guard(tree)
+            panel, branch = self.guard(tree)
             if section:
                 local = _branch(branch, section)
                 target = _one(row for row in _visible(local) if row['role'] in roles and row['name'] == label)
                 if section == REVIEW and self.first_review is not None:
-                    require((*_binding(target), target['role']) == self.first_review[2], CONTROL)
+                    owner, title, local = review_branch(tree, branch)
+                    issue, proposed = first_review_projection(local, self.domain)
+                    require(issue is None and target in local
+                            and (_binding(owner), _binding(title), (*_binding(target), target['role']), proposed)
+                            == self.first_review and review_pending(panel, branch, local)
+                            and self.review_status == _binding(_parent_review_status(panel, branch)[0]), CONTROL)
 
         target, _ = draft.focus(self.app, PRIORITIES, label, roles, inspect_tree=read)
         return target
@@ -324,9 +333,10 @@ class KeyboardJourney:
                 owner, title, proposal = review_branch(tree, branch)
                 save = _one(_exact(branch, 'Save reviewed change', draft.BUTTONS))
                 binding = (*_binding(save), save['role'])
-                require(save in proposal and (_binding(owner), _binding(title), binding) == self.first_review
+                require(save in proposal and (_binding(owner), _binding(title), binding) == self.first_review[:3]
                         and (*_binding(original), original['role']) == binding, CONTROL)
-                require(first_review_projection(proposal, self.domain) is None, CONTROL)
+                issue, proposed = first_review_projection(proposal, self.domain)
+                require(issue is None and proposed == self.first_review[3], CONTROL)
             if prove:
                 require(prove(proposal), CONTROL)
         self.app.key('Return')
@@ -562,11 +572,11 @@ class KeyboardJourney:
                         and review_pending(panel, branch, proposal), CONTROL)
                 status = _binding(_parent_review_status(panel, branch)[0])
                 require(self.review_status is None or self.review_status == status, CONTROL)
-            issue = first_review_projection(proposal, self.domain)
+            issue, proposed = first_review_projection(proposal, self.domain)
             if issue is not None:
                 raise FirstCriteriaRefusal(issue)
             self.review_status = status
-            self.first_review = _binding(owner), _binding(title), (*_binding(save), save['role'])
+            self.first_review = _binding(owner), _binding(title), (*_binding(save), save['role']), proposed
             return proposal
 
         with criteria_check('review-acquisition'):
@@ -800,58 +810,127 @@ def text_carriers(rows, literal):
     return matches
 
 
-def criteria_review_fault(rows):
-    if len(text_carriers(rows, FIRST_SAVE_NOTICE)) != 1:
-        return 'review-first-save-notice'
-    if len(text_carriers(rows, SCOPE_WARNING)) != 1:
-        return 'review-scope-warning'
-    if not (question(rows, GENERAL, 'General', 'Essential to investigate')
-            and question(rows, TEAM, TEAM_LABEL, 'Important')):
-        return 'review-questions'
-    if not assessment(rows, (0, 0, 0, 5)):
-        return 'review-totals'
-    if not comparison_preview(rows):
-        return 'review-comparison'
+PROPOSED_PRIORITIES = 'Proposed priorities'
+PROPOSED_ASSESSMENT = 'Proposed assessment'
+STATIC_LEAVES = ('text', 'static', 'section-text')
+
+
+def direct_rows(rows, parent):
+    return [row for row in _visible(rows) if row['path'][:-1] == parent['path']]
+
+
+def literal_paragraph(rows, paragraph, literal):
+    children = [row for row in _visible(rows) if row is not paragraph and draft.inside(row, paragraph['path'])]
+    values = draft.values(paragraph)
+    if not children:
+        return values == {literal}
+    return (len(children) == 1 and children[0]['path'][:-1] == paragraph['path']
+            and children[0]['role'] in STATIC_LEAVES and not (values - {literal})
+            and draft.values(children[0]) == {literal})
+
+
+def proposal_question(rows, item, criterion, scope, importance):
+    children = sorted(direct_rows(rows, item), key=lambda row: row['path'])
+    if len(children) != 3 or [row['role'] for row in children] != ['heading', 'paragraph', 'paragraph']:
+        return 'review-question-items'
+    title, detail, prompt = children
+    if not literal_paragraph(rows, title, criterion) or not literal_paragraph(
+        rows, prompt, f'Question: What do we know about {criterion}?',
+    ):
+        return 'review-question-wording'
+    if not literal_paragraph(rows, detail, f'{scope} · {importance} · Unknown'):
+        return 'review-question-scope'
     return None
 
 
-def first_review_projection(rows, domain):
+def named_proposal(rows, title, roles):
+    headings = _exact(rows, title, ('heading',))
+    named = [row for row in _visible(rows) if row['role'] in roles and row['name'] == title]
+    if len(headings) != 1 or len(named) != 1 or not literal_paragraph(rows, headings[0], title):
+        return None, None
+    return headings[0], named[0]
+
+
+def proposed_review(rows, owner, previous):
+    summary_title, summary = named_proposal(rows, PROPOSED_PRIORITIES, ('list',))
+    if (summary_title is None or summary_title['path'][:-1] != owner['path']
+            or summary['path'][:-1] != owner['path'] or summary_title['path'] <= previous
+            or summary['path'][-1] != summary_title['path'][-1] + 1):
+        return 'review-summary-group', None
+    assessment_title, proposed = named_proposal(rows, PROPOSED_ASSESSMENT, REVIEW_ROLES)
+    if (assessment_title is None or proposed['path'][:-1] != owner['path']
+            or proposed['path'][-1] != summary['path'][-1] + 1
+            or assessment_title['path'][:-1] != proposed['path']):
+        return 'review-assessment-group', None
+    items = sorted(direct_rows(rows, summary), key=lambda row: row['path'])
+    if len(items) != 2 or any(row['role'] != 'list item' for row in items):
+        return 'review-summary-items', None
+    criteria = ((GENERAL, 'General', 'Essential to investigate'), (TEAM, TEAM_LABEL, 'Important'))
+    owned = [summary_title, summary, assessment_title, proposed, *items]
+    for item, parts in zip(items, criteria, strict=True):
+        literal = ' · '.join(parts)
+        children = direct_rows(rows, item)
+        if (len(children) != 1 or children[0]['role'] != 'paragraph'
+                or not literal_paragraph(rows, children[0], literal) or draft.values(item) - {literal}):
+            return 'review-summary-wording', None
+        owned.append(children[0])
+    branch = [row for row in rows if draft.inside(row, proposed['path'])]
+    lists = [row for row in _visible(branch) if row['role'] == 'list'
+             and any(child['role'] == 'list item' for child in direct_rows(branch, row))]
+    if len(lists) != 1:
+        return 'review-question-items', None
+    question_list = lists[0]
+    parent = question_list['path'][:-1]
+    if assessment_title['path'] >= question_list['path']:
+        return 'review-assessment-group', None
+    if parent != proposed['path']:
+        containers = [row for row in direct_rows(branch, proposed) if row['path'] == parent
+                      and row['role'] in ('section', 'panel', 'grouping', 'filler') and not row['name']]
+        if len(containers) != 1:
+            return 'review-assessment-group', None
+        owned.extend(containers)
+    questions = sorted(direct_rows(branch, question_list), key=lambda row: row['path'])
+    if len(questions) != 2 or any(row['role'] != 'list item' for row in questions):
+        return 'review-question-items', None
+    owned.extend((question_list, *questions))
+    for item, parts in zip(questions, criteria, strict=True):
+        criterion = parts[0]
+        if len(_exact(rows, criterion, ('heading',))) != 1:
+            return 'review-question-wording', None
+        issue = proposal_question(branch, item, *parts)
+        if issue is not None:
+            return issue, None
+        owned.extend(sorted(direct_rows(branch, item), key=lambda row: row['path']))
+    if (any(len(_exact(rows, term, TERMS)) != 1 for term in COMPONENTS)
+            or not assessment(branch, (0, 0, 0, 5))):
+        return 'review-totals', None
+    if not comparison_preview(rows):
+        return 'review-comparison', None
+    return None, tuple((*_binding(row), row['role']) for row in owned)
+
+
+def first_review_projection(rows, domain=None):
     owner = _one(_exact(rows, REVIEW, REVIEW_ROLES))
-    company = text_carriers(rows, draft.GOAL + ' · ' + draft.company_heading(domain))
-    if len(company) != 1 or company[0]['path'][:-1] != owner['path']:
-        return 'review-owner'
-    previous = company[0]['path']
+    previous = owner['path']
+    if domain is not None:
+        company = text_carriers(rows, draft.GOAL + ' · ' + draft.company_heading(domain))
+        if len(company) != 1 or company[0]['path'][:-1] != owner['path']:
+            return 'review-owner', None
+        previous = company[0]['path']
     for warning, reason in ((FIRST_SAVE_NOTICE, 'review-first-save-notice'), (SCOPE_WARNING, 'review-scope-warning')):
         notice = text_carriers(rows, warning)
         if len(notice) != 1 or notice[0]['path'][:-1] != owner['path'] or notice[0]['path'] <= previous:
-            return reason
+            return reason, None
         previous = notice[0]['path']
-    summaries = sorted((row for row in _visible(rows) if row['role'] == 'list'
-                        and row['path'][:-1] == owner['path'] and row['path'] > previous),
-                       key=lambda row: row['path'])
-    wording = (f'{GENERAL} · General · Essential to investigate', f'{TEAM} · {TEAM_LABEL} · Important')
-    if not summaries:
-        return 'review-questions'
-    items = sorted((row for row in _visible(rows) if row['role'] == 'list item'
-                    and row['path'][:-1] == summaries[0]['path']), key=lambda row: row['path'])
-    if len(items) != len(wording):
-        return 'review-questions'
-    for item, literal in zip(items, wording, strict=True):
-        if draft.values(item) - {literal}:
-            return 'review-questions'
-        local = [row for row in _visible(rows) if row is not item and draft.inside(row, item['path'])
-                 and row['role'] in SOURCE_TEXT]
-        if any(draft.values(row) - {literal} for row in local):
-            return 'review-questions'
-        copies = text_carriers(local, literal)
-        if (any(draft.values(row) for row in local) and len(copies) != 1
-                or not (copies or draft.values(item))):
-            return 'review-questions'
-    return criteria_review_fault(rows)
+    return proposed_review(rows, owner, previous)
 
 
 def criteria_review(rows):
-    return criteria_review_fault(rows) is None
+    try:
+        issue, _ = first_review_projection(rows)
+    except CheckFailure:
+        return False
+    return issue is None
 
 
 def evidence_review(rows):

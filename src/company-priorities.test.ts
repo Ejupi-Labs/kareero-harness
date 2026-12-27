@@ -839,7 +839,7 @@ it('attaches one named complete review with its parent status ready and preserve
   const submitted = [
     { text: 'Company information', team: null, importance: 3 },
     { text: 'Predictable shifts', team: 'Platform', importance: 2 },
-  ];
+  ] as const;
   const review = button('Review changes');
   review.focus();
   review.click();
@@ -850,7 +850,15 @@ it('attaches one named complete review with its parent status ready and preserve
   back.focus();
   const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
   scroll.mockClear();
-  const response = { requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison };
+  const proposal: Assessment = {
+    ...empty, criteriaRevision: 1, criteriaEffectiveAt: at,
+    components: { ...empty.components, unknown: 5 },
+    criteria: submitted.map((row, index) => ({
+      criterion: { id: 'priority-' + index, ...row }, outcome: 'unknown', judgments: [],
+    })),
+  };
+  const comparison = view(proposal).comparison.map(row => ({ ...row, components: proposal.components }));
+  const response = { requestId, firstSave: true, assessment: proposal, comparison };
   first.resolve(response);
   const firstSave = await vi.waitFor(() => button('Save reviewed change'));
   expect(document.activeElement).toBe(back);
@@ -866,8 +874,34 @@ it('attaches one named complete review with its parent status ready and preserve
   expect(status[0]!.textContent).toBe('The reviewed change is ready.');
   expect(status[0]!.parentElement).toBe(region.closest('.company-priorities'));
   expect(region.contains(status[0]!)).toBe(false);
+  const proposed = region.querySelector(':scope > h5')!;
+  expect(proposed.textContent).toBe('Proposed priorities');
+  const list = region.querySelector(':scope > ol')!;
+  expect(list.getAttribute('aria-labelledby')).toBe(proposed.id);
+  expect(document.getElementById(proposed.id)).toBe(proposed);
+  expect([...list.querySelectorAll(':scope > li > p')].map(row => row.textContent)).toEqual([
+    'Company information · General · Essential to investigate',
+    'Predictable shifts · Platform (team) · Important',
+  ]);
+  const preview = region.querySelector(':scope > section[aria-labelledby]')!;
+  const assessmentTitle = preview.querySelector(':scope > h5')!;
+  expect(assessmentTitle.textContent).toBe('Proposed assessment');
+  expect(assessmentTitle.id).not.toBe(proposed.id);
+  expect(preview.getAttribute('aria-labelledby')).toBe(assessmentTitle.id);
+  expect(document.getElementById(assessmentTitle.id)).toBe(assessmentTitle);
+  expect([...preview.querySelectorAll('.company-priority-assessment li > h6')].map(item => item.textContent))
+    .toEqual(submitted.map(item => item.text));
+  const questions = preview.querySelectorAll('.company-priority-assessment li');
+  expect(questions).toHaveLength(2);
+  submitted.forEach((item, index) => {
+    const row = questions[index]!;
+    expect(row.textContent).toContain('Question: What do we know about ' + item.text + '?');
+    expect(row.textContent).toContain(index === 0
+      ? 'General · Essential to investigate · Unknown' : 'Platform (team) · Important · Unknown');
+  });
+  expect(preview.contains(firstSave)).toBe(false);
   for (const text of [goalTitle, company, 'Earlier builds cannot open this company shelf after the first save.',
-    'These changes affect all followed companies in this goal.', 'Remote work', 'Quiet work',
+    'These changes affect all followed companies in this goal.', '2 followed companies · 0 of 2 assessed',
     'https://alder.example/working-here', 'https://other-alder.example']) expect(region.textContent).toContain(text);
   expect(host.querySelector('form.company-priority-editor')).toBe(form);
   expect(field('Priority 1 wording')).toBe(wording);

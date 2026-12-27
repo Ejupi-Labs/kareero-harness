@@ -175,6 +175,7 @@ function localTotals(criteria: CriterionResult[]) {
 
 export function describeAssessment(doc: Document, assessment: Assessment, options: {
   scope?: string;
+  criterionHeading?: 'h4' | 'h6';
   actions?: (judgment: JudgmentView, result: CriterionResult, index: number) => HTMLElement;
 } = {}) {
   const scope = options.scope ?? 'all';
@@ -190,7 +191,7 @@ export function describeAssessment(doc: Document, assessment: Assessment, option
   const main = assessment.criteria.filter(({ criterion }) => includesScope(scope, criterion.team));
   const overall = scope === 'all' ? { components: assessment.components, balance: assessment.attention } : localTotals(main);
   section.append(totals(doc, overall.components, overall.balance));
-  appendCriteria(section, main, options.actions);
+  appendCriteria(section, main, options.actions, options.criterionHeading);
   if (main.length === 0 && scope !== 'all') section.append(el(doc, 'p', 'No priorities recorded for this scope.'));
   if (scope.startsWith('team:')) {
     const general = assessment.criteria.filter(result => result.criterion.team === null);
@@ -204,13 +205,14 @@ export function describeAssessment(doc: Document, assessment: Assessment, option
 }
 
 function appendCriteria(parent: HTMLElement, criteria: CriterionResult[],
-  actions?: (judgment: JudgmentView, result: CriterionResult, index: number) => HTMLElement) {
+  actions?: (judgment: JudgmentView, result: CriterionResult, index: number) => HTMLElement,
+  criterionHeading: 'h4' | 'h6' = 'h4') {
   const doc = parent.ownerDocument;
   const list = el(doc, 'ol');
   for (const result of criteria) {
     const { criterion, judgments, outcome } = result;
     const item = el(doc, 'li');
-    item.append(el(doc, 'h4', criterion.text),
+    item.append(el(doc, criterionHeading, criterion.text),
       el(doc, 'p', [scoped(criterion.team), importanceLabel[criterion.importance], componentLabel[outcome]].join(' · ')));
     if (outcome === 'unknown') item.append(el(doc, 'p', `Question: What do we know about ${criterion.text}?`));
     judgments.forEach((judgment, index) => {
