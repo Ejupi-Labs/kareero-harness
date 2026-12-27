@@ -204,7 +204,15 @@ def valid_receipt(receipt, route, pins, returncode):
                 or tuple(events) != expected[:expected.index(step)]):
             return None
     if route in COMPANY_ROUTES:
-        from installed_company_draft_window import EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS, DRAFT_SAVE_REFUSALS
+        from installed_company_draft_window import (
+            EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS, DRAFT_SAVE_REFUSALS, PEER_REFUSALS,
+        )
+
+        if reason in PEER_REFUSALS and (
+            outcome != "FAIL" or tuple(events) != expected[:expected.index("namesake-empty")]
+            or set(evidence) != {"enrollment", "genesis", "originals", "saved"}
+        ):
+            return None
 
         if reason in EDIT_REFUSALS and (outcome != "FAIL"
                 or tuple(events) != expected[:expected.index("private-note-saved") + 1]

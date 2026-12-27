@@ -26,6 +26,10 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
+PEER_REFUSALS = frozenset(f'company-draft-peer-{cue}' for cue in (
+    'channel', 'history', 'content', 'note',
+))
+REASONS |= PEER_REFUSALS
 DRAFT_SAVE_REFUSALS = frozenset(f'company-draft-save-{condition}' for condition in (
     'before', 'binding', 'pending', 'status', 'result', 'revision',
 ))
@@ -84,7 +88,8 @@ NOTE_REFUSALS = (
                     'deadline', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-add-focus-identity'}
     | frozenset(f'company-draft-private-note-save-slot-{reason}' for reason in (
-        'owner', 'state', 'read', 'missing', 'deadline', 'form-inventory', 'membership', 'proof',
+        'owner', 'state', 'state-before-return', 'state-after-return', 'read', 'missing', 'deadline',
+        'form-inventory', 'membership', 'proof',
         'depth', 'ancestry', 'wrapper-role', 'wrapper-name', 'visibility', 'wrapper-state', 'identity', 'context'))
     | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
         'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
@@ -1250,6 +1255,7 @@ def activate_note_save(app, binding, save, deadline):
     pid = app.process.pid
     need(len(binding.form_route) >= 2, 'slot-missing')
     owners, form = binding.form_route[:-1], binding.form_route[-1]
+    state_fault = 'slot-state-before-return'
 
     def check_time():
         need(time.monotonic() < deadline, 'slot-deadline')
@@ -1260,7 +1266,7 @@ def activate_note_save(app, binding, save, deadline):
         need(desktop.belongs(node.get_process_id(), pid), 'slot-owner')
         value = node.getState()
         need(not any(value.contains(flag) for name in ('STATE_DEFUNCT', 'STATE_COLLAPSED')
-                     if (flag := getattr(api, name, None)) is not None), 'slot-state')
+                     if (flag := getattr(api, name, None)) is not None), state_fault)
         return value
 
     def inspect_slot():
@@ -1270,7 +1276,7 @@ def activate_note_save(app, binding, save, deadline):
         for (parent, parent_path), (expected, path) in zip(owners, binding.form_route[1:]):
             state = state_of(parent)
             if parent_path[:len(binding.company[1])] == binding.company[1]:
-                need(state.contains(api.STATE_VISIBLE), 'slot-state')
+                need(state.contains(api.STATE_VISIBLE), state_fault)
             if parent_path == binding.note[1]:
                 note_state = state
             child = parent.getChildAtIndex(path[-1])
@@ -1285,7 +1291,7 @@ def activate_note_save(app, binding, save, deadline):
         app.visible(save)
         child, busy = inspect_slot()
         need(child == form[0], 'slot-owner')
-        need(not busy, 'slot-state')
+        need(not busy, state_fault)
         action = state_of(save['identity'])
         need(all(action.contains(flag) for flag in (
             api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
@@ -1293,13 +1299,22 @@ def activate_note_save(app, binding, save, deadline):
         keyboard(app)
         check_time()
         app.key('Return')
+        state_fault = 'slot-state-after-return'
+        successor = None
         for _ in range(151):
             child, busy = inspect_slot()
+            if successor is not None:
+                need(not busy, state_fault)
+                need(child == successor, 'slot-owner')
             if child != form[0] and not busy:
-                need(state_of(child).contains(api.STATE_VISIBLE), 'slot-state')
-                keyboard(app)
+                state = state_of(child)
+                if successor is None:
+                    successor = child
+                if state.contains(api.STATE_VISIBLE):
+                    keyboard(app)
+                    check_time()
+                    return successor, form[1]
                 check_time()
-                return child, form[1]
             time.sleep(min(.10, max(0, deadline - time.monotonic())))
         raise CheckFailure('company-draft-slot-deadline')
     except CheckFailure:
@@ -2318,13 +2333,13 @@ def read_drafts(app, documents, observe):
         press(app, company, 'Go back to the list')
         app._word_draft_company = None
         peer = open_company(app, PEER)
-        evidence(app, peer, 'peer', 'Application channel unknown')
+        evidence(app, peer, 'peer-channel', 'Application channel unknown')
         press(app, peer, 'Saved drafts')
         history = (peer, 'Saved drafts')
-        branch = evidence(app, history, 'peer', 'No drafts saved for this company and goal.')
-        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
+        branch = evidence(app, history, 'peer-history', 'No drafts saved for this company and goal.')
+        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer-content')
         press(app, history, 'Back to company')
         peer_note = (peer, 'Private note')
         press(app, peer_note, 'Open private note')
-        opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
+        opened_note_evidence(app, peer_note, 'peer-note', 'No private note saved.')
         observe(READ_STEPS[3])
