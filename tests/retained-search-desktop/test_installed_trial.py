@@ -51,6 +51,12 @@ class TrialControls(unittest.TestCase):
 
         for origin in ("opportunities", "agent"):
             for phase, reason, accepted in (
+                ("preview", "goal-old-start-heading-changed", True),
+                ("kept", "goal-old-start-heading-changed", False),
+                ("forgotten", "goal-open-owner-binding", True),
+                ("preview", "goal-open-owner-binding", False),
+                ("preview", "goal-old-start-document-owner", True),
+                ("acknowledged", "goal-old-start-document-owner", False),
                 ("preview", "goal-old-aim-no-match", True),
                 ("kept", "goal-old-aim-no-match", False),
                 ("kept", "confirm-focus-recheck", True),

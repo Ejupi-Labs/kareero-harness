@@ -650,6 +650,40 @@ class ForegroundTodayTests(unittest.TestCase):
                 self.assertEqual(len(reads), 3 if fault == "second" else 2)
                 self.assertEqual(driver.keys, [])
 
+    def test_invalid_initial_heading_owner_and_crossed_ancestry_stay_distinct(self):
+        for fault, detail in (("duplicate-heading", "heading-owner"),
+                              ("crossed", "owner-ancestry"), ("initial-binding", "owner-binding")):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(), complete=False)
+                if fault == "initial-binding":
+                    driver.rows[3]["identity"] = None
+                if fault == "crossed":
+                    driver.rows[6]["path"] = (9,)
+                window = self.window(driver)
+                if fault == "duplicate-heading":
+                    driver.rows.append(row((0, 0, 8), "heading", "Today"))
+                with self.assertRaises(JourneyFailure) as failure:
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(failure.exception.detail, detail)
+                self.assertEqual(driver.keys, [])
+
+    def test_lost_heading_binding_at_final_recheck_earns_no_return(self):
+        driver = Driver(*self.desktop(), complete=False)
+        snapshots = []
+        real_snapshot = driver.snapshot
+        driver.snapshot = lambda: snapshots.append(True) or real_snapshot()
+        window = self.window(driver)
+        driver.after_tab = lambda: setattr(driver, "rows", self.desktop(leaf=len(driver.keys)))
+
+        def lose_heading():
+            driver.rows[3]["identity"] = None
+
+        with self.assertRaises(JourneyFailure) as failure:
+            window.activate(self.create, first_today=True, scope_guard=lose_heading)
+        self.assertEqual(failure.exception.detail, "heading-changed")
+        self.assertEqual(driver.keys, ["Tab", "Tab", "Tab"])
+        self.assertEqual(len(snapshots), 6)
+
     def test_foreground_document_refusals_never_input(self):
         for fault in ("unfocused", "competing", "editable", "foreign", "substituted-owner", "duplicate"):
             with self.subTest(fault=fault):
