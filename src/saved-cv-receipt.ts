@@ -402,8 +402,18 @@ export class SavedCvReceipts {
       const previous = inspecting; inspecting = undefined;
       previous?.abort(); consent?.retire();
     };
-    const currentDraftBinding = () => entry === 'history' && !!proof && proof.revision === record.revision &&
-      current() && proof.binding.lineage.kind === 'draft' ? structuredClone(proof.binding) : undefined;
+    const savedDraftProof = () => proof && proof.revision === record.revision && current() &&
+      proof.binding.lineage.kind === 'draft' ? proof.binding : undefined;
+    const currentDraftBinding = () => {
+      const binding = entry === 'history' && savedDraftProof();
+      return binding ? structuredClone(binding) : undefined;
+    };
+    const savedPagesTarget = () => {
+      const binding = savedDraftProof();
+      if (binding?.format === 'docx' && binding.interpretation === 'document') {
+        return structuredClone({ binding, reference: input });
+      }
+    };
     const draftReady = () => !!currentDraftBinding() && !inspecting && !consent &&
       !passageOffer && !(passageWaiting && !passageWaiting.aborted) &&
       !(comparing && !comparing.aborted) && !(typeof window !== 'undefined' && inspectionSetups.has(window));
@@ -411,6 +421,7 @@ export class SavedCvReceipts {
       document: record.document,
       language: record.retained.language,
       currentDraftBinding,
+      savedPagesTarget,
       draftReady,
       recheckCurrentDraft: async (owned: () => boolean, signal: AbortSignal): Promise<FileRead | { state: 'superseded' }> => {
         // Unlike read(), this never withdraws an outstanding inspection consent.

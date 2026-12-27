@@ -5,7 +5,7 @@ import { waitForNativeResponse } from './local-goals';
 import { observeReviewText } from './review-text-interaction';
 import { mountSavedCvPassageReview } from './saved-cv-passage-review';
 import { mountRequiredPassages } from './saved-cv-required-passages';
-import { mountSavedCvPages, type SavedPageSource } from './saved-cv-inspection-view';
+import { mountSavedCvPages, type SavedPageReader, type SavedPageSource } from './saved-cv-inspection-view';
 import type { InspectionUnavailable, InspectionRecordRead, InspectionPreparation, InspectionSetupResult,
   SavedCvReceipts, TextComparison } from './saved-cv-receipt';
 import type { SavedBinding } from './saved-cv-inspection-contract';
@@ -512,7 +512,9 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
 // The disclosure stays in the source view. Back uses the same keyboard
 // position and cancels presentation of an outstanding passive response.
 type OpenCurrentDraft = (binding: SavedBinding, action: HTMLButtonElement, current: () => boolean) => Promise<boolean>;
-export type ReadSavedCvPages = (binding: SavedBinding, signal: AbortSignal) => Promise<SavedPageSource | null>;
+type SavedPagesTarget = NonNullable<ReturnType<Selection['savedPagesTarget']>>;
+export type ReadSavedCvPages = (binding: SavedBinding, signal: AbortSignal,
+  reference: SavedPagesTarget['reference']) => Promise<SavedPageReader | null>;
 
 export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean,
   openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true, readSnapshot?: ReadDraftSnapshot,
@@ -696,7 +698,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       !action.disabled && !action.closest('[hidden], [inert], [aria-disabled="true"]');
   }
 
-  async function showPages(binding: SavedBinding, read: ReadSavedCvPages) {
+  async function showPages({ binding, reference }: SavedPagesTarget, read: ReadSavedCvPages) {
     const position = captureDocumentScroll(doc);
     const host = doc.createElement('div'), pending = doc.createElement('section');
     const heading = doc.createElement('h1'), metadata = doc.createElement('p');
@@ -746,8 +748,10 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     controller.signal.addEventListener('abort', reading.dispose, { once: true });
 
     try {
-      let source: SavedPageSource | null;
-      try { source = await waitForNativeResponse(read(structuredClone(binding), controller.signal), 10_000); }
+      let source: SavedPageReader | null;
+      try {
+        source = await waitForNativeResponse(read(structuredClone(binding), controller.signal, reference), 10_000);
+      }
       catch { source = null; }
       if (!active()) return;
       const held = reading.waitForRelease();
@@ -771,15 +775,21 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       // the heading, control or text the person moved to while it was read.
       const display = doc.createElement('div');
       try {
-        viewer = mountSavedCvPages(display, {
-          binding, readOnly: verified.readOnly,
-          service: {
-            check: query => whileCurrent(() => verified.service.check(query), { outcome: 'unconfirmed', reason: 'binding_unconfirmed' }),
-            readText: (file, evidence) => whileCurrent(() => verified.service.readText(file, evidence), null),
-            readPage: (file, page) => whileCurrent(() => verified.service.readPage(file, page), null),
-          },
-          onBack: returnToReceipt, returnFocus: target, returnHeading: () => null,
-        });
+        const service: Pick<SavedPageSource['service'], 'check' | 'readPage'> = {
+          check: query => whileCurrent(() => verified.service.check(query), { outcome: 'unconfirmed', reason: 'binding_unconfirmed' }),
+          readPage: (file, page) => whileCurrent(() => verified.service.readPage(file, page), null),
+        };
+        const returnOptions = { binding, onBack: returnToReceipt, returnFocus: target, returnHeading: () => null };
+        if ('controlledMetadata' in verified) {
+          viewer = mountSavedCvPages(display, {
+            ...returnOptions, readOnly: verified.readOnly, controlledMetadata: verified.controlledMetadata, service,
+          });
+        } else {
+          viewer = mountSavedCvPages(display, {
+            ...returnOptions, readOnly: verified.readOnly,
+            service: { ...service, readText: (file, evidence) => whileCurrent(() => verified.service.readText(file, evidence), null) },
+          });
+        }
       } catch {
         progress.textContent = savedPagesUnavailable;
         return;
@@ -958,16 +968,17 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (result.state === 'confirmed') {
       details = fileDetails(doc, result.binding);
       panel.append(compare);
-      if (readSavedPages && selection.currentDraftBinding()) {
+      if (readSavedPages && selection.savedPagesTarget()) {
         viewPages.onclick = async event => {
-          if (event.defaultPrevented || !active() || pagesVisit || !selection.canCompare()) return;
+          const target = selection.savedPagesTarget();
+          if (event.defaultPrevented || !active() || pagesVisit || !target) return;
           if (readingChanges || openingDraft || comparison || inspectionRecordControl?.pending() || !canOpenCurrentDraft()) {
             pagesFeedback.textContent = 'Finish the current check or comparison before opening the saved pages.';
             return;
           }
           pagesFeedback.textContent = '';
           if (event.detail > 0 && doc.activeElement !== viewPages) viewPages.focus({ preventScroll: true });
-          await showPages(result.binding, readSavedPages);
+          await showPages(target, readSavedPages);
         };
         panel.append(viewPages, pagesFeedback);
       }

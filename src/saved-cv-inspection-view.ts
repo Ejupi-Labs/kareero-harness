@@ -41,7 +41,16 @@ export interface SavedPageSource {
   service: Pick<InspectionService, 'check' | 'readPage' | 'readText'>;
 }
 
-type PageOptions = DocumentReturn & SavedPageSource & {
+export type SavedPageReader = SavedPageSource | {
+  readOnly: SavedPageSource['readOnly'];
+  controlledMetadata: {
+    pages: PageSet & { render: PageSet['render'] & { artifactManifestDigest: string } };
+    reservationDigest: string;
+  };
+  service: Pick<InspectionService, 'check' | 'readPage'>;
+};
+
+type PageOptions = DocumentReturn & SavedPageReader & {
   pendingAdmission?: never;
   refusedAdmission?: never;
   makeId?: never;
@@ -311,6 +320,7 @@ export function mountSavedCvPages(host: HTMLElement, options: PageOptions) {
 function mountDocument(host: HTMLElement, options: InspectionOptions | PageOptions) {
   const { service } = options;
   const readOnly = options.readOnly && structuredClone(options.readOnly);
+  const controlled = 'controlledMetadata' in options ? structuredClone(options.controlledMetadata) : undefined;
   const writer = options.readOnly ? null : options.service;
   function makeId() {
     if (!options.makeId) throw new Error('Viewing saved pages cannot start an operation.');
@@ -1198,7 +1208,7 @@ function mountDocument(host: HTMLElement, options: InspectionOptions | PageOptio
   async function restoreText(value: AttemptReadback, evidence: NonNullable<AttemptReadback['textEvidence']>, signal: AbortSignal) {
     const operationAtRead = operationTicket;
     let text: DisplayTextEvidence | null;
-    try { text = await service.readText(binding, evidence); } catch { text = null; }
+    try { text = writer ? await writer.readText(binding, evidence) : null; } catch { text = null; }
     if (signal.aborted || !stillActive(operationAtRead)) return;
     if (text && same(text.evidence, evidence)) displayedText = text;
     else pageMessage = 'Ordered decoded text is unavailable. Check the inspection to recover.';
@@ -1672,9 +1682,23 @@ function mountDocument(host: HTMLElement, options: InspectionOptions | PageOptio
         || !same(saved.pages.key, readOnly.evidence) || !same(saved.textEvidence, readOnly.textEvidence)) {
         return unavailablePages();
       }
-      const text = await service.readText(structuredClone(binding), structuredClone(saved.textEvidence));
-      if (signal.aborted) return;
-      if (!text || typeof text.orderedText !== 'string' || !same(text.evidence, saved.textEvidence)) return unavailablePages();
+      if (controlled) {
+        const { pages, reservationDigest } = controlled;
+        const manifest = pages.render.artifactManifestDigest;
+        if (!same(saved.request.intent, { action: 'start' }) || !same(saved.status, { kind: 'finished' })
+          || !validDigest(reservationDigest) || saved.reservationDigest !== reservationDigest
+          || !same(saved.pages, pages) || pages.render.outputFormat !== 'pdf' || !validDigest(manifest)
+          || !('artifactManifestDigest' in saved.textEvidence) || saved.textEvidence.artifactManifestDigest !== manifest
+          || !validDigest(saved.textEvidence.orderedTextDigest) || !saved.textEvidence.matches
+          || !pages.coverageComplete || saved.retryEligible !== false
+          || saved.position !== null || saved.positionRevision !== 0
+          || !same(saved.checks, []) || !same(saved.findings, [])
+          || saved.decision !== null || saved.pendingDecision !== null || saved.decisionRecovery !== null) return unavailablePages();
+      } else {
+        const text = 'readText' in service && await service.readText(structuredClone(binding), structuredClone(saved.textEvidence));
+        if (signal.aborted) return;
+        if (!text || typeof text.orderedText !== 'string' || !same(text.evidence, saved.textEvidence)) return unavailablePages();
+      }
       attempt = saved;
     } catch { if (!signal.aborted) unavailablePages(); return; }
     finally { stop(); signal.removeEventListener('abort', stop); }

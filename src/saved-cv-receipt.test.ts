@@ -4203,7 +4203,7 @@ const workspaceLocation = '/synthetic/workspace/com.ejupilabs.kareero';
 
 function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'material_receipt' | 'draft_receipt',
   handler: Invoke, options: { enabled?: unknown; legacy?: boolean; deadline?: number;
-    snapshot?: Parameters<typeof savedCvReceiptControl>[5] } = {}) {
+    snapshot?: Parameters<typeof savedCvReceiptControl>[5]; readSavedPages?: ReadSavedCvPages } = {}) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: options.enabled ?? true });
   const data = fixture(source), row = options.legacy ? data.original : data.restored;
   const file = options.legacy ? data.result(row) : data.result(row, data.after);
@@ -4215,7 +4215,7 @@ function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'm
   const store = new SavedCvReceipts(goalId, call, options.deadline);
   expect(store.observe(row, kind === 'draft_receipt' ? immediate : undefined)).toBe(true);
   const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true,
-    options.snapshot ? async () => false : undefined, () => true, options.snapshot);
+    options.snapshot ? async () => false : undefined, () => true, options.snapshot, options.readSavedPages);
   document.body.append(receipt.panel);
   mounted.push({ dispose: receipt.close });
   return { ...data, row, file, reference, call, receipt, host: receipt.panel };
@@ -5006,7 +5006,20 @@ function savedPageFixture(binding: SavedBinding) {
     ...pages.pages[position.page.ordinal - 1], evidence: key, imageData: png, text: text[position.page.ordinal - 1],
   }));
   const source: SavedPageSource = { readOnly: { request, evidence: key, textEvidence }, service: { check, readText, readPage } };
-  return { source, check, readText, readPage, text };
+  return { source, check, readText, readPage, text, attempt, pages };
+}
+
+function controlledPageFixture(binding: SavedBinding) {
+  const { source: legacy, attempt, pages, check, readPage, text } = savedPageFixture(binding);
+  const reservationDigest = 'b'.repeat(64), manifest = 'c'.repeat(64);
+  const verifiedPages = { ...pages, render: { ...pages.render, artifactManifestDigest: manifest } };
+  const textEvidence = { ...legacy.readOnly.textEvidence, artifactManifestDigest: manifest };
+  Object.assign(attempt, { pages: verifiedPages, textEvidence, reservationDigest });
+  const source = {
+    readOnly: { ...legacy.readOnly, textEvidence }, controlledMetadata: { pages: structuredClone(verifiedPages), reservationDigest },
+    service: { check, readPage },
+  };
+  return { source, check, readPage, text };
 }
 
 function settleSyntheticPageImage() {
@@ -5040,7 +5053,9 @@ it.each(contexts)('views saved pages from the confirmed %s Word receipt and retu
   const pages = host.querySelector<HTMLElement>('.saved-cv-pages')!;
   expect(pages.textContent).toContain(earlier.document!.fileVersionId);
   expect(pages.textContent).not.toContain(peer.document!.fileVersionId);
-  expect(read).toHaveBeenCalledExactlyOnceWith(view.proof.binding, expect.any(AbortSignal));
+  expect(read).toHaveBeenCalledExactlyOnceWith(view.proof.binding, expect.any(AbortSignal), {
+    kind: 'history', goalId, operation: earlier.operation, document: earlier.document,
+  });
   expect(evidence.check).toHaveBeenCalledExactlyOnceWith({ kind: 'original_operation', request: evidence.source.readOnly.request });
   expect(evidence.readText).toHaveBeenCalledExactlyOnceWith(view.proof.binding, evidence.source.readOnly.textEvidence);
   expect(pages.querySelector('img')?.alt).toBe('Saved CV page 1 of 2');
@@ -5058,6 +5073,66 @@ it.each(contexts)('views saved pages from the confirmed %s Word receipt and retu
   expect(call.mock.calls.slice(before)).toEqual([]);
   await click(draft);
   await vi.waitFor(() => expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy());
+});
+
+it.each(['draft_receipt', 'material_receipt'] as const)('opens the exact %s through the passive page reader', async kind => {
+  settleSyntheticPageImage();
+  let evidence!: ReturnType<typeof controlledPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = controlledPageFixture(binding)).source);
+  const { host, receipt, file, reference, call } = inspectionReceipt('Campaign', kind, async () => {
+    throw Error('Unexpected native operation');
+  }, { readSavedPages: read });
+  expect(button(host, viewSavedPages)).toBeUndefined();
+  await click(receipt.action);
+  const origin = button(host, viewSavedPages)!;
+  await click(origin);
+  const pages = () => document.querySelector<HTMLElement>('.saved-cv-pages')!;
+  await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(evidence.text[0]));
+  const [, signal] = read.mock.calls[0];
+  expect(read).toHaveBeenCalledExactlyOnceWith(file.binding, signal, reference);
+  expect(button(host, openCurrentDraft)).toBeUndefined();
+  expect(evidence.readPage.mock.calls.map(([, position]) => position.page.ordinal)).toEqual([1]);
+  await click(button(pages(), 'Next page'));
+  await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(evidence.text[1]));
+  expect(evidence.readPage.mock.calls.map(([, position]) => position.page.ordinal)).toEqual([1, 2]);
+  await click(button(pages(), returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+  expect(signal.aborted).toBe(true);
+  expect(call.mock.calls).toEqual([[command, { input: reference }]]);
+});
+
+it('retires a delayed controlled source when its immediate receipt is closed', async () => {
+  const pending = delayed();
+  const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
+  const { host, receipt, file, reference } = inspectionReceipt('Campaign', 'draft_receipt', async () => {
+    throw Error('Unexpected native operation');
+  }, { readSavedPages: read });
+  await click(receipt.action);
+  await click(button(host, viewSavedPages));
+  expect(read).toHaveBeenCalledExactlyOnceWith(file.binding, expect.any(AbortSignal), reference);
+  const evidence = controlledPageFixture(file.binding);
+  receipt.close();
+  receipt.action.focus();
+  expect(read.mock.calls[0][1].aborted).toBe(true);
+  pending.deliver(evidence.source);
+  await flush();
+  expect(evidence.check).not.toHaveBeenCalled();
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  expect(document.activeElement).toBe(receipt.action);
+});
+
+it('refuses selected-page disclosure when native page metadata crosses the receipt', async () => {
+  let evidence!: ReturnType<typeof controlledPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => {
+    evidence = controlledPageFixture(binding);
+    evidence.source.controlledMetadata.pages.pages[1].key.imageDigest = 'd'.repeat(64);
+    return evidence.source;
+  });
+  const view = historyDraftJourney('Panta', false, false, read);
+  await view.inspectEarlier();
+  await click(button(view.host, viewSavedPages));
+  await vi.waitFor(() => expect(view.host.textContent).toMatch(/saved pages could not be verified/i));
+  expect(evidence.readPage).not.toHaveBeenCalled();
 });
 
 it.each(['return', 'another receipt'] as const)('discards a late saved Word source after %s', async departure => {
