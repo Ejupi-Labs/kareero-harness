@@ -6,7 +6,7 @@ use super::{
 use crate::store_file::{ProfileLifecycle, StoreFile, directory_exists};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -47,9 +47,9 @@ struct Unavailable;
 
 type Storage<T> = Result<T, Unavailable>;
 
-fn no_sidecars(profile: &Path) -> Storage<()> {
+fn no_sidecars(profile: &Path, leaf: &str) -> Storage<()> {
     for suffix in ["-journal", "-wal", "-shm"] {
-        match fs::symlink_metadata(profile.join(format!("{FILE}{suffix}"))) {
+        match fs::symlink_metadata(profile.join(format!("{leaf}{suffix}"))) {
             Err(error) if error.kind() == ErrorKind::NotFound => (),
             _ => return Err(Unavailable),
         }
@@ -80,70 +80,34 @@ fn create_directory(profile: &Path) -> Storage<()> {
     fs::create_dir_all(profile).map_err(|_| Unavailable)
 }
 
-fn connect(
+fn connect_file(
     profile: &Path,
+    leaf: &str,
+    binding: &StoreFile,
     write: bool,
-    permit_create: bool,
-) -> Storage<Option<(Connection, StoreFile, ProfileLifecycle, bool)>> {
-    if !directory_exists(profile).map_err(|_| Unavailable)? {
-        if !permit_create {
-            return Ok(None);
-        }
-        create_directory(profile)?;
-    }
-    let directory = ProfileLifecycle::for_materials(profile).map_err(|_| Unavailable)?;
-    // An existing journal can require recovery. A passive or unknown store
-    // must not be repaired by either a read or a failed admission.
-    no_sidecars(profile)?;
-    let existing = present(profile)?;
-    if !existing && !permit_create {
-        return Ok(None);
-    }
-    let created_file = if existing {
-        None
-    } else {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(profile.join(FILE)) {
-            Ok(file) => Some(file),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
-            Err(_) => return Err(Unavailable),
-        }
-    };
-    let binding = StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?;
-    let (root_identity, _) = binding.witness().map_err(|_| Unavailable)?;
-    directory.recheck(root_identity).map_err(|_| Unavailable)?;
-    if let Some(file) = &created_file {
-        if file.metadata().map_err(|_| Unavailable)?.len() != 0
-            || !binding.matches_handle(file).map_err(|_| Unavailable)?
-        {
-            return Err(Unavailable);
-        }
-    }
-    let created = created_file.is_some();
-    drop(created_file);
+    allow_empty: bool,
+) -> Storage<Connection> {
     #[cfg(not(unix))]
-    binding.rollback_header(created).map_err(|_| Unavailable)?;
-    no_sidecars(profile)?;
+    binding
+        .rollback_header(allow_empty)
+        .map_err(|_| Unavailable)?;
+    no_sidecars(profile, leaf)?;
     let access = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let connection =
-        Connection::open_with_flags(profile.join(FILE), access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-            .map_err(|_| Unavailable)?;
+    let connection = Connection::open_with_flags(
+        profile.join(leaf),
+        access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| Unavailable)?;
     #[cfg(unix)]
     binding
-        .rollback_header(&connection, created)
+        .rollback_header(&connection, allow_empty)
         .map_err(|_| Unavailable)?;
     binding.recheck().map_err(|_| Unavailable)?;
-    no_sidecars(profile)?;
+    no_sidecars(profile, leaf)?;
     connection.busy_timeout(WAIT).map_err(|_| Unavailable)?;
     connection
         .pragma_update(None, "trusted_schema", "OFF")
@@ -162,7 +126,101 @@ fn connect(
             return Err(Unavailable);
         }
     }
-    Ok(Some((connection, binding, directory, created)))
+    Ok(connection)
+}
+
+fn publish_empty(
+    profile: &Path,
+    directory: &ProfileLifecycle,
+    initialize_schema: impl FnOnce(&Connection) -> Storage<()>,
+    before_publish: impl FnOnce() -> Storage<()>,
+) -> Storage<StoreFile> {
+    let staging = tempfile::Builder::new()
+        .prefix(".vacancy-sources-init-")
+        .tempfile_in(profile)
+        .map_err(|_| Unavailable)?;
+    let leaf = staging
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Unavailable)?
+        .to_owned();
+    let binding = StoreFile::bind(profile, &leaf, true).map_err(|_| Unavailable)?;
+    let original = binding.witness().map_err(|_| Unavailable)?;
+    directory.recheck(original.0).map_err(|_| Unavailable)?;
+    if !binding
+        .matches_handle(staging.as_file())
+        .map_err(|_| Unavailable)?
+    {
+        return Err(Unavailable);
+    }
+    // Closing this separate descriptor before SQLite opens preserves POSIX
+    // process-wide database locks.
+    let staging = staging.into_temp_path();
+    let mut db = connect_file(profile, &leaf, &binding, true, true)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Unavailable)?;
+    initialize_schema(&tx)?;
+    binding.recheck().map_err(|_| Unavailable)?;
+    tx.commit().map_err(|_| Unavailable)?;
+    if !entries(&db)?.is_empty() {
+        return Err(Unavailable);
+    }
+    db.close().map_err(|_| Unavailable)?;
+    before_publish()?;
+    directory.recheck(original.0).map_err(|_| Unavailable)?;
+    binding.recheck().map_err(|_| Unavailable)?;
+    no_sidecars(profile, &leaf)?;
+    no_sidecars(profile, FILE)?;
+    // Never open a competing destination as part of this first save.
+    staging
+        .persist_noclobber(profile.join(FILE))
+        .map_err(|_| Unavailable)?;
+    let published = StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?;
+    if published.witness().map_err(|_| Unavailable)? != original {
+        return Err(Unavailable);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(profile)
+            .and_then(|root| root.sync_all())
+            .map_err(|_| Unavailable)?;
+    }
+    directory.recheck(original.0).map_err(|_| Unavailable)?;
+    Ok(published)
+}
+
+fn connect(
+    profile: &Path,
+    write: bool,
+    permit_create: bool,
+) -> Storage<Option<(Connection, StoreFile, ProfileLifecycle)>> {
+    if !directory_exists(profile).map_err(|_| Unavailable)? {
+        if !permit_create {
+            return Ok(None);
+        }
+        create_directory(profile)?;
+    }
+    let directory = ProfileLifecycle::for_materials(profile).map_err(|_| Unavailable)?;
+    // A passive or unknown store must not be repaired by SQLite.
+    no_sidecars(profile, FILE)?;
+    let binding = if present(profile)? {
+        StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?
+    } else if permit_create {
+        publish_empty(profile, &directory, initialize, || Ok(()))?
+    } else {
+        return Ok(None);
+    };
+    directory
+        .recheck(binding.witness().map_err(|_| Unavailable)?.0)
+        .map_err(|_| Unavailable)?;
+    let db = connect_file(profile, FILE, &binding, write, false)?;
+    Ok(Some((db, binding, directory)))
 }
 
 fn pragma(db: &Connection, sql: &str) -> Storage<i64> {
@@ -289,7 +347,7 @@ fn entries(db: &Connection) -> Storage<Vec<Entry>> {
 fn with_read(profile: &Path, found: impl FnOnce(Vec<Entry>) -> Reply) -> Storage<Reply> {
     let gate = gate(profile)?;
     let _guard = gate.try_lock().map_err(|_| Unavailable)?;
-    let Some((mut db, binding, _directory, _)) = connect(profile, false, false)? else {
+    let Some((mut db, binding, _directory)) = connect(profile, false, false)? else {
         return Ok(found(Vec::new()));
     };
     let tx = db.transaction().map_err(|_| Unavailable)?;
@@ -309,15 +367,12 @@ fn with_write(
 ) -> Storage<Reply> {
     let gate = gate(profile)?;
     let _guard = gate.try_lock().map_err(|_| Unavailable)?;
-    let Some((mut db, binding, _directory, created)) = connect(profile, true, create)? else {
+    let Some((mut db, binding, _directory)) = connect(profile, true, create)? else {
         return Ok(Reply::Stale);
     };
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| Unavailable)?;
-    if created {
-        initialize(&tx)?;
-    }
     let original = entries(&tx)?;
     binding.recheck().map_err(|_| Unavailable)?;
     let (result, changed) = mutate(&tx, original)?;
@@ -434,28 +489,83 @@ pub(super) fn remove(profile: &Path, requested: Entry) -> Reply {
     .unwrap_or(Reply::Unavailable)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn withholds_a_read_if_the_original_profile_is_replaced_before_release() {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = directory.path().join("profile");
-        let retired = directory.path().join("retired");
+    fn workshop() -> CheckedDefinition {
         let raw = json!({
             "schema":1,"name":"Workshop","publisher":"Kareero","platform":"Workshop","version":1,
             "capability":"preview_examples",
             "fields":{"id":"id","title":"title","employer":"employer","location":"location","status":"status"}
         }).to_string();
-        let checked = CheckedDefinition {
+        CheckedDefinition {
             mode: read_mode("create").unwrap(),
             definition: definition(&raw).ok().unwrap(),
             role: String::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn failed_first_publication_leaves_no_destination_and_a_normal_save_can_follow() {
+        let profile = tempfile::tempdir().unwrap();
+        {
+            let directory = ProfileLifecycle::for_materials(profile.path()).unwrap();
+            assert!(
+                publish_empty(
+                    profile.path(),
+                    &directory,
+                    |tx| {
+                        initialize(tx)?;
+                        assert!(!profile.path().join(FILE).exists());
+                        Err(Unavailable)
+                    },
+                    || panic!("a rolled back schema reached publication")
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(profile.path().read_dir().unwrap().count(), 0);
+        assert!(matches!(list(profile.path()), Reply::Listed { entries } if entries.is_empty()));
+        assert_eq!(profile.path().read_dir().unwrap().count(), 0);
         assert!(matches!(
-            save(&profile, checked),
+            save(profile.path(), workshop()),
+            Reply::Saved { created: true, .. }
+        ));
+    }
+
+    #[test]
+    fn a_foreign_destination_appearing_at_publication_is_never_replaced_or_adopted() {
+        let profile = tempfile::tempdir().unwrap();
+        let destination = profile.path().join(FILE);
+        let foreign = b"foreign destination";
+        {
+            let directory = ProfileLifecycle::for_materials(profile.path()).unwrap();
+            assert!(
+                publish_empty(profile.path(), &directory, initialize, || {
+                    assert!(!destination.exists());
+                    fs::write(&destination, foreign).map_err(|_| Unavailable)
+                })
+                .is_err()
+            );
+        }
+        assert_eq!(profile.path().read_dir().unwrap().count(), 1);
+        assert!(matches!(
+            save(profile.path(), workshop()),
+            Reply::Unavailable
+        ));
+        assert_eq!(fs::read(destination).unwrap().as_slice(), foreign);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withholds_a_read_if_the_original_profile_is_replaced_before_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let retired = directory.path().join("retired");
+        assert!(matches!(
+            save(&profile, workshop()),
             Reply::Saved { created: true, .. }
         ));
         let original = fs::read(profile.join(FILE)).unwrap();

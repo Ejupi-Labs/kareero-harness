@@ -305,3 +305,89 @@ fn corrupted_definition_or_schema_is_never_repaired_or_partially_listed() {
         assert_eq!(fs::read(profile.join(FILE)).unwrap(), before);
     }
 }
+
+#[test]
+fn the_original_entry_opens_in_a_fresh_process_without_recovering_sample_data() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let directory = tempfile::Builder::new()
+        .prefix("source-library-cold-")
+        .tempdir()
+        .unwrap();
+    let profile = directory.path().join("profile");
+    let entry = run(&profile, save("create", "Research"))["entry"].clone();
+    assert!(entry.is_object());
+    let original = fs::read(profile.join(FILE)).unwrap();
+    let name = module_path!().split_once("::").unwrap().1;
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{name}::cold_source_library_reader"),
+            "--ignored",
+        ])
+        .current_dir(directory.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let admission = serde_json::to_vec(&entry).unwrap();
+    let sent = child.stdin.take().unwrap().write_all(&admission);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                sent.is_ok()
+                    && status.success()
+                    && std::str::from_utf8(&output.stdout).is_ok_and(|s| s.contains("1 passed"))
+            );
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("The independent library reader did not retire within its fixture budget");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(profile.join(FILE)).unwrap(), original);
+    assert_eq!(profile.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "spawned only by the synthetic cold-library fixture"]
+fn cold_source_library_reader() {
+    use std::io::Read;
+
+    let root = std::env::current_dir().unwrap();
+    assert!(
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| { name.starts_with("source-library-cold-") })
+    );
+    let mut input = Vec::new();
+    std::io::stdin().take(4097).read_to_end(&mut input).unwrap();
+    assert!(!input.is_empty() && input.len() <= 4096);
+    let entry: Value = serde_json::from_slice(&input).unwrap();
+    assert!(
+        entry["definition"] == proposal()
+            && entry["mode"] == "create"
+            && entry["role"] == "Research"
+    );
+    let profile = root.join("profile");
+    let listed = run(&profile, json!({"operation":"list"}));
+    assert!(listed == json!({"state":"listed","entries":[entry]}));
+    let opened = run(&profile, json!({"operation":"open","entry":entry}));
+    assert!(opened == json!({"state":"opened","entry":entry}));
+    let bytes = fs::read(profile.join(FILE)).unwrap();
+    assert!(
+        !bytes
+            .windows(b"private-synthetic-example".len())
+            .any(|part| part == b"private-synthetic-example")
+    );
+}
