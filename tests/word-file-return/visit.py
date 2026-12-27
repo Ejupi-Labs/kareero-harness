@@ -172,6 +172,95 @@ def activate(ui, button, label, *, reverse=False, limit=64, guard='true', exact_
 
 
 
+APPROACH_HIT_TEST = r"""
+function clear(element, r) {
+  const end = Math.min(innerHeight, r[3]);
+  if (end <= r[1]) return true;
+  const width = r[2] - r[0], height = r[3] - r[1];
+  const style = getComputedStyle(element);
+  const corners = ['borderTopLeftRadius', 'borderTopRightRadius',
+    'borderBottomLeftRadius', 'borderBottomRightRadius'].map(property => {
+      const parts = style[property].trim().split(/\s+/);
+      if (parts.length > 2 || !parts.every(part => /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|%)$/.test(part))) return null;
+      const length = (part, size) => part.endsWith('%') ? Number.parseFloat(part) * size / 100 : Number.parseFloat(part);
+      return [length(parts[0], width), length(parts[1] ?? parts[0], height)];
+    });
+  if (corners.some(corner => corner === null)) return false;
+  const [tl, tr, bl, br] = corners;
+  const scale = Math.min(1, width / (tl[0] + tr[0]), width / (bl[0] + br[0]),
+    height / (tl[1] + bl[1]), height / (tr[1] + br[1]));
+  const curve = ([x, y], depth) => {
+    const radius = y * scale;
+    return depth >= radius ? 0 : x * scale * (1 - Math.sqrt(1 - (1 - depth / radius) ** 2));
+  };
+  const inset = Math.min(1, (end - r[1]) / 4);
+  const ys = [r[1] + inset, (r[1] + end) / 2, end - inset];
+  const sideMidpoint = (r[1] + r[3]) / 2;
+  if (sideMidpoint < end) ys.push(sideMidpoint);
+  return ys.every(y => {
+    const left = r[0] + Math.max(curve(tl, y - r[1]), curve(bl, r[3] - y));
+    const right = r[2] - Math.max(curve(tr, y - r[1]), curve(br, r[3] - y));
+    if (!(right > left)) return false;
+    const inset = Math.min(1, (right - left) / 4);
+    return [left + inset, (left + right) / 2, right - inset]
+      .every(x => element.contains(document.elementFromPoint(x, y)));
+  });
+}
+"""
+
+
+def check_pointer_probe(button, guard, *, identity, held=None):
+    """Observe the original recovery decision and its exact preceding button."""
+    predecessor = by_focus('wording-check', 'Check saved CV wording')
+    return expression(f"""(() => {{
+      const button = {button}, previous = {predecessor};
+      const fail = state => ({{state}});
+      if (!({both('!peer.failed', guard)})) return fail('settle-session-changed');
+      if (!document.hasFocus() || !ready(previous) ||
+          previous.tabIndex !== 0 || !previous.matches('button[type="button"]') ||
+          !button?.closest('.campaign-cv-draft')?.contains(previous) ||
+          !(previous.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING))
+        return fail('check-approach-owner');
+      if (!ready(button) || identify(button) !== {json.dumps(identity)})
+        return fail('settle-target-changed');
+      const labels = document.querySelectorAll('[id="campaign-cv-file-recovery-status"]');
+      const label = labels[0];
+      if (labels.length !== 1 || !shown(label) || label.parentElement !== button.parentElement ||
+          button.getAttribute('aria-describedby') !== label.id || label.textContent.trim() !== {json.dumps(RETAINED)})
+        return fail('check-approach-edge');
+      const pin = {{target: identify(button), label: identify(label), owner: identify(previous),
+        selection: selectionProof(), ledger: JSON.stringify(peer)}};
+      if (!pin.target || !pin.label || !pin.owner || !pin.selection) return fail('check-approach-selection');
+      const held = {json.dumps(held)};
+      if (!held) return focused(button) && ({decision(button, RETAINED)}) ? {{state:'ready', pin}} :
+        fail('check-approach-owner');
+      if (!focused(previous) || pin.owner !== held.owner) return fail('check-approach-owner');
+      if (pin.target !== held.target || pin.label !== held.label) return fail('settle-target-changed');
+      if (JSON.stringify(pin.selection) !== JSON.stringify(held.selection)) return fail('check-approach-selection');
+      if (pin.ledger !== held.ledger) return fail('settle-session-changed');
+      const root = document.scrollingElement, box = geometry(button), resultBox = geometry(label);
+      if (!root || root.scrollWidth > innerWidth || scrollX !== 0 ||
+          [box, resultBox].some(r => !(r[0] >= 0 && r[2] <= innerWidth && r[1] >= 0 &&
+                                     r[2] > r[0] && r[3] > r[1])) ||
+          Math.max(box[3], resultBox[3]) - Math.min(box[1], resultBox[1]) > innerHeight)
+        return fail('check-approach-edge');
+      {APPROACH_HIT_TEST}
+      if (!clear(button, box) || !clear(label, resultBox)) return fail('check-approach-occlusion');
+      return {{state:'ready', edge:Math.max(box[3], resultBox[3]) > innerHeight ? 'below' : 'fits',
+                identity:pin.target, owner:pin.owner, selection:pin.selection, box, resultBox, viewport:viewport()}};
+    }})()""")
+
+
+def approach_check(ui, button, guard, identity):
+    focused_probe = check_pointer_probe(button, guard, identity=identity)
+    before = control(ui, focused_probe)
+    ui.require(before['state'] == 'ready', before['state'])
+    ui.key('shift+Tab', pinned=focused_probe, expected=before)
+    pinned = check_pointer_probe(button, guard, identity=identity, held=before['pin'])
+    stable = ui.approach_check(pinned)
+    ui.click(expression(button), pinned, stable)
+
+
 FRAMES = {
     'direct': ('editor', 'reviewed', 'save-decision', 'unconfirmed-decision'),
     'agent': ('editor', 'restored', 'check-decision', 'confirmed'),
@@ -181,7 +270,8 @@ POINTERS = {'direct': 2, 'agent': 1}
 PHASES = ('today', 'goal', 'route', 'packet', 'draft', 'review', 'save', 'restore', 'check',
           *tuple(dict.fromkeys(frame for frames in FRAMES.values() for frame in frames)))
 REASONS = ('invalid-case', 'goal', 'route', 'packet', 'draft', 'review', 'save', 'restore', 'check',
-           'identity', 'decision', 'outcome')
+           'identity', 'decision', 'outcome', 'check-approach-owner', 'check-approach-selection',
+           'check-approach-edge', 'check-approach-occlusion', 'check-approach-input', 'check-approach-limit')
 
 GOAL = 'Review my application'
 TITLE = 'Warehouse role'
@@ -309,10 +399,20 @@ def visit(ui, phase, pointer):
     wait(ui, both(restored, exact('[data-cv-focus="file-held"]', 'CV file save unconfirmed'), f'!!{check}',
                   f'app.textContent.includes({json.dumps(PENDING)})'), 'restore')
     frame(ui, 'restored', restored)
-    focus(ui, check, 'check', guard=restored, exact_edges=True)
-    frame(ui, 'check-decision', restored, decision(check, RETAINED))
+    compact_pointer = pointer and (ui.width, ui.height, ui.zoom) == (600, 480, 200)
+    if compact_pointer:
+        ui.phase('check-decision')
+    check_identity = focus(ui, check, 'check', guard=restored, exact_edges=True)
+    if compact_pointer:
+        frame(ui, 'check-decision', restored, decision(check, RETAINED),
+              f'identify({check}) === {json.dumps(check_identity)}')
+    else:
+        frame(ui, 'check-decision', restored, decision(check, RETAINED))
     ui.phase('check')
-    activate(ui, check, 'check', guard=restored, exact_edges=True, pointer=pointer)
+    if compact_pointer:
+        approach_check(ui, check, restored, check_identity)
+    else:
+        activate(ui, check, 'check', guard=restored, exact_edges=True, pointer=pointer)
     confirmed = review_state(phase, 0, 0, 1, 'check-confirmed', key)
     saved = by_focus('file-saved')
     wait(ui, both(confirmed, f'!!{saved}', f'{saved}.textContent.includes({json.dumps(FILE)})',

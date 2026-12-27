@@ -521,3 +521,148 @@ assert.equal(window.choiceNodes(original), null);
 assert.equal(window.choiceNodes({isConnected:true}), null);
 """.replace('IDENTITY', NODE_IDENTITIES)
         subprocess.run(['node', '-'], input=stub, text=True, capture_output=True, check=True, timeout=5)
+
+
+class CompactCheckApproachTests(unittest.TestCase):
+    @staticmethod
+    def fact(top=10, *, edge='below', frame=1, key_edges=0, **extra):
+        offset = top - 10
+        return {'state': 'ready', 'edge': edge, 'identity': 42, 'owner': 17, 'selection': [None, 0, None, 0],
+                'viewport': [600, 480, 0, top], 'box': [40, 440 - offset, 200, 509 - offset],
+                'resultBox': [40, 400 - offset, 500, 436 - offset],
+                'displayFrame': frame, 'keyEdges': key_edges, **extra}
+
+    def viewer(self, observations):
+        from unittest.mock import Mock
+        from window import CHECK_APPROACH_INPUT, STOP_CHECK_APPROACH, Window
+        viewer = Window.__new__(Window)
+        viewer.reply, viewer.width, viewer.height, viewer.zoom = 'agent', 600, 480, 200
+        viewer.frames, viewer.step = [{'name': 'check-decision'}], 'check'
+        viewer.deadline, viewer.pump, viewer.owner = 8, Mock(), Mock()
+        viewer.keys, viewer.pointers = 0, 0
+        viewer.key = Mock()
+        observations = iter(observations)
+        def read(probe):
+            if probe in (CHECK_APPROACH_INPUT, STOP_CHECK_APPROACH):
+                return True
+            if '?.begin()' in probe:
+                return True
+            return next(observations)
+        viewer.read = Mock(side_effect=read)
+        return viewer
+
+    def test_only_trusted_stationary_pointer_noise_is_ignored(self):
+        from window import CHECK_APPROACH_INPUT
+        source = """
+const assert = require('node:assert/strict');
+let listeners = new Map(), active;
+const owner = {matches: () => true};
+const document = {get activeElement() { return active; }, hasFocus: () => true};
+const window = {addEventListener: (type, seen) => listeners.set(type, seen),
+  removeEventListener: type => listeners.delete(type)};
+function begin() {
+  active = owner;
+  assert.equal(ARM, true);
+  return window.__wordApproachObservation;
+}
+let guard = begin();
+listeners.get('pointermove')({type:'pointermove', isTrusted:true, movementX:0, movementY:0});
+assert.equal(guard.count(), 0);
+assert.equal(guard.begin(), true);
+for (const type of ['keydown', 'keyup']) listeners.get(type)({
+  type, isTrusted:true, target:owner, key:'ArrowDown', code:'ArrowDown', keyCode:40,
+});
+assert.equal(guard.count(), 2);
+assert.equal(guard.stop(), true);
+assert.equal(listeners.size, 0);
+guard = begin();
+listeners.get('pointermove')({type:'pointermove', isTrusted:false, movementX:0, movementY:0});
+assert.equal(guard.count(), -1);
+assert.equal(guard.begin(), false);
+assert.equal(guard.stop(), false);
+guard = begin();
+active = {};
+listeners.get('pointermove')({type:'pointermove', isTrusted:true, movementX:0, movementY:0});
+assert.equal(guard.count(), -1);
+assert.equal(guard.stop(), false);
+assert.equal(listeners.size, 0);
+"""
+        source = source.replace('ARM', CHECK_APPROACH_INPUT)
+        subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
+
+    def test_already_visible_and_one_deliberate_down_use_stable_complete_frames(self):
+        from unittest.mock import patch
+        for edge in ('fits', 'below'):
+            with self.subTest(edge=edge):
+                first = [self.fact(50 if edge == 'fits' else 10, edge=edge, frame=index) for index in (1, 2)]
+                after = [self.fact(50, edge='fits', frame=index, key_edges=2) for index in (3, 4)]
+                ui = self.viewer(first + after)
+                with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+                    final = ui.approach_check('exact pinned target and explanation')
+                self.assertEqual(final['edge'], 'fits')
+                if edge == 'fits':
+                    ui.key.assert_not_called()
+                else:
+                    ui.key.assert_called_once()
+                    self.assertEqual(ui.key.call_args.args, ('Down',))
+                    self.assertEqual(final['viewport'][3], 50)
+
+    def test_refusals_stop_before_more_arrows_or_aiming(self):
+        from unittest.mock import patch
+        baseline = [self.fact(frame=index) for index in (1, 2)]
+        for fault, observed, reason in (
+                ('stale', {'state': 'settle-target-changed'}, 'settle-target-changed'),
+                ('focus', {'state': 'check-approach-owner'}, 'check-approach-owner'),
+                ('selection', {'state': 'check-approach-selection'}, 'check-approach-selection'),
+                ('other edge', {'state': 'check-approach-edge'}, 'check-approach-edge'),
+                ('occluded', {'state': 'check-approach-occlusion'}, 'check-approach-occlusion'),
+                ('unrelated input', self.fact(50, frame=3, key_edges=-1), 'check-approach-input'),
+                ('reversal', self.fact(5, frame=3, key_edges=2), 'settle-scroll-reversed'),
+                ('distance', self.fact(80, frame=3, key_edges=2), 'settle-scroll-distance'),
+                ('unequal movement', self.fact(50, frame=3, key_edges=2, resultBox=[40, 365, 500, 401]),
+                 'settle-viewport-changed')):
+            with self.subTest(fault=fault):
+                ui = self.viewer(baseline + [observed, self.fact(50, edge='fits', frame=4, key_edges=2)])
+                with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+                    with self.assertRaisesRegex(Refused, '^' + reason + '$'):
+                        ui.approach_check('pinned')
+                ui.key.assert_called_once()
+
+    def test_no_motion_after_a_complete_key_pair_does_not_authorize_another_key(self):
+        from itertools import chain, repeat
+        from unittest.mock import patch
+        initial = [self.fact(frame=index) for index in (1, 2)]
+        ui = self.viewer(chain(initial, (self.fact(frame=index, key_edges=2) for index in range(3, 10)),
+                               repeat(self.fact(frame=10, key_edges=2))))
+        def elapsed():
+            elapsed.tick += .1
+            return elapsed.tick
+        elapsed.tick = 0
+        with patch('window.time.monotonic', side_effect=elapsed), patch('window.time.sleep'):
+            with self.assertRaisesRegex(Refused, '^settle-arrow-stopped$'):
+                ui.approach_check('pinned')
+        ui.key.assert_called_once()
+
+    def test_down_is_bounded_by_per_approach_and_existing_total_input_limits(self):
+        from unittest.mock import patch
+        from window import MAX_INPUT
+        observations = [self.fact(10 + n, frame=2*n + i, key_edges=2*n)
+                        for n in range(25) for i in (1, 2)]
+        for spent, allowed, reason in ((0, 24, 'check-approach-limit'), (MAX_INPUT - 1, 0, 'input')):
+            with self.subTest(spent=spent), patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+                ui = self.viewer(observations)
+                ui.keys = spent
+                with self.assertRaisesRegex(Refused, '^' + reason + '$'):
+                    ui.approach_check('pinned')
+                self.assertEqual(ui.key.call_count, allowed)
+
+    def test_pre_dispatch_key_rechecks_exact_pinned_geometry(self):
+        from unittest.mock import Mock
+        from window import Window
+        ui = Window.__new__(Window)
+        ui.keys, ui.pointers, ui.owner, ui.xdo = 0, 0, Mock(), Mock()
+        before = self.fact()
+        ui.read = Mock(return_value=self.fact(11))
+        with self.assertRaisesRegex(Refused, '^settle-viewport-changed$'):
+            ui.key('Down', pinned='pinned', expected=before)
+        ui.xdo.assert_not_called()

@@ -1,5 +1,6 @@
 """Inert controls for the two physical Campaign file-return journeys."""
 from copy import deepcopy
+import subprocess
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -56,6 +57,85 @@ class JourneyTests(unittest.TestCase):
                 self.assertEqual(ui.key.call_args.args, ('Return',))
                 self.assertIn('exactOwner', ui.key.call_args.kwargs['pinned'])
                 ui.click.assert_not_called()
+
+    def test_compact_agent_pointer_captures_focused_check_before_the_approach(self):
+        ui = Mock(width=600, height=480, zoom=200)
+        trace = []
+        with (patch.object(visit, 'identity', return_value={}),
+              patch.object(visit, 'activate', side_effect=lambda *args, **kwargs: trace.append(('old', args[2]))),
+              patch.object(visit, 'focus', return_value=42), patch.object(visit, 'wait'),
+              patch.object(visit, 'require'),
+              patch.object(visit, 'frame', side_effect=lambda *args, **kwargs: trace.append(('frame', args[1]))),
+              patch.object(visit, 'approach_check', side_effect=lambda *args: trace.append(('approach', args[-1])))):
+            self.assertEqual(visit.visit(ui, 'agent', True), visit.OUTCOMES['agent'])
+        self.assertEqual(trace[-3:], [('frame', 'check-decision'), ('approach', 42), ('frame', 'confirmed')])
+        self.assertNotIn(('old', 'check'), trace)
+
+    def test_exact_focused_pin_precedes_reverse_and_pointer_and_failed_approach_never_clicks(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                ui = Mock()
+                before = {'state': 'ready', 'pin': {'target': 42, 'owner': 17, 'label': 12, 'selection': [None, 0, None, 0],
+                                                  'ledger': '{}'}}
+                ui.read.return_value = before
+                ui.require.side_effect = lambda value, label: None if value else self.fail(label)
+                stable = {'state': 'ready', 'edge': 'fits'}
+                if failure:
+                    ui.approach_check.side_effect = ValueError('check-approach-owner')
+                    with self.assertRaisesRegex(ValueError, 'check-approach-owner'):
+                        visit.approach_check(ui, 'theButton', 'currentLedger', 42)
+                    ui.click.assert_not_called()
+                else:
+                    ui.approach_check.return_value = stable
+                    visit.approach_check(ui, 'theButton', 'currentLedger', 42)
+                    self.assertEqual(ui.click.call_args.args[1:], (ui.approach_check.call_args.args[0], stable))
+                self.assertEqual(ui.key.call_args.args, ('shift+Tab',))
+                self.assertEqual(ui.key.call_args.kwargs['expected'], before)
+                self.assertIn('focus', ui.key.call_args.kwargs['pinned'])
+                proof = ui.approach_check.call_args.args[0]
+                for term in ('wording-check', 'Check saved CV wording', 'currentLedger', 'pin.ledger',
+                             'pin.owner', 'pin.selection', visit.RETAINED, 'elementFromPoint'):
+                    self.assertIn(term, proof)
+
+    def test_rounded_decision_probes_painted_interiors_and_detects_obscured_sides(self):
+        source = """
+const assert = require('node:assert/strict');
+let innerHeight = 100;
+const button = {contains: value => value === button};
+const corners = {borderTopLeftRadius:'12px', borderTopRightRadius:'12px',
+  borderBottomLeftRadius:'12px', borderBottomRightRadius:'12px'};
+const getComputedStyle = () => corners;
+const obscurer = {};
+let covered = () => false;
+const r = [10, 10, 90, 50];
+const document = {elementFromPoint(x, y) {
+  if (covered(x, y)) return obscurer;
+  if (x < 10 || x >= 90 || y < 10 || y >= Math.min(innerHeight, 50)) return null;
+  const dx = Math.max(22 - x, x - 78, 0), dy = Math.max(22 - y, y - 38, 0);
+  return dx * dx + dy * dy <= 144 ? button : null;
+}};
+HIT_TEST
+assert.equal(document.elementFromPoint(11, 11), null);
+assert.equal(clear(button, r), true);
+for (const test of [
+  (x, y) => x < 12 && y === 30,
+  (x, y) => x > 88 && y === 30,
+  (x, y) => x === 50 && y < 12,
+  (x, y) => x === 50 && y > 48,
+]) {
+  covered = test;
+  assert.equal(clear(button, r), false);
+}
+innerHeight = 18;
+covered = () => false;
+assert.equal(clear(button, r), true);
+covered = (x, y) => x === 50 && y > 16;
+assert.equal(clear(button, r), false);
+corners.borderTopLeftRadius = 'malformed';
+assert.equal(clear(button, r), false);
+"""
+        source = source.replace('HIT_TEST', visit.APPROACH_HIT_TEST)
+        subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
 
     def test_decisions_require_owned_unique_complete_visible_description(self):
         recovery = visit.decision('target', visit.RECOVERY)

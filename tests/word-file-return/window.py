@@ -51,6 +51,7 @@ REASONS = (
 REASON_PHASES = {
     'snapshot-viewport-changed': tuple(FRAME_FOCUS),
     **{reason: tuple(POINTER_CONTROLS) for reason in POINTER_REASONS},
+    **{reason: ('check',) for reason in journey.REASONS if reason.startswith('check-approach-')},
 }
 INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Up', 'Down')
 PENDING_LAYOUT = (
@@ -217,6 +218,48 @@ ARM_POINTER = """
   return true;
 })()
 """
+CHECK_APPROACH_INPUT = """
+(() => {
+  const name = '__wordApproachObservation';
+  const selector = '#main-content .campaign-cv-draft button[data-cv-focus="wording-check"]';
+  const owner = document.activeElement;
+  if (name in window || !owner?.matches(selector) || !document.hasFocus()) return false;
+  let edges = 0, expected = 0, invalid = false;
+  const types = ['keydown', 'keyup', 'pointerdown', 'pointermove', 'wheel', 'touchstart',
+    'dragstart', 'focusout', 'blur', 'visibilitychange'];
+  const observe = event => {
+    if (!event.isTrusted || !document.hasFocus() || document.activeElement !== owner) {
+      invalid = true;
+      return;
+    }
+    if (event.type === 'pointermove' && event.movementX === 0 && event.movementY === 0) return;
+    if (event.target !== owner || edges >= expected || event.repeat || event.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.getModifierState?.('AltGraph') ||
+        event.key !== 'ArrowDown' || event.code !== 'ArrowDown' || event.keyCode !== 40 ||
+        event.type !== (edges % 2 === 0 ? 'keydown' : 'keyup')) invalid = true;
+    else edges++;
+  };
+  for (const type of types) window.addEventListener(type, observe, {capture:true, passive:true});
+  window[name] = {
+    begin() {
+      if (invalid || edges !== expected || expected >= 48) return false;
+      expected += 2;
+      return true;
+    },
+    count() { return invalid ? -1 : edges; },
+    stop() {
+      for (const type of types) window.removeEventListener(type, observe, true);
+      delete window[name];
+      return !invalid && edges === expected;
+    }
+  };
+  return true;
+})()
+"""
+STOP_CHECK_APPROACH = 'window.__wordApproachObservation?.stop() === true'
+
+
 FINISH_POINTER = 'window.__finishWordObservation?.() ?? "pointer-incomplete"'
 
 
@@ -718,7 +761,7 @@ class Window:
                 raise Refused(reason) from None
             raise
 
-    def key(self, key, *, pinned=None):
+    def key(self, key, *, pinned=None, expected=None):
         require(key in INPUTS and self.keys + self.pointers < MAX_INPUT, 'input')
         self.owner()
         if pinned is not None:
@@ -726,6 +769,8 @@ class Window:
             require(type(current) is dict and type(current.get('state')) is str, 'settle-target-changed')
             state = current['state']
             require(state == 'ready', state if state in REASONS else 'settle-target-changed')
+            if expected is not None:
+                require(current == expected, 'settle-viewport-changed')
         self.xdo('key', key, reason='input')
         self.keys += 1
         self.owner()
@@ -778,6 +823,60 @@ class Window:
             if remaining > 0:
                 time.sleep(min(.025, remaining))
         raise Refused(reason)
+
+    def approach_check(self, pinned):
+        require(self.reply == 'agent' and (self.width, self.height, self.zoom) == (600, 480, 200)
+                and self.step == 'check' and self.frames and self.frames[-1]['name'] == 'check-decision',
+                'check-approach-owner')
+        require(self.read(CHECK_APPROACH_INPUT) is True, 'check-approach-input')
+        try:
+            def stable(edges, before=None):
+                probe = (f'(() => {{ const evidence = ({pinned}); return {{...evidence, '
+                         'displayFrame:window.choiceFrame(), '
+                         'keyEdges:window.__wordApproachObservation?.count()}; })()')
+
+                position = before['viewport'][3] if before else None
+
+                def observe():
+                    nonlocal position
+                    value = self.read(probe)
+                    require(type(value) is dict and type(value.get('state')) is str, 'settle-target-changed')
+                    state = value['state']
+                    require(state == 'ready', state if state in REASONS else 'settle-target-changed')
+                    count = value.get('keyEdges')
+                    value = {key: fact for key, fact in value.items() if key != 'keyEdges'}
+                    require(type(count) is int and max(0, edges - 2) <= count <= edges, 'check-approach-input')
+                    if before is not None:
+                        check_approach_motion(before, value)
+                        scroll = value['viewport'][3]
+                        require(scroll >= position, 'settle-scroll-reversed')
+                        position = scroll
+                    if count != edges:
+                        value['state'] = 'settle-viewport-changed'
+                    return value
+
+                return self.settle_observations(observe, after=before, direction='Down' if before else None,
+                                                distinct_frames=True)
+
+            value = stable(0)
+            for count in range(24):
+                if value['edge'] == 'fits':
+                    break
+                require(value['edge'] == 'below', 'check-approach-edge')
+                require(self.keys + self.pointers + 1 < MAX_INPUT, 'input')
+                require(self.read('window.__wordApproachObservation?.begin() === true') is True,
+                        'check-approach-input')
+                self.key('Down', pinned=pinned, expected=value)
+                value = stable(2 * (count + 1), value)
+            require(value['edge'] == 'fits', 'check-approach-limit')
+        except Refused:
+            try:
+                self.read(STOP_CHECK_APPROACH)
+            except Refused:
+                pass
+            raise
+        require(self.read(STOP_CHECK_APPROACH) is True, 'check-approach-input')
+        return value
 
     def click(self, expression, pinned, before):
         require(self.keys + self.pointers < MAX_INPUT and self.pointers < journey.POINTERS[self.reply], 'input')
@@ -942,6 +1041,25 @@ def arrow_progress(before, after, direction):
                 and abs(old[1] - new[1] - change) <= 1 and abs(old[3] - new[3] - change) <= 1,
                 'settle-viewport-changed')
     return True
+
+
+def check_approach_motion(before, after):
+    require(before['edge'] == 'below' and after.get('edge') in ('below', 'fits'), 'check-approach-edge')
+    for key in ('identity', 'owner', 'selection'):
+        require(before[key] == after.get(key), 'settle-target-changed')
+    previous = before['viewport']
+    current = after.get('viewport')
+    require(type(current) is list and len(current) == 4 and previous[:3] == current[:3],
+            'settle-viewport-changed')
+    change = current[3] - previous[3]
+    for key in ('box', 'resultBox'):
+        left, top, right, bottom = before[key]
+        rect = after.get(key)
+        require(type(rect) is list and len(rect) == 4 and
+                (rect[0], rect[2]) == (left, right) and
+                rect[3] - rect[1] == bottom - top and
+                abs(top - rect[1] - change) <= 1 / 64 and abs(bottom - rect[3] - change) <= 1 / 64,
+                'settle-viewport-changed')
 
 
 def valid_point(point, width, height):
