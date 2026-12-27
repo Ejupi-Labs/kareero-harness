@@ -381,6 +381,35 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
                   patch.object(journey.draft, 'snapshot', return_value=tree)):
                 driver.press('Save reviewed change', section=journey.REVIEW, prove=journey.criteria_review)
 
+        duplicate_totals = (*owner, 10)
+        duplicate_questions = (*owner, 11)
+        competitors = (
+            ('totals', [
+                row(duplicate_totals, 'section'),
+                row((*duplicate_totals, 0), 'paragraph', 'Attention balance +3'),
+                row((*duplicate_totals, 1), 'description list'),
+                *facts((*duplicate_totals, 1),
+                       zip(journey.COMPONENTS, ('3', '0', '0', '2'), strict=True)),
+            ]),
+            *(
+                ('question-wording', [
+                    row(duplicate_questions, 'list'),
+                    row((*duplicate_questions, 0), 'list item'),
+                    row((*duplicate_questions, 0, 0), 'heading', criterion),
+                ])
+                for criterion in (journey.GENERAL, journey.TEAM)
+            ),
+        )
+        for detail, competitor in competitors:
+            with self.subTest(duplicate=detail):
+                with self.assertRaises(journey.CheckFailure) as failure:
+                    run(full + competitor)
+                self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-' + detail)
+                run(full)
+                with self.assertRaises(journey.CheckFailure):
+                    activate(full + competitor, save)
+                driver.app.key.assert_not_called()
+
         run(full)
         driver.app.key.assert_not_called()
         summary_group = next(item for item in projection

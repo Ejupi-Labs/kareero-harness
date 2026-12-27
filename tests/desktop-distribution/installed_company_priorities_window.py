@@ -894,11 +894,15 @@ def proposed_review(rows, owner, previous):
         return 'review-question-items', None
     owned.extend((question_list, *questions))
     for item, parts in zip(questions, criteria, strict=True):
+        criterion = parts[0]
+        if len(_exact(rows, criterion, ('heading',))) != 1:
+            return 'review-question-wording', None
         issue = proposal_question(branch, item, *parts)
         if issue is not None:
             return issue, None
         owned.extend(sorted(direct_rows(branch, item), key=lambda row: row['path']))
-    if not assessment(branch, (0, 0, 0, 5)):
+    if (any(len(_exact(rows, term, TERMS)) != 1 for term in COMPONENTS)
+            or not assessment(branch, (0, 0, 0, 5))):
         return 'review-totals', None
     if not comparison_preview(rows):
         return 'review-comparison', None
