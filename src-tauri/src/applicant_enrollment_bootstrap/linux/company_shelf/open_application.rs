@@ -20,7 +20,7 @@ const PAGE_SIZE: u32 = 5;
 const MAX_REVISIONS: u32 = 512;
 const MAX_DRAFTS: u32 = 4096;
 const LATEST_SAVE_TIME: i64 = 253_402_300_799;
-const DEFINITION: &str = "CREATE TABLE followed_company_open_applications (
+pub(super) const DEFINITION: &str = "CREATE TABLE followed_company_open_applications (
     request BLOB PRIMARY KEY CHECK (length(request)=16),
     goal BLOB NOT NULL CHECK (length(goal)=16),
     company BLOB NOT NULL CHECK (length(company)=16),
@@ -85,7 +85,7 @@ impl Request {
     }
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct Draft {
     pub(crate) request: Uuid,
     pub(crate) revision: u32,
@@ -515,6 +515,55 @@ pub(crate) fn append(
     Ok(Append::Saved(Box::new(draft)))
 }
 
+pub(super) struct HistoricalDraft {
+    pub(super) draft: Draft,
+    pub(super) observation: Uuid,
+    pub(super) evidence: [u8; 32],
+    pub(super) association: Uuid,
+    pub(super) company: Uuid,
+}
+
+pub(super) fn exact_history_draft(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+    saved: &SavedCompany,
+    revision: u32,
+) -> Result<HistoricalDraft> {
+    let linked = follow::current_row(rows, ready, goal, saved)?;
+    require((1..=association_head(rows, goal, &linked)?).contains(&revision))?;
+    let stored = revision_row(rows, goal, &linked, revision)?;
+    let (observation, evidence) = (stored.observation, stored.evidence);
+    Ok(HistoricalDraft {
+        draft: stored.project(rows, ready, goal, &linked)?,
+        observation,
+        evidence,
+        association: linked.id,
+        company: linked.company,
+    })
+}
+
+fn revision_row(
+    rows: &PreparedRows<'_>,
+    goal: Uuid,
+    linked: &ScopedAssociation,
+    revision: u32,
+) -> Result<Stored> {
+    Ok(rows.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM followed_company_open_applications
+            WHERE (goal,association,company,revision)=(?1,?2,?3,?4)"
+        ),
+        params![
+            goal.as_bytes(),
+            linked.id.as_bytes(),
+            linked.company.as_bytes(),
+            revision
+        ],
+        Stored::read,
+    )?)
+}
+
 pub(crate) fn history(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
@@ -526,19 +575,7 @@ pub(crate) fn history(
     let head = association_head(rows, goal, &linked)?;
     let mut drafts = Vec::new();
     for revision in page_revisions(head, before)? {
-        let stored = rows.query_row(
-            &format!(
-                "SELECT {COLUMNS} FROM followed_company_open_applications
-            WHERE (goal,association,company,revision)=(?1,?2,?3,?4)"
-            ),
-            params![
-                goal.as_bytes(),
-                linked.id.as_bytes(),
-                linked.company.as_bytes(),
-                revision
-            ],
-            Stored::read,
-        )?;
+        let stored = revision_row(rows, goal, &linked, revision)?;
         drafts.push(stored.project(rows, ready, goal, &linked)?);
     }
     let before = drafts

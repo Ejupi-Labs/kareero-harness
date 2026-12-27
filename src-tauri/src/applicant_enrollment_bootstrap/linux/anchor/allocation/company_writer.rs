@@ -791,6 +791,8 @@ fn provision(
     Ok((registry.chain()?.established_pair()?, created))
 }
 
+mod application_history;
+pub(crate) use application_history::ApplicationHistoryWrite;
 mod open_application;
 pub(crate) use open_application::DraftWrite;
 mod priorities;

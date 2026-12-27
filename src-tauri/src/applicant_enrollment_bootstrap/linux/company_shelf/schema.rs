@@ -198,12 +198,21 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateSt
     let openings = version == StoreVersion::Openings;
     let drafts = super::open_application::qualify_extension(rows)?;
     let priorities = super::priority_log::qualify_extension(rows)?;
+    let applications = super::application_history::qualify_extension(rows)?;
+    if applications && !drafts {
+        return Err(PrivateStoreUnavailable);
+    }
     let count: u32 = rows.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
         [],
         |row| row.get(0),
     )?;
-    if count != 6 + u32::from(openings) + u32::from(drafts) + 2 * u32::from(priorities) {
+    if count
+        != 6 + u32::from(openings)
+            + u32::from(drafts)
+            + 2 * u32::from(priorities)
+            + 2 * u32::from(applications)
+    {
         return Err(PrivateStoreUnavailable);
     }
     let marker = version.marker_definition();
@@ -252,6 +261,7 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateSt
                 + u32::from(openings)
                 + 2 * u32::from(drafts)
                 + u32::from(priorities)
+                + 2 * u32::from(applications)
     {
         return Err(PrivateStoreUnavailable);
     }

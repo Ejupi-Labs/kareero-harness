@@ -22,6 +22,7 @@ mod check;
 mod discovery;
 #[cfg(feature = "protected-employer-discovery")]
 pub(crate) use discovery::{DiscoveryCompanies, with_discovery_companies};
+pub(crate) mod application_history;
 pub(crate) mod follow;
 pub(crate) mod open_application;
 pub(crate) use check::{

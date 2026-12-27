@@ -17,7 +17,7 @@ use std::os::unix::fs::OpenOptionsExt;
 mod company_writer;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
-pub(crate) use company_writer::{DraftWrite, PriorityWrite};
+pub(crate) use company_writer::{ApplicationHistoryWrite, DraftWrite, PriorityWrite};
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 
 const REGISTRY_SIDECARS: &[&CStr] = &[
