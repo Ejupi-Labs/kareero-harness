@@ -638,6 +638,30 @@ class Window:
     def wait(self, expression, label):
         return self.until(lambda: self.read(expression) is True, label, 7)
 
+    def wait_control(self, expression):
+        reason = 'settle-target-missing'
+
+        def observe():
+            nonlocal reason
+            current = self.read(expression)
+            require(type(current) is dict and type(current.get('state')) is str, 'settle-target-changed')
+            state = current['state']
+            if state in ('settle-target-missing', 'settle-target-disabled'):
+                reason = state
+                return None
+            require(state in ('traverse', 'ready', *PENDING_LAYOUT),
+                    state if state in REASONS else 'settle-target-changed')
+            identity = current.get('identity')
+            require(type(identity) is int and identity > 0, 'settle-target-changed')
+            return current
+
+        try:
+            return self.until(observe, 'wait-expired', 7)
+        except Refused as failure:
+            if str(failure) == 'wait-expired':
+                raise Refused(reason) from None
+            raise
+
     def key(self, key, *, pinned=None):
         require(key in INPUTS and self.keys + self.pointers < MAX_INPUT, 'input')
         self.owner()

@@ -140,9 +140,12 @@ def control(ui, probe):
 
 def focus(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edges=False, on_focused=None):
     """Traverse once, then settle the exact focused control without another Tab."""
-    if not exact_edges:
+    if exact_edges:
+        seed = ui.wait_control(control_probe(button, guard, exact_edges=True))
+        identity = seed['identity']
+    else:
         wait(ui, f'({guard}) && ready({button}) && ownedFocus', label)
-    identity = None
+        identity = None
     for count in range(limit + 1):
         observed = control(ui, control_probe(button, guard, identity=identity, exact_edges=exact_edges))
         state = observed['state']
@@ -354,7 +357,6 @@ def visit(ui, changed, pointer, original):
         select = node(PACKET + ' .packet-history button', f'Open saved version {version}')
         opening = both(f'!!{PACKET_HEADING}', f'peer.openedVersion === {"null" if version == 1 else 1}',
                        'peer.sessionReads === 1', 'peer.updateCount === 0')
-        wait(ui, opening, 'saved-version-available')
         activate(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
                  on_focused=lambda: ui.phase(f'{label}-choose'))
         wait(ui, packet_version(version), 'matching-saved-version')

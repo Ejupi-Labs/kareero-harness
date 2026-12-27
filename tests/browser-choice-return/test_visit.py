@@ -47,6 +47,9 @@ class RecordingWindow:
         if label == self.stop:
             raise Refused(label)
 
+    def wait_control(self, expression):
+        return self.read(expression)
+
     def key(self, key, *, pinned=None):
         if pinned is not None:
             self.calls.append(pinned)
