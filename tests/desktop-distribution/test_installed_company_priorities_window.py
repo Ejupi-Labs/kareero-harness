@@ -42,6 +42,7 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         scope = (4, 1)
         fields = (
             ('Attribution', 'Saved official observation'),
+            ('Source description', 'Alder Works'),
             ('Source type', 'Official company evidence'),
             ('Citation', journey.ORIGINAL_URL),
             ('Consulted on', journey.ORIGINAL_DATE),
@@ -63,13 +64,17 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
             with self.subTest(wrong=wrong):
                 self.assertFalse(journey.official_passage(wrong))
 
+        second = [dict(item, path=(5, *item['path'][1:])) for item in inventory]
+        self.assertTrue(journey.official_passage([*inventory, *second], count=2))
+        self.assertFalse(journey.official_passage([*inventory, *second], count=1))
+
     def test_the_two_namesakes_keep_their_own_assessment_even_when_values_match_across_rows(self):
         def company(path, name, url, rating):
             return [row(path, 'list item'), row((*path, 0), 'text', name),
                     row((*path, 1), 'paragraph', url), row((*path, 2), 'paragraph', rating)]
 
-        original = company((1, 1), 'Alder Works · alder.example · /works', journey.ORIGINAL_URL, 'Attention balance +3')
-        peer = company((2, 2), 'Alder Works · other-alder.example · /works', journey.PEER_URL, 'Unassessed')
+        original = company((1, 1), 'Alder Works · /works', journey.ORIGINAL_URL, 'Attention balance +3')
+        peer = company((2, 2), 'Alder Works · /works', journey.PEER_URL, 'Unassessed')
         all_rows = [*original, *peer]
         self.assertTrue(journey.comparison_rows(all_rows))
         crossed = [*original[:-1], dict(original[-1], name='Unassessed'),
