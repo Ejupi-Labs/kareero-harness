@@ -764,9 +764,13 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
                 row['states'].add('SELECTED')
         records.append(row)
-        if readiness and busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
-            # All three surfaces keep their heading as the first child.
-            # The changing body is deliberately outside this passive read.
+        if readiness and (
+            busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
+            or surface == 'company-refresh' and destination and name == COMPANY_REGION
+        ):
+            # These surfaces keep their heading as the first child. A local
+            # company refresh can replace the body without exposing BUSY.
+            # Leave that body for the final full inventory.
             heading_path = (*path, 0)
             if save_observation and path == note_route.note[1]:
                 check_tree(heading_path in note_route.pinned, 'pinned-slot')
