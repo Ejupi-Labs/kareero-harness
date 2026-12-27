@@ -440,6 +440,11 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
 
     def test_confirmation_reasons_require_exact_first_word_copy_prefix(self):
         reasons = ['setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown']
+        reasons.extend('event-timeout-' + stage for stage in (
+            'dispatch', 'no-gain', 'queued', 'missing-source', 'prior-confirmation',
+            'state-unavailable', 'defunct', 'unfocused', 'invisible', 'not-showing',
+            'text-unavailable', 'wording', 'ancestry',
+        ))
         guards = ('acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
                   'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
                   'extra-window-hidden', 'extra-window-showing')
@@ -461,7 +466,8 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
             for length in (bound - 1, bound, bound + 1):
                 progress.phases = list(progress.expected[:length])
-                for suffix in [*reasons, 'unknown', 'save-relations', 'document-save-owner', 'document-after-unknown']:
+                for suffix in [*reasons, 'unknown', 'save-relations', 'document-save-owner', 'document-after-unknown',
+                                          'event-timeout-native-value', 'event-timeout-ancestry-extra']:
                     reason = 'word-copy-confirm-' + suffix
                     progress.reason = reason
                     with self.subTest(mode=mode, length=length, reason=reason):

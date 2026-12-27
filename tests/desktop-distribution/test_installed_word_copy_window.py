@@ -1222,7 +1222,7 @@ class FirstWordCopyTreeControls(unittest.TestCase):
 
 
 class FirstReaderConfirmation(unittest.TestCase):
-    def visit(self, fault=None, *, structural=None):
+    def visit(self, fault=None, *, structural=None, gains=(), timeout=None):
         from contextlib import nullcontext
 
         packet = saved_cv_packet()
@@ -1340,9 +1340,10 @@ class FirstReaderConfirmation(unittest.TestCase):
 
         def factory(receive, _):
             def emit(source):
-                before = len(source.mock_calls)
+                before = len(source.mock_calls) if source is not None else 0
                 receive(SimpleNamespace(type=focus_event, detail1=1, source=source), None)
-                self.assertEqual(len(source.mock_calls), before, 'Callback must remain passive')
+                if source is not None:
+                    self.assertEqual(len(source.mock_calls), before, 'Callback must remain passive')
 
             def register(kind, _, application):
                 self.assertEqual((kind, application), (focus_event, native['application']))
@@ -1397,6 +1398,7 @@ class FirstReaderConfirmation(unittest.TestCase):
                         and visibility != ['event', 'frame', 'defunct'])
 
             deliver.side_effect = emit
+            native['emit-event'] = receive
             return SimpleNamespace(register_with_app=register, deregister=deregister)
 
         deliver = Mock()
@@ -1432,6 +1434,61 @@ class FirstReaderConfirmation(unittest.TestCase):
                 if fault in ('absent', 'stale', 'timeout-and-teardown'):
                     return
                 project(reader(packet))
+                if timeout == 'dispatch':
+                    clock[0] = 15.0
+                    return
+                if gains:
+                    for kind in gains:
+                        def gain(kind=kind):
+                            log.append('focus-delivery')
+                            if kind in ('focus-loss', 'wrong-kind', 'malformed'):
+                                event = Mock(type=focus_event, rawType=None, detail1=1)
+                                if kind == 'focus-loss':
+                                    event.detail1 = 0
+                                elif kind == 'wrong-kind':
+                                    event.type = 'object:property-change'
+                                else:
+                                    event = SimpleNamespace(type=focus_event, detail1=1)
+                                native['emit-event'](event, None)
+                                return
+                            if kind == 'missing-source':
+                                deliver(None)
+                                return
+                            if kind == 'prior-confirmation':
+                                deliver(native['button'])
+                                return
+                            state = {'FOCUSED', 'VISIBLE', 'SHOWING'}
+                            node = Mock(name='native confirmation source')
+                            node.name = actor.CONFIRMED
+                            node.get_process_id.return_value = 43
+                            node.getApplication.return_value = native['application']
+                            node.get_parent.return_value = native['document']
+                            if kind == 'state-unavailable':
+                                node.getState.return_value = None
+                            else:
+                                if kind == 'defunct':
+                                    state.add('DEFUNCT')
+                                elif kind in ('unfocused', 'invisible', 'not-showing'):
+                                    state.remove({'unfocused': 'FOCUSED', 'invisible': 'VISIBLE',
+                                                  'not-showing': 'SHOWING'}[kind])
+                                node.getState.return_value.contains.side_effect = state.__contains__
+                            if kind == 'text-unavailable':
+                                node.name = ''
+                                node.queryText.side_effect = NotImplementedError('private detail')
+                            elif kind == 'wording':
+                                node.name = 'Different private wording'
+                            elif kind == 'ancestry':
+                                def read_parent():
+                                    clock[0] = 15.0
+                                    return native['document']
+                                node.get_parent.side_effect = read_parent
+                            elif kind == 'queued':
+                                clock[0] = 15.0
+                            deliver(node)
+                            if kind == 'queued':
+                                node.getState.assert_not_called()
+                        queued.append(gain)
+                    return
                 source = native['button' if fault == 'unrelated' else 'confirmed']
                 if fault == 'owner':
                     source.get_process_id.return_value = 57
@@ -1499,12 +1556,15 @@ class FirstReaderConfirmation(unittest.TestCase):
 
         app.snapshot.side_effect = snapshot
         detail = {
-            'setup': 'setup', 'absent': 'event-timeout', 'stale': 'event-timeout',
-            'timeout-and-teardown': 'event-timeout', 'unrelated': 'event-timeout',
-            'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout', 'defunct': 'event-timeout',
-            'status-not-showing': 'event-timeout', 'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
+            'setup': 'setup', 'absent': 'event-timeout-no-gain', 'stale': 'event-timeout-no-gain',
+            'timeout-and-teardown': 'event-timeout-no-gain', 'unrelated': 'event-timeout-prior-confirmation',
+            'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout-invisible',
+            'defunct': 'event-timeout-defunct', 'status-not-showing': 'event-timeout-not-showing',
+            'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
             'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
         }.get(fault)
+        if timeout:
+            detail = 'evidence' if timeout == 'malformed' else 'event-timeout-' + timeout
         if fault and fault.startswith('document-'):
             detail = fault
         if visibility:
@@ -1528,6 +1588,14 @@ class FirstReaderConfirmation(unittest.TestCase):
               refusal):
             actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
         self.assertEqual(registered, [])
+        if timeout:
+            self.assertEqual(log.count('reader-return'), 1)
+            self.assertEqual(log.count('register'), 1)
+            self.assertEqual(log.count('deregister'), 1)
+            self.assertEqual(log.count('read-packet'), 3)
+            for forbidden in ('read-confirmation', 'details-tab', 'details-return', 'copy-return'):
+                self.assertNotIn(forbidden, log)
+            return
         if visibility:
             boundary, surface, state = visibility
             self.assertEqual(log.count('register'), int(boundary != 'setup'))
@@ -1598,6 +1666,24 @@ class FirstReaderConfirmation(unittest.TestCase):
         for step in ('register', 'deregister', 'reader-return', 'focus-delivery',
                      'details-tab', 'details-return', 'copy-return'):
             self.assertEqual(log.count(step), 1, step)
+
+    def test_event_timeout_reports_the_furthest_existing_confirmation_observation(self):
+        for timeout, gains in (
+            ('dispatch', ()), ('no-gain', ('wrong-kind', 'focus-loss')),
+            ('queued', ('queued',)), ('missing-source', ('missing-source',)),
+            ('prior-confirmation', ('prior-confirmation',)),
+            ('state-unavailable', ('state-unavailable',)), ('defunct', ('defunct',)),
+            ('unfocused', ('unfocused',)), ('invisible', ('invisible',)),
+            ('not-showing', ('not-showing',)), ('text-unavailable', ('text-unavailable',)),
+            ('wording', ('wording',)), ('ancestry', ('ancestry',)),
+            ('wording', ('missing-source', 'wording', 'prior-confirmation')),
+            ('wording', ('wording', 'missing-source')),
+            ('defunct', ('defunct', 'unfocused')),
+            ('unfocused', ('unfocused', 'defunct')),
+            ('malformed', ('wording', 'malformed')),
+        ):
+            with self.subTest(timeout=timeout, gains=gains):
+                self.visit(gains=gains, timeout=timeout)
 
     def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
         self.visit()
