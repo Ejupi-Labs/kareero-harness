@@ -1249,10 +1249,10 @@ class FirstReaderConfirmation(unittest.TestCase):
             'details-ownership-timeout': 'navigation',
         }
 
-        def project(content, document='document'):
+        def project(content, document='document', *, frame='window', document_role='document web'):
             tree = [row('application', None, 'application'),
-                    row('window', 'application', 'frame', 'Kareero'),
-                    row(document, 'window', 'document web')]
+                    row(frame, 'application', 'frame', 'Kareero'),
+                    row(document, frame, document_role)]
             tree[1]['states'].add('ACTIVE')
             for item in content:
                 tree.append(dict(item, parent=item['parent'] or document,
@@ -1286,6 +1286,8 @@ class FirstReaderConfirmation(unittest.TestCase):
                 item['states'].discard('FOCUSED')
             packet_tree.extend(stale)
         first = project(packet_tree)
+        if terminal == 'crossed-ancestry':
+            journey.ancestry = actor.cv.campaign_ancestry(first)
         journey.starting_document_path = actor.cv.campaign_document_path(first)
         original_path = journey.starting_document_path
         different_path = (*original_path[:-1], (*original_path[-1][:-1], 999))
@@ -1437,11 +1439,9 @@ class FirstReaderConfirmation(unittest.TestCase):
             log.append('read-terminal')
             self.assertEqual(log.count('read-terminal'), 1)
             if terminal == 'snapshot-error':
-                raise actor.cv.FirstCopyTreeFailure('reader', 'recheck')
+                raise actor.WindowFailure('campaign-draft-tree-recheck-structure')
             if terminal == 'window-replaced':
                 raise actor.WindowFailure('window-identity')
-            if terminal in ('crossed-ancestry', 'crossed-document'):
-                raise actor.cv.FirstCopyTreeFailure('reader', terminal.removeprefix('crossed-'))
             content = card(saved=True)
             content[-1]['states'].add('FOCUSED')
             if terminal == 'crossed-packet':
@@ -1509,8 +1509,12 @@ class FirstReaderConfirmation(unittest.TestCase):
                 heading['states'].discard('FOCUSED')
             if terminal == 'competing-focus':
                 status['states'].add('FOCUSED')
-            return project(content + body, 'replacement-document'
-                           if terminal == 'changed-document' else 'document'), viewport
+            # Let Journey verify the complete native rows. An application
+            # snapshot exception would only exercise the acquisition guard.
+            return project(content + body,
+                           'replacement-document' if terminal == 'changed-document' else 'document',
+                           frame='replacement-frame' if terminal == 'crossed-ancestry' else 'window',
+                           document_role='document frame' if terminal == 'crossed-document' else 'document web'), viewport
 
         def snapshot(**_):
             step = phase[0]
