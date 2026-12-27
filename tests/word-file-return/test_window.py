@@ -540,7 +540,7 @@ class CompactCheckApproachTests(unittest.TestCase):
         viewer.frames, viewer.step = [{'name': 'check-decision'}], 'check'
         viewer.deadline, viewer.pump, viewer.owner = 8, Mock(), Mock()
         viewer.keys, viewer.pointers = 0, 0
-        viewer.key = Mock()
+        viewer.key, viewer.reverse_check = Mock(), Mock()
         observations = iter(observations)
         def read(probe):
             if probe in (CHECK_APPROACH_INPUT, STOP_CHECK_APPROACH):
@@ -550,6 +550,138 @@ class CompactCheckApproachTests(unittest.TestCase):
             return next(observations)
         viewer.read = Mock(side_effect=read)
         return viewer
+
+    def test_reverse_chord_observes_four_edges_and_exact_focus_handoff(self):
+        from window import CHECK_REVERSE_INPUT
+        source = """
+const assert = require('node:assert/strict');
+const check = {}, wording = {}, other = {};
+const expected = {state:'ready', pin:{target:42, owner:17, selection:[null,0,null,0]}};
+let active, prior, focused, current, listeners;
+const document = {
+  get activeElement() { return active; },
+  hasFocus: () => focused,
+  querySelectorAll: () => prior,
+};
+const window = {
+  choiceNodes: node => node === check ? 42 : node === wording ? 17 : 9,
+  addEventListener: (type, seen) => listeners.set(type, seen),
+  removeEventListener: type => listeners.delete(type),
+};
+function start(duplicate = false) {
+  active = check; focused = true; listeners = new Map(); current = expected;
+  prior = duplicate ? [wording, other] : [wording];
+  assert.equal(ARM(() => expected, () => current, expected), !duplicate);
+  return window.__wordReverseObservation;
+}
+function emit(type, target, values = {}) {
+  listeners.get(type)({type, target, isTrusted:true, ...values});
+}
+function key(index, values = {}) {
+  const shift = index === 0 || index === 3;
+  emit(index < 2 ? 'keydown' : 'keyup', index < 2 ? check : wording, {
+    key:shift ? 'Shift' : 'Unidentified', code:shift ? 'ShiftLeft' : 'Tab',
+    keyCode:shift ? 16 : 9, shiftKey:index !== 3, ...values,
+  });
+}
+function handoff() {
+  active = other;
+  emit('blur', check, {relatedTarget:wording});
+  emit('focusout', check, {relatedTarget:wording});
+  active = wording;
+  emit('focus', wording, {relatedTarget:check});
+  emit('focusin', wording, {relatedTarget:check});
+}
+let guard = start();
+key(0); key(1); handoff(); key(2);
+assert.equal(guard.state(), 'pending');
+key(3);
+assert.equal(guard.stop(), 'ready');
+assert.equal(listeners.size, 0);
+guard = start();
+assert.equal(guard.admit(), 'ready');
+key(0);
+assert.equal(guard.admit(), 'check-approach-key-phase');
+guard.stop();
+guard = start();
+key(0, {target:other});
+assert.equal(guard.stop(), 'check-approach-check-owner');
+guard = start();
+key(0); key(1); handoff(); active = other; key(2);
+assert.equal(guard.stop(), 'check-approach-wording-owner');
+guard = start();
+key(0); key(1); active = wording; key(2);
+assert.equal(guard.stop(), 'check-approach-wording-owner');
+for (const fault of [{repeat:true}, {code:'ShiftRight'}, {keyCode:0},
+                      {getModifierState: () => true}, {shiftKey:false}]) {
+  guard = start(); key(0, fault);
+  assert.equal(guard.stop(), 'check-approach-key-phase');
+}
+guard = start();
+key(0, {isTrusted:false});
+assert.equal(guard.stop(), 'check-approach-unrelated-input');
+guard = start();
+key(0); key(1); handoff(); key(2); key(3); key(3);
+assert.equal(guard.stop(), 'check-approach-key-phase');
+guard = start();
+current = {state:'ready', pin:{...expected.pin, selection:[9,0,9,0]}};
+key(0);
+assert.equal(guard.stop(), 'check-approach-check-owner');
+guard = start();
+key(0); key(1); handoff(); key(2); focused = false; key(3);
+assert.equal(guard.stop(), 'check-approach-wording-owner');
+assert.equal(start(true), undefined);
+"""
+        source = source.replace('ARM', CHECK_REVERSE_INPUT)
+        subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
+
+    def test_reverse_dispatch_waits_for_fourth_edge_before_arming_down(self):
+        from unittest.mock import Mock
+        from window import MAX_INPUT, Refused, STOP_CHECK_REVERSE, Window
+
+        for states, reason in ((['pending', 'ready'], None),
+                               (['pending'], 'check-approach-finish'),
+                               (['check-approach-key-phase'], 'check-approach-key-phase')):
+            with self.subTest(states=states):
+                ui = self.viewer(())
+                ui.reverse_check = Window.reverse_check.__get__(ui)
+                ui.keys, ui.xdo = MAX_INPUT - 1, Mock()
+                expected = {'state': 'ready', 'pin': {'target': 42, 'owner': 17}}
+                sampled = iter(states)
+                observations = []
+
+                def read(probe):
+                    if probe == 'window.__wordReverseObservation?.admit()':
+                        return 'ready'
+                    if probe == 'window.__wordReverseObservation?.state()':
+                        return next(sampled)
+                    if probe == STOP_CHECK_REVERSE:
+                        return 'pending'
+                    if 'const state = ' + STOP_CHECK_REVERSE in probe:
+                        observations.append('down-armed')
+                        return 'ready'
+                    self.assertIn('window.choiceNodes(check)', probe)
+                    return True
+
+                def until(condition, label, seconds):
+                    self.assertEqual((label, seconds), ('check-approach-finish', 2))
+                    for _ in states:
+                        if condition():
+                            return True
+                    raise Refused(label)
+
+                ui.read, ui.until = Mock(side_effect=read), Mock(side_effect=until)
+                if reason:
+                    with self.assertRaisesRegex(Refused, reason):
+                        ui.approach_check('pinned', reverse=('focused', expected, 'continuity'))
+                    self.assertEqual(observations, [])
+                    ui.key.assert_not_called()
+                else:
+                    ui.reverse_check('focused', expected, 'continuity')
+                    self.assertEqual(observations, ['down-armed'])
+                self.assertEqual(ui.keys, MAX_INPUT)
+                ui.xdo.assert_called_once_with('keydown', 'Shift_L', 'keydown', 'Tab', 'keyup', 'Tab',
+                                               'keyup', 'Shift_L', reason='check-approach-key-phase')
 
     def test_only_trusted_stationary_pointer_noise_is_ignored(self):
         from window import CHECK_APPROACH_INPUT
@@ -598,7 +730,7 @@ assert.equal(listeners.size, 0);
                 after = [self.fact(50, edge='fits', frame=index, key_edges=2) for index in (3, 4)]
                 ui = self.viewer(first + after)
                 with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
-                    final = ui.approach_check('exact pinned target and explanation')
+                    final = ui.approach_check('exact pinned target and explanation', reverse=())
                 self.assertEqual(final['edge'], 'fits')
                 if edge == 'fits':
                     ui.key.assert_not_called()
@@ -625,7 +757,7 @@ assert.equal(listeners.size, 0);
                 ui = self.viewer(baseline + [observed, self.fact(50, edge='fits', frame=4, key_edges=2)])
                 with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
                     with self.assertRaisesRegex(Refused, '^' + reason + '$'):
-                        ui.approach_check('pinned')
+                        ui.approach_check('pinned', reverse=())
                 ui.key.assert_called_once()
 
     def test_no_motion_after_a_complete_key_pair_does_not_authorize_another_key(self):
@@ -640,7 +772,7 @@ assert.equal(listeners.size, 0);
         elapsed.tick = 0
         with patch('window.time.monotonic', side_effect=elapsed), patch('window.time.sleep'):
             with self.assertRaisesRegex(Refused, '^settle-arrow-stopped$'):
-                ui.approach_check('pinned')
+                ui.approach_check('pinned', reverse=())
         ui.key.assert_called_once()
 
     def test_down_is_bounded_by_per_approach_and_existing_total_input_limits(self):
@@ -653,7 +785,7 @@ assert.equal(listeners.size, 0);
                 ui = self.viewer(observations)
                 ui.keys = spent
                 with self.assertRaisesRegex(Refused, '^' + reason + '$'):
-                    ui.approach_check('pinned')
+                    ui.approach_check('pinned', reverse=())
                 self.assertEqual(ui.key.call_count, allowed)
 
     def test_pre_dispatch_key_rechecks_exact_pinned_geometry(self):

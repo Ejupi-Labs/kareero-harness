@@ -89,9 +89,11 @@ class JourneyTests(unittest.TestCase):
                     ui.approach_check.return_value = stable
                     visit.approach_check(ui, 'theButton', 'currentLedger', 42)
                     self.assertEqual(ui.click.call_args.args[1:], (ui.approach_check.call_args.args[0], stable))
-                self.assertEqual(ui.key.call_args.args, ('shift+Tab',))
-                self.assertEqual(ui.key.call_args.kwargs['expected'], before)
-                self.assertIn('focus', ui.key.call_args.kwargs['pinned'])
+                ui.key.assert_not_called()
+                focused_probe, expected, continuity = ui.approach_check.call_args.kwargs['reverse']
+                self.assertEqual(expected, before)
+                self.assertIn('focused(button)', focused_probe)
+                self.assertIn('if (true) return', continuity)
                 proof = ui.approach_check.call_args.args[0]
                 for term in ('wording-check', 'Check saved CV wording', 'currentLedger', 'pin.ledger',
                              'pin.owner', 'pin.selection', visit.RETAINED, 'elementFromPoint'):

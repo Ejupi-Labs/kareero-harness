@@ -209,7 +209,7 @@ function clear(element, r) {
 """
 
 
-def check_pointer_probe(button, guard, *, identity, held=None):
+def check_pointer_probe(button, guard, *, identity, held=None, chord=False):
     """Observe the original recovery decision and its exact preceding button."""
     predecessor = by_focus('wording-check', 'Check saved CV wording')
     return expression(f"""(() => {{
@@ -232,6 +232,7 @@ def check_pointer_probe(button, guard, *, identity, held=None):
         selection: selectionProof(), ledger: JSON.stringify(peer)}};
       if (!pin.target || !pin.label || !pin.owner || !pin.selection) return fail('check-approach-selection');
       const held = {json.dumps(held)};
+      if ({str(chord).lower()}) return {{state:'ready', pin}};
       if (!held) return focused(button) && ({decision(button, RETAINED)}) ? {{state:'ready', pin}} :
         fail('check-approach-owner');
       if (!focused(previous) || pin.owner !== held.owner) return fail('check-approach-owner');
@@ -255,9 +256,9 @@ def approach_check(ui, button, guard, identity):
     focused_probe = check_pointer_probe(button, guard, identity=identity)
     before = control(ui, focused_probe)
     ui.require(before['state'] == 'ready', before['state'])
-    ui.key('shift+Tab', pinned=focused_probe, expected=before)
     pinned = check_pointer_probe(button, guard, identity=identity, held=before['pin'])
-    stable = ui.approach_check(pinned)
+    continuity = check_pointer_probe(button, guard, identity=identity, chord=True)
+    stable = ui.approach_check(pinned, reverse=(focused_probe, before, continuity))
     ui.click(expression(button), pinned, stable)
 
 
@@ -271,7 +272,9 @@ PHASES = ('today', 'goal', 'route', 'packet', 'draft', 'review', 'save', 'restor
           *tuple(dict.fromkeys(frame for frames in FRAMES.values() for frame in frames)))
 REASONS = ('invalid-case', 'goal', 'route', 'packet', 'draft', 'review', 'save', 'restore', 'check',
            'identity', 'decision', 'outcome', 'check-approach-owner', 'check-approach-selection',
-           'check-approach-edge', 'check-approach-occlusion', 'check-approach-input', 'check-approach-limit')
+           'check-approach-edge', 'check-approach-occlusion', 'check-approach-input', 'check-approach-limit',
+           'check-approach-arm', 'check-approach-check-owner', 'check-approach-wording-owner',
+           'check-approach-key-phase', 'check-approach-unrelated-input', 'check-approach-finish')
 
 GOAL = 'Review my application'
 TITLE = 'Warehouse role'

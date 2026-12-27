@@ -225,8 +225,8 @@ CHECK_APPROACH_INPUT = """
   const owner = document.activeElement;
   if (name in window || !owner?.matches(selector) || !document.hasFocus()) return false;
   let edges = 0, expected = 0, invalid = false;
-  const types = ['keydown', 'keyup', 'pointerdown', 'pointermove', 'wheel', 'touchstart',
-    'dragstart', 'focusout', 'blur', 'visibilitychange'];
+  const types = ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointermove', 'click', 'wheel',
+    'touchstart', 'dragstart', 'focusout', 'blur', 'focusin', 'focus', 'visibilitychange'];
   const observe = event => {
     if (!event.isTrusted || !document.hasFocus() || document.activeElement !== owner) {
       invalid = true;
@@ -257,6 +257,98 @@ CHECK_APPROACH_INPUT = """
   return true;
 })()
 """
+CHECK_REVERSE_INPUT = """
+((probe, continuity, expected) => {
+  const name = '__wordReverseObservation';
+  const check = document.activeElement;
+  const wording = document.querySelectorAll(
+    '#main-content .campaign-cv-draft button[data-cv-focus="wording-check"]');
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  if (name in window || !document.hasFocus() || wording.length !== 1 ||
+      !same(probe(), expected) || window.choiceNodes(check) !== expected.pin.target ||
+      window.choiceNodes(wording[0]) !== expected.pin.owner) return false;
+  const previous = wording[0];
+  const types = ['keydown', 'keyup', 'pointerdown', 'pointerup', 'pointermove', 'click', 'wheel',
+    'touchstart', 'dragstart', 'blur', 'focusout', 'focus', 'focusin', 'visibilitychange'];
+  const handoff = ['blur', 'focusout', 'focus', 'focusin'];
+  let keys = 0, focus = 0, failure = null;
+  const ownerReason = () => keys < 2 ? 'check-approach-check-owner' : 'check-approach-wording-owner';
+  const unchanged = () => same(continuity(), expected);
+  const observe = event => {
+    if (failure) return;
+    if (!event.isTrusted) {
+      failure = 'check-approach-unrelated-input';
+      return;
+    }
+    if (!document.hasFocus() || !unchanged()) {
+      failure = ownerReason();
+      return;
+    }
+    if (event.type === 'pointermove' && event.movementX === 0 && event.movementY === 0 &&
+        (document.activeElement === check || document.activeElement === previous)) return;
+    if (handoff.includes(event.type)) {
+      const leaving = focus < 2;
+      if (keys !== 2 || event.type !== handoff[focus] ||
+          event.target !== (leaving ? check : previous) ||
+          event.relatedTarget !== (leaving ? previous : check) ||
+          (!leaving && document.activeElement !== previous)) failure = ownerReason();
+      else focus++;
+      return;
+    }
+    if (event.type !== 'keydown' && event.type !== 'keyup') {
+      failure = 'check-approach-unrelated-input';
+      return;
+    }
+    if (keys < 4) {
+      const owner = keys < 2 ? check : previous;
+      if (event.target !== owner || document.activeElement !== owner || (keys >= 2 && focus !== 4)) {
+        failure = ownerReason();
+        return;
+      }
+    }
+    const shift = keys === 0 || keys === 3;
+    if (keys >= 4 || event.type !== (keys < 2 ? 'keydown' : 'keyup') ||
+        event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        event.getModifierState?.('AltGraph') || typeof event.shiftKey !== 'boolean' ||
+        (keys < 3 && !event.shiftKey) ||
+        (shift ? event.code !== 'ShiftLeft' || event.keyCode !== 16 || event.key !== 'Shift' :
+          event.code !== 'Tab' || event.keyCode !== 9 ||
+          !['Tab', 'ISO_Left_Tab', 'Unidentified', ''].includes(event.key))) {
+      failure = 'check-approach-key-phase';
+      return;
+    }
+    keys++;
+  };
+  for (const type of types) window.addEventListener(type, observe, {capture:true, passive:true});
+  window[name] = {
+    admit() {
+      if (failure) return failure;
+      if (keys !== 0 || focus !== 0) return 'check-approach-key-phase';
+      return same(probe(), expected) ? 'ready' : 'check-approach-check-owner';
+    },
+    state() {
+      if (failure) return failure;
+      if (!document.hasFocus() || !unchanged()) return ownerReason();
+      if (keys !== 4) return 'pending';
+      return focus === 4 && document.activeElement === previous ? 'ready' : ownerReason();
+    },
+    stop() {
+      const state = this.state();
+      for (const type of types) window.removeEventListener(type, observe, true);
+      delete window[name];
+      return state;
+    },
+  };
+  return true;
+})
+"""
+CHECK_REVERSE_FAILURES = (
+    'check-approach-check-owner', 'check-approach-wording-owner',
+    'check-approach-key-phase', 'check-approach-unrelated-input',
+)
+STOP_CHECK_REVERSE = 'window.__wordReverseObservation?.stop()'
+
+
 STOP_CHECK_APPROACH = 'window.__wordApproachObservation?.stop() === true'
 
 
@@ -824,11 +916,49 @@ class Window:
                 time.sleep(min(.025, remaining))
         raise Refused(reason)
 
-    def approach_check(self, pinned):
+    def reverse_check(self, focused_probe, expected, continuity):
+        self.owner()
+        require(self.keys + self.pointers < MAX_INPUT, 'input')
+        arm = (f'{CHECK_REVERSE_INPUT}(() => ({focused_probe}), () => ({continuity}), '
+               f'{json.dumps(expected)})')
+        require(self.read(arm) is True, 'check-approach-arm')
+        try:
+            admission = self.read('window.__wordReverseObservation?.admit()')
+            require(admission == 'ready', admission if admission in CHECK_REVERSE_FAILURES
+                    else 'check-approach-arm')
+            self.xdo('keydown', 'Shift_L', 'keydown', 'Tab', 'keyup', 'Tab', 'keyup', 'Shift_L',
+                     reason='check-approach-key-phase')
+            self.keys += 1
+            self.owner()
+
+            def complete():
+                state = self.read('window.__wordReverseObservation?.state()')
+                if state == 'pending':
+                    return False
+                require(state == 'ready', state if state in CHECK_REVERSE_FAILURES else 'check-approach-finish')
+                return True
+
+            self.until(complete, 'check-approach-finish', 2)
+            self.owner()
+            # Close the reverse witness and arm the Down witness in the same renderer evaluation.
+            result = self.read(f"""(() => {{
+                const state = {STOP_CHECK_REVERSE};
+                if (state !== 'ready') return state;
+                return ({CHECK_APPROACH_INPUT}) === true ? 'ready' : 'check-approach-finish';
+            }})()""")
+            require(result == 'ready', result if result in CHECK_REVERSE_FAILURES else 'check-approach-finish')
+        except Refused:
+            try:
+                self.read(STOP_CHECK_REVERSE)
+            except Refused:
+                pass
+            raise
+
+    def approach_check(self, pinned, *, reverse):
         require(self.reply == 'agent' and (self.width, self.height, self.zoom) == (600, 480, 200)
                 and self.step == 'check' and self.frames and self.frames[-1]['name'] == 'check-decision',
                 'check-approach-owner')
-        require(self.read(CHECK_APPROACH_INPUT) is True, 'check-approach-input')
+        self.reverse_check(*reverse)
         try:
             def stable(edges, before=None):
                 probe = (f'(() => {{ const evidence = ({pinned}); return {{...evidence, '
