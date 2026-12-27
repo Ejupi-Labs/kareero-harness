@@ -1274,13 +1274,29 @@ class FirstReaderConfirmation(unittest.TestCase):
         packet_tree[-1]['states'].add('FOCUSED')
         first = project(packet_tree)
         journey.starting_document_path = actor.cv.campaign_document_path(first)
-        if fault == 'document-initial-changed':
-            previous = project(packet_tree, 'prior-document')
-            journey.starting_document_path = actor.cv.campaign_document_path(previous)
+        original_path = journey.starting_document_path
+        different_path = (*original_path[:-1], (*original_path[-1][:-1], 999))
+        if fault == 'projected-initial-document':
+            journey.starting_document_path = different_path
         path_of = actor.cv.campaign_document_path
+        confirmation = actor.ReaderConfirmation
 
         def document_path(tree):
-            return None if fault == 'document-initial-absent' else path_of(tree)
+            # The complete projection must first verify the original path.
+            if (fault == 'document-final-changed' and phase[0] == 'confirmation'
+                    and journey.word_confirmation_stage is None):
+                return different_path
+            return path_of(tree)
+
+        def at_confirmation_entry(*args):
+            # Inject the defensive path failure only at the subsequent check.
+            if fault == 'document-initial-absent':
+                with patch.object(actor.cv, 'campaign_document_path', return_value=None):
+                    return confirmation(*args)
+            if fault == 'document-initial-changed':
+                with patch.object(actor.cv, 'campaign_document_path', return_value=different_path):
+                    return confirmation(*args)
+            return confirmation(*args)
 
         def change_live_document(detail):
             node = native['document']
@@ -1369,7 +1385,7 @@ class FirstReaderConfirmation(unittest.TestCase):
                     detail = 'relations' if fault == 'relations' else 'recheck-structure'
                     raise actor.WindowFailure('campaign-draft-tree-' + detail)
                 return project(reader(packet, focused='button' if fault == 'wrong-status' else 'confirmed'),
-                               'replacement-document' if fault == 'document-final-changed' else 'document'), viewport
+                               'replacement-document' if fault == 'projected-final-document' else 'document'), viewport
             if step == 'navigation' and fault == 'navigation':
                 raise actor.WindowFailure('campaign-draft-tree-relations')
             return project(reader(packet, expanded=step == 'expanded',
@@ -1454,7 +1470,12 @@ class FirstReaderConfirmation(unittest.TestCase):
         if fault in ownership_cutoffs:
             detail = 'read-timeout'
         refusal = self.assertRaisesRegex(actor.WindowFailure, '^word-copy-confirm-' + detail + '$') if detail else nullcontext()
-        with (patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
+        if fault in ('projected-initial-document', 'projected-final-document'):
+            reason = ('word-copy-tree-reader-document' if fault == 'projected-initial-document'
+                      else 'word-copy-confirm-read-document')
+            refusal = self.assertRaisesRegex(actor.WindowFailure, '^' + reason + '$')
+        with (patch.object(actor, 'ReaderConfirmation', side_effect=at_confirmation_entry),
+              patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
               patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
               patch.object(actor.cv, 'campaign_document_path', side_effect=document_path),
               patch.object(actor.cv, 'command', side_effect=keyboard_command),
@@ -1463,6 +1484,13 @@ class FirstReaderConfirmation(unittest.TestCase):
               refusal):
             actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
         self.assertEqual(registered, [])
+        if fault in ('projected-initial-document', 'projected-final-document'):
+            expected = int(fault == 'projected-final-document')
+            for step in ('reader-return', 'register', 'deregister', 'read-confirmation'):
+                self.assertEqual(log.count(step), expected)
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('copy-return', log)
+            return
         if fault in registration_changes:
             self.assertIn('changed-during-registration', log)
             self.assertIn('deregister', log)
@@ -1537,5 +1565,11 @@ class FirstReaderConfirmation(unittest.TestCase):
             'document-ancestry-detached', 'document-ancestry-cycle', 'document',
             'document-ancestry-depth', 'document-final-changed',
         ):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_complete_projection_refuses_a_changed_document_first(self):
+        for fault in ('projected-initial-document', 'projected-final-document'):
             with self.subTest(fault=fault):
                 self.visit(fault)
