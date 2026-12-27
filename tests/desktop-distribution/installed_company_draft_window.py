@@ -100,6 +100,10 @@ NOTE_REFUSALS = (
                 for phase, kinds in (('before', ('ancestor', 'company', 'note', 'group', 'action')),
                                      ('after', ('ancestor', 'company', 'note', 'group', 'successor')))
                 for kind in kinds)
+    | frozenset(f'company-draft-private-note-save-slot-state-{phase}-return-{boundary}-ancestor-{fault}'
+                for phase in ('before', 'after') for boundary in ('outer', 'inner')
+                for fault in ('missing', 'defunct', 'collapsed', 'read', 'visibility')
+                if boundary == 'inner' or fault != 'visibility')
     | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
         'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
@@ -1296,8 +1300,9 @@ def activate_note_save(app, binding, save, deadline):
     def check_time():
         need(time.monotonic() < deadline, 'slot-deadline')
 
-    def state_reason(kind):
-        return f'slot-state-{phase}-return-{kind}'
+    def state_reason(kind, fault=None):
+        reason = f'slot-state-{phase}-return-{kind}'
+        return f'{reason}-{fault}' if fault and kind in ('outer-ancestor', 'inner-ancestor') else reason
 
     def state_of(node, kind):
         check_time()
@@ -1305,29 +1310,39 @@ def activate_note_save(app, binding, save, deadline):
         need(desktop.belongs(node.get_process_id(), pid), 'slot-owner')
         try:
             state = node.getState()
-            need(state is not None and not any(state.contains(flag) for name in ('STATE_DEFUNCT', 'STATE_COLLAPSED')
-                     if (flag := getattr(api, name, None)) is not None), state_reason(kind))
         except desktop.ACCESS_ERRORS:
-            raise CheckFailure('company-draft-' + state_reason(kind)) from None
+            raise CheckFailure('company-draft-' + state_reason(kind, 'read')) from None
+        need(state is not None, state_reason(kind, 'missing'))
+        for fault in ('defunct', 'collapsed'):
+            flag = getattr(api, 'STATE_' + fault.upper(), None)
+            if flag is not None:
+                need(not has_state(state, flag, kind), state_reason(kind, fault))
         return state
 
     def has_state(state, flag, kind):
         try:
             return state.contains(flag)
         except desktop.ACCESS_ERRORS:
-            raise CheckFailure('company-draft-' + state_reason(kind)) from None
+            raise CheckFailure('company-draft-' + state_reason(kind, 'read')) from None
 
     def inspect_slot():
         check_time()
         keyboard(app)
         note_state = None
-        for (parent, parent_path), (expected, path) in zip(owners, binding.form_route[1:]):
+        parent, root_path = owners[0]
+        need(root_path == (0,), 'slot-owner')
+        nodes = {}
+        for (_, parent_path), (expected, path) in zip(owners, binding.form_route[1:]):
+            inner = parent_path[:len(binding.company[1])] == binding.company[1]
             kind = ('company' if parent_path == binding.company[1] else
                     'note' if parent_path == binding.note[1] else
-                    'group' if (parent, parent_path) == binding.content else 'ancestor')
+                    'group' if binding.content is not None and parent_path == binding.content[1] else
+                    'inner-ancestor' if inner else 'outer-ancestor')
             state = state_of(parent, kind)
-            if parent_path[:len(binding.company[1])] == binding.company[1]:
-                need(has_state(state, api.STATE_VISIBLE, kind), state_reason(kind))
+            if phase == 'before':
+                nodes[parent_path] = parent
+            if inner:
+                need(has_state(state, api.STATE_VISIBLE, kind), state_reason(kind, 'visibility'))
             if kind == 'note':
                 note_state = state
             if kind == 'group':
@@ -1340,26 +1355,31 @@ def activate_note_save(app, binding, save, deadline):
             need(child is not None, 'slot-missing')
             if path != form[1]:
                 need(child == expected, 'slot-owner')
+                parent = child
         need(note_state is not None, 'slot-owner')
         check_time()
-        return child, has_state(note_state, api.STATE_BUSY, 'note')
+        return child, has_state(note_state, api.STATE_BUSY, 'note'), nodes
 
     try:
         app.visible(save)
-        child, busy = inspect_slot()
+        child, busy, nodes = inspect_slot()
         need(child == form[0], 'slot-owner')
         need(not busy, state_reason('note'))
-        nodes = {path: identity for identity, path in binding.form_route}
+        nodes[form[1]] = child
         for expected, path in binding.inputs:
             if path in nodes:
                 need(nodes[path] == expected, 'slot-owner')
                 continue
             check_time()
             parent = nodes.get(path[:-1])
-            need(parent is not None and parent.getChildAtIndex(path[-1]) == expected
-                 and desktop.belongs(expected.get_process_id(), pid), 'slot-owner')
-            nodes[path] = expected
-        action = state_of(save['identity'], 'action')
+            need(parent is not None, 'slot-owner')
+            current = parent.getChildAtIndex(path[-1])
+            need(current is not None and current == expected
+                 and desktop.belongs(current.get_process_id(), pid), 'slot-owner')
+            nodes[path] = current
+        action = nodes.get(save['path'])
+        need(action is not None and action == save['identity'], 'slot-owner')
+        action = state_of(action, 'action')
         need(all(has_state(action, flag, 'action') for flag in (
             api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
             api.STATE_FOCUSED)), 'focus')
@@ -1369,7 +1389,7 @@ def activate_note_save(app, binding, save, deadline):
         phase = 'after'
         successor = None
         for _ in range(151):
-            child, busy = inspect_slot()
+            child, busy, _ = inspect_slot()
             if successor is not None:
                 need(not busy, state_reason('note'))
                 need(child == successor, 'slot-owner')
