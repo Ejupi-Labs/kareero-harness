@@ -95,3 +95,27 @@ A person returning to a workspace created before enrollment can still open their
 ## Assumptions and boundaries
 
 The feature supplies local applicant enrollment and native admission for future personal writing operations. Actual preference editing, migration between workspaces or OS accounts, provider/model access and delivery retain separate product requirements. Applicants sharing an OS login are separated by Kareero's native application authority. The feature makes no claim of filesystem isolation from another person with the same OS privileges. See the [native contract](contracts/applicant-enrollment.md) and [verification guide](quickstart.md).
+
+## Linux amendment · Read public openings as the confirmed first applicant
+
+After confirming my first applicant I can open a saved goal and read previously verified public openings. I can do this in the current process or after reopening Kareero. The same choice works from the goal and its person-operated Agent session. Checking the earlier enrollment is optional. Reading the public posting does not give a new applicant access to anyone’s files.
+
+For this first consumer require the original, positively settled, uniquely bound applicant and the exact first selection in the original workspace. Issue only the [local discovery and preview permission](../reuse-verified-vacancy-across-goals/spec.md#read-in-a-second-saved-goal-on-linux). When evidence is incomplete, keep the ordinary goal and historical material routes usable. At the protected action explain that the current applicant could not be confirmed, direct the person to Career profile and let them return to their saved work. A goal opened without confirmation needs a fresh opening after setup. Never make someone re-enroll to clear a failed read.
+
+A warm confirmation without independent settlement, deliberate Check, remembered display name, supplied identifier, later selection, another binding or a retired screen cannot authorize this operation. Preserve all prior enrollment, passive Check, legacy and historical guarantees. Continue to hold other consumers and platforms until independently qualified.
+
+## Check the exact original first-use record in the same process
+
+A person returning to a completed first confirmation in the same running desktop should receive the same answer about their original record as after an ordinary restart. A logically similar record with different original bytes cannot establish the positive completed proof. This includes a change that decodes to the same fields, with the same receipt and number of records.
+
+Keep the earlier behavior for a known warm confirmation that could not complete its independent restart publication. Never infer restart authority from memory or from the receipt alone. Retain the original known result without restart verification only under the previously defined incomplete or unavailable publication conditions. Never claim a changed, independently witnessed prefix was the one completed.
+
+## Personally assess a verified opening
+
+When I deliberately review a previously verified posting for an existing goal, the desktop can use the current first applicant’s own workspace for [a separate local decision](../reuse-verified-vacancy-across-goals/spec.md#decide-how-this-opening-fits-my-current-goal). I can choose confirmed facts in Career profile without assigning old data to a new owner. I can reopen my own decision. No public read or other feature’s visitor gains this authority.
+
+## Optional writing storage at first confirmation
+
+During the review of a new named applicant on Linux, explain that confirming the profile also prepares empty storage for local writing directions. No direction is chosen or inferred. A person may go back without authorizing either action. Cover this before the consequential confirmation in the accessible review, alongside the applicant identity. Do not silently initialize an already enrolled applicant during Open, Check, entry, restart or a retry.
+
+Keep the confirmed profile available if the writing setup cannot be proved. Report that the profile was confirmed and preferences are unavailable as separate facts. Keep checking and using the profile independent of the preference outcome. Do not propose enrolling again as a way to repair a missing preference history.

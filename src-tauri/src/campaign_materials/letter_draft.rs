@@ -1,12 +1,13 @@
 //! Explicit person-authored draft revisions for one exact retained cover letter.
 use super::{
-    Draft, Error, Kind, Operation, evidence_digest, lookup, lookup_in,
+    Draft, Error, Kind, Operation, Stored, evidence_digest,
+    prepared_letter::OriginalAccess,
     standalone_letter::{ActiveAnchor, with_current},
     storage_schema, valid_id, validate_operation,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{cell::Cell, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -79,6 +80,12 @@ pub(crate) struct SaveInput {
     wording: Wording,
 }
 
+impl SaveInput {
+    pub(crate) fn original_operation(&self) -> &Operation {
+        &self.anchor.original
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum Status {
@@ -149,17 +156,54 @@ fn read_revision(
     Ok(Some(revision))
 }
 
+#[cfg(test)]
 pub(super) fn head(root: &Path, original: &Operation) -> Result<Option<Revision>, Error> {
-    Ok(super::draft_order::read(root, |db| {
+    head_with_access(root, original, OriginalAccess::plain())
+}
+
+pub(super) fn head_with_access(
+    root: &Path,
+    original: &Operation,
+    access: OriginalAccess<'_>,
+) -> Result<Option<Revision>, Error> {
+    let retained = access
+        .lookup(root, original)?
+        .ok_or(Error::ReviewUnavailable)?;
+    if retained.draft.request.kind != Kind::Letter {
+        return Err(Error::ReviewUnavailable);
+    }
+    let revision = super::draft_order::read(root, |db| {
+        recheck_retained_in(db, original, &retained, access)?;
         if !storage_schema::recognize(db)?.has_letter_drafts() {
             return Ok(None);
         }
         read_revision(db, original, None)
     })?
-    .flatten())
+    .flatten();
+    access.recheck()?;
+    Ok(revision)
 }
 
-fn recorded_status(db: &Connection, input: &SaveInput) -> Result<Option<Status>, Error> {
+fn recheck_retained_in(
+    db: &Connection,
+    original: &Operation,
+    retained: &Stored,
+    access: OriginalAccess<'_>,
+) -> Result<(), Error> {
+    let current = access
+        .lookup_in(db, original)?
+        .ok_or(Error::ReviewUnavailable)?;
+    if current.draft != retained.draft || current.local_letter != retained.local_letter {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
+fn recorded_status(
+    db: &Connection,
+    input: &SaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<Option<Status>, Error> {
     if !storage_schema::recognize(db)?.has_letter_drafts() {
         return Ok(None);
     }
@@ -190,6 +234,13 @@ fn recorded_status(db: &Connection, input: &SaveInput) -> Result<Option<Status>,
         || !retained.wording.valid()
         || matches!(&status, Status::Saved { revision } | Status::Conflict { current: revision } if !valid_id(*revision))
     {
+        return Err(Error::StoreUnavailable);
+    }
+    // The request UUID alone grants no access to the actual retained original.
+    let original = access
+        .lookup_in(db, &retained.anchor.original)?
+        .ok_or(Error::StoreUnavailable)?;
+    if original.draft.request.kind != Kind::Letter || !retained.anchor.matches(&original.draft) {
         return Err(Error::StoreUnavailable);
     }
     if &retained != input {
@@ -227,42 +278,67 @@ fn result(db: &Connection, input: &SaveInput, status: &Status) -> Result<SaveRes
     })
 }
 
-fn recorded_result(root: &Path, input: &SaveInput) -> Result<Option<SaveResult>, Error> {
-    Ok(super::draft_order::read(root, |db| {
-        recorded_status(db, input)?
+fn recorded_result(
+    root: &Path,
+    input: &SaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<Option<SaveResult>, Error> {
+    let recorded = super::draft_order::read(root, |db| {
+        recorded_status(db, input, access)?
             .map(|status| result(db, input, &status))
             .transpose()
     })?
-    .flatten())
+    .flatten();
+    access.recheck()?;
+    Ok(recorded)
 }
 
 fn with_admitted_original<T>(
     root: &Path,
     input: &SaveInput,
-    retained: &Draft,
+    retained: &Stored,
     action: impl FnOnce(&Connection) -> Result<T, Error>,
     clock: impl FnOnce() -> i64,
+    access: OriginalAccess<'_>,
 ) -> Result<T, Error> {
     let order = super::draft_order::MaterialsWrite::for_first_draft(root)?;
-    with_current(root, retained, |expires_at| {
-        super::draft_order::write_with_commit(
+    with_current(root, &retained.draft, |expires_at| {
+        let authority_error = Cell::new(None);
+        let result = super::draft_order::write_with_commit(
             root,
             &order,
             |db| {
-                let current =
-                    lookup_in(db, &input.anchor.original)?.ok_or(Error::ReviewUnavailable)?;
-                if current.draft != *retained {
-                    return Err(Error::ReviewUnavailable);
-                }
-                Ok((action(db)?, Some(expires_at)))
+                recheck_retained_in(db, &input.anchor.original, retained, access)?;
+                let result = action(db)?;
+                access.recheck()?;
+                Ok((result, Some(expires_at)))
             },
-            clock,
-        )
+            || {
+                let sampled = clock();
+                // The commit clock runs after the transaction's final pause and
+                // binding checks. Losing owner authority forces a rollback.
+                if let Err(error) = access.recheck() {
+                    authority_error.set(Some(error));
+                    return i64::MAX;
+                }
+                sampled
+            },
+        );
+        if let Some(error) = authority_error.into_inner() {
+            return Err(error);
+        }
+        let result = result?;
+        access.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
+        Ok(result)
     })
 }
 
-fn admit(db: &Connection, input: &SaveInput) -> Result<Option<SaveResult>, Error> {
-    if let Some(status) = recorded_status(db, input)? {
+fn admit(
+    db: &Connection,
+    input: &SaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<Option<SaveResult>, Error> {
+    if let Some(status) = recorded_status(db, input, access)? {
         return result(db, input, &status).map(Some);
     }
     if let Some(parent) = input.expected_parent
@@ -285,8 +361,12 @@ fn admit(db: &Connection, input: &SaveInput) -> Result<Option<SaveResult>, Error
     Ok(None)
 }
 
-fn append(db: &Connection, input: &SaveInput) -> Result<SaveResult, Error> {
-    let existing = recorded_status(db, input)?.ok_or(Error::StoreUnavailable)?;
+fn append(
+    db: &Connection,
+    input: &SaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<SaveResult, Error> {
+    let existing = recorded_status(db, input, access)?.ok_or(Error::StoreUnavailable)?;
     if !matches!(existing, Status::Pending) {
         return result(db, input, &existing);
     }
@@ -344,10 +424,20 @@ fn append(db: &Connection, input: &SaveInput) -> Result<SaveResult, Error> {
     result(db, input, &status)
 }
 
+#[cfg(test)]
 pub(crate) fn save(root: &Path, input: SaveInput) -> Result<SaveResult, Error> {
-    save_with_admission(root, input, || {})
+    save_with_access(root, input, OriginalAccess::plain())
 }
 
+pub(crate) fn save_with_access(
+    root: &Path,
+    input: SaveInput,
+    access: OriginalAccess<'_>,
+) -> Result<SaveResult, Error> {
+    save_at_admission_with_access(root, input, || {}, crate::campaign::now, access)
+}
+
+#[cfg(test)]
 fn save_with_admission(
     root: &Path,
     input: SaveInput,
@@ -356,11 +446,22 @@ fn save_with_admission(
     save_at_admission(root, input, after_admission, crate::campaign::now)
 }
 
+#[cfg(test)]
 pub(super) fn save_at_admission(
     root: &Path,
     input: SaveInput,
     after_admission: impl FnOnce(),
     clock: impl FnOnce() -> i64,
+) -> Result<SaveResult, Error> {
+    save_at_admission_with_access(root, input, after_admission, clock, OriginalAccess::plain())
+}
+
+fn save_at_admission_with_access(
+    root: &Path,
+    input: SaveInput,
+    after_admission: impl FnOnce(),
+    clock: impl FnOnce() -> i64,
+    access: OriginalAccess<'_>,
 ) -> Result<SaveResult, Error> {
     validate_operation(&input.anchor.original)?;
     if !valid_id(input.request_id)
@@ -369,18 +470,25 @@ pub(super) fn save_at_admission(
     {
         return Err(Error::InvalidRequest);
     }
-    if let Some(result) = recorded_result(root, &input)? {
+    if let Some(result) = recorded_result(root, &input, access)? {
         return Ok(result);
     }
     #[cfg(test)]
     super::draft_order::tests::pause_at(root, "letter-after-absent");
-    let retained = lookup(root, &input.anchor.original)?.ok_or(Error::ReviewUnavailable)?;
+    let retained = access
+        .lookup(root, &input.anchor.original)?
+        .ok_or(Error::ReviewUnavailable)?;
     if retained.draft.request.kind != Kind::Letter || !input.anchor.matches(&retained.draft) {
         return Err(Error::ReviewUnavailable);
     }
-    if let Some(result) =
-        with_admitted_original(root, &input, &retained.draft, |db| admit(db, &input), clock)?
-    {
+    if let Some(result) = with_admitted_original(
+        root,
+        &input,
+        &retained,
+        |db| admit(db, &input, access),
+        clock,
+        access,
+    )? {
         return Ok(result);
     }
     // Only the explicit caller that inserted the pending intent can append here.
@@ -389,9 +497,10 @@ pub(super) fn save_at_admission(
     with_admitted_original(
         root,
         &input,
-        &retained.draft,
-        |db| append(db, &input),
+        &retained,
+        |db| append(db, &input, access),
         crate::campaign::now,
+        access,
     )
 }
 
@@ -421,6 +530,10 @@ pub(super) mod tests {
 
     #[path = "reviewed_file.rs"]
     mod reviewed_file;
+
+    #[cfg(target_os = "linux")]
+    #[path = "local_access.rs"]
+    mod local_access;
 
     pub(in crate::campaign_materials) fn wording(
         opening: &str,

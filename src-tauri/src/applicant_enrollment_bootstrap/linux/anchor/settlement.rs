@@ -3,7 +3,7 @@
 use super::{continuity::EventQueue, *};
 use std::os::unix::fs::FileExt;
 
-const STAGED: &CStr = c"applicant-settlement.pending";
+pub(super) const STAGED: &CStr = c"applicant-settlement.pending";
 const PUBLISHED: &CStr = c"applicant-settlement";
 const HEADER: &[u8] = b"kareero-applicant-settlement-v1\n";
 const COMPLETION: &[u8] = b"kareero-settlement-complete-v1\n";
@@ -110,6 +110,10 @@ impl HeldSettlement {
             && self.continuity.current()
     }
 
+    pub(super) fn continuity(&self) -> OriginalContinuity {
+        self.continuity.clone()
+    }
+
     pub(super) fn evidence(&self) -> &OriginalEnrollment {
         &self.body.enrollment
     }
@@ -124,18 +128,44 @@ pub(super) struct PublishedSettlement {
     bytes: Vec<u8>,
 }
 
+pub(super) struct PublishedSettlementContinuity {
+    file: OriginalContinuity,
+    staging: AbsentReadNames,
+}
+
+impl PublishedSettlementContinuity {
+    pub(super) fn current(&self) -> bool {
+        self.file.current() && self.staging.current() && self.file.current()
+    }
+}
+
 impl PublishedSettlement {
     pub(super) fn matches(&self, parent: &File) -> bool {
-        let compare = || -> Result<bool, Unconfirmed> {
+        self.matching_file_continuity(parent).is_some()
+    }
+
+    fn matching_file_continuity(&self, parent: &File) -> Option<OriginalContinuity> {
+        let compare = || -> Result<Option<OriginalContinuity>, Unconfirmed> {
             let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
             let continuity = OriginalContinuity::new()?;
             continuity.observe(&file, true)?;
-            Ok(observed_leaf(parent, STAGED)?.is_none()
+            Ok((observed_leaf(parent, STAGED)?.is_none()
                 && matches_record(&file, &self.file, &self.bytes)?
                 && observed_leaf(parent, PUBLISHED)?.as_ref() == Some(&self.file)
                 && continuity.current())
+            .then_some(continuity))
         };
-        compare().unwrap_or(false)
+        compare().ok().flatten()
+    }
+
+    pub(super) fn matching_continuity(
+        &self,
+        parent: &File,
+    ) -> Option<PublishedSettlementContinuity> {
+        let staging = AbsentReadNames::observe(parent, &[STAGED]).ok()?;
+        let file = self.matching_file_continuity(parent)?;
+        let observed = PublishedSettlementContinuity { file, staging };
+        observed.current().then_some(observed)
     }
 }
 

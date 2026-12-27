@@ -43,7 +43,7 @@ export function prepareMatching(draft: MatchingDraft, connection?: { id: string;
   const criteria = draft.criteria.map((item, index) => {
     const fail = (field: string): never => { throw new Error('Criterion ' + (index + 1) + ': ' + field); };
     const simple = ['condition','hours','skill'].includes(item.kind);
-    const label = item.label.trim() || (item.kind === 'hours' ? 'Weekly hours' : item.accepted.trim());
+    const label = item.label.trim() || (item.kind === 'hours' ? 'Weekly hours' : item.kind === 'employer' && item.format === 'number' ? '' : item.accepted.trim());
     if (!clean(label, 120)) fail('enter a short name.');
     const accepted = item.accepted.trim();
     if (simple) {

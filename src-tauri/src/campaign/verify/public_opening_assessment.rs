@@ -1,11 +1,13 @@
 //! Assesses retained public evidence locally without creating a vacancy or dispatch authority.
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 use super::super::public_opening_request::CompletenessConfirmation;
 use super::super::public_opening_request::ReviewInput;
 pub(super) use super::super::public_opening_request::{AssessInput, HistoryCursor};
 #[cfg(test)]
 use super::{assessment_observation, goal_error, positive_age};
 use super::{proof_key, valid_key};
+#[cfg(any(test, target_os = "linux"))]
+use crate::vacancy_assessment::matching::{MatchingPlan, Mode, Rule, ValueKind};
 #[cfg(test)]
 use crate::{
     campaign::local_context,
@@ -15,7 +17,6 @@ use crate::{
     profile_fact_store::ProfileFactStore,
     profile_facts::ProfileFact,
     store_file::StoreFile,
-    vacancy_assessment::matching::{MatchingPlan, Mode, Rule, ValueKind},
 };
 use crate::{
     campaign::{self, Error, Result, database_error, digest, stored, wire},
@@ -32,6 +33,16 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::Path;
 use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+#[path = "personal_opening_assessment.rs"]
+pub(crate) mod personal;
+#[cfg(target_os = "linux")]
+#[path = "personal_profile_facts.rs"]
+mod personal_facts;
+#[cfg(target_os = "linux")]
+#[path = "personal_decision_store.rs"]
+mod personal_store;
 
 const DECISION: &str = "public_opening_assessment";
 #[cfg(test)]
@@ -109,8 +120,8 @@ impl PersonAuthority {
     }
 }
 
-#[cfg(test)]
-#[derive(Serialize)]
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewReceipt {
     review: ReviewInput,
@@ -119,7 +130,7 @@ pub(crate) struct ReviewReceipt {
     observation: OfficialObservation,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Assessment {
     kind: String,
@@ -129,9 +140,18 @@ struct Assessment {
     request: AssessInput,
     observation: OfficialObservation,
     assessment: Decision<LocalAssessmentBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    personal: Option<PersonalMaterial>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersonalMaterial {
+    assessed_at: i64,
+    facts: Vec<crate::profile_facts::ProfileFact>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Receipt {
     digest: String,
@@ -171,7 +191,7 @@ fn current_material(
     Ok((context, source))
 }
 
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 fn comparison_plan(plan: &MatchingPlan, completeness: &[CompletenessConfirmation]) -> MatchingPlan {
     let mut compared = plan.clone();
     compared.semantic = None;
@@ -348,6 +368,7 @@ pub(super) fn read_exact(
     let decision = &receipt.decision;
     let binding = &decision.assessment.binding;
     if decision.kind != DECISION
+        || decision.personal.is_some()
         || decision.workspace_digest != workspace_digest
         || decision.goal_id != goal
         || decision.actor != Actor::Person
@@ -615,6 +636,7 @@ pub(super) fn assess_with_before_claim(
                     request: input,
                     observation,
                     assessment: decision,
+                    personal: None,
                 };
                 let receipt = Receipt {
                     digest: digest(&assessment)?,

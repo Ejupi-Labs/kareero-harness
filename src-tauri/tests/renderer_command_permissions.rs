@@ -1,5 +1,15 @@
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tauri::ipc::Origin;
+use tauri::utils::{
+    acl::{
+        APP_ACL_KEY, ExecutionContext, capability::Capability, get_capabilities,
+        manifest::Manifest, resolved::Resolved,
+    },
+    config::{Config, parse::read_from},
+    platform::Target,
+};
 
 const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
 const HOST: &str = include_str!("../src/lib.rs");
@@ -10,6 +20,10 @@ const WORD_COPY_COMMANDS: [&str; 3] = [
     "choose_campaign_word_copy_folder",
     "finish_campaign_word_copy",
 ];
+
+const WRITING_COMMAND: &str = "manage_writing_preference";
+const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
+const WRITING_CAPABILITY: &str = "personal-writing-linux";
 
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
@@ -213,7 +227,7 @@ fn word_copy_has_exactly_the_local_linux_main_window_commands() {
     );
     assert_eq!(
         main_command_inventory().linux,
-        BTreeSet::from(WORD_COPY_COMMANDS)
+        WORD_COPY_COMMANDS.into_iter().chain([WRITING_COMMAND]).collect()
     );
 
     let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
@@ -255,6 +269,111 @@ fn word_copy_has_exactly_the_local_linux_main_window_commands() {
 }
 
 #[test]
+fn personal_writing_registration_is_only_for_linux() {
+    assert!(main_command_inventory().linux.contains(WRITING_COMMAND));
+    let lines: Vec<_> = HOST.lines().map(str::trim).collect();
+    let expected = [
+        r#"#[cfg(target_os = "linux")]"#,
+        "applicant_enrollment_review::manage_writing_preference,",
+    ];
+    assert_eq!(
+        lines.windows(2).filter(|lines| *lines == expected.as_slice()).count(),
+        1
+    );
+    assert_eq!(HOST.matches(WRITING_COMMAND).count(), 1);
+}
+
+fn assert_writing_capabilities_selected(entries: &Value) {
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["main-window", WRITING_CAPABILITY, WORD_COPY_CAPABILITY])
+    );
+}
+
+#[test]
+fn personal_writing_permission_only_grants_the_local_linux_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let capability = &capabilities[WRITING_CAPABILITY];
+    assert_eq!(capability["identifier"], WRITING_CAPABILITY);
+    assert_eq!(capability["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["local"], true);
+    assert!(capability.get("remote").is_none());
+    assert!(capability.get("webviews").is_none());
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!([WRITING_PERMISSION])
+    );
+    assert!(!permission_ids(&capabilities).contains(WRITING_PERMISSION));
+
+    let capabilities: BTreeMap<String, Capability> = serde_json::from_value(capabilities).unwrap();
+    let manifests: BTreeMap<String, Manifest> = serde_json::from_value(manifests).unwrap();
+    let app = &manifests[APP_ACL_KEY];
+    let permission = &app.permissions[WRITING_PERMISSION];
+    assert_eq!(permission.commands.allow, [WRITING_COMMAND]);
+    assert!(permission.commands.deny.is_empty());
+    let direct_grants: Vec<_> = app
+        .permissions
+        .iter()
+        .filter(|(_, permission)| {
+            permission
+                .commands
+                .allow
+                .iter()
+                .any(|command| command == WRITING_COMMAND)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(direct_grants, [WRITING_PERMISSION]);
+
+    let base: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_writing_capabilities_selected(&base["app"]["security"]["capabilities"]);
+    for target in [
+        Target::Linux,
+        Target::Windows,
+        Target::MacOS,
+        Target::Android,
+        Target::Ios,
+    ] {
+        let (config, _) = read_from(target, Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_writing_capabilities_selected(&config["app"]["security"]["capabilities"]);
+        let config: Config = serde_json::from_value(config).unwrap();
+        let selected = get_capabilities(&config, capabilities.clone(), None).unwrap();
+
+        // Resolve both the configured capabilities and all compiled capability files.
+        // Permission sets or additional capabilities must not introduce another grant.
+        for candidate in [selected, capabilities.clone()] {
+            let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
+            assert!(resolved.has_app_acl);
+            assert!(!resolved.denied_commands.contains_key(WRITING_COMMAND));
+            let grants = resolved.allowed_commands.get(WRITING_COMMAND);
+            if target == Target::Linux {
+                let grants = grants.expect("Missing Linux writing grant");
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0].context, ExecutionContext::Local);
+                assert_eq!(
+                    grants[0]
+                        .windows
+                        .iter()
+                        .map(|pattern| pattern.as_str())
+                        .collect::<Vec<_>>(),
+                    ["main"]
+                );
+                assert!(grants[0].webviews.is_empty());
+                assert!(grants[0].scope_id.is_none());
+            } else {
+                assert!(grants.is_none(), "Unexpected writing grant on {target}");
+            }
+        }
+    }
+}
+
+#[test]
 fn word_copy_marker_is_linux_main_window_initialization() {
     let lines = HOST.lines().map(str::trim).collect::<Vec<_>>();
     let marker =
@@ -272,6 +391,36 @@ fn word_copy_marker_is_linux_main_window_initialization() {
         1
     );
     assert_eq!(HOST.matches("__KAREERO_CAMPAIGN_WORD_COPY__").count(), 1);
+}
+
+#[test]
+fn built_context_limits_personal_writing_to_the_linux_local_main_caller() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    assert_writing_capabilities_selected(
+        &serde_json::to_value(&context.config().app.security.capabilities).unwrap(),
+    );
+    let authority = context.runtime_authority_mut();
+    assert_eq!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &Origin::Local)
+            .is_some(),
+        cfg!(target_os = "linux")
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
+        assert!(
+            authority
+                .resolve_access(WRITING_COMMAND, window, webview, &Origin::Local)
+                .is_none()
+        );
+    }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &remote)
+            .is_none()
+    );
 }
 
 #[test]
@@ -648,4 +797,32 @@ fn employer_exclusion_is_limited_to_local_main_window_access_status() {
         ["get_employer_exclusion_access"]
     );
     assert!(registered_main_commands().contains("get_employer_exclusion_access"));
+}
+
+#[test]
+fn vacancy_source_trial_permission_grants_only_the_bundled_preview() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-vacancy-source-trial";
+    let command = "preview_vacancy_source";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(
+        HOST.matches("vacancy_source_trial::preview_vacancy_source")
+            .count(),
+        1
+    );
+    for (id, capability) in capabilities.as_object().unwrap() {
+        if id != "main-window" {
+            assert!(
+                !capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| {
+                        entry.as_str().or_else(|| entry["identifier"].as_str()) == Some(permission)
+                    })
+            );
+        }
+    }
 }

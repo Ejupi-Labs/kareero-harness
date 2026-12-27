@@ -1976,3 +1976,4 @@ fn losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_reco
 
 mod fault_cases;
 mod settlement;
+pub(crate) use settlement::local_letter_test_owner;

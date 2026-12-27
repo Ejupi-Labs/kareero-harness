@@ -15,8 +15,6 @@ use crate::{
     store_file::Witness,
     vacancy_assessment::official_observation::{OfficialIdentity, OfficialObservation, TextSpan},
 };
-#[cfg(test)]
-use rusqlite::Transaction;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -797,9 +795,9 @@ fn opening_reference(
     ))
 }
 
-#[cfg(test)]
+#[cfg(any(test, target_os = "linux"))]
 fn assessment_observation(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     root: Witness,
     destination: &str,
     reference: &str,

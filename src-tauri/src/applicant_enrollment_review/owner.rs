@@ -11,7 +11,9 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 use crate::applicant_enrollment_bootstrap::linux::anchor::{FirstUseAnchor, ReviewWorkspace};
 #[cfg(target_os = "linux")]
-pub(crate) use consent::NamedRegistryPreparation;
+pub(crate) use consent::{FreshWritingSetup, NamedRegistryPreparation};
+#[cfg(target_os = "linux")]
+pub(super) use writing::WritingVisit;
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,6 +30,11 @@ pub(crate) enum ReviewAction {
         request: Request,
     },
     ReviewNamedNew {
+        request: Request,
+        #[serde(rename = "displayName")]
+        display_name: String,
+    },
+    ReviewNamedNewForWriting {
         request: Request,
         #[serde(rename = "displayName")]
         display_name: String,
@@ -127,6 +134,8 @@ struct Proposal {
     #[cfg(target_os = "linux")]
     presentation: Option<ApplicantReviewPresentation>,
     #[cfg(target_os = "linux")]
+    writing_requested: bool,
+    #[cfg(target_os = "linux")]
     workspace: ReviewWorkspace,
     #[cfg(target_os = "linux")]
     intent: consent::SeparateApplicantIntent,
@@ -141,6 +150,8 @@ struct CurrentReview {
     attempt: Option<Arc<Proposal>>,
     #[cfg(target_os = "linux")]
     returning: Option<returning::ReturnFlow>,
+    #[cfg(target_os = "linux")]
+    writing: writing::WritingVisits,
 }
 
 #[derive(Clone)]
@@ -155,6 +166,8 @@ impl Default for ApplicantSetupReviews {
             attempt: None,
             #[cfg(target_os = "linux")]
             returning: None,
+            #[cfg(target_os = "linux")]
+            writing: writing::WritingVisits::default(),
         })))
     }
 }
@@ -183,6 +196,7 @@ impl ApplicantSetupReviews {
             {
                 current.attempt = None;
                 current.returning = None;
+                current.writing.replace_document();
             }
         }
     }
@@ -207,6 +221,15 @@ impl ApplicantSetupReviews {
 
     pub(crate) fn confirm_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
         NamedEnrollmentResult::Held
+    }
+
+    pub(crate) fn confirm_named_with_writing(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: Uuid,
+    ) -> (NamedEnrollmentResult, Option<bool>) {
+        (NamedEnrollmentResult::Held, None)
     }
 
     pub(crate) fn check_named(&self, _: &Path, _: &Path, _: Uuid) -> NamedEnrollmentResult {
@@ -235,23 +258,31 @@ impl CurrentReview {
         workspace: Option<&Path>,
         config: Option<&Path>,
     ) -> ReviewStatus {
-        let (request, display_name) = match &action {
+        let (request, display_name, writing_requested) = match &action {
             ReviewAction::ReadGeneration => {
                 return ReviewStatus::Generation {
                     generation: self.generation,
                 };
             }
             ReviewAction::ReviewDistinctNew { request } | ReviewAction::Withdraw { request } => {
-                (*request, None)
+                (*request, None, false)
             }
             ReviewAction::ReviewNamedNew {
+                request,
+                display_name,
+            }
+            | ReviewAction::ReviewNamedNewForWriting {
                 request,
                 display_name,
             } => {
                 let Some(name) = review_display_name(display_name) else {
                     return ReviewStatus::Unavailable;
                 };
-                (*request, Some(name))
+                (
+                    *request,
+                    Some(name),
+                    matches!(&action, ReviewAction::ReviewNamedNewForWriting { .. }),
+                )
             }
         };
         if request.request_id.is_nil() || request.predecessor.is_nil() {
@@ -276,6 +307,9 @@ impl CurrentReview {
             }
             if original {
                 let p = self.proposal.as_ref().expect("matched current proposal");
+                if p.writing_requested != writing_requested {
+                    return ReviewStatus::Unavailable;
+                }
                 if !workspace.is_some_and(|location| p.workspace.is_current(location)) {
                     self.retire();
                     return ReviewStatus::Unavailable;
@@ -329,6 +363,7 @@ impl CurrentReview {
                 request,
                 operation,
                 presentation,
+                writing_requested,
                 workspace,
                 control,
             };
@@ -338,7 +373,7 @@ impl CurrentReview {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (workspace, config, display_name);
+            let _ = (workspace, config, display_name, writing_requested);
             self.retire();
             ReviewStatus::Unavailable
         }
@@ -424,6 +459,33 @@ mod tests {
     }
 
     #[test]
+    fn named_writing_review_accepts_only_the_named_review_fields() {
+        let input = serde_json::json!({
+            "action": "review_named_new_for_writing",
+            "request": {"predecessor": Uuid::new_v4(), "requestId": Uuid::new_v4()},
+            "displayName": "Synthetic applicant",
+        });
+        assert!(serde_json::from_value::<ReviewAction>(input.clone()).is_ok());
+        for field in [
+            "workspace",
+            "profile",
+            "applicantId",
+            "permission",
+            "writingPrepared",
+        ] {
+            let mut foreign = input.clone();
+            foreign[field] = serde_json::json!(true);
+            assert!(serde_json::from_value::<ReviewAction>(foreign).is_err());
+            let mut foreign_request = input.clone();
+            foreign_request["request"][field] = serde_json::json!(true);
+            assert!(serde_json::from_value::<ReviewAction>(foreign_request).is_err());
+        }
+        let mut missing = input;
+        missing.as_object_mut().unwrap().remove("displayName");
+        assert!(serde_json::from_value::<ReviewAction>(missing).is_err());
+    }
+
+    #[test]
     fn named_review_validates_the_label_before_retiring_the_current_view() {
         let reviews = ApplicantSetupReviews::default();
         let mut current = reviews.0.lock().unwrap();
@@ -474,5 +536,9 @@ mod tests {
 
 #[cfg(target_os = "linux")]
 mod consent;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use consent::local_letter_test_owner;
 #[cfg(target_os = "linux")]
 mod returning;
+#[cfg(target_os = "linux")]
+mod writing;
