@@ -61,7 +61,7 @@ class VisitBudgetTests(unittest.TestCase):
                         for step in STEPS[RESERVATION_TRANSITION + 1:TRANSITION]:
                             visit.mark(*step)
                         visit.mark("later-word-save", 1)
-                        self.assertEqual(visit.deadline, now[0] + 840)
+                        self.assertEqual(visit.deadline, now[0] + 1080)
                         self.assertEqual(trace.getvalue().encode(), wire(STEPS[:TRANSITION + 1]))
 
     def test_separate_bound_observer_without_v9_marks_has_only_original_window(self):
@@ -103,7 +103,7 @@ class VisitBudgetTests(unittest.TestCase):
                     visit.mark(*step)
                 now[0] = 100.0
                 visit.mark(*STEPS[TRANSITION])
-                now[0] += 839.0
+                now[0] += 1079.0
                 for step in STEPS[TRANSITION + 1:REORDER_TRANSITION]:
                     visit.mark(*step)
                 now[0] += 1.0
@@ -120,9 +120,9 @@ class VisitBudgetTests(unittest.TestCase):
             with progress.VisitProgress(DIGEST, source) as visit:
                 for step in STEPS[:REORDER_TRANSITION]:
                     visit.mark(*step)
-                now[0] += 839.0
+                now[0] += 1079.0
                 visit.mark(*STEPS[REORDER_TRANSITION])
-                now[0] += 1199.0
+                now[0] += 1439.0
                 for step in STEPS[REORDER_TRANSITION + 1:INTERRUPTION_TRANSITION]:
                     visit.mark(*step)
                 now[0] += 1.0
@@ -139,14 +139,14 @@ class VisitBudgetTests(unittest.TestCase):
             with progress.VisitProgress(DIGEST, source) as visit:
                 for step in STEPS[:INTERRUPTION_TRANSITION - 1]:
                     visit.mark(*step)
-                now[0] += 1199.0
+                now[0] += 1439.0
                 with self.assertRaises(ValueError):
                     visit.mark(*STEPS[INTERRUPTION_TRANSITION])
                 self.assertEqual(visit.deadline, now[0] + 1)
                 visit.mark(*STEPS[INTERRUPTION_TRANSITION - 1])
                 visit.mark(*STEPS[INTERRUPTION_TRANSITION])
-                self.assertEqual(visit.deadline, now[0] + 840)
-                now[0] += 839.0
+                self.assertEqual(visit.deadline, now[0] + 960)
+                now[0] += 959.0
                 with self.assertRaises(ValueError):
                     visit.mark(*STEPS[INTERRUPTION_TRANSITION])
                 visit._alarm()
@@ -161,12 +161,50 @@ class VisitBudgetTests(unittest.TestCase):
                     visit.complete()
         self.assertEqual(source.getvalue().encode(), wire())
 
+    def test_fixed_visit_cutoff_limits_interruptions_and_final_verification(self):
+        import visit_progress as progress
+
+        for finish_at in (4329.875, 4330.0, 4330.125):
+            with self.subTest(finish_at=finish_at):
+                source = StringIO()
+                now = [10.0]
+                with (patch.object(progress.time, "monotonic", side_effect=lambda: now[0]),
+                      patch.object(progress.signal, "setitimer") as timer):
+                    with progress.VisitProgress(DIGEST, source) as visit:
+                        boundaries = {
+                            0: (10.0, 730.0),
+                            RESERVATION_TRANSITION: (729.875, 1449.875),
+                            TRANSITION: (1449.75, 2529.75),
+                            REORDER_TRANSITION: (2529.625, 3969.625),
+                            INTERRUPTION_TRANSITION: (3969.5, 4330.0),
+                        }
+                        for index, step in enumerate(STEPS):
+                            if index in boundaries:
+                                now[0], expected = boundaries[index]
+                            if step == ("final-verification", 1):
+                                now[0] = 4329.875
+                                visit._alarm()
+                                timer.assert_called_with(progress.signal.ITIMER_REAL, 0.125)
+                            visit.mark(*step)
+                            self.assertEqual(visit.deadline, expected)
+                        now[0] = finish_at
+                        if finish_at < 4330.0:
+                            visit.complete()
+                            self.assertTrue(visit.completed)
+                        else:
+                            with self.assertRaises(progress.VisitTimeout):
+                                visit._alarm()
+                            with self.assertRaises(progress.VisitTimeout):
+                                visit.complete()
+                            self.assertFalse(visit.completed)
+                self.assertEqual(source.getvalue().encode(), wire())
+
     def test_each_budget_interrupts_a_blocking_wait(self):
         import visit_progress as progress
         for boundary, length in (("ORIGINAL_SECONDS", 1), ("RESERVATION_SECONDS", RESERVATION_TRANSITION + 1),
                                  ("LATER_SECONDS", TRANSITION + 1),
                                  ("REORDER_SECONDS", REORDER_TRANSITION + 1),
-                                 ("INTERRUPTION_SECONDS", INTERRUPTION_TRANSITION + 1)):
+                                 ("INTERRUPTION_SECONDS", INTERRUPTION_TRANSITION + 1), ("VISIT_SECONDS", 1)):
             with self.subTest(boundary=boundary), patch.object(progress, boundary, 0.05):
                 source = StringIO()
                 started = time.monotonic()

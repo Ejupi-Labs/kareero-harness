@@ -317,5 +317,48 @@ class ReservationWindowRunControls(unittest.TestCase):
                     self.assertEqual(starts, [("first-reservation", ordinal) for ordinal in range(1, 5)])
 
 
+class LaterWordWindowRunControls(unittest.TestCase):
+    def test_later_group_starts_follow_counts_histories_and_retirement(self):
+        import interrupted_reservation
+        import later_word_save
+        import reorder_during_inspection
+
+        class ReachedStart(Exception):
+            pass
+
+        transitions = (
+            ("reorder", later_word_save.COUNTS, reorder_during_inspection.COUNTS, 12, "reorder"),
+            ("interrupted-reservation", reorder_during_inspection.COUNTS,
+             interrupted_reservation.COUNTS, 24, "interrupted_reservations"),
+        )
+        for phase, completed, upcoming, histories, method in transitions:
+            for fault in (None, "completed-count", "upcoming-count", "history-count", "survivor"):
+                with self.subTest(phase=phase, fault=fault):
+                    run = object.__new__(publication.Run)
+                    run.report = dict(completed)
+                    run.report.update(dict.fromkeys(upcoming, 0))
+                    earlier_journeys = [object() for _ in range(histories)]
+                    if fault == "completed-count":
+                        run.report[next(iter(completed))] -= 1
+                    if fault == "upcoming-count":
+                        run.report[next(iter(upcoming))] += 1
+                    if fault == "history-count":
+                        earlier_journeys.pop()
+
+                    def mark(actual_phase, ordinal):
+                        run.no_actors.assert_called_once_with()
+                        self.assertEqual((actual_phase, ordinal), (phase, 1))
+                        raise ReachedStart
+
+                    run.progress = Mock()
+                    run.progress.mark.side_effect = mark
+                    run.no_actors = Mock(side_effect=(observe.Refusal("ORDINARY_RETIREMENT")
+                                                      if fault == "survivor" else None))
+                    with self.assertRaises(ReachedStart if fault is None else observe.Refusal):
+                        getattr(run, method)(earlier_journeys)
+                    if fault is not None:
+                        run.progress.mark.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
