@@ -18,7 +18,7 @@ from controlled_receiver import ControlledReceiver, Counts
 from first_poll import FirstPoll
 from installed_journey import run_visit
 from installed_window import InstalledWindow, WindowFailure, _installed_image
-from journey_protocol import JourneyFailure, accepts_diagnostic
+from journey_protocol import CommandFailure, JourneyFailure, accepts_diagnostic
 from keyboard_window import KeyboardWindow
 
 
@@ -44,6 +44,10 @@ def _step(phase, reason, *, origin=None):
         yield
     except SessionFailure:
         raise
+    except CommandFailure as error:
+        boundary = {"window": "ready", "retirement": "retirement"}.get(reason)
+        label = f"{boundary}-{error.reason}" if boundary and error.operation is not None else error.reason
+        raise SessionFailure(phase, label, origin=origin) from None
     except (WindowFailure, JourneyFailure) as error:
         raise SessionFailure(phase, error.reason, origin=origin) from None
     except Exception:
@@ -243,7 +247,7 @@ def _visit(launcher, image, digest, phase, origin, previous, receiver):
         with _step(phase, "driver", origin=origin):
             visible_references = run_visit(KeyboardWindow(desktop, before_confirm), phase, origin, previous)
         _need(armed == (phase == "kept"), phase, "confirmation")
-        with _step(phase, "retirement"):
+        with _step(phase, "retirement", origin=origin):
             desktop.close()
             retired = True
         _finish_interval(receiver, int(armed), phase)

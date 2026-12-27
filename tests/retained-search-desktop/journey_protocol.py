@@ -7,6 +7,7 @@ from typing import Protocol
 
 
 _FAILURES = frozenset({
+    "command",
     "cut", "phase", "observation", "control", "scope", "driver",
 })
 
@@ -52,14 +53,45 @@ _ENTRY_CUTS["direct-panta"] = frozenset((("opportunities", "preview"), ("opportu
 NATIVE_FAILURES = frozenset(f"native-{detail}" for detail in (
     "missing", "change", "owner", "text", "label", "limit", "read",
 ))
+COMMAND_OPERATIONS = frozenset({
+    "active", "active-before-tab", "active-after-tab", "raw-focus",
+    "enumerate", "geometry", "activate", "resize", "tab", "key", "text", "close",
+})
+def _command_failures(operations):
+    return frozenset(f"cmd-{operation}-{outcome}" for operation in operations
+                     for outcome in ("timeout", "launch", "exit", "output"))
+
+
+_COMMAND_READS = {"active", "enumerate", "geometry"}
+_COMMAND_KEYS = {"key", "tab", "active-before-tab", "active-after-tab"}
+_FIRST_ACTIONS = {"goal-old-start", "goal-open"}
+
+
+def _task_command_failures(task, details):
+    operations = set(_COMMAND_READS)
+    if details in (_ACTION, _VALUE):
+        operations.update(_COMMAND_KEYS)
+    if details == _VALUE:
+        operations.add("text")
+    if task in _FIRST_ACTIONS:
+        operations.add("raw-focus")
+    return _command_failures(operations)
+
+
 _DIAGNOSTICS = {
     f"{task}-{detail}": _ENTRY_CUTS.get(task, _ALL_CUTS)
     & frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
-    for phases, details, tasks in _TASKS for task in tasks for detail in details | NATIVE_FAILURES
+    for phases, details, tasks in _TASKS for task in tasks
+    for detail in details | NATIVE_FAILURES | _task_command_failures(task, details)
 }
 _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
 })
+_DIAGNOSTICS.update({reason: _ALL_CUTS for reason in _command_failures(COMMAND_OPERATIONS)})
+_DIAGNOSTICS.update({f"ready-{reason}": _ALL_CUTS for reason in
+                     _command_failures(_COMMAND_READS | {"activate", "resize"})})
+_DIAGNOSTICS.update({f"retirement-{reason}": _ALL_CUTS for reason in
+                     _command_failures({"active", "enumerate", "close"})})
 _FIRST_REACH = frozenset({
     "document-absent", "document-owner", "keyboard-owner", "focus-lost", "focus-repeat",
     "target-changed", "target-unusable", "tab-limit",
@@ -82,7 +114,7 @@ def accepts_diagnostic(phase: str, reason: str, origin: str | None) -> bool:
 def checked_task(task, check, *args, **kwargs):
     try:
         return check(*args, **kwargs)
-    except NativeReadFailure as error:
+    except (CommandFailure, NativeReadFailure) as error:
         reason = f"{task}-{error.reason}"
         if reason not in _DIAGNOSTICS:
             raise
@@ -100,6 +132,14 @@ class JourneyFailure(RuntimeError):
     def __init__(self, reason: str):
         self.reason = reason if reason in _FAILURES or reason in _DIAGNOSTICS else "driver"
         super().__init__(self.reason)
+
+
+class CommandFailure(JourneyFailure):
+    def __init__(self, operation: str, outcome: str):
+        self.operation = operation if operation in COMMAND_OPERATIONS else None
+        self.outcome = outcome if outcome in ("timeout", "launch", "exit", "output") else None
+        super().__init__(f"cmd-{self.operation}-{self.outcome}"
+                         if self.operation is not None and self.outcome is not None else "command")
 
 
 class NativeReadFailure(JourneyFailure):

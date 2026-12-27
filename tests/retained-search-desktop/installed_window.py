@@ -11,7 +11,7 @@ import stat
 import subprocess
 from time import monotonic, sleep
 
-from journey_protocol import JourneyFailure, NATIVE_FAILURES, NativeReadFailure
+from journey_protocol import CommandFailure, JourneyFailure, NATIVE_FAILURES, NativeReadFailure
 from keyboard_window import AccessibleRow
 
 
@@ -60,11 +60,35 @@ def _require(condition, reason):
         raise WindowFailure(reason) from None
 
 
+_COMMAND_OPERATION = {
+    ("xdotool", "getactivewindow"): "active",
+    ("xdotool", "getwindowfocus"): "raw-focus",
+    ("xdotool", "key"): "key",
+    ("xdotool", "type"): "text",
+    ("wmctrl", "-lp"): "enumerate",
+    ("wmctrl", "-ia"): "activate",
+    ("wmctrl", "-ir"): "resize",
+    ("wmctrl", "-ic"): "close",
+    ("xwininfo", "-id"): "geometry",
+}
+
+
 @_closed("command")
 def _command(*arguments: str) -> bytes:
-    result = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=4, check=False)
-    _require(result.returncode == 0 and len(result.stdout) <= 65536, "command")
+    operation = _COMMAND_OPERATION.get(arguments[:2], "")
+    if arguments == ("xdotool", "key", "--clearmodifiers", "Tab"):
+        operation = "tab"
+    try:
+        result = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=4, check=False)
+    except subprocess.TimeoutExpired:
+        raise CommandFailure(operation, "timeout") from None
+    except OSError:
+        raise CommandFailure(operation, "launch") from None
+    if result.returncode != 0:
+        raise CommandFailure(operation, "exit")
+    if len(result.stdout) > 65536:
+        raise CommandFailure(operation, "output")
     return result.stdout
 
 
@@ -432,19 +456,34 @@ class InstalledWindow:
         self._guard()
         return bool(re.fullmatch(rb"[0-9]{1,10}", focused)) and int(focused) == self._xid
 
+    @staticmethod
+    def _tab_boundary(check: Callable[[], object], operation: str):
+        try:
+            return check()
+        except CommandFailure as error:
+            if error.operation == "active":
+                raise CommandFailure(operation, error.outcome) from None
+            raise
+
     @_closed("native-owner")
     def keyboard_entry_tab(self, before_input: Callable[[], None]) -> None:
-        _require(self.keyboard_owner(), "native-owner")
+        _require(self._tab_boundary(self.keyboard_owner, "active-before-tab"), "native-owner")
         before_input()
         _command("xdotool", "key", "--clearmodifiers", "Tab")
-        self._guard()
+        self._tab_boundary(self._guard, "active-after-tab")
 
     @_closed("input")
     def key(self, key: str) -> None:
         _require(key in _KEYS, "input")
-        self._guard()
+        if key == "Tab":
+            self._tab_boundary(self._guard, "active-before-tab")
+        else:
+            self._guard()
         _command("xdotool", "key", "--clearmodifiers", key)
-        self._guard()
+        if key == "Tab":
+            self._tab_boundary(self._guard, "active-after-tab")
+        else:
+            self._guard()
 
     @_closed("input")
     def type_text(self, value: str) -> None:
