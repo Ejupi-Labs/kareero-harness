@@ -20,6 +20,7 @@
     "allow-check-saved-campaign-cv-inspection",
     "allow-setup-saved-campaign-cv-inspection",
     "allow-saved-campaign-cv-passages",
+    "allow-read-saved-campaign-cv-pages",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

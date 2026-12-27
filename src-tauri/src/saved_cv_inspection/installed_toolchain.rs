@@ -19,7 +19,10 @@ use std::{
     },
 };
 
-#[cfg(all(target_arch = "aarch64", feature = "cv-inspection-workspace"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
 mod fedora;
 
 const MAX_MEMBER: u64 = 64 * 1024 * 1024;
@@ -376,7 +379,10 @@ impl Selection {
         Ok(())
     }
 
-    #[cfg(all(target_arch = "aarch64", feature = "cv-inspection-workspace"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     pub(crate) fn installed() -> io::Result<Self> {
         let mut selected =
             Self::recognize(open_system_root()?, 0, &fedora::MANIFEST, fedora::POLICY)?;

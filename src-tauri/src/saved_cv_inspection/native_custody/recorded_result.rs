@@ -2,16 +2,18 @@
 use super::*;
 use crate::saved_cv_inspection::{
     contract::{PageSet, TextEvidence},
-    controlled_render::RetainedEvidence,
+    recorded_artifacts::retained::Evidence as RetainedEvidence,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 
 pub(super) const RESULT_LEAF: &CStr = c"saved-cv-inspection-result";
+#[cfg(test)]
 const ATTEMPT: &CStr = c"attempt";
 const RESULT: &CStr = c"result.json";
-const PAGES: &CStr = c"pages";
 const MAX_ENVELOPE: usize = 1024 * 1024;
+#[cfg(test)]
 pub(crate) struct PagePublication<'a> {
     pub(crate) staging: &'a File,
     pub(crate) attempt: &'a File,
@@ -55,10 +57,12 @@ fn validate_content(
         .checked()
 }
 
+#[cfg(test)]
 pub(super) fn arrival(mask: u32, cookie: u32) -> bool {
     mask == (libc::IN_MOVED_TO | libc::IN_ISDIR) && cookie != 0
 }
 
+#[cfg(test)]
 fn departure(mask: u32, cookie: u32, paired: u32, name: &[u8]) -> bool {
     mask == (libc::IN_MOVED_FROM | libc::IN_ISDIR)
         && cookie != 0
@@ -66,6 +70,7 @@ fn departure(mask: u32, cookie: u32, paired: u32, name: &[u8]) -> bool {
         && name == ATTEMPT.to_bytes()
 }
 
+#[cfg(test)]
 fn rename_attempt(staging: &File, destination: &File) -> Result<()> {
     // Both names are fixed and supplied by the already guarded parent descriptors.
     require(
@@ -81,6 +86,7 @@ fn rename_attempt(staging: &File, destination: &File) -> Result<()> {
     )
 }
 
+#[cfg(test)]
 fn retain(
     child: &Child<'_>,
     request: &PagePublication<'_>,
@@ -199,6 +205,7 @@ pub(super) fn read_result(
 
 /// Binds the exclusively moved result to the original claimed row. The parent
 /// still owns the original account locks and must check their release.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "The original custody and renderer evidence are separate authorities"

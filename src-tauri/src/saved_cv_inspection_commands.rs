@@ -2,6 +2,8 @@
 
 #[path = "saved_cv_inspection_consent.rs"]
 mod consent;
+#[path = "saved_cv_page_commands.rs"]
+mod pages;
 #[path = "saved_cv_passage_commands.rs"]
 pub(crate) mod passage_actions;
 
@@ -57,6 +59,11 @@ pub(crate) enum Reply {
     },
     Recorded {
         binding: Box<SavedBinding>,
+    },
+    PagesAvailable {
+        binding: Box<SavedBinding>,
+        view_id: Uuid,
+        reservation_digest: String,
     },
     Prepared {
         binding: Box<SavedBinding>,
@@ -211,7 +218,10 @@ impl Selected {
     }
 
     async fn check(self: Arc<Self>) -> Result<Reply, Reason> {
-        let record = self.read(None).await?;
+        self.report(self.read(None).await?)
+    }
+
+    fn report(&self, record: Record) -> Result<Reply, Reason> {
         let binding = Box::new(record.binding);
         match record.state {
             Status::SetupAvailable if workspace_name(&self.workspace).is_some() => {
@@ -362,6 +372,7 @@ pub(crate) async fn inspect_request(
     setup: bool,
     input: &Value,
 ) -> Reply {
+    let discovery = (!setup).then(|| pages::parse_check(input)).flatten();
     let (action, reference) = if setup {
         let Some((action, reference)) = parse_action(input) else {
             return Reply::Unconfirmed {
@@ -369,6 +380,8 @@ pub(crate) async fn inspect_request(
             };
         };
         (Some(action), reference)
+    } else if let Some((_, reference)) = discovery {
+        (None, reference)
     } else {
         (None, input)
     };
@@ -378,7 +391,17 @@ pub(crate) async fn inspect_request(
     };
     let result = match action {
         Some(action) => selected.setup(offers, action).await,
-        None => selected.check().await,
+        None => match discovery {
+            Some((request, reference)) => {
+                pages::discover(selected, &offers.pages, request, reference).await
+            }
+            None => {
+                offers
+                    .pages
+                    .clear_current(&selected.entries, &selected.owner);
+                selected.check().await
+            }
+        },
     };
     result.unwrap_or_else(|reason| Reply::Unconfirmed { reason })
 }
@@ -421,6 +444,26 @@ pub(crate) async fn setup_saved_campaign_cv_inspection<R: Runtime>(
     offers: State<'_, Arc<Offers>>,
 ) -> Result<Reply, ()> {
     Ok(invoke(window, request, &entries, &offers, true).await)
+}
+
+#[tauri::command]
+pub(crate) async fn read_saved_campaign_cv_pages<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+    entries: State<'_, Arc<Entries>>,
+    offers: State<'_, Arc<Offers>>,
+) -> Result<Option<Value>, ()> {
+    let Some(input) = super::saved_cv_reference_input(request.body()) else {
+        return Ok(None);
+    };
+    Ok(pages::request(
+        || super::root(window.app_handle()).ok(),
+        window.label(),
+        &entries,
+        &offers,
+        input,
+    )
+    .await)
 }
 
 #[tauri::command]

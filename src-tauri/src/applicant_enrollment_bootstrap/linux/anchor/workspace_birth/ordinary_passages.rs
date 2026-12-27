@@ -16,11 +16,19 @@ use crate::{
     },
 };
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
 #[path = "ordinary_saved_pages.rs"]
 mod saved_pages;
 #[cfg(all(test, target_arch = "aarch64"))]
 pub(crate) use saved_pages::{SavedPages, read_selected_page};
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
+pub(crate) use saved_pages::{has_saved_pages, read_installed_page};
 
 pub(crate) struct Reading {
     pub record: Record,

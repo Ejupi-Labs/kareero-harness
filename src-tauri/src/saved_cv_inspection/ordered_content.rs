@@ -471,14 +471,7 @@ impl VerifiedPageCoverage {
     }
 }
 
-pub fn page_manifest_digest(pages: &PageSet) -> Hash {
-    evidence_digest(&(
-        &pages.key.attempt_id,
-        &pages.key.output_digest,
-        &pages.render,
-        &pages.pages,
-    ))
-}
+pub use super::contract::page_manifest_digest;
 
 pub fn verified_page_coverage(
     document: &OrderedDocument,

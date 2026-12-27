@@ -29,11 +29,19 @@ pub(in crate::saved_cv_inspection::native_custody) mod publication;
 mod launch;
 pub(crate) use launch::{LaunchConfiguration, claim_recorded_child};
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
 #[path = "recorded_result.rs"]
 mod pages;
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
+pub(crate) use pages::read_recorded_page_child;
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use pages::{PagePublication, publish_recorded_pages_child, read_recorded_page_child};
+pub(crate) use pages::{PagePublication, publish_recorded_pages_child};
 
 const LOCK: &CStr = c"saved-cv-inspection.lock";
 
@@ -55,7 +63,10 @@ struct Child<'a> {
     publishing: Cell<bool>,
     launch_events: Cell<publication::LaunchEvents>,
     launching: Cell<bool>,
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     result_present: Cell<bool>,
     #[cfg(all(test, target_arch = "aarch64"))]
     result_moving: Cell<bool>,
@@ -161,7 +172,10 @@ impl Child<'_> {
             if self.launch_events.get() != publication::LaunchEvents::Absent {
                 leaves.push(publication::LAUNCH_WITNESS.to_str().checked()?);
             }
-            #[cfg(all(test, target_arch = "aarch64"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                any(test, feature = "cv-inspection-workspace")
+            ))]
             if self.result_present.get() {
                 leaves.push(pages::RESULT_LEAF.to_str().checked()?);
             }
@@ -246,7 +260,10 @@ fn with_child_for_read<T>(
                         &root,
                         publication::LAUNCH_WITNESS.to_str().checked()?,
                     );
-                #[cfg(all(test, target_arch = "aarch64"))]
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    any(test, feature = "cv-inspection-workspace")
+                ))]
                 let result = claimed
                     && !super::super::leaf_absent(&root, pages::RESULT_LEAF.to_str().checked()?);
                 let child = Child {
@@ -270,7 +287,10 @@ fn with_child_for_read<T>(
                     }),
                     publishing: Cell::new(false),
                     launching: Cell::new(false),
-                    #[cfg(all(test, target_arch = "aarch64"))]
+                    #[cfg(all(
+                        target_arch = "aarch64",
+                        any(test, feature = "cv-inspection-workspace")
+                    ))]
                     result_present: Cell::new(result),
                     #[cfg(all(test, target_arch = "aarch64"))]
                     result_moving: Cell::new(false),
@@ -486,7 +506,10 @@ pub(crate) struct RecordedReservation {
     claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) passages: InspectionPassageEvidence,
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     result: Option<pages::ResultEnvelope>,
 }
 
@@ -499,19 +522,28 @@ impl RecordedReservation {
         self.claim.is_some()
     }
 
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     pub(crate) fn has_verified_result(&self) -> bool {
         self.result.is_some()
     }
 
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     pub(crate) fn verified_text(
         &self,
     ) -> Option<&crate::saved_cv_inspection::contract::TextEvidence> {
         self.result.as_ref().map(|result| &result.text)
     }
 
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     pub(crate) fn verified_pages(&self) -> Option<&crate::saved_cv_inspection::contract::PageSet> {
         self.result.as_ref().map(|result| &result.pages)
     }
@@ -583,9 +615,15 @@ fn read_recorded_ledger(
             }
             None => require(child.launch_events.get() == publication::LaunchEvents::Absent)?,
         }
-        #[cfg(not(all(test, target_arch = "aarch64")))]
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            any(test, feature = "cv-inspection-workspace")
+        )))]
         require(publication.result.is_none())?;
-        #[cfg(all(test, target_arch = "aarch64"))]
+        #[cfg(all(
+            target_arch = "aarch64",
+            any(test, feature = "cv-inspection-workspace")
+        ))]
         let result = match &publication.result {
             Some(result) => {
                 require(child.result_present.get())?;
@@ -619,7 +657,10 @@ fn read_recorded_ledger(
             claim: publication.claim,
             #[cfg(all(test, target_arch = "aarch64"))]
             passages: evidence,
-            #[cfg(all(test, target_arch = "aarch64"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                any(test, feature = "cv-inspection-workspace")
+            ))]
             result,
         })
     })();

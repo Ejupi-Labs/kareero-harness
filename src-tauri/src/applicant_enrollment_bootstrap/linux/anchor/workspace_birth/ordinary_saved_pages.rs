@@ -2,11 +2,12 @@
 use super::*;
 use crate::saved_cv_inspection::{
     contract::{PageKey, PageSet, TextEvidence},
-    native_custody::{
-        PagePublication, RecordedReservation, publish_recorded_pages_child,
-        read_recorded_page_child,
-    },
+    installed_toolchain::Selection,
+    native_custody::{RecordedReservation, read_recorded_page_child},
 };
+
+#[cfg(test)]
+use crate::saved_cv_inspection::native_custody::{PagePublication, publish_recorded_pages_child};
 
 fn recorded(seal: &ParentSeal) -> Result<RecordedReservation, Unconfirmed> {
     let released = seal.released.lock().map_err(|_| Unconfirmed)?;
@@ -75,6 +76,7 @@ fn with_original<T>(
     Ok(value)
 }
 
+#[cfg(test)]
 impl LaunchPermit {
     /// Consume the only authority after the decoder has released its handles.
     pub(crate) fn commit_pages(
@@ -141,6 +143,7 @@ pub(crate) struct SavedPages<'a> {
 }
 
 impl<'a> SavedPages<'a> {
+    #[cfg(test)]
     pub(crate) fn open(
         root: &'a Path,
         lookup: &'a Lookup,
@@ -148,11 +151,27 @@ impl<'a> SavedPages<'a> {
         configuration: &LaunchConfiguration<'_>,
         current: &dyn Fn() -> bool,
     ) -> Result<Self, Unconfirmed> {
+        Self::open_verified(
+            root,
+            lookup,
+            binding,
+            &|reservation| configuration.confirms(reservation),
+            current,
+        )
+    }
+
+    fn open_verified(
+        root: &'a Path,
+        lookup: &'a Lookup,
+        binding: &SavedBinding,
+        configuration: &dyn Fn(&AdmissionReservation) -> bool,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Self, Unconfirmed> {
         require(current())?;
         let first = check(root, lookup, current).map_err(|_| Unconfirmed)?;
         require(first.state == Status::Recorded && first.binding == *binding)?;
         let record = recorded(&first.seal)?;
-        require(record.has_verified_result() && configuration.confirms(record.reservation()))?;
+        require(record.has_verified_result() && configuration(record.reservation()))?;
         let seal = selected(root, lookup, &first.seal, &record, current)?;
         require(first.seal.current() && current())?;
         Ok(Self {
@@ -175,14 +194,28 @@ impl<'a> SavedPages<'a> {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn page(
         &self,
         key: &PageKey,
         configuration: &LaunchConfiguration<'_>,
         current: &dyn Fn() -> bool,
     ) -> Result<(Vec<u8>, String), Unconfirmed> {
+        self.page_verified(
+            key,
+            &|reservation| configuration.confirms(reservation),
+            current,
+        )
+    }
+
+    fn page_verified(
+        &self,
+        key: &PageKey,
+        configuration: &dyn Fn(&AdmissionReservation) -> bool,
+        current: &dyn Fn() -> bool,
+    ) -> Result<(Vec<u8>, String), Unconfirmed> {
         let (reservation, _, pages) = self.metadata(current)?;
-        require(pages.contains(key) && configuration.confirms(reservation))?;
+        require(pages.contains(key) && configuration(reservation))?;
         let bytes = with_original(
             self.root,
             self.lookup,
@@ -214,7 +247,7 @@ impl<'a> SavedPages<'a> {
         require(
             self.seal.current()
                 && fresh.current()
-                && configuration.confirms(reservation)
+                && configuration(reservation)
                 && sha256(&bytes.0) == key.image_digest
                 && sha256(bytes.1.as_bytes()) == key.text_digest
                 && current(),
@@ -226,11 +259,79 @@ impl<'a> SavedPages<'a> {
 /// Passive exchange for a disposable display. The owner chooses the entry
 /// before accepting a request, so even the other valid entry for this file
 /// cannot be substituted during a visit.
+#[cfg(test)]
 pub(crate) fn read_selected_page(
     root: &Path,
     owner: &Lookup,
     query: &serde_json::Value,
     configuration: &LaunchConfiguration<'_>,
+    current: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    read_verified_page(
+        root,
+        owner,
+        query,
+        &|reservation| configuration.confirms(reservation),
+        current,
+    )
+}
+
+fn installed_configuration(selection: &Selection, reservation: &AdmissionReservation) -> bool {
+    selection
+        .verified_configuration()
+        .is_ok_and(|digest| digest == reservation.requested_configuration.as_str())
+}
+
+/// A proved recorded absence needs no tools. Only a complete result needs
+/// the exact independently selected installed configuration.
+pub(crate) fn has_saved_pages(seal: &ParentSeal) -> Result<bool, Unconfirmed> {
+    require(seal.current())?;
+    let result = {
+        let released = seal.released.lock().map_err(|_| Unconfirmed)?;
+        let CheckEvidence::Settled(SettledInspection::Recorded(record)) = &released.evidence else {
+            return Err(Unconfirmed);
+        };
+        require(record.reservation().request.binding == seal.binding)?;
+        record.has_verified_result().then(|| (**record).clone())
+    };
+    let Some(record) = result else {
+        require(seal.current())?;
+        return Ok(false);
+    };
+    require(record.is_launch_claimed())?;
+    let selection = Selection::installed().map_err(|_| Unconfirmed)?;
+    require(installed_configuration(&selection, record.reservation()) && seal.current())?;
+    Ok(true)
+}
+
+pub(crate) fn read_installed_page(
+    root: &Path,
+    lookup: &Lookup,
+    query: &serde_json::Value,
+    current: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    let selected = std::cell::OnceCell::new();
+    let configuration = |reservation: &AdmissionReservation| {
+        if selected.get().is_none() {
+            let Ok(profile) = Selection::installed() else {
+                return false;
+            };
+            if selected.set(profile).is_err() {
+                return false;
+            }
+        }
+        selected
+            .get()
+            .is_some_and(|profile| installed_configuration(profile, reservation))
+    };
+    read_verified_page(root, lookup, query, &configuration, current)
+}
+
+fn read_verified_page(
+    root: &Path,
+    owner: &Lookup,
+    query: &serde_json::Value,
+    configuration: &dyn Fn(&AdmissionReservation) -> bool,
     current: &dyn Fn() -> bool,
 ) -> Option<serde_json::Value> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -263,7 +364,7 @@ pub(crate) fn read_selected_page(
         "page" => Some(serde_json::from_value(query.get("page")?.clone()).ok()?),
         _ => return None,
     };
-    let reader = SavedPages::open(root, &lookup, &binding, configuration, current).ok()?;
+    let reader = SavedPages::open_verified(root, &lookup, &binding, configuration, current).ok()?;
     let (reservation, text, pages) = reader.metadata(current).ok()?;
     let receipt = reservation.continuation().ok()?;
     if receipt.request.binding != binding
@@ -290,7 +391,7 @@ pub(crate) fn read_selected_page(
         {
             return None;
         }
-        let (png, selectable) = reader.page(&key, configuration, current).ok()?;
+        let (png, selectable) = reader.page_verified(&key, configuration, current).ok()?;
         // The worker decoded the whole PNG before committing this exact
         // image digest. Bind its pixel dimensions again before disclosure.
         if !(45..=32 * 1024 * 1024).contains(&png.len())
@@ -315,6 +416,9 @@ pub(crate) fn read_selected_page(
             "requestedConfiguration":receipt.requested_configuration,
             "reservationDigest":digest,"textEvidence":text,"pages":pages})
     };
+    if !configuration(reservation) {
+        return None;
+    }
     reader.metadata(current).ok()?;
-    (configuration.confirms(reservation) && current()).then_some(answer)
+    current().then_some(answer)
 }

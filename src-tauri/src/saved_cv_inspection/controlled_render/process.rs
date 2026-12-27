@@ -6,12 +6,12 @@ use crate::contract::{Cleanup, EndReason, sha256};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CString, OsStr},
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
-            fs::{FileExt, MetadataExt, OpenOptionsExt},
+            fs::{FileExt, MetadataExt},
             process::CommandExt,
         },
     },
@@ -190,39 +190,9 @@ pub(super) fn decoder_library_digest() -> &'static str {
     TOOLS[12].1
 }
 
-pub(super) fn digest(path: &Path, limit: u64) -> io::Result<String> {
-    let mut file = open_bounded(path, limit)?;
-    let mut hash = Sha256::new();
-    if io::copy(&mut (&mut file).take(limit + 1), &mut hash)? > limit {
-        return Err(io::Error::other("artifact exceeds bound"));
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
-
-pub(super) fn open_bounded(path: &Path, limit: u64) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
-        return Err(io::Error::other(
-            "expected bounded unlinked-from-peers regular artifact",
-        ));
-    }
-    Ok(file)
-}
-
-pub(super) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    open_bounded(path, limit)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(io::Error::other("artifact exceeds bound"));
-    }
-    Ok(bytes)
-}
+pub(super) use super::super::recorded_artifacts::{
+    digest_file as digest, open_bounded, read_bounded,
+};
 
 const FONT_LIMIT: u64 = 4 * 1024 * 1024;
 

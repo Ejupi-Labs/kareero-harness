@@ -654,3 +654,16 @@ pub enum AdmissionResult {
         reason: UnresolvedReason,
     },
 }
+
+// The same canonical digest binds the ordered decoder output and a cold page read.
+pub fn page_manifest_digest(pages: &PageSet) -> Hash {
+    sha256(
+        &serde_json::to_vec(&(
+            &pages.key.attempt_id,
+            &pages.key.output_digest,
+            &pages.render,
+            &pages.pages,
+        ))
+        .expect("serializable page evidence"),
+    )
+}

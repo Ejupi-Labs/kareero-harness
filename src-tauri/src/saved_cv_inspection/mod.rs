@@ -24,3 +24,10 @@ mod installed_toolchain_tests;
     )
 ))]
 pub(crate) mod installed_toolchain;
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
+mod recorded_artifacts;

@@ -3,6 +3,7 @@ use super::{
     pdf::{Pdf, WORKER_PDF},
     process::{self, FONTS, Tool},
 };
+use crate::saved_cv_inspection::recorded_artifacts::is_raster;
 use crate::{
     contract::{EndReason, PageEvidence, PageKey, PageSet, sha256},
     ordered_content::{Boundary, DecodedOutput, DecodedPage, OrderedDocument, Segment},
@@ -258,14 +259,6 @@ pub(super) fn decode(
         font_members,
         raster_failure,
     })
-}
-
-pub(super) fn is_raster(leaf: &str) -> bool {
-    leaf.starts_with("page-") && leaf.ends_with(".png")
-}
-
-pub(super) fn raster_member(leaf: &str) -> bool {
-    is_raster(leaf) || matches!(leaf, "raster.stdout" | "raster.stderr" | "raster.settled")
 }
 
 fn geometry(value: &str, count: usize) -> Result<Vec<Geometry>, Failure> {
