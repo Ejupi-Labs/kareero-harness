@@ -82,8 +82,15 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const policy = element('p', `Revision ${scope.revision}${runLimit} · expires ${expires}`);
   if (activityGoal) policy.className = 'campaign-policy';
   root.append(policy, notice, refresh, body, back);
+  const entryFocus = doc.activeElement;
+  const entryFocusVersion = focusVersion;
   host.replaceChildren(root);
-  heading.focus();
+  if (!activityGoal) {
+    heading.focus();
+  } else if (root.isConnected && !doc.hidden && doc.hasFocus() && doc.activeElement === entryFocus
+      && focusVersion === entryFocusVersion && doc.getSelection()?.isCollapsed !== false) {
+    focusWorkspaceControl(heading);
+  }
 
   async function perform(task: () => Promise<string>, errorText: string, pause?: HTMLButtonElement) {
     if (busy || !active) return;
