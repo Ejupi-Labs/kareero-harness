@@ -61,6 +61,7 @@ class BoundQualificationTests(unittest.TestCase):
             dict(trace=TRACE), dict(trace=claim_trace), dict(trace=TRACE + claim_trace + claim_trace),
             dict(trace=TRACE + claim_trace.replace(IMAGE.encode(), b"b" * 64, 1)),
             dict(cleanup="unconfirmed"), dict(status=1), dict(status=124), dict(raw=encode(PASS)),
+            dict(raw=encode({**claim, "cleanup": 1})),
             dict(raw=encode({**claim, "counts": {**counts, "conversions": 1}})),
             dict(raw=encode({**claim, "counts": {**counts, "permitsConsumed": True}})),
             dict(raw=encode({**claim, "confirmedPassages": {**PASS, "tree": HEAD}})),
@@ -73,6 +74,30 @@ class BoundQualificationTests(unittest.TestCase):
                 self.assertFalse(result["cleanup"])
                 self.assertNotIn("counts", result)
                 self.assertNotIn("confirmedPassages", result)
+
+    def test_launch_selector_preserves_original_deadline_after_partial_passage_visit(self):
+        from bound_receipt import VISIT_DEADLINE, deadline_trace
+        from finish_bound_visit import evaluate, evaluate_claim
+
+        trace = b"".join(TRACE.splitlines(keepends=True)[:3]) + deadline_trace(IMAGE, VISIT_DEADLINE)
+        failed = {key: value for key, value in PASS.items() if key != "counts"}
+        failed.update(outcome="INCOMPLETE", lastStep=STEPS[2], cleanup=False, refusal=VISIT_DEADLINE)
+        inputs = dict(revision=HEAD, tree=TREE, executable=IMAGE, trace=trace, raw=encode(failed),
+                      status=124, cleanup="confirmed")
+        self.assertEqual(evaluate(**inputs), failed)
+        self.assertEqual(evaluate_claim(**inputs), failed)
+
+    def test_launch_hold_reads_materials_owner_markers_before_payload(self):
+        from unittest.mock import Mock, call
+        from bound_launch_claim import expect_claim_hold
+
+        actor = Mock()
+        expect_claim_hold(actor, "a" * 64, "b" * 64, lambda: None)
+        self.assertEqual(actor.mock_calls, [
+            call.reply(),
+            call.materials("HELD"),
+            call.payload("launch-before-witness", "a" * 64, "b" * 64),
+        ])
 
     def test_word_launch_carriers_join_only_the_exact_completed_row(self):
         import bound_launch_claim as claim
