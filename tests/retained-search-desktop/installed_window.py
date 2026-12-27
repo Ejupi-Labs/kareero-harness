@@ -39,7 +39,7 @@ class WindowFailure(JourneyFailure):
         RuntimeError.__init__(self, self.reason)
 
 
-def _closed(reason, *, label_detail=None):
+def _closed(reason):
     def decorate(function):
         @wraps(function)
         def guarded(*args, **kwargs):
@@ -48,8 +48,6 @@ def _closed(reason, *, label_detail=None):
             except JourneyFailure:
                 raise
             except Exception:
-                if label_detail is not None:
-                    raise NativeReadFailure(reason, label_detail=label_detail) from None
                 _require(False, reason)
         return guarded
     return decorate
@@ -240,21 +238,45 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
     def owned(node):
         _require(node is not None and belongs(node.get_process_id()), "native-owner")
 
-    def require_label(condition, detail):
-        if not condition:
-            raise NativeReadFailure("native-label", label_detail=detail) from None
+    def source_class(role):
+        if role == "check box":
+            return "checkbox"
+        if role in ("heading", "article"):
+            return role
+        if role in ("landmark", "section", "panel"):
+            return "region"
+        if role in ("push button", "button", "entry", "combo box", "radio button"):
+            return "control"
+        return "other"
 
-    @_closed("native-label", label_detail="bridge")
-    def label_target(node):
+    def require_label(condition, detail, source, issue):
+        if not condition:
+            raise NativeReadFailure("native-label", label_detail=detail,
+                                    label_source=source, label_issue=issue) from None
+
+    def label_bridge(check):
+        @wraps(check)
+        def guarded(source, *args):
+            try:
+                return check(source, *args)
+            except JourneyFailure:
+                raise
+            except Exception:
+                raise NativeReadFailure("native-label", label_detail="bridge",
+                                        label_source=source, label_issue="interface") from None
+        return guarded
+
+    @label_bridge
+    def label_target(source, node):
         target = None
         relations = node.getRelationSet()
-        require_label(len(relations) <= 32, "cardinality")
+        require_label(len(relations) <= 32, "cardinality", source, "relation-count")
         for relation in relations:
             if relation.getRelationType() != library.RELATION_LABELLED_BY:
                 continue
-            require_label(target is None, "duplicate")
+            require_label(target is None, "duplicate", source, "relation-duplicate")
             count = relation.getNTargets()
-            require_label(type(count) is int and count == 1, "cardinality")
+            require_label(type(count) is int and count == 1, "cardinality", source, "relation-count")
             target = relation.getTarget(0)
             owned(target)
         return target
@@ -264,38 +286,39 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
     children = {}
     label_text_roles = {"label", "static", "text", "paragraph"}
 
-    def current(row):
+    def current(source, row):
         path = row["path"]
         for depth in range(len(path)):
             _require(monotonic() < deadline, "native-limit")
             parent = by_path[path[:depth]]["identity"]
             node = parent[path[depth]]
             owned(node)
-            require_label(node == by_path[path[:depth + 1]]["identity"], "conflict")
+            require_label(node == by_path[path[:depth + 1]]["identity"], "conflict", source, "owner")
         state = row["identity"].getState()
         require_label(not (hasattr(library, "STATE_DEFUNCT") and state.contains(library.STATE_DEFUNCT)),
-                      "conflict")
+                      "conflict", source, "state")
         for flag in ("VISIBLE", "SHOWING"):
             if hasattr(library, f"STATE_{flag}"):
                 require_label(state.contains(getattr(library, f"STATE_{flag}")) == (flag in row["states"]),
-                              "conflict")
+                              "conflict", source, "state")
 
-    def literal(name, value):
-        require_label("\ufffc" not in name and "\ufffc" not in value, "literal")
-        require_label(not name or not value or name == value, "conflict")
+    def literal(source, name, value):
+        require_label("\ufffc" not in name and "\ufffc" not in value, "literal", source, "nonliteral")
+        require_label(not name or not value or name == value, "conflict", source, "name-mismatch")
         return name or value
 
-    @_closed("native-label", label_detail="bridge")
-    def resolve_label(row, target):
+    @label_bridge
+    def resolve_label(source, row, target):
         _require(monotonic() < deadline, "native-limit")
         matches = [candidate for candidate in rows if candidate["identity"] == target]
-        require_label(len(matches) == 1, "conflict")
-        require_label(sum(candidate["identity"] == row["identity"] for candidate in rows) == 1, "conflict")
+        require_label(len(matches) == 1, "conflict", source, "target-binding")
+        require_label(sum(candidate["identity"] == row["identity"] for candidate in rows) == 1, "conflict", source, "source-binding")
         label, = matches
-        require_label(label is not row and label["role"] in label_text_roles | {"heading"}
-                      and "EDITABLE" not in label["states"], "conflict")
-        current(row)
-        current(label)
+        require_label(label is not row, "conflict", source, "target-binding")
+        require_label(label["role"] in label_text_roles | {"heading"}, "conflict", source, "target-role")
+        require_label("EDITABLE" not in label["states"], "conflict", source, "target-editable")
+        current(source, row)
+        current(source, label)
         owned(target)
 
         direct = children.get(label["path"], ())
@@ -303,41 +326,42 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
                          and label["role"] in label_text_roles)
         required_states = row["states"] & {"VISIBLE", "SHOWING"}
         if row["role"] == "check box" and "VISIBLE" in required_states:
-            require_label("VISIBLE" in label["states"], "conflict")
+            require_label("VISIBLE" in label["states"], "conflict", source, "visibility")
         text = label["text"]
         marker = wraps_control and "\ufffc" in text
         if marker:
-            require_label(text.count("\ufffc") == 1, "conflict")
-        value = literal(label["name"], "" if marker else text)
+            require_label(text.count("\ufffc") == 1, "conflict", source, "nonliteral")
+        value = literal(source, label["name"], "" if marker else text)
         # A wrapping label contributes its own text and at most one literal leaf.
         # The checkbox is identified by its exact scanned path and contributes no text.
         others = [child for child in direct if not wraps_control or child["path"] != row["path"]]
-        require_label(len(others) <= 1, "conflict")
+        require_label(len(others) <= 1, "conflict", source, "child-count")
         if others:
             child, = others
             require_label(child["role"] in label_text_roles and "EDITABLE" not in child["states"]
-                          and not children.get(child["path"]), "conflict")
-            require_label(required_states <= child["states"] and required_states <= label["states"], "conflict")
-            current(child)
-            extra = literal(child["name"], child["text"])
-            require_label(extra, "literal")
-            require_label(not value or extra == value, "conflict")
+                          and not children.get(child["path"]), "conflict", source, "child-shape")
+            require_label(required_states <= child["states"] and required_states <= label["states"],
+                          "conflict", source, "visibility")
+            current(source, child)
+            extra = literal(source, child["name"], child["text"])
+            require_label(extra, "literal", source, "missing-text")
+            require_label(not value or extra == value, "conflict", source, "name-mismatch")
             value = extra
         if marker:
             before, after = (part.strip() for part in text.split("\ufffc"))
             if before or after:
                 # The marker stands for the checkbox. The remaining text
                 # corroborates the static leaf or the wrapper's own Name.
-                require_label(value, "conflict")
+                require_label(value, "conflict", source, "missing-text")
                 child_before_control = bool(others and others[0]["path"][-1] < row["path"][-1])
                 expected = (value, "") if child_before_control else ("", value)
-                require_label((before, after) == expected, "conflict")
+                require_label((before, after) == expected, "conflict", source, "name-mismatch")
         count = target.childCount
         _require(type(count) is int and 0 <= count <= 480, "native-limit")
-        require_label(count == len(direct), "conflict")
+        require_label(count == len(direct), "conflict", source, "child-count")
 
-        require_label(value, "literal")
-        require_label(not row["name"] or row["name"] == value, "conflict")
+        require_label(value, "literal", source, "missing-text")
+        require_label(not row["name"] or row["name"] == value, "conflict", source, "name-mismatch")
         return value, label["path"]
 
     def scan(node, path, ancestors):
@@ -359,7 +383,7 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
             rect = (extents.x, extents.y, extents.width, extents.height)
             _require(all(type(value) is int and abs(value) <= 2**31 for value in rect), "native-read")
         content = _node_text(node, role, interfaces, states)
-        related = label_target(node)
+        related = label_target(source_class(role), node)
         row = dict(path=path, role=role, name=name, text=content, states=states, identity=node,
                    rect=rect, labelled_by=None, xml_roles=_xml_roles(node))
         rows.append(row)
@@ -378,7 +402,7 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
 
     scan(frame, (), ())
     for row, related in label_targets:
-        row["labelled_by"], row["label_path"] = resolve_label(row, related)
+        row["labelled_by"], row["label_path"] = resolve_label(source_class(row["role"]), row, related)
     _require(monotonic() < deadline, "native-limit")
     return rows
 

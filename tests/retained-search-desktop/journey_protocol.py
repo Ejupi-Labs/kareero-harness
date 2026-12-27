@@ -96,6 +96,17 @@ _DIAGNOSTICS.update({
 })
 _LABEL_DETAILS = frozenset({"bridge", "cardinality", "duplicate", "literal", "conflict"})
 _LABEL_TASKS = frozenset({"search-heading", "search-terms", "search-internship", "search-keep"})
+_AGENT_LABEL_SOURCES = frozenset({"checkbox", "heading", "article", "region", "control", "other"})
+_AGENT_LABEL_ISSUES = frozenset({
+    "relation-count", "relation-duplicate", "target-binding", "source-binding",
+    "target-role", "target-editable", "owner", "state", "nonliteral", "name-mismatch",
+    "child-count", "child-shape", "visibility", "missing-text", "interface",
+})
+_DIAGNOSTICS.update({
+    f"agent-heading-native-label-{source}-{issue}": _AGENT_CUTS
+    for source in _AGENT_LABEL_SOURCES for issue in _AGENT_LABEL_ISSUES
+})
+
 _DIAGNOSTICS.update({
     f"{task}-native-label-{detail}": frozenset((origin, phase) for origin in _ORIGINS for phase in _REVIEW)
     for task in _LABEL_TASKS for detail in _LABEL_DETAILS
@@ -129,8 +140,11 @@ def checked_task(task, check, *args, **kwargs):
         return check(*args, **kwargs)
     except (CommandFailure, NativeReadFailure) as error:
         reason = f"{task}-{error.reason}"
-        if task in _LABEL_TASKS and isinstance(error, NativeReadFailure) and error.label_detail:
-            reason += f"-{error.label_detail}"
+        if isinstance(error, NativeReadFailure):
+            if task == "agent-heading" and error.label_source and error.label_issue:
+                reason += f"-{error.label_source}-{error.label_issue}"
+            elif task in _LABEL_TASKS and error.label_detail:
+                reason += f"-{error.label_detail}"
         if reason not in _DIAGNOSTICS:
             raise
         raise JourneyFailure(reason) from None
@@ -158,8 +172,13 @@ class CommandFailure(JourneyFailure):
 
 
 class NativeReadFailure(JourneyFailure):
-    def __init__(self, reason: str, *, label_detail: str | None = None):
+    def __init__(self, reason: str, *, label_detail: str | None = None,
+                 label_source: str | None = None, label_issue: str | None = None):
         self.label_detail = label_detail if reason == "native-label" and label_detail in _LABEL_DETAILS else None
+        known = (reason == "native-label" and isinstance(label_source, str) and label_source in _AGENT_LABEL_SOURCES
+                 and isinstance(label_issue, str) and label_issue in _AGENT_LABEL_ISSUES)
+        self.label_source = label_source if known else None
+        self.label_issue = label_issue if known else None
         super().__init__(reason if reason in NATIVE_FAILURES else "native-read")
 
     @property
