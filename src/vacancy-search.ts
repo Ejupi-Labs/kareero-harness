@@ -65,6 +65,8 @@ const unresolvedReasons: Record<UnresolvedReason, string> = {
 type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
 const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
+let searchFormSequence = 0;
+
 type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
 
 export function mountVacancySearch(
@@ -351,6 +353,7 @@ export function mountVacancySearch(
   }
   function drawBrief(parent: HTMLElement) {
     const form = el('form', undefined, 'panta-fields');
+    const formId = 'panta-search-' + ++searchFormSequence;
     const terms = el('input');
     terms.type = 'text'; terms.required = true; terms.maxLength = 200; terms.value = brief.terms;
     terms.autocomplete = 'off'; terms.name = 'terms'; terms.id = 'vacancy-terms';
@@ -385,13 +388,19 @@ export function mountVacancySearch(
       physical_ch: geography.physical_ch, remote_ch_eligible: geography.remote_ch_eligible, multi_country_ch: geography.multi_country_ch,
     }, brief.location);
     const filters = el('div', undefined, 'vacancy-filters'); filters.append(region.wrap, loc.wrap);
-    const internship = el('input'); internship.type = 'checkbox'; internship.checked = brief.internshipOnly;
-    const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
+    const internship = el('input');
+    internship.type = 'checkbox';
+    internship.id = formId + '-internships';
+    internship.checked = brief.internshipOnly;
+    const typeLabel = el('label', 'Internships only');
+    typeLabel.htmlFor = internship.id;
+    const typeChoice = el('div', undefined, 'vacancy-check');
+    typeChoice.append(internship, typeLabel);
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
     termProposals?.dispose();
-    form.append(field, filters, typeLabel);
-    const keep = retained?.optIn(form);
+    form.append(field, filters, typeChoice);
+    const keep = retained?.optIn(form, formId);
     form.append(actions(submit, action('Keep working locally', () => localHome())));
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('keydown', event => {

@@ -124,18 +124,21 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     return button('Back to search', () => backToSearch());
   }
 
-  function optIn(parent: HTMLElement) {
+  function optIn(parent: HTMLFormElement, formId: string) {
     const choice = tag('div', '', 'retained-choice');
-    const label = tag('label', '', 'vacancy-check');
+    const row = tag('div', '', 'vacancy-check');
     const input = tag('input');
     input.type = 'checkbox';
+    input.id = formId + '-retain';
     input.name = 'retain';
     input.disabled = true;
+    const label = tag('label', 'Keep this search on this device');
+    label.htmlFor = input.id;
     const explanation = tag('p', '', 'supporting');
-    explanation.id = 'retain-search-policy';
+    explanation.id = formId + '-retain-policy';
     input.setAttribute('aria-describedby', explanation.id);
-    label.append(input, 'Keep this search on this device');
-    choice.append(label, explanation);
+    row.append(input, label);
+    choice.append(row, explanation);
     parent.append(choice);
     let allowed = false;
     function inspect() {
@@ -143,13 +146,13 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       allowed = false;
       input.checked = false;
       input.disabled = true;
-      label.hidden = true;
+      row.hidden = true;
       explanation.textContent = 'Checking whether searches can be kept on this device…';
       const settle = (kind?: History) => {
         if (!live || current !== historyVersion || !host.contains(choice)) return;
         const preserve = measureWorkspaceFocus(choice);
         allowed = kind === 'fresh' || kind === 'protected';
-        label.hidden = !allowed;
+        row.hidden = !allowed;
         input.disabled = !allowed;
         explanation.textContent = kind === 'ordinary'
           ? 'Keeping searches requires a history upgrade. You can still search without keeping the results.'
