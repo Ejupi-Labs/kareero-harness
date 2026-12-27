@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+
+from installed_inbox_check import CheckFailure
 import unittest
 from unittest.mock import Mock, patch
 
@@ -16,7 +18,7 @@ STAMP = "2026-10-05T12:00:00Z"
 
 def row(name, role, states=VISIBLE, **fields):
     return {"name": name, "text": "", "role": role, "states": states,
-            "description": "", "rect": (10, 10, 80, 20), **fields}
+            "rect": (10, 10, 80, 20), **fields}
 
 
 class TodayControls(unittest.TestCase):
@@ -25,7 +27,8 @@ class TodayControls(unittest.TestCase):
             row("Saved work", "heading"),
             row("Browser inbox", "push button", ACTION | ({"FOCUSED"} if focused else set())),
             row("Check for a listing sent to this device. You choose whether to link it to a goal.", "paragraph"),
-            row("Listings", "push button", ACTION),
+            row("Listings", "push button", ACTION,
+                description="Enter a vacancy or link one to a goal."),
             row("Enter a vacancy or link one to a goal.", "paragraph"),
         ]
 
@@ -52,6 +55,23 @@ class TodayControls(unittest.TestCase):
         rows[1]["states"] = ACTION
         self.assertFalse(predicate(rows))
 
+    def test_replaced_focused_inbox_does_not_authorize_return(self):
+        rows = self.today()
+        rows[1]["description"] = rows[2]["name"]
+        rows[1]["native_button"] = object()
+        window = Mock()
+        window.focus.return_value = dict(rows[1], native_button=object())
+        window.snapshot.return_value = rows
+        window.client.return_value = (0, 0, 960, 700)
+        dispatched = []
+        def key(name, reason, *, before_dispatch):
+            before_dispatch()
+            dispatched.append(name)
+        window.key.side_effect = key
+        with self.assertRaises(CheckFailure):
+            journey.press(window, "Browser inbox", journey.BUTTONS, "today-inbox", journey.today_inbox)
+        self.assertEqual(dispatched, [])
+
     def test_browser_and_manual_shelves_are_distinct_and_exact(self):
         browser = row("From your browser, 1 linked", "toggle button", ACTION)
         manual = row("Entered manually, No manually entered listings linked to this goal.", "toggle button", ACTION)
@@ -65,7 +85,81 @@ class TodayControls(unittest.TestCase):
                                               earlier=False), (empty, manual))
 
 
+    def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
+        for fault in (None, "capture", "duplicate-action"):
+            with self.subTest(fault=fault):
+                name = (f"{journey.PREPARE} for {journey.TITLE}, from your browser, "
+                        f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
+                browser = row(journey.ODOO_GROUP, "push button", ACTION | {"COLLAPSED"},
+                              native_button=object())
+                manual = row(journey.MANUAL_EMPTY, "toggle button", ACTION | {"COLLAPSED"},
+                             native_button=object())
+                rows = [row(journey.GOAL, "heading"), browser, manual]
+                dispatched = []
+                window = Mock()
+                window.client.return_value = (0, 0, 960, 700)
+                window.snapshot.return_value = rows
+
+                def wait(predicate, reason):
+                    if not predicate(rows):
+                        raise CheckFailure(reason)
+                    return rows
+
+                def focus(name, *_):
+                    for candidate in (browser, manual):
+                        candidate["states"].discard("FOCUSED")
+                    selected = next(candidate for candidate in (browser, manual) if candidate["name"] == name)
+                    selected["states"].add("FOCUSED")
+                    return selected
+
+                def key(key_name, reason, *, before_dispatch):
+                    before_dispatch()
+                    self.assertEqual(key_name, "Return")
+                    selected = next(candidate for candidate in (browser, manual) if "FOCUSED" in candidate["states"])
+                    dispatched.append(selected["name"])
+                    selected["states"].remove("COLLAPSED")
+                    selected["states"].add("EXPANDED")
+                    if selected is manual:
+                        rows.append(row(journey.MANUAL_BODY, "paragraph"))
+                    else:
+                        rows.extend([row(journey.TITLE, "heading"), row(name, "push button", ACTION)])
+                        rows.extend(row(value, "paragraph") for value in (
+                            journey.EMPLOYER, journey.ADDRESS, journey.EXCERPT, journey.ODOO_SOURCE,
+                            STAMP if fault != "capture" else "2026-10-05T12:01:00Z",
+                        ))
+                        if fault == "duplicate-action":
+                            rows.append(row(name, "push button", ACTION))
+
+                window.wait.side_effect = wait
+                window.focus.side_effect = focus
+                window.key.side_effect = key
+                if fault is None:
+                    journey.reopen_original_listing(window, STAMP)
+                    window.observe.assert_called_once()
+                else:
+                    with self.assertRaises(CheckFailure) as raised:
+                        journey.reopen_original_listing(window, STAMP)
+                    self.assertEqual(raised.exception.reason, "today-linked-evidence")
+                    window.observe.assert_not_called()
+                self.assertEqual(dispatched, [journey.MANUAL_EMPTY, journey.ODOO_GROUP])
+
+
 class FourVisitControls(unittest.TestCase):
+    def test_cleanup_refusal_preserves_first_failure_with_fixed_flag(self):
+        @contextmanager
+        def manager():
+            try:
+                yield
+            finally:
+                raise CheckFailure("firefox-fixture-cleanup")
+
+        receipt = {}
+        with self.assertRaises(CheckFailure) as raised:
+            with journey.preserve_failure(manager(), receipt):
+                raise CheckFailure("today-inbox")
+        self.assertEqual(raised.exception.reason, "today-inbox")
+        self.assertEqual(receipt, {"cleanupIncomplete": True})
+
     def test_closed_record_ownership_and_no_newer_shortcut(self):
         calls = []
         windows = [Mock() for _ in range(4)]
