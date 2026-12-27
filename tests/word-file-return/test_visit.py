@@ -64,6 +64,9 @@ class JourneyTests(unittest.TestCase):
                      visit.RECOVERY):
             self.assertIn(term, recovery)
         save = visit.save_decision('target', 'Reviewed revision 2. File not yet saved.')
+        self.assertIn('data-cv-text', save)
+        self.assertIn('reviewed-revision', save)
+        self.assertNotIn('data-cv-focus', save)
         for term in ('aria-labelledby', 'campaign-cv-save-document', 'campaign-cv-reviewed-revision',
                      'inView(description)', 'unobscured(button)', 'outlineWidth', 'scrollWidth'):
             self.assertIn(term, save)

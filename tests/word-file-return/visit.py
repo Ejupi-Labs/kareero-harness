@@ -191,7 +191,7 @@ FILE_ID = '00000000-0000-4000-8000-000000000851'
 RECOVERY = 'This file save is unconfirmed. Check this file save for its receipt.'
 PENDING = 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.'
 RETAINED = 'Revision 2. Check the original file save.'
-EDITOR = '#main-content .campaign-cv-editor'
+REVIEWED = '[data-cv-text="reviewed-revision"]'
 
 
 def by_focus(key, title=None):
@@ -229,7 +229,7 @@ def decision(button, text):
 def save_decision(button, text):
     return f"""(() => {{
       const button = {button};
-      const description = one('[data-cv-focus="reviewed-revision"]', {json.dumps(text)});
+      const description = one({json.dumps(REVIEWED)}, {json.dumps(text)});
       if (!ready(button) || !focused(button) || !unobscured(button) || !shown(description) || !inView(description) ||
           button.parentElement !== description.parentElement || button.id !== 'campaign-cv-save-document' ||
           description.id !== 'campaign-cv-reviewed-revision' ||
@@ -290,7 +290,7 @@ def visit(ui, phase, pointer):
         ui.phase('review')
         activate(ui, by_focus('present-file', 'Review CV file'), 'review', guard=initial, pointer=pointer)
         reviewed = review_state(phase, 1, 0, 0, 'none', key)
-        wait(ui, both(reviewed, exact('[data-cv-focus="reviewed-revision"]', 'Reviewed revision 2. File not yet saved.')), 'review')
+        wait(ui, both(reviewed, exact(REVIEWED, 'Reviewed revision 2. File not yet saved.')), 'review')
         frame(ui, 'reviewed', reviewed)
         save = by_focus('save-file', 'Save this document')
         focus(ui, save, 'save', guard=reviewed, exact_edges=True)

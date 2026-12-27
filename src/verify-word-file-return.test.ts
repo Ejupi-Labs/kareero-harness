@@ -122,14 +122,23 @@ async function visit(phase: Phase) {
     expect(state()).toMatchObject({ phase, failed: false, draftReads: 2, reviews: 0, saves: 0, checks: 0 });
     if (phase === 'direct') {
       await press('Review CV file', cv('present-file'));
-      await read(cv('reviewed-revision'), 'Reviewed revision 2. File not yet saved.');
+      const note = await read('[data-cv-text="reviewed-revision"]', 'Reviewed revision 2. File not yet saved.');
+      const submit = await read(cv('save-file'), 'Save this document');
+      expect(note.id).toBe('campaign-cv-reviewed-revision');
+      expect(submit.id).toBe('campaign-cv-save-document');
+      expect(submit.getAttribute('aria-labelledby')).toBe(submit.id + ' ' + note.id);
+      expect(submit.parentElement).toBe(note.parentElement);
       await press('Save this document', cv('save-file'));
-      await read(cv('file-check'), 'Check this file save');
+      const check = await read(cv('file-check'), 'Check this file save');
+      expect(check.getAttribute('aria-describedby')).toBe('campaign-cv-file-recovery-status');
       expect(root.textContent).toContain('This file save is unconfirmed. Check this file save for its receipt.');
       expect(state()).toMatchObject({ failed: false, reviews: 1, saves: 1, checks: 0, outcome: 'save-unknown' });
     } else {
       await read(cv('file-held'), 'CV file save unconfirmed');
       expect(root.textContent).toContain('An earlier file save is unconfirmed.');
+      const check = await read(cv('file-check'), 'Check this file save');
+      expect(check.getAttribute('aria-describedby')).toBe('campaign-cv-file-recovery-status');
+      await read('#campaign-cv-file-recovery-status', 'Revision 2. Check the original file save.');
       await press('Check this file save', cv('file-check'));
       const saved = await read(cv('file-saved'));
       expect(saved.textContent).toContain('CV variant.docx');
