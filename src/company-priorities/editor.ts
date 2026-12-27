@@ -1,12 +1,12 @@
 import { focusWorkspaceControl } from '../workspace-focus';
-import { button, describeJudgment, describePassage, directionLabel, el, importanceLabel, label, option, scoped } from './presentation';
+import { button, describeJudgment, describePassage, directionLabel, el, importanceLabel, includesScope, label, option, scoped } from './presentation';
 import type {
-  Criterion, CriterionDraft, Direction, Importance, JudgmentView, OfficialView, PriorityChange, PrioritySource,
+  Criterion, CriterionDraft, Direction, Importance, JudgmentView, OfficialView, PriorityChange, PrioritySource, PriorityView,
 } from './types';
 
 export type EditorIntent =
   | { kind: 'criteria'; criteria: Criterion[] }
-  | { kind: 'add'; criteria: Criterion[] }
+  | { kind: 'add'; criteria: Criterion[]; scope: string }
   | { kind: 'correct' | 'withdraw'; judgment: JudgmentView; criterion: Criterion };
 
 export interface PriorityEditor {
@@ -14,6 +14,7 @@ export interface PriorityEditor {
   heading: HTMLHeadingElement;
   submit: HTMLButtonElement;
   onChange(handler: () => void): void;
+  reconcile(view: PriorityView): boolean;
 }
 
 function field(doc: Document, type: string, value: string, maxLength?: number) {
@@ -47,7 +48,7 @@ export function createEditor(doc: Document, intent: EditorIntent, official: Offi
   const heading = el(doc, 'h4', name);
   heading.tabIndex = -1;
   form.append(heading);
-  const read = intent.kind === 'criteria'
+  const fields = intent.kind === 'criteria'
     ? criteriaFields(form, intent.criteria, () => changed())
     : statementFields(form, intent, official);
   const submit = button(doc, 'Review changes', () => {}, true);
@@ -61,17 +62,18 @@ export function createEditor(doc: Document, intent: EditorIntent, official: Offi
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (submit.disabled || submit.getAttribute('aria-disabled') === 'true') return;
-    const value = read();
+    const value = fields.read();
     if (typeof value === 'string') hooks.invalid(value);
     else hooks.review(value, submit);
   });
-  return { element: form, heading, submit, onChange(handler) { changed = handler; } };
+  return { element: form, heading, submit, reconcile: fields.reconcile, onChange(handler) { changed = handler; } };
 }
 
 function criteriaFields(form: HTMLFormElement, current: Criterion[], changed: () => void) {
   const doc = form.ownerDocument;
   const list = el(doc, 'div');
   const blank = (): CriterionDraft => ({ text: '', team: null, importance: 1 });
+  let baseline = current;
   let rows: CriterionDraft[] = current.length ? current.map(item => ({ ...item })) : [blank()];
   let read = () => rows;
   const add = button(doc, 'Add priority', () => {
@@ -82,6 +84,7 @@ function criteriaFields(form: HTMLFormElement, current: Criterion[], changed: ()
     changed();
   });
   form.append(el(doc, 'p', 'Priorities apply to all followed companies in this goal.'),
+    el(doc, 'p', 'Importance sets the weight of an answer: 1 Useful, 2 Important, 3 Essential to investigate.'),
     el(doc, 'p', 'Changing wording or scope asks a new question. Changing only importance keeps applicable evidence.'),
     list, add);
 
@@ -98,7 +101,7 @@ function criteriaFields(form: HTMLFormElement, current: Criterion[], changed: ()
       const team = field(doc, 'text', row.team ?? '');
       const teamField = label(doc, `Team name ${number}`, team);
       const weight = el(doc, 'select');
-      ([1, 2, 3] as const).forEach(n => weight.append(option(doc, importanceLabel[n], String(n))));
+      ([1, 2, 3] as const).forEach(n => weight.append(option(doc, `${n} · ${importanceLabel[n]}`, String(n))));
       weight.value = String(row.importance);
       const sync = () => { teamField.hidden = scope.value === 'general'; };
       scope.addEventListener('change', sync);
@@ -139,13 +142,21 @@ function criteriaFields(form: HTMLFormElement, current: Criterion[], changed: ()
   }
 
   draw();
-  return (): PriorityChange | string => {
-    const criteria = read();
-    if (criteria.some(row => !row.text.trim() || !scalarLimit(row.text, 160)
-      || (row.team !== null && (!row.team.trim() || !scalarLimit(row.team, 80))))) {
-      return 'Enter a priority of up to 160 characters and a name for each team scope.';
-    }
-    return { kind: 'criteria', criteria };
+  return {
+    reconcile(view: PriorityView) {
+      baseline = view.assessment.criteria.map(item => item.criterion);
+      return true;
+    },
+    read(): PriorityChange | string {
+      const criteria = read().map(({ id, ...row }) =>
+        id !== undefined && baseline.some(original => original.id === id) ? { ...row, id } : row);
+      if (criteria.length === 0 && baseline.length === 0) return 'Add at least one priority before the first save.';
+      if (criteria.some(row => !row.text.trim() || !scalarLimit(row.text, 160)
+        || (row.team !== null && (!row.team.trim() || !scalarLimit(row.team, 80))))) {
+        return 'Enter a priority of up to 160 characters and a name for each team scope.';
+      }
+      return { kind: 'criteria', criteria };
+    },
   };
 }
 
@@ -154,14 +165,22 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   if (intent.kind === 'withdraw') {
     form.append(el(doc, 'p', `Withdraw the statement for ${intent.criterion.text} · ${scoped(intent.criterion.team)}.`),
       el(doc, 'p', 'The original statement remains in history.'), describeJudgment(doc, intent.judgment));
-    return (): PriorityChange => ({ kind: 'withdraw', judgment: intent.judgment.id });
+    return {
+      reconcile: (view: PriorityView) => originalStatement(view, intent.criterion, intent.judgment),
+      read: (): PriorityChange => ({ kind: 'withdraw', judgment: intent.judgment.id }),
+    };
   }
 
   const original = intent.kind === 'correct' ? intent.judgment : null;
   const initial = original?.official ? null : original?.passage;
-  const criteria = intent.kind === 'add' ? intent.criteria : [intent.criterion];
+  let criteria = intent.kind === 'add' ? intent.criteria : [intent.criterion];
   const criterion = el(doc, 'select');
-  for (const item of criteria) criterion.append(option(doc, `${item.text} · ${scoped(item.team)}`, item.id));
+  function criterionOptions(selected: string) {
+    criterion.replaceChildren(option(doc, 'Choose criterion', ''));
+    for (const item of criteria) criterion.append(option(doc, `${item.text} · ${scoped(item.team)}`, item.id));
+    criterion.value = criteria.some(item => item.id === selected) ? selected : '';
+  }
+  criterionOptions(original?.criterion ?? '');
   criterion.disabled = original !== null;
   const direction = el(doc, 'select');
   direction.append(option(doc, 'Choose direction', ''),
@@ -186,7 +205,7 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
     label(doc, 'Public HTTPS citation', url), label(doc, 'Quotation', quote),
     label(doc, 'Consulted on', accessed), label(doc, 'Published on (optional)', published), teamLabel);
   const observed = el(doc, 'div');
-  if (official) observed.append(describePassage(doc, official.passage, true));
+
   form.append(label(doc, 'Criterion', criterion), label(doc, 'Direction', direction), eligibility,
     label(doc, 'Evidence source', source), attribution, observed);
 
@@ -205,21 +224,23 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
       : 'The saved official observation is unavailable for this review.';
   }
 
-  function sourceChoices(preferred = source.value) {
-    source.replaceChildren(option(doc, 'Personal quotation', 'personal'));
+  function sourceChoices(preferred: string) {
+    source.replaceChildren(option(doc, 'Choose evidence source', ''), option(doc, 'Personal quotation', 'personal'));
     if (canUseOfficial()) source.append(option(doc, 'Saved official observation', 'official'));
-    source.value = preferred === 'official' && canUseOfficial() ? 'official' : 'personal';
+    source.value = preferred === 'official' && !canUseOfficial() ? '' : preferred;
+    observed.replaceChildren();
+    if (official) observed.append(describePassage(doc, official.passage, true));
     sourceFields();
   }
 
   sourceChoices(original?.official ? 'official' : 'personal');
   criterion.addEventListener('change', () => {
     team.value = '';
-    sourceChoices();
+    sourceChoices(source.value === 'official' ? '' : 'personal');
   });
   source.addEventListener('change', sourceFields);
 
-  return (): PriorityChange | string => {
+  function read(): PriorityChange | string {
     const item = selected();
     if (!item) return 'Choose a saved criterion.';
     if (direction.value !== 'supports' && direction.value !== 'opposes') return 'Choose the direction of the evidence.';
@@ -227,6 +248,7 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
     let evidence: PrioritySource;
     if (source.value === 'official' && canUseOfficial()) evidence = { kind: 'official' };
     else {
+      if (source.value !== 'personal') return 'Choose the evidence source again before reviewing.';
       const passage = {
         description: description.value, sourceType: sourceType.value, url: url.value,
         quote: quote.value, accessed: accessed.value, published: published.value || null,
@@ -251,5 +273,38 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
     return original
       ? { kind: 'correct', judgment: original.id, direction: choice, source: evidence }
       : { kind: 'add', criterion: item.id, direction: choice, source: evidence };
+  }
+  return {
+    read,
+    reconcile(view: PriorityView) {
+      if (intent.kind === 'correct' && !originalStatement(view, intent.criterion, intent.judgment)) return false;
+      const previous = selected();
+      const differentSource = !sameOfficial(official, view.official);
+      official = view.official;
+      if (intent.kind === 'add') {
+        criteria = view.assessment.criteria.map(item => item.criterion)
+          .filter(item => includesScope(intent.scope, item.team));
+      }
+      const retained = previous && criteria.find(item =>
+        item.id === previous.id && item.text === previous.text && item.team === previous.team);
+      criterionOptions(retained?.id ?? '');
+      sourceChoices(differentSource && source.value === 'official' ? '' : source.value);
+      return true;
+    },
   };
+}
+
+function originalStatement(view: PriorityView, criterion: Criterion, judgment: JudgmentView) {
+  return view.assessment.criteria.some(item => item.criterion.id === criterion.id
+    && item.criterion.text === criterion.text && item.criterion.team === criterion.team
+    && item.judgments.some(statement => statement.id === judgment.id && statement.status === 'active'));
+}
+
+export function sameOfficial(original: OfficialView | null, current: OfficialView | null) {
+  if (!original || !current) return original === current;
+  return original.observedAt === current.observedAt && original.outcome === current.outcome
+    && Object.keys(original.passage).every(key => {
+      const field = key as keyof OfficialView['passage'];
+      return original.passage[field] === current.passage[field];
+    });
 }

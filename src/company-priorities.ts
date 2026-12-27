@@ -1,9 +1,9 @@
 import './company-priorities.css';
 import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
-import { createEditor, type EditorIntent, type PriorityEditor } from './company-priorities/editor';
+import { createEditor, sameOfficial, type EditorIntent, type PriorityEditor } from './company-priorities/editor';
 import {
   button, describeAssessment, describeComparison, describeHistory, describeJudgment, describeOfficial, describePassage,
-  directionLabel, el, importanceLabel, label, option, scoped,
+  directionLabel, el, importanceLabel, includesScope, label, option, scoped,
 } from './company-priorities/presentation';
 import type {
   CompanyPrioritiesPort, PriorityChange, PriorityOutcome, PriorityReview, PriorityView,
@@ -60,6 +60,7 @@ export function mountCompanyPriorities(options: Options) {
   let restoreEditor = () => {};
   let scope = 'all';
   const reviewSlot = el(doc, 'div');
+  const draftRecovery = el(doc, 'div');
   const decision = el(doc, 'div');
   const status = el(doc, 'p');
   status.setAttribute('role', 'status');
@@ -118,6 +119,7 @@ export function mountCompanyPriorities(options: Options) {
     screen = next;
     content.replaceChildren();
     reviewSlot.replaceChildren();
+    draftRecovery.replaceChildren();
     decision.replaceChildren();
   }
 
@@ -145,9 +147,9 @@ export function mountCompanyPriorities(options: Options) {
       const teams = new Set(currentView.assessment.criteria.map(result => result.criterion.team)
         .filter((team): team is string => team !== null));
       select.append(option(doc, 'All priorities', 'all'), option(doc, 'General', 'general'));
-      for (const team of teams) select.append(option(doc, team, 'team:' + team));
+      for (const team of teams) select.append(option(doc, scoped(team), 'team:' + team));
       if (scope.startsWith('team:') && !teams.has(scope.slice(5))) {
-        select.append(option(doc, scope.slice(5) + ' (no current priorities)', scope));
+        select.append(option(doc, scoped(scope.slice(5)) + ' · No current priorities', scope));
       }
       select.value = scope;
 
@@ -157,19 +159,25 @@ export function mountCompanyPriorities(options: Options) {
         tools.prepend(button(doc, 'Set priorities', () => {
           edit({ kind: 'criteria', criteria: currentView.assessment.criteria.map(item => item.criterion) });
         }));
-        if (currentView.assessment.criteria.length > 0) tools.append(button(doc, 'Record evidence', () => {
-          edit({ kind: 'add', criteria: currentView.assessment.criteria.map(item => item.criterion) });
-        }));
+        const record = button(doc, 'Record evidence', () => {
+          const criteria = currentView.assessment.criteria.map(item => item.criterion)
+            .filter(item => includesScope(scope, item.team));
+          if (criteria.length) edit({ kind: 'add', criteria, scope });
+        });
+        record.dataset.recordEvidence = '';
+        tools.append(record);
       }
 
       const details = el(doc, 'div');
       function draw() {
+        const record = tools.querySelector<HTMLButtonElement>('[data-record-evidence]');
+        if (record) record.hidden = !currentView.assessment.criteria.some(item => includesScope(scope, item.criterion.team));
         details.replaceChildren(describeAssessment(doc, currentView.assessment, {
           scope, actions: pending ? undefined : (judgment, result, index) => {
             const correct = button(doc, 'Correct statement', () => edit({ kind: 'correct', judgment, criterion: result.criterion }));
-            correct.setAttribute('aria-label', `Correct statement ${index + 1} for ${result.criterion.text}`);
+            correct.setAttribute('aria-label', `Correct statement ${index + 1} for ${result.criterion.text} · ${scoped(result.criterion.team)}`);
             const withdraw = button(doc, 'Withdraw statement', () => edit({ kind: 'withdraw', judgment, criterion: result.criterion }));
-            withdraw.setAttribute('aria-label', `Withdraw statement ${index + 1} for ${result.criterion.text}`);
+            withdraw.setAttribute('aria-label', `Withdraw statement ${index + 1} for ${result.criterion.text} · ${scoped(result.criterion.team)}`);
             return toolbar(correct, withdraw);
           },
         }));
@@ -180,7 +188,11 @@ export function mountCompanyPriorities(options: Options) {
         draw();
       });
       draw();
-      content.append(titleNode, tools, label(doc, 'View priorities', select), details);
+      content.append(titleNode);
+      if (currentView.assessment.criteriaRevision === 0) {
+        content.append(el(doc, 'p', 'Set priorities, then Record evidence for each question. Use Compare followed companies to decide where to look next.'));
+      }
+      content.append(tools, label(doc, 'View priorities', select), details);
       if (currentView.official) content.append(describeOfficial(doc, currentView.official));
     } else if (!active) {
       const retry = button(doc, 'Read current priorities', () => { void read(retry); });
@@ -246,7 +258,9 @@ export function mountCompanyPriorities(options: Options) {
     recovery.replaceChildren();
     if (!pending) return;
     recovery.append(el(doc, 'p', 'A save needs confirmation. Check the original operation before starting another change.'));
-    recovery.append(button(doc, 'Check save', () => { void check(); }, true));
+    const trigger = button(doc, 'Check save', () => { void check(); }, true);
+    recovery.append(trigger);
+    return trigger;
   }
 
   async function read(trigger?: HTMLButtonElement) {
@@ -259,14 +273,32 @@ export function mountCompanyPriorities(options: Options) {
       const result = await api.read();
       if (!stop(token)) return;
       trigger?.removeAttribute('aria-disabled');
-      view = result;
       pending = result.pendingRequestId ?? pending;
       if (pending) submitted.add(pending);
+      showRecovery();
+      if (screen === 'edit' && editor && view) {
+        if (pending) {
+          editor.submit.disabled = true;
+          tell('The save is unconfirmed.');
+          return;
+        }
+        if (result.assessment.criteriaRevision !== view.assessment.criteriaRevision
+          || result.assessment.evidenceRevision !== view.assessment.evidenceRevision
+          || !sameOfficial(view.official, result.official)) {
+          showReconciliation(result);
+          return;
+        }
+        needsRead = false;
+        view = result;
+        if (trigger && doc.activeElement === trigger) trigger.setAttribute('aria-disabled', 'true');
+        else draftRecovery.replaceChildren();
+        tell('');
+        return;
+      }
+      view = result;
       needsRead = false;
       tell(pending ? 'The save is unconfirmed.' : '');
-      showRecovery();
-      if (screen !== 'edit') showCurrent(restore?.());
-      else if (editor) editor.submit.disabled = !!pending;
+      showCurrent(restore?.());
     } catch {
       if (!stop(token)) return;
       trigger?.removeAttribute('aria-disabled');
@@ -296,7 +328,7 @@ export function mountCompanyPriorities(options: Options) {
         tell('The draft changed. Review it again before saving.');
       }
     });
-    content.append(editor.element, reviewSlot);
+    content.append(editor.element, draftRecovery, reviewSlot);
     tell('');
     focus(editor.heading);
   }
@@ -339,10 +371,54 @@ export function mountCompanyPriorities(options: Options) {
   }
 
   function ensureReread() {
-    if (reviewSlot.querySelector('[data-priorities-reread]')) return;
+    const existing = draftRecovery.querySelector<HTMLButtonElement>('[data-priorities-reread]');
+    if (existing) {
+      existing.removeAttribute('aria-disabled');
+      return existing;
+    }
     const trigger = button(doc, 'Read current priorities', () => { void read(trigger); });
     trigger.dataset.prioritiesReread = '';
-    reviewSlot.append(trigger);
+    draftRecovery.append(trigger);
+    return trigger;
+  }
+
+  function showReconciliation(current: PriorityView) {
+    needsRead = true;
+    const original = editor;
+    const previous = view;
+    const block = el(doc, 'section');
+    block.className = 'company-priority-review';
+    block.append(title('Current evidence or priorities changed'),
+      el(doc, 'p', 'Your draft is unchanged. Read the current details before reconciling and reviewing it again.'));
+    if (intent?.kind === 'criteria') {
+      block.append(el(doc, 'p', 'Your draft will replace the current set if you review and save it.'));
+    }
+    block.append(describeAssessment(doc, current.assessment));
+    if (previous && !sameOfficial(previous.official, current.official)) {
+      block.append(el(doc, 'h4', 'Current official source'));
+      if (current.official) block.append(describeOfficial(doc, current.official));
+      else block.append(el(doc, 'p', 'The original official source is unavailable.'));
+    }
+    const action = button(doc, 'Reconcile draft with current priorities', () => {
+      if (!live() || original !== editor || !editor || pending || active) return;
+      if (!editor.reconcile(current)) {
+        tell('The original statement is no longer active. Your draft is still here. Cancel editing to start from the current statement.');
+        return;
+      }
+      view = current;
+      needsRead = false;
+      draft++;
+      reviewSlot.replaceChildren();
+      draftRecovery.replaceChildren();
+      tell(intent?.kind === 'criteria' ? 'Draft kept. Review it against the current priorities before saving.'
+        : 'Draft kept. Check the criterion. Choose the evidence source again if the original changed.');
+      focus(editor.submit);
+    }, true);
+    block.append(action);
+    draftRecovery.querySelector('section')?.remove();
+    draftRecovery.querySelector('[data-priorities-reread]')?.setAttribute('aria-disabled', 'true');
+    draftRecovery.append(block);
+    tell('The current evidence or priorities changed. Reconcile this draft before reviewing again.');
   }
 
   function renderReview(change: PriorityChange, reviewResult: PriorityReview, version: number, move: boolean) {
@@ -364,10 +440,17 @@ export function mountCompanyPriorities(options: Options) {
       block.append(list);
     } else if (change.kind === 'withdraw') {
       block.append(el(doc, 'p', 'Withdraw this statement. Its original attribution remains in history.'));
-      if (intent?.kind === 'withdraw') block.append(describeJudgment(doc, intent.judgment));
+      if (intent?.kind === 'withdraw') {
+        block.append(el(doc, 'p', `${intent.criterion.text} · ${scoped(intent.criterion.team)}`), describeJudgment(doc, intent.judgment));
+      }
     } else {
-      block.append(el(doc, 'p', (change.kind === 'correct' ? 'Correct statement · ' : 'Record evidence · ')
-        + directionLabel[change.direction]));
+      const criterion = change.kind === 'add'
+        ? view.assessment.criteria.find(item => item.criterion.id === change.criterion)?.criterion
+        : intent?.kind === 'correct' ? intent.criterion : undefined;
+      if (!criterion) return;
+      block.append(el(doc, 'p', `${criterion.text} · ${scoped(criterion.team)}`),
+        el(doc, 'p', (change.kind === 'correct' ? 'Correct statement · ' : 'Record evidence · ')
+          + directionLabel[change.direction]));
       if (change.source.kind === 'personal') block.append(describePassage(doc, change.source, false));
       else if (view.official) block.append(describePassage(doc, view.official.passage, true));
     }
@@ -389,12 +472,13 @@ export function mountCompanyPriorities(options: Options) {
   }
 
   async function save(requestId: string, trigger: HTMLButtonElement) {
-    if (!live() || active || pending || !editor || decision.childElementCount) return;
+    if (!live() || active || pending || needsRead || !editor || decision.childElementCount) return;
     if (submitted.has(requestId)) return;
     submitted.add(requestId);
     pending = requestId;
+    const restore = captureFocus(trigger);
     const token = start('save');
-    trigger.disabled = true;
+    trigger.setAttribute('aria-disabled', 'true');
     trigger.previousElementSibling?.setAttribute('aria-disabled', 'true');
     const locked = [...editor.element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>(
       'input, textarea, select, button',
@@ -408,7 +492,7 @@ export function mountCompanyPriorities(options: Options) {
     } catch {
       outcome = { kind: 'unresolved' };
     }
-    if (stop(token)) resolveOutcome(outcome);
+    if (stop(token)) resolveOutcome(outcome, restore());
   }
 
   async function check() {
@@ -430,8 +514,10 @@ export function mountCompanyPriorities(options: Options) {
   function resolveOutcome(outcome: PriorityOutcome, restoreFocus = false) {
     if (outcome.kind === 'unresolved') {
       tell('The original save is still unconfirmed. Check save to read its outcome.');
-      if (!recovery.childElementCount) showRecovery();
-      else recovery.querySelector('button')?.removeAttribute('aria-disabled');
+      if (!recovery.childElementCount) {
+        const check = showRecovery();
+        if (restoreFocus && check) focus(check);
+      } else recovery.querySelector('button')?.removeAttribute('aria-disabled');
       return;
     }
     pending = null;
@@ -459,9 +545,9 @@ export function mountCompanyPriorities(options: Options) {
     needsRead = outcome.kind === 'stale';
     if (screen === 'edit' && editor) {
       restoreEditor();
-      reviewSlot.replaceChildren();
-      if (needsRead) ensureReread();
-      if (restoreFocus) focus(editor.submit);
+      // Keep the retired review mounted while somebody may still be reading it.
+      const next = needsRead ? ensureReread() : editor.submit;
+      if (restoreFocus) focus(next);
     } else {
       showCurrent();
     }
