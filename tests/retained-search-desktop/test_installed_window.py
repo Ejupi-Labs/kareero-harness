@@ -137,6 +137,43 @@ class InstalledIdentityTests(unittest.TestCase):
                 self.assertEqual("SHOWING" in by_identity[keep]["states"], available)
                 self.assertEqual("SENSITIVE" in by_identity[keep]["states"], available)
 
+    def test_reads_direct_heading_label_in_the_same_frame_as_both_options(self):
+        for conflicting in (False, True):
+            with self.subTest(conflicting=conflicting):
+                frame, _, internships, keep, _, _, _ = self.search_form()
+                visible = ("VISIBLE", "SHOWING")
+                heading = NativeNode("heading", "Saved opportunities", text="Saved opportunities", states=visible)
+                name = "Another section" if conflicting else "Saved opportunities"
+                section = NativeNode("section", name, children=(heading,), labels=(heading,), states=visible)
+                frame.children += (section,)
+                if conflicting:
+                    with self.assertRaises(NativeReadFailure) as failure:
+                        _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    self.assertEqual(failure.exception.label_detail, "conflict")
+                else:
+                    rows = _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    labels = {row["identity"]: row["labelled_by"] for row in rows}
+                    self.assertEqual(labels[section], "Saved opportunities")
+                    self.assertEqual(labels[internships], "Internships only")
+                    self.assertEqual(labels[keep], "Keep this search on this device")
+
+    def test_wrapping_text_object_must_agree_with_the_bound_static_literal(self):
+        for content, expected in (
+            ("\ufffc Internships only", None), ("\ufffc Another option", "conflict"),
+            ("Internships only \ufffc", "conflict"), ("\ufffc \ufffc Internships only", "conflict"),
+        ):
+            with self.subTest(content=content):
+                frame, _, control, _, wrapper, _, _ = self.search_form()
+                wrapper.text = content
+                if expected is None:
+                    rows = _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    row, = (row for row in rows if row["identity"] is control)
+                    self.assertEqual(row["labelled_by"], "Internships only")
+                else:
+                    with self.assertRaises(NativeReadFailure) as failure:
+                        _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    self.assertEqual(failure.exception.label_detail, expected)
+
     @staticmethod
     def search_form(available=True):
         visible = ("VISIBLE", "SHOWING")
