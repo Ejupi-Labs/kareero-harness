@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from journey_protocol import NativeReadFailure
-from installed_window import InstalledWindow, WindowFailure, _ClientProcess, _native_rows, _owned_xid
+from installed_window import InstalledWindow, WindowFailure, _ClientProcess, _command, _native_rows, _owned_xid
 
 _TITLE = "Kareero"
 _PID = 340
@@ -241,7 +241,6 @@ class InstalledWindowTests(unittest.TestCase):
         self.assertEqual(commands[commands.index(("clock",)) + 1], ("xdotool", "key", "--clearmodifiers", "Tab"))
 
     def test_goal_tab_distinguishes_the_active_reads_and_never_reissues_input(self):
-        from installed_window import _command
         from journey_protocol import checked_task
         import subprocess
 

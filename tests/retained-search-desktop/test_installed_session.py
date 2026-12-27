@@ -196,6 +196,24 @@ class SessionOrchestrationTests(unittest.TestCase):
         self.assertLess(tags.index("retire-failed"), tags.index("poll-abort"))
         self.assertLess(tags.index("poll-abort"), tags.index("receiver-abort"))
 
+    def test_command_reason_survives_successful_cleanup_and_does_not_hide_cleanup_failure(self):
+        from journey_protocol import CommandFailure, checked_task
+
+        def refused_visit(*_):
+            def unavailable():
+                raise CommandFailure("active-after-tab", "timeout")
+
+            checked_task("goal-old-start", unavailable)
+
+        with patch("installed_session.run_visit", refused_visit):
+            for retired, expected in ((True, "goal-old-start-cmd-active-after-tab-timeout"),
+                                      (False, "retirement")):
+                with self.subTest(retired=retired), patch("installed_session._retire_failed", return_value=retired):
+                    with self.assertRaises(SessionFailure) as caught:
+                        self.run_session()
+                    self.assertEqual((caught.exception.phase, caught.exception.reason), ("preview", expected))
+        self.assertNotIn("cut", [event[0] for event in self.events])
+
     def test_cold_observer_failure_has_only_closed_phase_and_reason(self):
         self.failure = "cut"
         with self.assertRaises(SessionFailure) as caught:
