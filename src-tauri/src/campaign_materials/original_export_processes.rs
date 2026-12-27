@@ -460,3 +460,47 @@ fn published_reservation_writer_actor() {
     }
     println!("RESERVATION WRITER COMPLETE");
 }
+
+#[test]
+fn only_the_disposable_flowing_campaign_has_a_distinct_issue_and_recovery() {
+    use PublishedAction::{Issue, Recover};
+    use journeys::Sample;
+
+    for (name, action) in [
+        (
+            "issue-campaign",
+            Issue {
+                panta: false,
+                sample: Sample::Short,
+            },
+        ),
+        (
+            "issue-panta",
+            Issue {
+                panta: true,
+                sample: Sample::Short,
+            },
+        ),
+        ("recover", Recover(Sample::Short)),
+        (
+            "issue-campaign-multipage",
+            Issue {
+                panta: false,
+                sample: Sample::Flowing,
+            },
+        ),
+        ("recover-campaign-multipage", Recover(Sample::Flowing)),
+    ] {
+        assert_eq!(PublishedAction::parse(name), Some(action));
+    }
+    for invalid in [
+        "",
+        "issue-panta-multipage",
+        "recover-multipage",
+        "issue-campaign-multipage ",
+        "issue-campaign-short",
+        "recover-campaign",
+    ] {
+        assert_eq!(PublishedAction::parse(invalid), None);
+    }
+}

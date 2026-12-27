@@ -1115,3 +1115,55 @@ pub(super) fn qualify_later_file(
     );
     std::io::stdout().flush().unwrap();
 }
+
+#[test]
+fn the_flowing_original_is_reviewed_before_reordering_whole_contributions() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let review = Sample::Flowing.review(root, &adoption, &reviews);
+        let first = selected(root, &review);
+        assert_eq!(first.head.order.len(), 3);
+        let changed = next_revision(
+            root,
+            &first,
+            first.head.order.iter().rev().cloned().collect(),
+            None,
+        );
+        let restored = next_revision(
+            root,
+            &changed,
+            first.head.order.clone(),
+            Some(&first.head.operation),
+        );
+        for (view, reversed) in [(&first, false), (&changed, true), (&restored, false)] {
+            let actual: Vec<_> = view
+                .review
+                .draft
+                .paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect();
+            assert_eq!(actual.len(), 31);
+            assert_eq!(actual[0], "Synthetic warehouse role");
+            for (index, record) in actual[1..].iter().enumerate() {
+                let team = if reversed {
+                    3 - index / 10
+                } else {
+                    1 + index / 10
+                };
+                let shift = 1 + index % 10;
+                assert_eq!(
+                    *record,
+                    format!(
+                        "I checked café deliveries for team {team} on shift {shift}. I logged the carton totals and marked fragile stock. I handed the signed inventory to the next supervisor."
+                    )
+                );
+            }
+            assert_eq!(actual, Sample::Flowing.words(reversed));
+            assert_ne!(actual, Sample::Short.words(reversed));
+        }
+    });
+}
