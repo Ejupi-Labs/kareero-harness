@@ -79,11 +79,16 @@ class FirefoxReceiptTests(unittest.TestCase):
     def test_cold_reopen_refusals_belong_only_to_the_fourth_window_prefix(self):
         steps = self.result['observations']
         end = steps.index('newer-goal-empty') + 1
+        self.assertEqual(end, 36)
         for suffix in ('ready', 'focus', 'activate', 'opened', 'title', 'employer',
-                       'address', 'excerpt', 'capture', 'source'):
+                       'address', 'excerpt', 'capture', 'source',
+                       *(f'{stage}-{condition}' for stage in ('initial', 'final')
+                         for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts'))):
             reason = 'goal-reopen-' + suffix
             stopped = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end])
             self.assertEqual(self.verify(stopped), stopped)
+            self.assertIsNone(self.verify(dict(self.result, reason=reason)))
+            self.assertNotIn(reason, check.contract(False, False)[2])
             for wrong in (end - 1, end + 1):
                 self.assertIsNone(self.verify(dict(stopped, observations=steps[:wrong])))
             self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
@@ -598,18 +603,39 @@ class FirefoxTransferTests(unittest.TestCase):
             ([earlier, dict(button, native_button=object())], opened, opened, 'goal-reopen-activate', 0),
             ([earlier, button, button], opened, opened, 'goal-reopen-activate', 0),
             ([record(visit.OTHER_GOAL, role='heading'), button], opened, opened, 'goal-reopen-activate', 0),
-            (draft, draft, opened, 'goal-reopen-opened', 1),
-            (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-opened', 1),
-            (draft, opened, [earlier, button], 'goal-reopen-opened', 1),
+            (draft, draft, opened, 'goal-reopen-initial-prepare', 1),
+            (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-initial-facts', 1),
+            (draft, opened, [earlier, button], 'goal-reopen-final-prepare', 1),
+            (draft, [], opened, 'goal-reopen-opened', 1),
+            (draft, [draft, opened], opened, None, 1),
+            (draft, [draft, check.CheckFailure('goal-reopen-opened')], opened, 'goal-reopen-opened', 1),
+            (draft, [opened[0], dict(opened[1], native_button=object()), *opened[2:]],
+             opened, 'goal-reopen-initial-button', 1),
+            (draft, [record(visit.OTHER_GOAL, role='heading'), *opened[1:]],
+             opened, 'goal-reopen-initial-goal-group', 1),
+            (draft, [*opened, record(visit.PREPARE + ' for another listing')],
+             opened, 'goal-reopen-initial-prepare', 1),
+            (draft, opened, [opened[0], dict(opened[1], states=button['states'] | {'COLLAPSED'}), *opened[2:]],
+             'goal-reopen-final-collapsed', 1),
+            (draft, opened, [opened[0], dict(opened[1], native_button=object()), *opened[2:]],
+             'goal-reopen-final-button', 1),
+            *((draft, [row for row in opened if row is not fact], opened, 'goal-reopen-initial-facts', 1)
+              for fact in (opened[2], *opened[4:])),
         ):
             with self.subTest(refused=refused):
                 window = Mock()
                 window.focus.return_value = button
                 window.snapshot.side_effect = [before, final]
                 def wait(predicate, reason):
-                    rows = draft if reason == 'goal-reopen-ready' else after
-                    visit.require(predicate(rows), reason)
-                    return rows
+                    if reason == 'goal-reopen-ready':
+                        return draft
+                    frames = after if after and isinstance(after[0], list) else [after]
+                    for rows in frames:
+                        if isinstance(rows, check.CheckFailure):
+                            raise rows
+                        if rows and predicate(rows):
+                            return rows
+                    raise check.CheckFailure(reason)
 
                 window.wait.side_effect = wait
                 activated = Mock()
