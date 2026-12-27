@@ -482,6 +482,10 @@ fn v4_refuses_crossed_or_damaged_later_links_and_outcomes() {
         "operation",
         "wrong-table",
         "oversize",
+        "oversize-first",
+        "empty",
+        "format",
+        "digest-length",
         "orphan",
     ] {
         let (store, first) = opened_first();
@@ -526,9 +530,15 @@ fn v4_refuses_crossed_or_damaged_later_links_and_outcomes() {
                 "retry" => db.execute("UPDATE retained_followups SET retry=1 WHERE consent=?1", [&consent]),
                 "operation" => db.execute("UPDATE attempts SET operation=?2 WHERE consent=?1", params![consent, &first.operation[..]]),
                 "wrong-table" => db.execute("INSERT INTO retained_outcomes VALUES (?1,1,32,?2,?3)", params![consent, RESPONSE, &RESPONSE_DIGEST[..]]),
-                "oversize" => {
+                "oversize" | "oversize-first" | "empty" | "format" | "digest-length" => {
                     db.execute_batch("PRAGMA ignore_check_constraints=ON").unwrap();
-                    db.execute("UPDATE retained_followup_outcomes SET outcome=zeroblob(65537) WHERE consent=?1", [&consent])
+                    match fault {
+                        "oversize-first" => db.execute("UPDATE retained_outcomes SET outcome=zeroblob(65537) WHERE consent=?1", [first.consent.to_string()]),
+                        "empty" => db.execute("UPDATE retained_followup_outcomes SET outcome=zeroblob(0) WHERE consent=?1", [&consent]),
+                        "format" => db.execute("UPDATE retained_followup_outcomes SET format=1 WHERE consent=?1", [&consent]),
+                        "digest-length" => db.execute("UPDATE retained_followup_outcomes SET digest=zeroblob(31) WHERE consent=?1", [&consent]),
+                        _ => db.execute("UPDATE retained_followup_outcomes SET outcome=zeroblob(65537) WHERE consent=?1", [&consent]),
+                    }
                 }
                 "orphan" => {
                     db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
