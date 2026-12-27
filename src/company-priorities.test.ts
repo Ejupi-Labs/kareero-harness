@@ -296,3 +296,73 @@ it('keeps historical passages dated and read-only and can resume the exact pendi
   expect(api.check).toHaveBeenCalledExactlyOnceWith(requestId);
   expect(api.save).not.toHaveBeenCalled();
 });
+
+it('keeps criterion identity on a reweight and retires a stale review without a second write', async () => {
+  const api = port(async () => view(assessed));
+  const revised = { ...assessed, attention: 0, criteriaRevision: 2,
+    components: { ...assessed.components, contrary: 3 } };
+  api.review.mockResolvedValue({ requestId, firstSave: false, assessment: revised, comparison: view(revised).comparison });
+  api.save.mockResolvedValue({ kind: 'stale' });
+  await opened(api);
+  button('Set priorities').click();
+  change('Importance 2', '3');
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  expect(host.textContent).toContain('Attention balance 0');
+  expect(host.textContent).not.toContain('Earlier builds cannot open');
+  expect(api.review).toHaveBeenLastCalledWith({
+    kind: 'criteria',
+    criteria: assessed.criteria.map(({ criterion }, index) => index === 1 ? { ...criterion, importance: 3 } : criterion),
+  });
+  button('Save reviewed change').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('original review is stale'));
+  expect(field('Importance 2').value).toBe('3');
+  button('Review changes').click();
+  expect(api.review).toHaveBeenCalledTimes(1);
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(api.check).not.toHaveBeenCalled();
+  button('Read current priorities').click();
+  await vi.waitFor(() => expect(host.querySelector('[role=status]')?.textContent).toBe(''));
+  expect(field('Importance 2').value).toBe('3');
+});
+
+it('withdraws only the explicitly reviewed statement and keeps a restored editor on verified absence', async () => {
+  const api = port(async () => view(assessed));
+  api.review.mockResolvedValue({ requestId, firstSave: false, assessment: assessed, comparison: view(assessed).comparison });
+  api.save.mockResolvedValue({ kind: 'unresolved' });
+  api.check.mockResolvedValue({ kind: 'absent' });
+  await opened(api);
+  button('Withdraw statement 2 for Predictable shifts').click();
+  expect(host.textContent).toContain(opposed.passage.quote);
+  expect(host.textContent).not.toContain(timing.quote);
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  expect(api.review).toHaveBeenCalledExactlyOnceWith({ kind: 'withdraw', judgment: opposed.id });
+  button('Save reviewed change').click();
+  await vi.waitFor(() => button('Check save'));
+  button('Check save').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('No change was saved'));
+  expect(button('Review changes').disabled).toBe(false);
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(api.check).toHaveBeenCalledExactlyOnceWith(requestId);
+});
+
+it('keeps later keyboard focus and refuses a superseded review response', async () => {
+  const api = port(async () => view());
+  const first = deferred<Awaited<ReturnType<CompanyPrioritiesPort['review']>>>();
+  api.review.mockReturnValue(first.promise);
+  await opened(api);
+  button('Set priorities').click();
+  const input = change('Priority 1', 'Predictable shifts');
+  button('Review changes').focus();
+  button('Review changes').click();
+  input.focus();
+  change('Priority 1', 'Weekday shifts');
+  input.setSelectionRange(2, 6, 'backward');
+  first.resolve({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  await vi.waitFor(() => expect(host.textContent).toContain('draft changed'));
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 6, 'backward']);
+  expect([...host.querySelectorAll('button')].map(control => control.textContent)).not.toContain('Save reviewed change');
+  expect(api.save).not.toHaveBeenCalled();
+});
