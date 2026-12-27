@@ -16,13 +16,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 MAIN = '1e1c0283c384a00a813aca289fb4168a376cd324'
 SUBJECTS = {
-    'campaign': ('bfab368e5c7cdf82967692a831934eddb29bc7e2', '1871be7eed6024a70372246116235ebc11ee9c01', {
-        'assets/index-4rhC0D5s.js': '7d53544068cf29cf569ca104e9b12be5bc35b3693170b968e3ce59adceb32482',
-        'assets/index-DF7wjUFt.css': '45fe25616af537763017bf3dc3d74ac29daa4f66933d4963e90089c5e7e70bc6',
+    'campaign': ('b0923bc4d3466fc42ba2497b202ad586f72aa29a', '3a719fd282fca90380734743ec6b7ba3d26822be', {
+        'assets/index-DGx1B9iB.js': '7d53544068cf29cf569ca104e9b12be5bc35b3693170b968e3ce59adceb32482',
+        'assets/index-DMUMZe76.css': 'd7dd414ace216885875e11280b5e78873f68b8ae45279751d8706547bef2580b',
         'assets/kareero-mark-B3JJ36A4.png': '7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633',
         'assets/vortex-TZ2F-ThR.png': 'ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d',
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
-        'index.html': '720d37c2c67cd4c0b19bb4643634af33adb7a9ec4c5538cef24fc699397b2ea4',
+        'index.html': 'de894811a4956d8a920ccd11a884820f6fdd4998ac75b6c1e0146e57ad84e494',
     }),
 }
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
