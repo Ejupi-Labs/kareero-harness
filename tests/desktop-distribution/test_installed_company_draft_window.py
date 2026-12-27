@@ -1887,8 +1887,18 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     (None, 'Note content', 'unnamed'),
                 ):
                     with self.subTest(route=route, role=role, observed=observed, resolved=resolved):
+                        if role == 'panel' and name_bucket == 'named':
+                            continue
                         self.check_original_save_slot(route, True, 'unsupported slot',
                                                       (role, observed, resolved, bucket, name_bucket))
+
+    def test_named_panel_and_both_group_roles_hold_the_exact_native_save_slot(self):
+        for role in ('panel', 'group', 'grouping'):
+            for fault in ('prompt', 'visibility delay', 'role before', 'role after',
+                          'name before', 'name after', 'wrapper hidden', 'editable wrapper',
+                          'duplicate group', 'changed owner'):
+                with self.subTest(role=role, fault=fault):
+                    self.check_original_save_slot('described', True, fault, content_role=role)
 
     def test_note_save_rejects_missing_anonymous_duplicate_foreign_or_replaced_content_groups(self):
         for fault, wrapped in (('no group', False), ('anonymous group', True), ('duplicate group', True),
@@ -1949,7 +1959,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertEqual(record.get('observed_name'), observed)
                 self.assertEqual('observed_name' in record, isinstance(raw, str))
 
-    def check_original_save_slot(self, route, wrapped, fault, slot_case=None):
+    def check_original_save_slot(self, route, wrapped, fault, slot_case=None, *, content_role='grouping'):
         app, desktop, display, _, _, node = self.native_tree()
         app.window = '0x29'
         keys, waits, after_save_slot_reads = [], [], []
@@ -1995,7 +2005,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         note_heading, _ = native((*note_path, 0), 'heading', driver.NOTE_REGION)
         employer, _ = native((*note_path, 1), 'paragraph', title)
         privacy, _ = native((*note_path, 2), 'paragraph', driver.NOTE_PRIVACY)
-        holder, holder_row = native(slot_path, 'grouping', 'Note content',
+        holder, holder_row = native(slot_path, content_role, 'Note content',
                                     owner=8 if fault == 'foreign group' else 7) if wrapped else (note, None)
         if holder_row is not None:
             holder_row['observed_name'] = 'Note content'
@@ -2066,7 +2076,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 del holder_row['observed_name']
             else:
                 holder_row['observed_name'] = observed
-            route_faults[fault] = f'wrapper-{bucket}-{name_bucket}'
+            route_faults[fault] = 'wrapper-name' if role == 'panel' else f'wrapper-{bucket}-{name_bucket}'
         elif fault == 'anonymous group':
             holder.name = ''
             holder_row.update(name='', observed_name='')
@@ -2129,6 +2139,12 @@ class CompanyDraftWindowTests(unittest.TestCase):
             ancestor.getChildAtIndex.side_effect = lambda index: (
                 replacement if bool(keys) == (fault == 'changed owner') and index == branch_index
                 else original_branch(index))
+        if fault in ('role before', 'role after'):
+            substituted = 'grouping' if content_role != 'grouping' else 'panel'
+            holder.getRoleName.side_effect = lambda: (
+                substituted if bool(keys) == (fault == 'role after') else content_role)
+        elif fault == 'name before':
+            holder.name = ''
         if fault in ('read group state before', 'read group state after'):
             current_state = holder.getState.return_value
 
@@ -2166,6 +2182,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         def press(key):
             keys.append(key)
+            if fault == 'name after':
+                holder.name = ''
             for accessor in (form.clear_cache, form.get_process_id, form.getRoleName,
                              form.getState, form.getChildAtIndex):
                 accessor.side_effect = AssertionError('the displaced or still-held form must never be dereferenced')
@@ -2182,6 +2200,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'hidden owner': 'state-after-return-group', 'defunct replacement': 'state-after-return-successor',
             'renewed busy': 'state-after-return-note', 'invisible': 'deadline',
             'changed successor': 'owner', 'returned form': 'owner',
+            'role before': 'owner', 'role after': 'owner', 'name before': 'owner', 'name after': 'owner',
             'foreign group': 'owner', 'swapped group before': 'owner',
             'read group state before': 'state-before-return-group',
             'read group state after': 'state-after-return-group',
@@ -2206,7 +2225,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertIn(str(error.exception), driver.NOTE_REFUSALS)
         before_input = fault in route_faults or fault in (
             'lost focus', 'changed before Return', 'busy before', 'foreign group', 'swapped group before',
-            'read group state before')
+            'read group state before', 'role before', 'name before')
         self.assertEqual(keys, [] if before_input else ['Return'])
         if positive:
             self.assertEqual(bool(waits), fault in ('idle delay', 'busy delay', 'replacement while busy', 'visibility delay'))
@@ -2238,7 +2257,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         saved_text = 'Private note saved.'
         saving_text = 'Saving private note…'
-        for fault in ('immediate', 'reverted editor', 'changed editor', 'substituted editor', 'replacement company',
+        for fault in ('immediate', 'panel immediate', 'group immediate', 'passive role', 'final role',
+                      'passive direct name', 'final direct name', 'reverted editor', 'changed editor', 'substituted editor', 'replacement company',
                       'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
                       'unsettled', 'wrong passive text', 'missing passive Edit', 'disabled passive Edit',
                       'changed passive slot', 'same-name replacement group', 'peer Edit outside group',
@@ -2250,6 +2270,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 app._word_draft_exact_inventory = False
 
                 def tree(state):
+                    group_role = {'panel immediate': 'panel', 'group immediate': 'group'}.get(fault, 'grouping')
                     records = [
                         row((0,), 'landmark', driver.COMPANY_REGION),
                         row((0, 0), 'heading', company),
@@ -2257,7 +2278,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         row((0, 1, 0), 'heading', driver.NOTE_REGION),
                         row((0, 1, 1), 'paragraph', company),
                         row((0, 1, 2), 'paragraph', driver.NOTE_PRIVACY),
-                        dict(row((0, 1, 3), 'grouping', 'Note content'), observed_name='Note content'),
+                        dict(row((0, 1, 3), group_role, 'Note content'), observed_name='Note content'),
                     ]
                     if state == 'editing':
                         field = row((0, 1, 3, 0, 0), 'entry', 'Your private note')
@@ -2309,6 +2330,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     settled[-3]['states'].discard('ENABLED')
                 elif fault == 'changed passive slot':
                     settled[-4]['identity'] = 'substitute successor'
+                elif fault == 'passive role':
+                    settled[-5]['role'] = 'group'
+                elif fault == 'final role':
+                    final[-5]['role'] = 'group'
+                elif fault == 'passive direct name':
+                    settled[-5]['observed_name'] = ''
+                elif fault == 'final direct name':
+                    final[-5]['observed_name'] = ''
                 elif fault == 'same-name replacement group':
                     settled[-5]['identity'] = 'substitute group'
                 elif fault == 'peer Edit outside group':
@@ -2359,6 +2388,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     'full read failure': 'tree-read',
                     'replaced final slot': 'tree-inventory',
                     'replaced final group': 'tree-inventory',
+                    'final role': 'tree-inventory',
+                    'final direct name': 'tree-inventory',
                     'replaced final status': 'tree-inventory',
                     'replaced final text element': 'tree-inventory',
                     'replaced final Edit': 'tree-inventory',
@@ -2375,7 +2406,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
                       patch.object(driver.time, 'monotonic', side_effect=lambda: current_time),
                       patch.object(driver.time, 'sleep')):
-                    if fault == 'immediate':
+                    if fault in ('immediate', 'panel immediate', 'group immediate'):
                         driver.private_save(app, company)
                     else:
                         reason = ('passive-tree-inventory' if fault == 'passive inventory failure'
@@ -2388,7 +2419,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 open_editor.assert_called_once_with(app, panel)
                 focus_save.assert_called_once_with(app, panel, 'Save note')
                 self.assertEqual(observe.call_count, len(probes))
-                if fault == 'immediate' or fault in full_faults:
+                if fault in ('immediate', 'panel immediate', 'group immediate') or fault in full_faults:
                     inventory.assert_called_once_with(app)
                 else:
                     inventory.assert_not_called()
