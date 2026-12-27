@@ -178,6 +178,14 @@ def released(case, actor, inventory):
     publication.require_retired_descriptors(actor, case, "after-release")
 
 
+def expect_claim_hold(actor, binding, proof, sample):
+    sample()
+    actor.reply()
+    actor.materials("HELD")
+    actor.payload("launch-before-witness", binding, proof)
+    sample()
+
+
 def visit_claim(run, case, route, baseline, sample):
     import bound_reservation as bound
 
@@ -212,7 +220,7 @@ def visit_claim(run, case, route, baseline, sample):
         case.unchanged(original)
         movement.quiet()
 
-        advance(winner, "launch-before-witness")
+        expect_claim_hold(winner, binding, proof, sample)
         held(case, winner, original)
         case.unchanged(original)
         effects.check(original)

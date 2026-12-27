@@ -1521,6 +1521,7 @@ def main():
     status = 1
     refusal = None
     claim_receipt = None
+    claim_started = False
     claim_steps = []
     try:
         with timer:
@@ -1540,6 +1541,7 @@ def main():
                 receipt.update(outcome="PASS", cleanup=True,
                                counts={key: observed[key] for key in bound_receipt.COUNTS})
                 if args.recorded_launch:
+                    claim_started = True
                     from bound_launch_claim import CLAIM_SCHEMA, CLAIM_STEPS, CLAIM_TRACE, run_claims
 
                     def claim_mark(step):
@@ -1574,11 +1576,11 @@ def main():
     if status != 0:
         receipt.update(outcome="INCOMPLETE", cleanup=False)
         receipt.pop("counts", None)
-    if refusal is not None:
+    if refusal is not None and not claim_started:
         receipt["refusal"] = refusal
         sys.stderr.write(bound_receipt.deadline_trace(args.digest, refusal).decode("ascii"))
         sys.stderr.flush()
-    if args.recorded_launch:
+    if claim_started:
         from bound_launch_claim import CLAIM_SCHEMA
 
         receipt = claim_receipt if status == 0 else {

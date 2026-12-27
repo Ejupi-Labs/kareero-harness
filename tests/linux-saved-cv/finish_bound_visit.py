@@ -65,10 +65,20 @@ def evaluate_claim(*, revision, tree, executable, trace, raw, status, cleanup):
                "revision": identity(revision, 40), "tree": identity(tree, 40),
                "executableSha256": identity(executable, 64), "lastStep": "none", "cleanup": False}
     if (None in failure.values() or type(trace) is not bytes or len(trace) > 32768
-            or type(raw) is not bytes or not 0 < len(raw) <= 2048):
+            or type(raw) is not bytes or len(raw) > 2048):
         return failure
     prefix = b"".join(f"{TRACE} {executable} {step}\n".encode("ascii") for step in STEPS)
+    try:
+        submitted = observe.closed_json(raw)
+    except (observe.Refusal, ValueError, TypeError, RecursionError):
+        submitted = None
+    if type(submitted) is dict and submitted.get("schema") == SCHEMA and submitted.get("outcome") == "INCOMPLETE":
+        return evaluate(revision=revision, tree=tree, executable=executable, trace=trace, raw=raw,
+                        status=status, cleanup=cleanup)
     if not trace.startswith(prefix):
+        if not raw and trace.startswith(f"{TRACE} {executable} {STEPS[0]}\n".encode("ascii")):
+            return evaluate(revision=revision, tree=tree, executable=executable, trace=trace, raw=raw,
+                            status=status, cleanup=cleanup)
         return failure
     tail = trace[len(prefix):]
     for step in CLAIM_STEPS:
@@ -80,8 +90,7 @@ def evaluate_claim(*, revision, tree, executable, trace, raw, status, cleanup):
     if tail or type(status) is not int or status != 0 or cleanup != "confirmed":
         return failure
     try:
-        submitted = observe.closed_json(raw)
-        if type(submitted) is not dict:
+        if type(submitted) is not dict or submitted.get("cleanup") is not True:
             return failure
         original = submitted.get("confirmedPassages")
         independent = evaluate(revision=revision, tree=tree, executable=executable, trace=prefix,
