@@ -45,6 +45,7 @@ def agent_rows(version):
 FIRST_AT = '2026-04-20T08:40:00.123Z'
 SECOND_AT = '2026-04-20T08:44:00.123Z'
 TIMES = (SECOND_AT, FIRST_AT)
+MARKER_FAILURE = r'^' + packet.HISTORY_MARKER + r'(?:-(?:parent|placement|version|visible|repeated|absence))?$'
 
 
 def saved_rows(version=2, latest=True, selected=2, *, heading=True):
@@ -117,7 +118,7 @@ class ChoicePacketControls(unittest.TestCase):
         first = next(index for index, item in enumerate(rows) if item['name'] == 'Open saved version 1')
         rows[latest]['description'] += f' {date} {SECOND_AT} {marker}'
         packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
-        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+        with self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
             packet.verify_history([*rows[:latest + 1], row('Unrelated content'), *rows[latest + 1:]],
                                   (2, 1), TIMES, selected_version=2)
         with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
@@ -137,9 +138,9 @@ class ChoicePacketControls(unittest.TestCase):
             (latest + 1, row(marker, 'text')),
             (latest, row('Latest · ' + FIRST_AT + marker, 'list item')),
         ):
-            with self.subTest(index=index, carrier=carrier['name']), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+            with self.subTest(index=index, carrier=carrier['name']), self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
                 packet.verify_history([*rows[:index], carrier, *rows[index:]], (2, 1), TIMES, selected_version=2)
-        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+        with self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
             packet.verify_history([*rows[:latest], aggregate, rows[latest], rows[latest + 1], *rows[first:]],
                                   (2, 1), TIMES, selected_version=2)
         older = saved_rows(selected=1)
@@ -150,6 +151,49 @@ class ChoicePacketControls(unittest.TestCase):
         rows[latest]['description'] = date + ' Selected in Agent · Version 1'
         with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
             packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
+
+    def test_repeated_marker_needs_matching_measured_distinct_projections(self):
+        rows = saved_rows()
+        marker = next(i for i, item in enumerate(rows) if item['name'] == 'Selected in Agent · Version 2')
+        other = row('Selected in Agent · Version 2', 'section-text')
+        packet.verify_history([*rows[:marker], other, *rows[marker:]], (2, 1), TIMES, selected_version=2)
+        for changed in (dict(other, role='text'), dict(other, rect=(11, 10, 80, 20)),
+                        dict(other, rect=None), dict(other, rect=(10, 10, 0, 20)),
+                        dict(other, rect=(True, 10, 80, 20))):
+            with self.subTest(changed=changed), self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
+                packet.verify_history([*rows[:marker], changed, *rows[marker:]], (2, 1), TIMES, selected_version=2)
+        date = 'Latest · ' + SECOND_AT
+        caption = row(date + 'Selected in Agent · Version 2', 'section-text')
+        caption['rect'] = None
+        with self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
+            packet.verify_history([*rows[:marker], caption, *rows[marker:]], (2, 1), TIMES, selected_version=2)
+
+    def test_empty_caption_cannot_stand_in_for_the_date_or_add_a_third_marker(self):
+        rows = saved_rows()
+        date = next(i for i, item in enumerate(rows) if item['name'] == 'Latest · ' + SECOND_AT)
+        marker = next(i for i, item in enumerate(rows) if item['name'] == 'Selected in Agent · Version 2')
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+            packet.verify_history([*rows[:date], row('', 'section-text'), *rows[date + 1:]],
+                                  (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.MARKER_REPEATED + '$'):
+            packet.verify_history([*rows[:marker], dict(rows[marker], role='label'),
+                                   dict(rows[marker], role='static'), *rows[marker:]],
+                                  (2, 1), TIMES, selected_version=2)
+
+    def test_object_positions_do_not_replace_the_visible_date_or_marker(self):
+        rows = saved_rows()
+        button = next(i for i, item in enumerate(rows) if item['name'] == 'Open saved version 2')
+        marker = next(i for i, item in enumerate(rows) if item['name'] == 'Selected in Agent · Version 2')
+        parent = row('\ufffcLatest · ' + SECOND_AT + '\ufffc', 'list item')
+        packet.verify_history([*rows[:button], parent, *rows[button:]], (2, 1), TIMES, selected_version=2)
+        caption = row('Latest · ' + SECOND_AT + '\ufffc', 'section-text')
+        packet.verify_history([*rows[:marker], caption, *rows[marker:]], (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.MARKER_ABSENCE + '$'):
+            packet.verify_history([*rows[:button], parent, *rows[button:marker], *rows[marker + 1:]],
+                                  (2, 1), TIMES, selected_version=2)
+        parent['name'] = 'Unexpected \ufffcSelected in Agent · Version 2'
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.MARKER_PARENT + '$'):
+            packet.verify_history([*rows[:button], parent, *rows[button:]], (2, 1), TIMES, selected_version=2)
 
     def test_each_button_requires_its_own_independently_visible_date(self):
         for selected in (None, 2):
@@ -178,7 +222,7 @@ class ChoicePacketControls(unittest.TestCase):
         marker['text'] = 'Latest · ' + SECOND_AT
         packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
         for crossed in ('Latest · ' + FIRST_AT, 'Unrelated wording'):
-            with self.subTest(crossed=crossed), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+            with self.subTest(crossed=crossed), self.assertRaisesRegex(CheckFailure, MARKER_FAILURE):
                 marker['text'] = crossed
                 packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
 

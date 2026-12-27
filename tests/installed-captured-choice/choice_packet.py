@@ -199,6 +199,12 @@ HISTORY_CONTROLS = 'choice-packet-history-controls'
 HISTORY_DATE = 'choice-packet-history-date'
 HISTORY_SELECTION = 'choice-packet-history-selection'
 HISTORY_MARKER = 'choice-packet-history-marker'
+MARKER_PARENT = HISTORY_MARKER + '-parent'
+MARKER_PLACEMENT = HISTORY_MARKER + '-placement'
+MARKER_VERSION = HISTORY_MARKER + '-version'
+MARKER_VISIBLE = HISTORY_MARKER + '-visible'
+MARKER_REPEATED = HISTORY_MARKER + '-repeated'
+MARKER_ABSENCE = HISTORY_MARKER + '-absence'
 HISTORY_OPENED = 'choice-packet-history-opened'
 SELECTED_IN_AGENT = 'Selected in Agent'
 OPEN_VERSION = re.compile(r'Open saved version [0-9]+')
@@ -263,52 +269,82 @@ def verify_history(rows, versions, times, *, selected_version=None):
         verify_description(button, date, when, selected)
         owned[position] = (name, date, when, selected)
 
-    visible_dates, visible_markers = set(), set()
+    visible_dates, visible_markers = set(), {}
     active = None
+    # These are the only textual projections eligible to represent the same
+    # visible label. Coordinates are used privately and are never reported.
+    compatible = {'text', 'section-text', 'label', 'static', 'paragraph'}
+
+    def bounded_rect(row):
+        rect = row.get('rect')
+        return (type(rect) in (tuple, list) and len(rect) == 4 and
+                all(type(value) is int and -100000 <= value <= 100000 for value in rect) and
+                0 < rect[2] <= 100000 and 0 < rect[3] <= 100000)
+
+    def marker_projection(position, row, kind):
+        previous = visible_markers.setdefault(position, [])
+        require(row['role'] in compatible and bounded_rect(row), MARKER_VISIBLE)
+        if previous:
+            require(len(previous) == 1, MARKER_REPEATED)
+            for other, _ in previous:
+                require(bounded_rect(other) and tuple(other['rect']) == tuple(row['rect']) and
+                        other['role'] != row['role'], MARKER_REPEATED)
+        previous.append((row, kind))
+
     for position, row in enumerate(rows):
         if position in owned:
             active = position
         if row['role'] in ('list item', 'heading', *BUTTONS) and position not in owned:
             active = None
-        # The stock tree carries VISIBLE for rendered rows outside the
-        # viewport too. Reading a document scrolls away from history.
         if row['role'] not in VISIBLE_TEXT_ROLES or 'VISIBLE' not in row['states']:
             continue
         values = exact_text(row)
         carriers = {value for value in values if 'Selected in' in value or value == 'Selected'}
         if row['role'] == 'list item' and position + 1 in owned:
-            # The button is the first child of the native list item. Its
-            # aggregate may repeat either agreeing caption, but cannot prove
-            # that the date or selection is independently visible.
             name, date, when, selected = owned[position + 1]
-            prefix = r'(?:' + re.escape(name) + r' ?|\ufffc ?)?'
-            suffix = r'(?: ?' + re.escape(selected) + r')?' if selected else ''
-            aggregate = re.compile(prefix + re.escape(date) + suffix)
+            # Object replacement is admitted only at the button/date/marker
+            # child positions. Exact visible date and marker are still required.
+            prefixes = ('', name, name + ' ', '\ufffc', '\ufffc ')
+            dates = (date, '\ufffc')
+            endings = ('',) if selected is None else ('', selected, ' ' + selected, '\ufffc', ' \ufffc')
+            allowed = {prefix + item + suffix for prefix in prefixes for item in dates for suffix in endings}
+            allowed.update((name, when, '\ufffc'))
             for value in values:
-                require(value in (name, when, '\ufffc') or aggregate.fullmatch(value),
-                        HISTORY_MARKER if carriers else HISTORY_DATE)
+                require(value in allowed, MARKER_PARENT if carriers else HISTORY_DATE)
             continue
         if active not in owned or row['role'] in BUTTONS:
-            require(not carriers, HISTORY_MARKER)
+            require(not carriers, MARKER_PLACEMENT)
             continue
 
         _, date, when, selected = owned[active]
         date_parts = {date, when}
         date_prefix = date.split(' · ', 1)[0] + ' ·'
         if carriers:
-            require(selected is not None, HISTORY_MARKER)
-            caption = re.compile(re.escape(date) + r' ?' + re.escape(selected))
+            require(selected is not None, MARKER_PLACEMENT)
+            caption = {date + selected, date + ' ' + selected}
+            kind = None
             for value in values:
                 if value in date_parts:
                     visible_dates.add(active)
                     continue
-                require(value == selected or caption.fullmatch(value), HISTORY_MARKER)
-                kind = 'selected' if value == selected else 'caption'
-                require((active, kind) not in visible_markers, HISTORY_MARKER)
-                visible_markers.add((active, kind))
-                if kind == 'caption':
+                if 'Selected in' in value and selected not in value:
+                    require(False, MARKER_VERSION)
+                require(value == selected or value in caption, MARKER_VISIBLE)
+                current = 'selected' if value == selected else 'caption'
+                require(kind is None or kind == current, MARKER_VISIBLE)
+                kind = current
+                if current == 'caption':
                     visible_dates.add(active)
+            require(kind is not None, MARKER_VISIBLE)
+            marker_projection(active, row, kind)
         else:
+            # The only eligible embedded marker placeholder is a caption's
+            # trailing child, and it never establishes visible selection.
+            placeholder = (selected is not None and row['role'] == 'section-text' and bool(values)
+                           and values <= {date + '\ufffc', date + ' \ufffc'})
+            if placeholder:
+                visible_dates.add(active)
+                continue
             require(all(value in date_parts for value in values
                         if DATE_PHRASE.match(value) or BARE_TIME.match(value)), HISTORY_DATE)
             if values & date_parts:
@@ -317,7 +353,7 @@ def verify_history(rows, versions, times, *, selected_version=None):
             elif values - {date_prefix}:
                 active = None
     require(visible_dates == set(owned), HISTORY_DATE)
-    require(bool(visible_markers) == (selected_version is not None), HISTORY_MARKER)
+    require(bool(visible_markers) == (selected_version is not None), MARKER_ABSENCE)
 
 
 def open_version(window, version, versions, times, *, selected_version=None):
