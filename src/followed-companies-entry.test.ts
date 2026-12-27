@@ -4409,3 +4409,102 @@ it('opens comparison after Agent returns through a fresh Direct child and guards
   action('back-from-followed-companies').click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith('return_from_followed_companies', entryInput(id(5))));
 });
+
+it.each(['saved', 'unconfirmed', 'later focus', 'retry'] as const)(
+  'requalifies a %s priority save on deliberate Back before preparing from the same company',
+  async outcome => {
+    const requestId = id(490), nextEvidence = id(491);
+    const freshRead = deferred<unknown>();
+    let originalWitnessCurrent = true;
+    let reads = 0;
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+      if (command === 'read_followed_company') {
+        reads++;
+        if (reads === 1) return beforeOfficialCheck;
+        if (reads === 2 && outcome === 'retry') return { ...beforeOfficialCheck, company: hotelCompany };
+        return freshRead.promise;
+      }
+      if (command === 'retire_company_evidence') return null;
+      return nativeCompanyRoute(command);
+    });
+    const application = vi.fn<Invoke>(async (command, args) => {
+      expect(command).toBe('visit_open_application');
+      const request = args?.request as { operation: string; evidence: string };
+      expect(request.operation).toBe('prepare');
+      if (!originalWitnessCurrent && request.evidence === beforeOfficialCheck.evidence) {
+        return { status: 'unavailable' };
+      }
+      expect(request.evidence).toBe(nextEvidence);
+      return { status: 'ready', requestId: id(492), head: 0, documents: [provided(493)] };
+    });
+    const priorities = vi.fn<Invoke>(async (command, args) => {
+      expect(command).toBe('visit_company_priorities');
+      const request = args?.request as { operation: string; requestId?: string };
+      if (request.operation === 'read') return emptyPriorityView;
+      if (request.operation === 'review') return { requestId, firstSave: false, assessment: emptyPriorityAssessment, comparison: [] };
+      expect(request.requestId).toBe(requestId);
+      if (request.operation === 'save') {
+        originalWitnessCurrent = false;
+        return outcome === 'unconfirmed' ? { kind: 'unresolved' } : { kind: 'saved', view: emptyPriorityView };
+      }
+      expect(request.operation).toBe('check');
+      return { kind: 'unresolved' };
+    });
+    await openCompanyDetail(call, railCompany, false, false, application, priorities);
+    const opener = await vi.waitFor(() => companyButton('Priorities for this goal'));
+    const scroll = document.scrollingElement ?? document.documentElement;
+    scroll.scrollTop = 42;
+    clickCompany('Priorities for this goal');
+    await vi.waitFor(() => expect(companyButton('Set priorities')).toBeTruthy());
+    clickCompany('Set priorities');
+    companyField<HTMLInputElement>('Priority 1 wording', 'Stable hours');
+    clickCompany('Review changes');
+    await vi.waitFor(() => expect(companyButton('Save reviewed change')).toBeTruthy());
+    clickCompany('Save reviewed change');
+    if (outcome === 'unconfirmed') {
+      await vi.waitFor(() => expect(companyButton('Check save')).toBeTruthy());
+      clickCompany('Back to company');
+      clickCompany('Keep checking');
+      expect(reads).toBe(1);
+      clickCompany('Check save');
+      await vi.waitFor(() => expect(root.querySelector('.company-priority-status')?.textContent).toContain('still unconfirmed'));
+      clickCompany('Back to company');
+      clickCompany('Leave without checking');
+    } else {
+      await vi.waitFor(() => expect(root.querySelector('.company-priority-status')?.textContent).toBe('Change saved.'));
+      expect(reads).toBe(1);
+      clickCompany('Back to company');
+    }
+
+    await vi.waitFor(() => expect(reads).toBe(2));
+    expect(application).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-company-detail]')?.closest('[hidden]')).toBeTruthy();
+    if (outcome === 'retry') {
+      await vi.waitFor(() => expect(companyButton('Read saved company evidence again')).toBeTruthy());
+      expect(root.textContent).not.toContain(hotelCompany.qualifier);
+      clickCompany('Read saved company evidence again');
+      await vi.waitFor(() => expect(reads).toBe(3));
+    }
+    const later = action('back-from-followed-companies');
+    if (outcome === 'later focus') {
+      later.focus();
+      scroll.scrollTop = 101;
+      document.dispatchEvent(new Event('scroll'));
+    }
+    freshRead.resolve({ ...beforeOfficialCheck, evidence: nextEvidence });
+    await vi.waitFor(() => expect(root.querySelector('[data-company-detail]')?.closest('[hidden]')).toBeNull());
+    expect(companyButton('Priorities for this goal')).toBe(opener);
+    expect(document.activeElement).toBe(outcome === 'later focus' ? later : opener);
+    expect(scroll.scrollTop).toBe(outcome === 'later focus' ? 101 : 42);
+    clickCompany('Prepare an open application');
+    await vi.waitFor(() => expect(application).toHaveBeenCalledTimes(1));
+    expect(application).toHaveBeenCalledWith('visit_open_application', {
+      request: { operation: 'prepare', entry: id(3), evidence: nextEvidence },
+    });
+    expect(call.mock.calls.filter(([name]) => name === 'read_followed_company').every(([, args]) =>
+      (args?.input as { company: string }).company === railCompany.company)).toBe(true);
+    expect(priorities.mock.calls.map(([, args]) => (args?.request as { operation: string }).operation))
+      .toEqual(outcome === 'unconfirmed' ? ['read', 'review', 'save', 'check'] : ['read', 'review', 'save']);
+  },
+);
