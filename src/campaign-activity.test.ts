@@ -148,3 +148,93 @@ it('refuses a crossed page, distinguishes verified empty, and retires a late ref
   expect(view.host.textContent).not.toContain(first.campaignId);
   expect(view.native.mock.calls).toEqual(Array.from({ length: 3 }, () => [command, envelope('first')]));
 });
+
+it('opens Run settings on a click without prior button focus', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second });
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const opener = view.buttons('Run settings')[1];
+  expect(document.activeElement).not.toBe(opener);
+  opener.click();
+  await flush();
+  expect(document.activeElement?.textContent).toBe('Campaign run settings');
+  expect(view.native.mock.calls.map(([name]) => name)).toEqual([
+    command, command, 'list_goal_campaign_controls', 'manage_installed_campaign_worker',
+  ]);
+});
+
+it('does not open settings on a late clicked selection after focus moves', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let release!: (reply: unknown) => void;
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const opener = view.buttons('Run settings')[1];
+  opener.click();
+  expect(document.activeElement).toBe(opener);
+  const back = view.button('Back to Today');
+  back.focus();
+  release({ version: 1, status: 'selection', checkedAt, row: second });
+  await flush();
+  expect(document.activeElement).toBe(back);
+  expect(view.host.textContent).not.toContain('Campaign run settings');
+  expect(view.native.mock.calls.map(([name]) => name)).toEqual([command, command]);
+});
+
+it.each([
+  { label: 'same plan', returned: second, same: true },
+  { label: 'changed goal', returned: { ...second, goal: first.goal }, same: false },
+  { label: 'changed revision', returned: { ...second, revision: second.revision + 1 }, same: false },
+])('returns from settings on a reverse page with $label', async ({ returned, same }) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const third = { ...second, campaignId: id(22) };
+  const reverse = { campaignId: third.campaignId };
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page([first], false, true))
+    .mockResolvedValueOnce(page([second], true, true))
+    .mockResolvedValueOnce(page([third], true))
+    .mockResolvedValueOnce(page([second], true, true))
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second })
+    .mockResolvedValueOnce(page([returned], true, true));
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Next'));
+  await view.key(view.button('Next'));
+  await view.key(view.button('Previous'));
+  expect(view.host.textContent).toContain(second.campaignId);
+  expect(view.host.textContent).not.toContain(third.campaignId);
+  const opener = view.button('Run settings');
+  await view.key(opener);
+  expect(document.activeElement?.textContent).toBe('Campaign run settings');
+  await view.key(view.button('Back to campaign activity'));
+  expect(answer.mock.calls.at(-1)).toEqual([command, envelope('before', reverse)]);
+  if (same) {
+    expect(document.activeElement).toBe(opener);
+  } else {
+    expect(document.activeElement).toBe(view.host.querySelector('#campaign-activity-heading'));
+    expect(view.host.querySelector('[role="status"]')?.textContent).toMatch(/selected campaign.*changed/i);
+  }
+  expect(view.native.mock.calls.map(([name]) => name)).toEqual([
+    command, command, command, command, command, 'list_goal_campaign_controls', 'manage_installed_campaign_worker', command,
+  ]);
+});
+
+it.each([
+  { label: 'a current unresolved attempt', row: { ...second, unresolvedCurrent: true, last: { kind: 'unavailable' } }, allowed: false },
+  { label: 'a completed current attempt', row: { ...second, last: { kind: 'attempt', revision: second.revision, startedAt: checkedAt, outcome: 'completed' } }, allowed: false },
+  { label: 'only earlier unresolved history', row: { ...first, used: 0 }, allowed: true },
+])('checks zero runs used with $label', async ({ row, allowed }) => {
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page([row])));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  expect(view.buttons('Run settings')).toHaveLength(allowed ? 1 : 0);
+  expect(view.host.querySelector('[role="status"]')?.textContent).toMatch(
+    allowed ? /saved campaign activity checked/i : /could not check campaign activity/i,
+  );
+  expect(view.native.mock.calls).toEqual([[command, envelope('first')]]);
+});
