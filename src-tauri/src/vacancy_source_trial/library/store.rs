@@ -129,6 +129,27 @@ fn connect_file(
     Ok(connection)
 }
 
+struct StageCleanup<'a> {
+    path: PathBuf,
+    directory: &'a ProfileLifecycle,
+    binding: &'a StoreFile,
+    root_identity: (u64, u64),
+    armed: bool,
+}
+
+impl Drop for StageCleanup<'_> {
+    fn drop(&mut self) {
+        // The private directory gate orders cooperating writers. The
+        // pathname operation is still separate from identity validation.
+        if self.armed
+            && self.directory.recheck(self.root_identity).is_ok()
+            && self.binding.recheck().is_ok()
+        {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 fn publish_empty(
     profile: &Path,
     directory: &ProfileLifecycle,
@@ -137,6 +158,8 @@ fn publish_empty(
 ) -> Storage<StoreFile> {
     let staging = tempfile::Builder::new()
         .prefix(".vacancy-sources-init-")
+        // A TempPath destructor must never unlink a replacement.
+        .disable_cleanup(true)
         .tempfile_in(profile)
         .map_err(|_| Unavailable)?;
     let leaf = staging
@@ -154,6 +177,13 @@ fn publish_empty(
     {
         return Err(Unavailable);
     }
+    let mut cleanup = StageCleanup {
+        path: staging.path().into(),
+        directory,
+        binding: &binding,
+        root_identity: original.0,
+        armed: true,
+    };
     // Closing this separate descriptor before SQLite opens preserves POSIX
     // process-wide database locks.
     let staging = staging.into_temp_path();
@@ -177,6 +207,7 @@ fn publish_empty(
     staging
         .persist_noclobber(profile.join(FILE))
         .map_err(|_| Unavailable)?;
+    cleanup.armed = false;
     let published = StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?;
     if published.witness().map_err(|_| Unavailable)? != original {
         return Err(Unavailable);
@@ -556,6 +587,51 @@ mod tests {
             Reply::Unavailable
         ));
         assert_eq!(fs::read(destination).unwrap().as_slice(), foreign);
+    }
+
+    #[test]
+    fn a_substituted_staging_path_survives_failed_publication_and_cleanup() {
+        let profile = tempfile::tempdir().unwrap();
+        let retired = profile.path().join("retired-original");
+        let mut substituted = None;
+        let foreign = b"foreign staging file";
+        {
+            let directory = ProfileLifecycle::for_materials(profile.path()).unwrap();
+            assert!(
+                publish_empty(profile.path(), &directory, initialize, || {
+                    let paths: Vec<_> = profile
+                        .path()
+                        .read_dir()
+                        .unwrap()
+                        .map(|row| row.unwrap().path())
+                        .collect();
+                    let [stage] = paths.as_slice() else {
+                        panic!("expected just the initialized staging file")
+                    };
+                    assert!(
+                        stage
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with(".vacancy-sources-init-")
+                    );
+                    fs::rename(stage, &retired).unwrap();
+                    fs::write(stage, foreign).unwrap();
+                    substituted = Some(stage.clone());
+                    Ok(())
+                })
+                .is_err()
+            );
+        }
+        let substituted = substituted.unwrap();
+        assert_eq!(fs::read(&substituted).unwrap().as_slice(), foreign);
+        assert!(retired.is_file());
+        assert!(!profile.path().join(FILE).exists());
+        assert!(matches!(
+            save(profile.path(), workshop()),
+            Reply::Saved { created: true, .. }
+        ));
+        assert_eq!(fs::read(substituted).unwrap().as_slice(), foreign);
     }
 
     #[cfg(unix)]
