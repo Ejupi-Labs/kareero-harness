@@ -328,11 +328,61 @@ class NativeFailureAttribution(unittest.TestCase):
             self.assertIsNotNone(subject.prove_owners(subject.capture_native(100, '10', PrivateReads().owners()), TIMES))
         self.assertEqual(calls, ['initial', 'final'])
 
+    def test_frozen_bridge_uses_exact_alias_direction_with_two_stable_observations(self):
+        for direction in ('forward', 'returned', 'different paths', 'switched samples'):
+            with self.subTest(direction=direction):
+                calls = []
+                reads = PrivateReads()
+                def capture():
+                    dependencies, nodes, _ = native_fixture(embedded=True)
+                    returned = nodes['returned']
+                    forward = returned.parent.children[0]
+                    if direction != 'different paths':
+                        returned.path = forward.path
+                    if direction == 'forward' or direction == 'switched samples' and calls:
+                        forward.app.bus_name = 'example.Toolkit.WebProcess-42'
+                    else:
+                        returned.app.bus_name = 'example.Toolkit.WebProcess-42'
+
+                    class MeasuredBridge(dependencies[-1]):
+                        def observe(self, pane, forward, returned, slot):
+                            super().observe(pane, forward, returned, slot)
+                            self_test.assertIsNot(forward.node, returned.node)
+                            self_test.assertNotEqual(forward, returned)
+                            self_test.assertEqual(forward.key == returned.key, direction != 'different paths')
+                            calls.append('initial')
+
+                        def verify(self, visited):
+                            super().verify(visited)
+                            self_test.assertEqual(len(visited), 3)
+                            calls.append('final')
+
+                    self_test = self
+                    with patch.object(subject, 'native_dependencies', return_value=(*dependencies[:-1], MeasuredBridge)), \
+                            patch.object(os, 'geteuid', return_value=1000):
+                        rows = subject.capture_native(100, '10', reads.owners())
+                    canonical_parent = (':1.11', forward.path)
+                    self.assertEqual(sum(row['identity'] == canonical_parent for row in rows), 1)
+                    return rows
+
+                observe = lambda: subject.verify_samples(capture, TIMES, lambda: True)
+                if direction == 'switched samples':
+                    self.assert_refusal(subject.OWNER_CHANGED, observe)
+                else:
+                    observe()
+                self.assertEqual(calls, ['initial', 'final', 'initial', 'final'])
+
     def test_bridge_refuses_the_first_specific_condition(self):
         for fault, reason in (
                 ('shape', subject.BRIDGE_SHAPE), ('foreign', subject.BRIDGE_PROCESS),
                 ('wrong-host', subject.BRIDGE_HOST), ('same-identity', subject.BRIDGE_REPEAT),
-                ('same-parent-alias', subject.BRIDGE_PARENT_ALIAS),
+                ('two-named-aliases', subject.BRIDGE_PARENT_ALIAS),
+                ('same-path-crossed-sender', subject.BRIDGE_SENDER),
+                ('same-path-crossed-process', subject.BRIDGE_PROCESS),
+                ('wrong-alias-reciprocal', subject.BRIDGE_INITIAL),
+                ('different-alias-state', subject.BRIDGE_INITIAL),
+                ('changed-alias', subject.BRIDGE_IDENTITY_CHANGED),
+                ('retired-alias', subject.OWNER_FINAL),
                 ('foreign-sender', subject.BRIDGE_SENDER), ('wrong-application', subject.BRIDGE_INITIAL),
                 ('another-child', subject.BRIDGE_INITIAL), ('nested-identity', subject.OWNER_IDENTITY),
                 ('changed-final-identity', subject.BRIDGE_IDENTITY_CHANGED), ('changed-final-state', subject.BRIDGE_FINAL)):
@@ -348,10 +398,24 @@ class NativeFailureAttribution(unittest.TestCase):
                     returned.pid = 102
                 elif fault == 'wrong-host':
                     forward.get_parent = Mock(side_effect=[returned.parent, returned])
-                elif fault in ('same-identity', 'same-parent-alias'):
+                elif fault == 'same-identity':
                     returned.path = forward.path
-                    if fault == 'same-parent-alias':
-                        returned.app.bus_name = 'example.Toolkit.WebProcess-42'
+                elif fault in ('two-named-aliases', 'same-path-crossed-sender', 'same-path-crossed-process',
+                               'wrong-alias-reciprocal', 'different-alias-state', 'changed-alias', 'retired-alias'):
+                    returned.path = forward.path
+                    returned.app.bus_name = 'example.Toolkit.WebProcess-42'
+                    if fault == 'two-named-aliases':
+                        forward.app.bus_name = 'example.Toolkit.SecondWebProcess'
+                        reads.aliases[forward.app.bus_name] = ':1.11'
+                    elif fault == 'same-path-crossed-sender':
+                        reads.aliases[returned.app.bus_name] = ':1.12'
+                        reads.credits[':1.12'] = (101, 1000, '11')
+                    elif fault == 'same-path-crossed-process':
+                        returned.pid = 100
+                    elif fault == 'wrong-alias-reciprocal':
+                        pane.get_parent = Mock(side_effect=[returned, forward])
+                    elif fault == 'different-alias-state':
+                        returned.flags = {'VISIBLE'}
                 elif fault == 'foreign-sender':
                     returned.app.bus_name = ':1.12'
                     reads.credits[':1.12'] = (101, 1000, '11')
@@ -371,11 +435,19 @@ class NativeFailureAttribution(unittest.TestCase):
                             returned.path = '/changed_after_first_check'
                         elif fault == 'changed-final-state':
                             returned.flags = {'VISIBLE'}
+                        elif fault == 'changed-alias':
+                            returned.app.bus_name = ':1.11'
+
+                    def verify(self, visited):
+                        super().verify(visited)
+                        if fault == 'retired-alias':
+                            reads.aliases[returned.app.bus_name] = ':1.12'
 
                 with patch.object(subject, 'native_dependencies', return_value=(*dependencies[:-1], MeasuredBridge)), \
                         patch.object(os, 'geteuid', return_value=1000):
                     self.assert_refusal(reason, lambda: subject.capture_native(100, '10', reads.owners()))
-                if fault in ('foreign', 'same-parent-alias', 'foreign-sender', 'nested-identity'):
+                if fault in ('foreign', 'two-named-aliases', 'same-path-crossed-sender',
+                            'same-path-crossed-process', 'foreign-sender', 'nested-identity'):
                     self.assertEqual(returned.flushes, 0)
                     self.assertIs(pane.parent, returned)
 

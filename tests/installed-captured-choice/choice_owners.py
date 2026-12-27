@@ -449,18 +449,19 @@ def native_dependencies():
 class OwnedBridgeReference:
     """Give the frozen bridge its native shape with independently bound equality."""
 
-    def __init__(self, node, identify):
-        self.node, self.identify = node, identify
-        self.key = identify(node)
+    def __init__(self, node, identify, shared_parent):
+        self.node, self.identify, self.shared_parent = node, identify, shared_parent
+        self.key, self.raw = identify(node)
+        self.comparison = (self.key, self.raw if self.key == shared_parent else None)
 
     def __eq__(self, other):
-        return isinstance(other, OwnedBridgeReference) and self.key == other.key
+        return isinstance(other, OwnedBridgeReference) and self.comparison == other.comparison
 
     def __getattr__(self, name):
         return getattr(self.node, name)
 
     def referenced(self, node):
-        return None if node is None else OwnedBridgeReference(node, self.identify)
+        return None if node is None else OwnedBridgeReference(node, self.identify, self.shared_parent)
 
     def get_parent(self):
         return self.referenced(self.node.get_parent())
@@ -558,18 +559,31 @@ def capture_native(pid, generation, owners):
         with operation(BRIDGE_REPEAT):
             refs = tuple(reference(member, BRIDGE_REPEAT) for member in (host, parent, returned, node))
             handles = tuple(key for key, _ in refs)
+            parent_alias = None
             if handles[1] == handles[2] and refs[1][1] != refs[2][1]:
-                raise OwnerFailure(BRIDGE_PARENT_ALIAS)
-            require(len(set(handles)) == 4 and handles[2] not in seen, BRIDGE_REPEAT)
+                raw_parents = (refs[1][1], refs[2][1])
+                require(len(set(handles)) == 3 and nodes[path[:-1]][1]['identity'] == handles[1],
+                        BRIDGE_REPEAT)
+                require(sum(UNIQUE.fullmatch(raw) is not None for raw in raw_parents) == 1 and
+                        sum(WELL_KNOWN.fullmatch(raw) is not None for raw in raw_parents) == 1,
+                        BRIDGE_PARENT_ALIAS)
+                parent_alias = raw_parents
+            else:
+                require(len(set(handles)) == 4 and handles[2] not in seen, BRIDGE_REPEAT)
         require(handles[1][0] == handles[2][0] == handles[3][0], BRIDGE_SENDER)
         with operation(BRIDGE_INITIAL):
             def identify_bridge(member):
-                return identity(member, bridge_inspection)
+                return reference(member, bridge_inspection)
 
-            forward, peer, pane = (OwnedBridgeReference(member, identify_bridge) for member in (parent, returned, node))
+            shared_parent = handles[1] if parent_alias is not None else None
+            forward, peer, pane = (OwnedBridgeReference(member, identify_bridge, shared_parent)
+                                   for member in (parent, returned, node))
+            if parent_alias is not None:
+                require((forward.key, forward.raw) == refs[1] and (peer.key, peer.raw) == refs[2],
+                        BRIDGE_INITIAL)
             bridge.observe(pane, forward, peer, path[-1])
-        bridge_pin = handles
-        return handles
+        bridge_pin = (handles, parent_alias)
+        return bridge_pin
 
     def walk(path, node, parent=None):
         require(node is not None and len(nodes) < MAX_NODES and len(path) <= MAX_DEPTH + 1, OWNER_TRAVERSAL)
@@ -578,7 +592,7 @@ def capture_native(pid, generation, owners):
             node.clear_cache()
         require(process(node) == owner, OWNER_DESCENDANT)
         handle = identity(node)
-        require(handle not in seen and (bridge_pin is None or handle != bridge_pin[2]), OWNER_IDENTITY)
+        require(handle not in seen and (bridge_pin is None or handle != bridge_pin[0][2]), OWNER_IDENTITY)
         seen.add(handle)
         with operation(OWNER_TRAVERSAL):
             role, children = node.getRoleName(), node.childCount
@@ -660,8 +674,13 @@ def capture_native(pid, generation, owners):
     if bridge_pin is not None:
         with operation(BRIDGE_IDENTITY_CHANGED):
             host, forward, returned, pane = bridge.edge
-            require(all(ref.key in seen for ref in (host, forward, pane)) and returned.key not in seen and
-                    tuple(identity(ref.node, BRIDGE_IDENTITY_CHANGED) for ref in bridge.edge) == bridge_pin,
+            handles, parent_alias = bridge_pin
+            require(all(ref.key in seen for ref in (host, forward, pane)) and
+                    (returned.key not in seen if parent_alias is None else returned.key == forward.key),
+                    BRIDGE_IDENTITY_CHANGED)
+            final_refs = tuple(reference(ref.node, BRIDGE_IDENTITY_CHANGED) for ref in bridge.edge)
+            require(tuple(key for key, _ in final_refs) == handles and
+                    (parent_alias is None or tuple(raw for _, raw in final_refs[1:3]) == parent_alias),
                     BRIDGE_IDENTITY_CHANGED)
         bridge_inspection = BRIDGE_FINAL
         with operation(BRIDGE_FINAL):
