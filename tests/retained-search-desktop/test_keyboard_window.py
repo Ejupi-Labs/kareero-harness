@@ -518,3 +518,86 @@ class TransitionEvidenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForegroundTodayTests(unittest.TestCase):
+    today = Target("heading", "Today")
+    create = Target("button", "Create a goal")
+
+    @staticmethod
+    def desktop(*, document=True, leaf=None):
+        return [
+            row((), "frame", focused=True),
+            row((0,), "panel", focused=True),
+            row((0, 0), "document web", focused=document),
+            row((0, 0, 0), "heading", "Today"),
+            row((0, 0, 1), "button", "Today", focused=leaf == 1),
+            row((0, 0, 2), "button", "Settings", focused=leaf == 2),
+            row((0, 0, 3), "button", "Create a goal", focused=leaf == 3),
+        ]
+
+    def window(self, driver, **limits):
+        window = KeyboardWindow(driver, lambda: self.fail("first poll"), **limits)
+        window.observe(self.today)
+        return window
+
+    def test_one_document_tab_then_real_today_focus_order(self):
+        driver = Driver(*self.desktop(), complete=False)
+        window = self.window(driver)
+        driver.after_tab = lambda: setattr(driver, "rows", self.desktop(leaf=len(driver.keys)))
+        window.activate(self.create, first_today=True)
+        self.assertEqual(driver.keys, ["Tab", "Tab", "Tab", "Return"])
+
+    def test_foreground_document_refusals_never_input(self):
+        for fault in ("unfocused", "competing", "editable", "foreign", "substituted-owner", "duplicate"):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(), complete=False)
+                window = self.window(driver)
+                if fault == "unfocused":
+                    driver.rows[2]["states"].remove("FOCUSED")
+                elif fault == "competing":
+                    driver.rows.append(row((1,), "document web"))
+                elif fault == "editable":
+                    driver.rows[2]["states"].add("EDITABLE")
+                elif fault == "foreign":
+                    driver.rows.append(row((1,), "panel", focused=True))
+                elif fault == "duplicate":
+                    driver.rows[2]["identity"] = driver.rows[3]["identity"]
+                else:
+                    driver.rows[1]["identity"] = "replacement"
+                with self.assertRaises(JourneyFailure):
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(driver.keys, [])
+
+    def test_fresh_traversal_checks_never_replace_lost_focus_or_identity(self):
+        for fault in ("lost", "target", "document", "frame", "repeat"):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(), complete=False)
+                window = self.window(driver)
+
+                def after_tab():
+                    driver.rows = self.desktop(leaf=None if fault == "lost" else 1)
+                    if fault in ("target", "document", "frame"):
+                        position = {"target": 6, "document": 2, "frame": 0}[fault]
+                        driver.rows[position]["identity"] = "replacement"
+
+                driver.after_tab = after_tab
+                with self.assertRaises(JourneyFailure):
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(driver.keys, ["Tab", "Tab"] if fault == "repeat" else ["Tab"])
+
+    def test_ordinary_first_focus_spends_eligibility(self):
+        driver = Driver(*self.desktop(leaf=3), complete=False)
+        window = self.window(driver)
+        window.activate(self.create, first_today=True)
+        driver.rows = self.desktop()
+        with self.assertRaises(JourneyFailure):
+            window.activate(self.create, first_today=True)
+        self.assertEqual(driver.keys, ["Return"])
+
+    def test_zero_original_tab_budget_refuses_bootstrap(self):
+        driver = Driver(*self.desktop(), complete=False)
+        window = self.window(driver, tab_limit=0)
+        with self.assertRaises(JourneyFailure):
+            window.activate(self.create, first_today=True)
+        self.assertEqual(driver.keys, [])
