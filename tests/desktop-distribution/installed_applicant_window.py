@@ -214,6 +214,7 @@ class WindowRetirement:
         self.leader = leader
         self.exclusions = dict(exclusions)
         self.tracked = {}
+        self.pending_wait = {}
 
     def observe(self, reason="window-close-preclose"):
         """Authenticate only the processes reached from the original leader."""
@@ -263,7 +264,14 @@ class WindowRetirement:
                 and process_record(self.leader.pid) is None, self.reason)
         adopted = retirement_children(own_pid)
         pending = []
-        for pid in sorted(adopted | self.tracked.keys()):
+        for pid in sorted(adopted | self.tracked.keys() | self.pending_wait.keys()):
+            previous = self.pending_wait.get(pid)
+            if previous is not None:
+                require(pid in adopted and pid not in self.exclusions, "window-close-wait-pending")
+                row = self._wait_record(pid, "window-close-wait-pending")
+                require(row == previous, "window-close-wait-pending")
+                pending.append((row, True))
+                continue
             try:
                 row = process_record(pid)
             except ProcessOwnerError:
@@ -285,23 +293,52 @@ class WindowRetirement:
 
         remaining = False
         for row, is_adopted in pending:
-            if not is_adopted or row.state != "Z" or time.monotonic() >= deadline:
+            if not is_adopted or row.state != "Z":
                 remaining = True
                 continue
             # The direct child's zombie cannot recycle its PID while it is
-            # still ours to wait for. Recheck that exact record immediately
-            # before using it, and reject an unconfirmed wait or successor.
-            try:
-                require(process_record(row.pid) == row, "window-close-wait")
-                if time.monotonic() >= deadline:
-                    remaining = True
-                    continue
-                waited, status = os.waitpid(row.pid, os.WNOHANG)
-                require(waited == row.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status))
-                        and process_record(row.pid) is None, "window-close-wait")
-            except (OSError, ValueError, IndexError):
-                raise CheckFailure("window-close-wait") from None
+            # still ours to wait for. A deferred wait must preserve that record.
+            if time.monotonic() >= deadline:
+                require(row.pid not in self.pending_wait, "window-close-expiry")
+                remaining = True
+                continue
+            if not self._collect(row, deadline):
+                remaining = True
         return not remaining
+
+    @staticmethod
+    def _wait_record(pid, reason):
+        try:
+            return process_record(pid)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(reason) from None
+
+    def _collect(self, row, deadline):
+        reason = "window-close-wait-pending" if row.pid in self.pending_wait else "window-close-wait-identity"
+        require(self._wait_record(row.pid, reason) == row, reason)
+        if time.monotonic() >= deadline:
+            require(row.pid not in self.pending_wait, "window-close-expiry")
+            return False
+        try:
+            waited, status = os.waitpid(row.pid, os.WNOHANG)
+        except (OSError, ValueError):
+            raise CheckFailure("window-close-wait-failed") from None
+        require(time.monotonic() < deadline, "window-close-expiry")
+        require(type(waited) is int and type(status) is int, "window-close-wait-status")
+        if waited == status == 0:
+            reason = "window-close-wait-pending"
+            require(self._wait_record(row.pid, reason) == row, reason)
+            require(time.monotonic() < deadline, "window-close-expiry")
+            self.pending_wait[row.pid] = row
+            return False
+        require(waited == row.pid and 0 <= status <= 0xffff
+                and (os.WIFEXITED(status) or (status <= 0xff and os.WIFSIGNALED(status))),
+                "window-close-wait-status")
+        reason = "window-close-wait-present"
+        require(self._wait_record(row.pid, reason) is None, reason)
+        require(time.monotonic() < deadline, "window-close-expiry")
+        self.pending_wait.pop(row.pid, None)
+        return True
 
 
 def get_text(node, *, writing=False):

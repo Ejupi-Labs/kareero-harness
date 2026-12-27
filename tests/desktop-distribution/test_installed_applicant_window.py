@@ -583,7 +583,7 @@ class AdoptedWindowChildTests(unittest.TestCase):
 
                 def wait(pid, flags):
                     calls.append((pid, flags))
-                    if len(calls) == 1:
+                    if len(calls) == 1 or fault == 'expiry':
                         return 0, 0
                     del records[pid]
                     return pid, 21 << 8
@@ -605,13 +605,29 @@ class AdoptedWindowChildTests(unittest.TestCase):
                     elif fault == 'unlisted':
                         adopted.clear()
                     elif fault == 'expiry':
+                        self.assertFalse(scope.sweep(8))
                         now[0] = 8
                     if fault in ('missing', 'changed', 'moved', 'live', 'unlisted'):
                         with self.assertRaisesRegex(CheckFailure, '^window-close-wait-pending$'):
                             scope.sweep(8)
+                    elif fault == 'expiry':
+                        with self.assertRaisesRegex(CheckFailure, '^window-close-expiry$'):
+                            scope.sweep(8)
                     else:
-                        self.assertEqual(scope.sweep(8), fault is None)
-                    self.assertEqual(len(calls), 2 if fault is None else 1)
+                        self.assertTrue(scope.sweep(8))
+                    self.assertEqual(len(calls), 2 if fault in (None, 'expiry') else 1)
+
+    def test_collection_refuses_a_changed_identity_before_calling_wait(self):
+        row = driver.ProcessRecord(102, "19", os.geteuid(), os.getpid(), 101, 101, "Z")
+        for replacement in (None, row._replace(session=103), row._replace(uid=row.uid + 1)):
+            with self.subTest(replacement=replacement):
+                with patch.multiple(driver, retirement_children=Mock(return_value={102}),
+                                    process_record=Mock(side_effect=(None, row, replacement))), \
+                        patch.object(driver.os, 'waitpid') as reap, \
+                        patch.object(driver.time, 'monotonic', return_value=1):
+                    with self.assertRaisesRegex(CheckFailure, '^window-close-wait-identity$'):
+                        self.scope().sweep(8)
+                    reap.assert_not_called()
 
     def test_nonblocking_collection_requires_exact_status_absence_and_live_clock(self):
         row = driver.ProcessRecord(102, "19", os.geteuid(), os.getpid(), 101, 101, "Z")

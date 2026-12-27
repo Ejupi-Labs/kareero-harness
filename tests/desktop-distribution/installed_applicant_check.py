@@ -47,6 +47,8 @@ RETIREMENT_READY = "window-retirement-ready"
 RETIREMENT_CLOSE_REFUSALS = {
     "window-close-preclose", "window-close-adoption", "window-close-adopted-owner",
     "window-close-adopted-unknown", "window-close-wait", "window-close-expiry",
+    "window-close-wait-identity", "window-close-wait-failed", "window-close-wait-status",
+    "window-close-wait-present", "window-close-wait-pending",
 }
 WINDOW_CLOSE_REFUSALS |= RETIREMENT_CLOSE_REFUSALS | {RETIREMENT_READY}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
