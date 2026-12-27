@@ -85,11 +85,31 @@ export function mountApplicationPacket(
       const key = tab;
       interrupt();
       const control = event.target;
-      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control) ||
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control)) return;
+      const savedVersion = control.matches('[data-packet-saved-version]');
+      if (!savedVersion &&
           !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      const row = savedVersion ? control.closest('li') : null;
+      const list = row?.parentElement;
+      const history = list?.closest('.packet-history');
+      const packet = history?.closest('.captured-packet');
       const owner = movement;
+      const currentVersion = () => {
+        if (!row || !list || !history || !packet || !doc.hasFocus() ||
+            !control.isConnected || control.parentElement !== row || row.parentElement !== list ||
+            list.parentElement !== history || history.parentElement !== packet || packet.parentElement !== host ||
+            !control.matches('[data-packet-saved-version]') || control.matches(':disabled, [aria-disabled="true"]') ||
+            control.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+        return [control, row].every(element => {
+          const style = win.getComputedStyle(element);
+          const box = element.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility === 'visible' && box.width > 0 && box.height > 0;
+        });
+      };
       const current = () => !signal.aborted && owner === movement && !doc.hidden && host.contains(control)
-        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false;
+        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false
+        && (!savedVersion || currentVersion());
+      if (savedVersion && !current()) return;
       const geometry = () => {
         const rect = control.getBoundingClientRect();
         const top = win.visualViewport?.offsetTop ?? 0;
@@ -109,7 +129,8 @@ export function mountApplicationPacket(
         const first = geometry();
         if (!followsFocus(start, first)) return;
         win.requestAnimationFrame(() => {
-          if (current() && followsFocus(first, geometry())) revealWorkspaceControl(control, control.closest('.packet-confirm'));
+          if (current() && followsFocus(first, geometry()))
+            revealWorkspaceControl(control, row ?? control.closest('.packet-confirm'));
         });
       });
     }, { capture: true, signal });
@@ -671,6 +692,7 @@ export function mountApplicationPacket(
       );
       row.append(open);
       if (captured) {
+        open.setAttribute('data-packet-saved-version', '');
         const date = el('time', item.savedAt);
         date.dateTime = item.savedAt;
         const caption = el('span', index === 0 ? 'Latest · ' : 'Saved · ');

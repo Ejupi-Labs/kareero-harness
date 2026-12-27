@@ -874,3 +874,140 @@ describe('Reading a packet without losing newer work', () => {
     expect(f.inputs('save_application_packet')).toHaveLength(0);
   });
 });
+
+describe('Saved Browser version keyboard visibility', () => {
+  async function focusedVersion() {
+    const packet = fixture();
+    const visit = packet.mount('agent');
+    await wait();
+    await packet.openVersion(1);
+    const previous = packet.button('Export Word documents')!;
+    const later = packet.button('Open saved version 1')!;
+    const target = packet.button('Open saved version 2')!;
+    expect(previous).toBeDefined();
+    expect(later).toBeDefined();
+    expect(target).toBeDefined();
+    const row = target.closest('li')!;
+    expect(row.querySelector('time')?.textContent).toBe(latest.savedAt);
+    previous.focus();
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const pageScroll = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    const initialY = 100;
+    let y = initialY;
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetTop: 25, height: 480 } });
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => y });
+    const restore = (property: string, value: PropertyDescriptor | undefined) => {
+      if (value) Object.defineProperty(window, property, value);
+      else Reflect.deleteProperty(window, property);
+    };
+    return {
+      packet, previous, target, row, scroll, initialY,
+      move(value: number) { y = value; },
+      show(buttonTop: number, rowTop: number, rowHeight: number) {
+        vi.spyOn(target, 'getBoundingClientRect')
+          .mockImplementation(() => new DOMRect(30, buttonTop - (y - initialY), 184, 44));
+        vi.spyOn(row, 'getBoundingClientRect')
+          .mockImplementation(() => new DOMRect(24, rowTop - (y - initialY), 510, rowHeight));
+      },
+      focus(keyboard = true, backwards = false) {
+        const from = backwards ? later : previous;
+        from.focus();
+        if (keyboard) from.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Tab', shiftKey: backwards, bubbles: true,
+        }));
+        target.focus();
+      },
+      frame(time: number) { for (const callback of frames.splice(0)) callback(time); },
+      close() {
+        visit.dispose();
+        restore('visualViewport', viewport);
+        restore('scrollY', pageScroll);
+        vi.restoreAllMocks();
+      },
+    };
+  }
+
+  it.each([
+    { name: 'bottom edge and date', button: 478, top: 460, height: 95, distance: 60 },
+    { name: 'top edge when tabbing backwards', button: 14, top: 2, height: 88, distance: -33 },
+    { name: 'button only when the row cannot fit', button: 480, top: 10, height: 560, distance: 29 },
+    { name: 'no movement when the whole row fits', button: 120, top: 108, height: 90, distance: 0 },
+  ])('reveals $name without reopening a version', async ({ button, top, height, distance }) => {
+    const v = await focusedVersion();
+    try {
+      v.show(button, top, height);
+      v.focus(true, distance < 0);
+      v.frame(16);
+      expect(v.scroll).not.toHaveBeenCalled();
+      v.frame(32);
+      if (distance) expect(v.scroll).toHaveBeenCalledExactlyOnceWith({ top: v.initialY + distance, behavior: 'instant' });
+      else expect(v.scroll).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(v.target);
+      expect(v.packet.inputs('get_application_packet')).toEqual([{ ...scope, operationId: earlier.operation.operationId }]);
+      expect(v.packet.used).not.toHaveBeenCalled();
+      expect([...v.packet.host.querySelectorAll('.packet-editor > h3')].map(heading => heading.textContent))
+        .toContain('CV and letter · Version 1 · Earlier copy');
+    } finally { v.close(); }
+  });
+
+  it('lets the native Tab scroll finish and then reveals only the remainder', async () => {
+    const v = await focusedVersion();
+    try {
+      v.show(478, 460, 95);
+      v.focus();
+      v.frame(16);
+      v.move(v.initialY + 18);
+      document.dispatchEvent(new Event('scroll'));
+      expect(v.scroll).not.toHaveBeenCalled();
+      v.frame(32);
+      expect(v.scroll).toHaveBeenCalledExactlyOnceWith({ top: v.initialY + 60, behavior: 'instant' });
+      expect(v.packet.inputs('get_application_packet')).toHaveLength(1);
+      expect(v.packet.used).not.toHaveBeenCalled();
+    } finally { v.close(); }
+  });
+
+  it.each([
+    'focus moved', 'pointer focus', 'programmatic focus', 'wheel', 'input', 'blur', 'deliberate scroll',
+    'disabled', 'hidden', 'row replaced', 'selection',
+  ] as const)('leaves the reading position alone after %s', async mode => {
+    const v = await focusedVersion();
+    try {
+      v.show(478, 460, 95);
+      if (mode === 'pointer focus') v.target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      v.focus(mode !== 'pointer focus' && mode !== 'programmatic focus');
+      v.frame(16);
+      switch (mode) {
+        case 'focus moved': v.previous.focus(); break;
+        case 'wheel': v.target.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); break;
+        case 'input': v.target.dispatchEvent(new Event('input', { bubbles: true })); break;
+        case 'blur': window.dispatchEvent(new Event('blur')); break;
+        case 'deliberate scroll': v.move(v.initialY - 30); break;
+        case 'disabled': v.target.disabled = true; break;
+        case 'hidden': v.row.hidden = true; break;
+        case 'row replaced': {
+          const replacement = v.row.cloneNode(true) as HTMLLIElement;
+          v.row.replaceWith(replacement);
+          break;
+        }
+        case 'selection': {
+          const date = v.row.querySelector('time')!.firstChild!;
+          const selected = document.createRange();
+          selected.selectNodeContents(date);
+          const selection = document.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(selected);
+          expect(selection.isCollapsed).toBe(false);
+          expect(selection.toString()).toBe(date.textContent);
+          break;
+        }
+      }
+      v.frame(32);
+      expect(v.scroll).not.toHaveBeenCalled();
+      expect(v.packet.inputs('get_application_packet')).toHaveLength(1);
+      expect(v.packet.used).not.toHaveBeenCalled();
+    } finally { v.close(); }
+  });
+});
