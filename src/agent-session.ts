@@ -246,6 +246,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function checkbox(labelText: string) {
     const wrap = el('div', undefined, 'agent-check');
+    wrap.dataset.focusContext = '';
     const input = el('input');
     input.type = 'checkbox';
     input.id = 'agent-choice-' + ++nextAgentChoiceLabel;
