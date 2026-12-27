@@ -109,4 +109,64 @@ describe('saved vacancy source library', () => {
     expect(root.textContent?.toLowerCase()).toMatch(/unconfirmed|could not confirm/);
     expect(operations('remove')).toHaveLength(1);
   });
+
+  it('identifies a replacement and preserves a role edited after the prompt', async () => {
+    await check(); set('saved-source-role', 'Original role');
+    library(); await flush(); action('use-saved-source').click();
+    const decision = root.querySelector('.saved-source-decision')!;
+    expect(decision.textContent).toContain(definition.platform);
+    expect(decision.textContent).toContain(entry.role);
+    expect(decision.textContent?.toLowerCase()).toMatch(/supplied|publisher|contributor/);
+    set('saved-source-role', 'New role');
+    action('confirm-source-replacement')?.click(); await flush();
+    expect(field('saved-source-role').value).toBe('New role');
+    expect(field('vacancy-source-pages').value).toBe(pages);
+    expect(operations('open')).toHaveLength(0);
+  });
+
+  it.each(['wheel', 'selection'] as const)('respects deliberate %s while Open is pending', async gesture => {
+    set('vacancy-source-definition', 'draft rules'); set('vacancy-source-pages', 'draft pages');
+    library(); await flush(); action('use-saved-source').click();
+    const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    action('confirm-source-replacement').click();
+    const editor = field('vacancy-source-pages');
+    const pressed = action('confirm-source-replacement');
+    expect(document.activeElement).toBe(pressed);
+    if (gesture === 'wheel') editor.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+    else { editor.setSelectionRange(1, 4); editor.dispatchEvent(new Event('select', { bubbles: true })); }
+    pending.resolve({ state: 'opened', entry }); await flush();
+    expect(editor.value).toBe('draft pages');
+    expect(field('vacancy-source-definition').value).toBe('draft rules');
+    expect(document.activeElement).not.toBe(editor);
+    if (gesture === 'selection') expect([editor.selectionStart, editor.selectionEnd]).toEqual([1, 4]);
+  });
+
+  it('loads the open library after pending Save settles or offers visible recovery', async () => {
+    await check(); const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    set('saved-source-role', entry.role); action('save-source-definition').click(); library(); await flush();
+    pending.resolve({ state: 'saved', entry, created: true }); await flush();
+    expect(root.querySelector('.saved-source-items')!.textContent).toContain(definition.name);
+    expect(operations('list')).toHaveLength(1);
+  });
+
+  it('keeps uncertain late Save guidance visible after an edit with the library closed', async () => {
+    await check(); const pending = deferred(); call.mockImplementationOnce(() => pending.promise);
+    action('save-source-definition').click(); set('vacancy-source-pages', 'new draft');
+    pending.resolve({ state: 'unconfirmed' }); await flush();
+    expect(root.textContent?.toLowerCase()).toMatch(/unconfirmed|could not confirm/);
+    const guidance = Array.from(root.querySelectorAll<HTMLElement>('[role="status"]'))
+      .find(el => !el.hidden && !el.closest('details:not([open])') && /unconfirmed|could not confirm/i.test(el.textContent ?? ''));
+    expect(guidance?.textContent).toMatch(/refresh/i);
+    library(); await flush(); expect(action('refresh-saved-sources').getAttribute('aria-disabled')).not.toBe('true');
+    expect(field('vacancy-source-pages').value).toBe('new draft');
+    expect(operations('save')).toHaveLength(1);
+  });
+
+  it.each(['partial', 'empty'] as const)('does not offer Save for a %s check', async kind => {
+    call.mockResolvedValueOnce(kind === 'partial' ? { ...complete, coverage: 'partial' } :
+      { ...complete, counts: { ...complete.counts, openings: 0 }, openings: [] });
+    await check();
+    expect(action('save-source-definition')?.disabled ?? true).toBe(true);
+    expect(operations('save')).toHaveLength(0);
+  });
 });
