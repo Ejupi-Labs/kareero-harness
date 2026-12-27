@@ -757,7 +757,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       const held = reading.waitForRelease();
       if (held) await held.released;
       if (!active()) return;
-      if (!source || !selection.canCompare()) {
+      if (!source || !selection.canCompare() || (reference.kind !== 'history' && !('controlledMetadata' in source))) {
         progress.textContent = savedPagesUnavailable;
         return;
       }
