@@ -5499,7 +5499,7 @@ class FirefoxPopupControls(unittest.TestCase):
             ([complete, pending], "pending-after-complete"),
             ([pending, changed_pending], "pending-conflict"),
             ([pending, changed_completion], "first-completion-conflict"),
-            ([complete, changed_completion], "complete-mismatch-mixed"),
+            ([complete, changed_completion], "complete-mismatch-unclassified"),
             ([pending, absent], "offer-disappeared"),
             ([complete, absent], "offer-disappeared"),
             ([(firefox.PERMISSION_OFFER_CHANGED, None)], "offer-classified-changed"),
@@ -5573,11 +5573,11 @@ class FirefoxPopupControls(unittest.TestCase):
                 (focused, "focus"),
                 (moved, "geometry"),
                 (changed(permission_marks_complete=False), "evidence"),
-                (changed(rect=(25, 24, 80, 44), states=base.target["states"] | {"FOCUSED"}), "mixed"),
-                (target_only, "mixed"),
-                (unexplained, "mixed"),
-                (choice_disagreement, "mixed"),
-                (base._replace(evidence=(("unrecognised structure",),)), "mixed"),
+                (changed(rect=(25, 24, 80, 44), states=base.target["states"] | {"FOCUSED"}), "focus-geometry"),
+                (target_only, "unclassified"),
+                (unexplained, "unclassified"),
+                (choice_disagreement, "unclassified"),
+                (base._replace(evidence=(("unrecognised structure",),)), "unclassified"),
             ):
                 with self.subTest(paired=paired, category=category):
                     self.assertEqual(firefox.complete_offer_mismatch(base, current).value,
@@ -5592,6 +5592,30 @@ class FirefoxPopupControls(unittest.TestCase):
             tree=paired.pair.tree._replace(selected=("/other-tab", 50, "page tab"))))
         self.assertEqual(firefox.complete_offer_mismatch(paired, selected).value,
                          "firefox-permission-request-complete-mismatch-topology")
+
+    def test_complete_combinations_refuse_at_real_permission_boundary(self):
+        original = self.pre_request_view("Allow local delivery")
+        base = self.complete_offer_for_comparison(paired=True)
+        def changed(**kwargs):
+            return self.complete_offer_for_comparison(target_overrides=kwargs, paired=True)._replace(context=base.context)
+        focus = {"states": base.target["states"] | {"FOCUSED"}}
+        cases = (
+            (changed(rect=(25, 24, 80, 44), **focus), "focus-geometry"),
+            (changed(description="changed")._replace(notification="other"), "multiple-owners"),
+            (changed(description="changed", **focus), "multiple-wording"),
+            (changed(states=base.target["states"] | {"ACTIVE", "FOCUSED"}), "multiple-eligibility"),
+            (changed(permission_marks_complete=False, **focus), "multiple-evidence"),
+            (base._replace(evidence=(("unknown",),)), "unclassified"),
+        )
+        for final, suffix in cases:
+            with self.subTest(suffix=suffix):
+                session, question = self.interruptible_permission_session(original, [("live", base), ("live", final), ("live", base)])
+                with self.permission_clock(), self.failure("firefox-permission-request-complete-mismatch-" + suffix):
+                    session.grant_native_offer(original, STAMP)
+                self.assertEqual(question.call_count, 2)
+                session.key.assert_called_once_with("Return", "firefox-permission-prompt")
+                session.click_permission_offer.assert_not_called()
+                self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:5]))
 
     def test_two_complete_samples_refuse_changed_focus_and_accept_an_exact_repeat(self):
         original = self.pre_request_view("Allow local delivery")

@@ -225,7 +225,9 @@ class FirefoxReceiptTests(unittest.TestCase):
         for detail in ('pending-after-complete', 'pending-conflict', 'first-completion-conflict',
                        'complete-mismatch', 'offer-disappeared', 'offer-classified-changed',
                        *('complete-mismatch-' + dimension for dimension in (
-                           'topology', 'wording', 'eligibility', 'focus', 'geometry', 'evidence', 'mixed'))):
+                           'topology', 'wording', 'eligibility', 'focus', 'geometry', 'evidence', 'mixed',
+                           'focus-geometry', 'multiple-owners', 'multiple-wording', 'multiple-eligibility',
+                           'multiple-evidence', 'unclassified'))):
             with self.subTest(detail=detail):
                 reason = 'firefox-permission-request-' + detail
                 failure = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end],
