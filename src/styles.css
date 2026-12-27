@@ -640,6 +640,13 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   .goal-workspace .saved-rows .vacancy-facts { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   .goal-workspace .saved-rows .vacancy-facts dd { margin-block-end: .7rem; }
 }
+@media (max-width: 50rem) and (max-height: 36rem) {
+  /* Keep the title and employer with stacked actions at enlarged text sizes. */
+  .goal-workspace .saved-rows > .browser-observation > [data-focus-context] > .saved-actions {
+    margin-block-start: max(10px, .375rem);
+    row-gap: max(10px, .4rem);
+  }
+}
 @media (forced-colors: active) {
   .saved-group > summary { color: LinkText; }
   .saved-sources, .saved-sources > div + div { border-color: CanvasText; }
