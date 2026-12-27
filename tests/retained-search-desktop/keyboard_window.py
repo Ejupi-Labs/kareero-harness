@@ -426,6 +426,14 @@ class KeyboardWindow:
                     or not _descends(focused["path"], document["path"])
                 ):
                     refuse("focus-lost")
+                if focused is not row and (
+                    not any(
+                        frame.find(Target("button", name), document["path"]) == [focused]
+                        for name in ("Today", "Settings")
+                    )
+                    or not self._ready(focused, focused)
+                ):
+                    refuse("target-unusable")
             if focused is None and startup and step == 0:
                 document, binding = frame.today_document(row, self._today_binding)
                 if "FOCUSED" not in document["states"]:
