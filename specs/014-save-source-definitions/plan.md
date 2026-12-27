@@ -20,3 +20,11 @@ Keep Settings → Vacancy sources as one working surface. Make Saved definitions
 ## Constitution check
 
 One independently verifiable outcome ends in a fresh trial after a restart. Local checks remain offline. The native application owns writes and original identity. User intent, definitive refusal and an unresolved result have distinct treatment. All data is synthetic during verification. Older, integrated and released builds require their own recorded evidence.
+
+## Return to an open library after saving another definition
+
+Use the order returned by the library for the visible list, the keyboard sequence and the item numbers in action names. A locally confirmed save has no rank. If its identity is absent from a previously loaded list, keep that list as a snapshot and mark it for a fresh read. When the list is visible, tell the reader that Refresh will show the saved choice. Read the current list on explicit Refresh or the next opening of the disclosure. Keep an existing reply for the same identity from triggering an unnecessary read. Do not fetch while the person merely edits or filters. Preserve a new save that settles while the first list opening is queued. A failed read must identify the stale result and offer Refresh without discarding the trial or misrepresenting an old result as current.
+
+Cover saving a definition that ranks before an existing one, including an open filter, a closed disclosure, and a delayed list response. Verify that one explicit read restores the same visible and keyboard order as a fresh visit. Keep the actual disclosure, focused control and selected text of an unaffected mapping when another row appears above it. Use the original identity for any later action. Assert explicitly where focus returns if a confirmed Use is superseded by reading or selection while the request is pending. A move to another control must win. Keep selected text, the original editors and reading position intact.
+
+This refines the existing local list and late-reply behavior. Keep the same native request contract, record format, stored order and authority checks.
