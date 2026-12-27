@@ -2,8 +2,10 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import verify_history as worker
 
@@ -83,6 +85,35 @@ class ClosedBuildEvidence(unittest.TestCase):
             self.assertEqual(output["source"], evidence)
             self.assertEqual(output["cleanup"], clean)
             self.assertNotIn("/scratch", json.dumps(output))
+
+
+class PreparedRootControl(unittest.TestCase):
+    def test_retained_output_qualifies_for_cleanup_but_never_for_execution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            source, root = directory / "checkout", directory / "owned"
+            source.mkdir()
+            root.mkdir(mode=0o700)
+            derivative = root / "source"
+            derivative.mkdir(mode=0o700)
+            evidence = {"revision": "a" * 40, "tree": "b" * 40,
+                        "inputSha256": "c" * 64, "derivativeSha256": "d" * 64}
+            receipt = root / "prepared.json"
+            receipt.write_bytes(worker._receipt_bytes({
+                "root": list(worker._directory(root)), "derivative": list(worker._directory(derivative)),
+                "source": evidence,
+            }))
+            receipt.chmod(0o600)
+            (root / "target").mkdir()
+            (source / "keep").touch()
+            options = SimpleNamespace(source=source, root=root, revision=evidence["revision"], tree=evidence["tree"])
+            with patch.object(worker, "_isolated"), patch.object(worker, "_run") as process:
+                result = worker.verify(options)
+            process.assert_not_called()
+            self.assertEqual((result["outcome"], result["reason"], result["completed"], result["cleanup"]),
+                             ("INCOMPLETE", "retained-output", 0, True))
+            self.assertFalse(root.exists())
+            self.assertTrue((source / "keep").is_file())
 
 
 if __name__ == "__main__":
