@@ -10,7 +10,7 @@ Use [the specification](spec.md), [plan](plan.md), [records](data-model.md), [co
 ## Phase 2 · Owner and shared rules
 
 - [ ] T003 Add the model and negative controls for bounded typed criteria, scoped identity, exact dates and personal citations in src-tauri/src/company_priorities. Cover invalid variants, misleading controls, private addresses and Unicode literal quotations.
-- [ ] T004 Define head comparisons, event replay, older-client controls and bounded reads in src-tauri/src/applicant_enrollment_bootstrap/linux/company_shelf. Prove the optional extension is absent on passive reads. Commit the first table with its first event only. Preserve both prior layouts and open application history.
+- [ ] T004 Define head comparisons, event replay, older-client controls and bounded reads in src-tauri/src/applicant_enrollment_bootstrap/linux/company_shelf. Prove the optional extension is absent on passive reads. Commit the event table and independent head with the first event only. Refuse either missing component, a mismatched chain or a truncated tail. Preserve both prior layouts and open application history.
 - [ ] T005 Establish the Linux-only child, exact source and current-parent check under src-tauri/src/saved_goal_entries/feature/company_records. Recheck on release. Add explicit command registration, typed wire inputs and current-review capabilities.
 
 ## Phase 3 · One goal’s priorities
@@ -24,7 +24,7 @@ Use [the specification](spec.md), [plan](plan.md), [records](data-model.md), [co
 ## Phase 4 · Sourced assessment
 
 - [ ] T011 [US2] Test all four directions of uncertainty, agreeing and conflicting reports, invalid team substitutions and the example totals in the native comparison module.
-- [ ] T012 [US2] Resolve exact original official observations, personal attributions and stable scope. Implement contribution calculations, current ordering, filtered explanations and bounded comparisons. Refuse missing or stale authority.
+- [ ] T012 [US2] Resolve exact original official observations, personal attributions and stable scope. Implement contribution calculations, current ordering, filtered explanations and bounded comparisons. Pin historical availability on the same underlying observation at every affected review including reweighting. Refuse missing or stale authority.
 - [ ] T013 [P] [US2] Test visible attribution, source order, wrapping, missing team details and immutable scope in src/company-priorities.test.ts. Confirm zero external requests on read, review or save.
 - [ ] T014 [US2] Add the source review, attention totals, comparison list and return using company-priorities.ts. Recheck SC-002 across a weight change, new evidence and a changed official observation.
 
