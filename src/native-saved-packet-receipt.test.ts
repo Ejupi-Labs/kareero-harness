@@ -3,21 +3,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import type { MaterialReview } from './campaign-reviewed-material';
-import {
-  createNativeSavedPacketCvService, type ConfirmedPacketCv, type PacketCvFailure, type SavedPacketCvService,
-} from './native-saved-campaign-packet-cv';
+import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import { bindingFor } from './saved-packet-cv-mounted.test-fixture';
-import { bindInspectionNavigation, type SavedCvReceipts } from './saved-cv-receipt';
+import { bindInspectionNavigation } from './saved-cv-receipt';
 
 const packetRead = 'read_saved_campaign_packet_cv';
 const historyRead = 'list_campaign_materials';
 const bindingRead = 'read_saved_campaign_cv_binding';
 const checkRecord = 'check_saved_campaign_cv_inspection';
-type Receipt = { state: 'ready'; selection: NonNullable<ReturnType<SavedCvReceipts['select']>> }
-  | { state: 'unconfirmed' | 'superseded' } | PacketCvFailure;
-type ResolveReceipt = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<Receipt>;
-type Service = SavedPacketCvService & { receiptFor?(goalId: string): ResolveReceipt | undefined };
 const page = (reviews: unknown[], nextBefore: string | null = null) => ({ reviews, nextBefore });
 const fresh = () => new AbortController().signal;
 const owned = () => true;
@@ -47,7 +41,7 @@ function fixture(enabled = true, initial = savedPacketCvFixture().confirmed, cat
     if (command === checkRecord) return { state: 'setup_available', binding: structuredClone(binding) };
     throw new Error('Unexpected native operation: ' + command);
   });
-  const service: Service = createNativeSavedPacketCvService(call);
+  const service = createNativeSavedPacketCvService(call);
   const exactPacket = [packetRead, { input: original.reference }];
   const exactHistory = (operationId = original.review.operation.operationId) =>
     [historyRead, { input: { goalId: goal, before: null, operationId } }];
@@ -186,14 +180,18 @@ function sectionReceipt() {
   return { original, root, full: before.review };
 }
 
-it.each([false, true])('checks the complete section lineage before comparing the packet projection (damaged=%s)', async damaged => {
-  const { original, root, full } = sectionReceipt();
-  if (damaged) full.draft.sectionMembership!.omitted[0].effectiveParagraphs[0] = 'Changed omitted wording.';
-  const f = fixture(true, original, [full, root]);
-  expect(await f.service.read(original.reference)).toEqual(original);
-  f.call.mockClear();
-  const read = await f.resolve()(original, owned, fresh());
-  expect(read.state).toBe(damaged ? 'unconfirmed' : 'ready');
-  if (read.state === 'ready') read.selection.retire();
-  expect(f.call.mock.calls).toEqual([f.exactPacket, f.exactHistory(), f.exactHistory(root.operation.operationId), f.exactPacket]);
-});
+it.each(['intact', 'changed omitted text', 'missing root'] as const)(
+  'checks the complete History lineage before comparing the packet projection with %s', async state => {
+    const { original, root, full } = sectionReceipt();
+    const invalid = state === 'changed omitted text';
+    if (invalid) full.draft.sectionMembership!.omitted[0].effectiveParagraphs[0] = 'Changed omitted wording.';
+    const f = fixture(true, original, state === 'missing root' ? [full] : [full, root]);
+    expect(await f.service.read(original.reference)).toEqual(original);
+    f.call.mockClear();
+    const read = await f.resolve()(original, owned, fresh());
+    expect(read.state).toBe(state === 'intact' ? 'ready' : 'unconfirmed');
+    if (read.state === 'ready') read.selection.retire();
+    // Reject malformed omitted paragraphs locally before looking up their root.
+    const expectedRoot = invalid ? [] : [f.exactHistory(root.operation.operationId)];
+    expect(f.call.mock.calls).toEqual([f.exactPacket, f.exactHistory(), ...expectedRoot, f.exactPacket]);
+  });

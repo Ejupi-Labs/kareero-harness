@@ -472,7 +472,7 @@ function packetHistoryReceipt(goalId: string, call: Call, read: SavedPacketCvSer
     const expected = frozen;
     const operationId = expected.review.operation.operationId;
     const rootId = expected.review.draft.packetSections?.root.operationId;
-    const scopedHistory: Call = (command, args) => {
+    const scopedHistory: Parameters<typeof readMaterialHistoryPage>[0] = (command, args = {}) => {
       const input = args.input;
       if (!active() || command !== 'list_campaign_materials' ||
           !keys(input, 'goalId', 'before', 'operationId') || input.goalId !== goalId || input.before !== null ||
