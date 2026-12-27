@@ -5601,7 +5601,8 @@ class FirefoxPopupControls(unittest.TestCase):
         focus = {"states": base.target["states"] | {"FOCUSED"}}
         cases = (
             (changed(rect=(25, 24, 80, 44), **focus), "focus-geometry"),
-            (changed(description="changed")._replace(notification="other"), "multiple-owners"),
+            (changed(description="changed", native_path="/changed-allow"), "multiple-owners"),
+            (changed(description="changed")._replace(notification="other"), "unclassified"),
             (changed(description="changed", **focus), "multiple-wording"),
             (changed(states=base.target["states"] | {"ACTIVE", "FOCUSED"}), "multiple-eligibility"),
             (changed(permission_marks_complete=False, **focus), "multiple-evidence"),
