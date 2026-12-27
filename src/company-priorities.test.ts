@@ -804,3 +804,145 @@ it('keeps form and field associations distinct across simultaneous editors', () 
   expect(firstInput.labels?.[0]?.control).toBe(firstInput);
   expect(secondInput.labels?.[0]?.control).toBe(secondInput);
 });
+
+it('attaches one named complete review with its parent status ready and preserves later focus across repeat reviews', async () => {
+  const api = port(async () => view());
+  const first = deferred<Awaited<ReturnType<CompanyPrioritiesPort['review']>>>();
+  const second = deferred<Awaited<ReturnType<CompanyPrioritiesPort['review']>>>();
+  const saving = deferred<PriorityOutcome>();
+  api.review.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  api.save.mockReturnValue(saving.promise);
+  await opened(api);
+  button('Set priorities').click();
+  const wording = change('Priority 1 wording', 'Company information');
+  change('Importance 1', '3');
+  button('Add priority').click();
+  change('Priority 2 wording', 'Predictable shifts');
+  change('Scope 2', 'team');
+  change('Team name 2', 'Platform');
+  change('Importance 2', '2');
+  const form = host.querySelector<HTMLFormElement>('form.company-priority-editor')!;
+  const slot = form.nextElementSibling!.nextElementSibling!;
+  const replace = slot.replaceChildren.bind(slot);
+  const attach = vi.spyOn(slot, 'replaceChildren').mockImplementation((...nodes) => {
+    const candidate = nodes[0];
+    if (candidate instanceof HTMLElement && candidate.matches('section.company-priority-review')) {
+      expect(host.querySelector('[role="status"]')?.textContent).toBe('The reviewed change is ready.');
+      expect(candidate.textContent).toContain('Save reviewed change');
+      expect(candidate.textContent).toContain('Unassessed companies');
+    }
+    replace(...nodes);
+  });
+  const submitted = [
+    { text: 'Company information', team: null, importance: 3 },
+    { text: 'Predictable shifts', team: 'Platform', importance: 2 },
+  ];
+  const review = button('Review changes');
+  review.focus();
+  review.click();
+  review.click();
+  expect(api.review).toHaveBeenCalledTimes(1);
+  expect(api.review).toHaveBeenCalledWith({ kind: 'criteria', criteria: submitted });
+  const back = button('Back to company');
+  back.focus();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+  scroll.mockClear();
+  const response = { requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison };
+  first.resolve(response);
+  const firstSave = await vi.waitFor(() => button('Save reviewed change'));
+  expect(document.activeElement).toBe(back);
+  expect(scroll).not.toHaveBeenCalled();
+  const region = firstSave.closest('section')!;
+  const heading = region.querySelector('h4')!;
+  expect(heading.textContent).toBe('Review priority changes');
+  expect(heading.id).not.toBe('');
+  expect(region.getAttribute('aria-labelledby')).toBe(heading.id);
+  expect(document.querySelectorAll(`[id="${heading.id}"]`)).toHaveLength(1);
+  const status = host.querySelectorAll('[role="status"]');
+  expect(status).toHaveLength(1);
+  expect(status[0]!.textContent).toBe('The reviewed change is ready.');
+  expect(status[0]!.parentElement).toBe(region.closest('.company-priorities'));
+  expect(region.contains(status[0]!)).toBe(false);
+  for (const text of [goalTitle, company, 'Earlier builds cannot open this company shelf after the first save.',
+    'These changes affect all followed companies in this goal.', 'Remote work', 'Quiet work',
+    'https://alder.example/working-here', 'https://other-alder.example']) expect(region.textContent).toContain(text);
+  expect(host.querySelector('form.company-priority-editor')).toBe(form);
+  expect(field('Priority 1 wording')).toBe(wording);
+  expect(wording.value).toBe('Company information');
+  expect(field('Team name 2').value).toBe('Platform');
+  expect(api.save).not.toHaveBeenCalled();
+  const originalId = heading.id;
+  button('Back to editing').click();
+  expect(region.isConnected).toBe(false);
+  expect(document.activeElement).toBe(review);
+  expect(field('Priority 1 wording')).toBe(wording);
+  review.click();
+  expect(api.review).toHaveBeenCalledTimes(2);
+  second.resolve(response);
+  const nextSave = await vi.waitFor(() => button('Save reviewed change'));
+  const nextRegion = nextSave.closest('section')!;
+  const nextHeading = nextRegion.querySelector('h4')!;
+  expect(nextHeading.id).not.toBe(originalId);
+  expect(nextRegion.getAttribute('aria-labelledby')).toBe(nextHeading.id);
+  expect(document.activeElement).toBe(nextHeading);
+  expect(host.querySelectorAll('.company-priority-review')).toHaveLength(1);
+  expect(attach.mock.calls.filter(([node]) => node instanceof HTMLElement && node.matches('section.company-priority-review'))).toHaveLength(2);
+  nextSave.click();
+  nextSave.click();
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+});
+
+it('does not attach a completed review after the company owner changes', async () => {
+  const api = port(async () => view());
+  const reply = deferred<Awaited<ReturnType<CompanyPrioritiesPort['review']>>>();
+  api.review.mockReturnValue(reply.promise);
+  let current = true;
+  mount(api, () => current);
+  await vi.waitFor(() => button('Set priorities'));
+  button('Set priorities').click();
+  change('Priority 1 wording', 'Company information');
+  button('Review changes').click();
+  current = false;
+  reply.resolve({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  await reply.promise;
+  await Promise.resolve();
+  expect(host.querySelector('.company-priority-review')).toBeNull();
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('does not move the review initiator or scroll after deliberate movement while the review is pending', async () => {
+  const api = port(async () => view());
+  const reply = deferred<Awaited<ReturnType<CompanyPrioritiesPort['review']>>>();
+  api.review.mockReturnValue(reply.promise);
+  await opened(api);
+  button('Set priorities').click();
+  change('Priority 1 wording', 'Company information');
+  const initiator = button('Review changes');
+  initiator.focus();
+  initiator.click();
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+  scroll.mockClear();
+  window.dispatchEvent(new Event('wheel'));
+  reply.resolve({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  await vi.waitFor(() => button('Save reviewed change'));
+  expect(document.activeElement).toBe(initiator);
+  expect(scroll).not.toHaveBeenCalled();
+  expect(api.save).not.toHaveBeenCalled();
+});
+
+it('retires the named review when an original priority is edited', async () => {
+  const api = port(async () => view());
+  api.review.mockResolvedValue({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+  await opened(api);
+  button('Set priorities').click();
+  const original = change('Priority 1 wording', 'Company information');
+  button('Review changes').click();
+  const save = await vi.waitFor(() => button('Save reviewed change'));
+  const review = save.closest('section')!;
+  change('Priority 1 wording', 'Company information updated');
+  expect(field('Priority 1 wording')).toBe(original);
+  expect(review.isConnected).toBe(false);
+  expect(host.querySelector('.company-priority-review')).toBeNull();
+  save.click();
+  expect(api.save).not.toHaveBeenCalled();
+});

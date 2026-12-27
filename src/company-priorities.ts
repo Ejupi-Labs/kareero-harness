@@ -448,6 +448,8 @@ export function mountCompanyPriorities(options: Options) {
     const block = el(doc, 'section');
     block.className = 'company-priority-review';
     const destination = title('Review priority changes');
+    destination.id = 'company-priorities-review-heading-' + ++headingNumber;
+    block.setAttribute('aria-labelledby', destination.id);
     block.append(destination, el(doc, 'p', options.goalTitle + ' · ' + options.company));
     if (reviewResult.firstSave) {
       block.append(el(doc, 'p', 'Earlier builds cannot open this company shelf after the first save.'));
@@ -487,8 +489,8 @@ export function mountCompanyPriorities(options: Options) {
       focus(currentEditor.submit);
     });
     block.append(toolbar(editAgain, submit));
-    reviewSlot.replaceChildren(block);
     tell('The reviewed change is ready.');
+    reviewSlot.replaceChildren(block);
     if (move) focus(destination);
   }
 

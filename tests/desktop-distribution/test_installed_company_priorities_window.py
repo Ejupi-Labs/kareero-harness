@@ -251,6 +251,7 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
             inventory.extend((row(item, 'list item'), row((*item, 0), 'text', 'Alder Works · /works'),
                               row((*item, 1), 'paragraph', authority), namesake_balances[index]))
         self.assertTrue(journey.criteria_review(inventory))
+        self.assert_first_review(inventory)
         for changed in (
             [dict(item, text='Attention balance +3') if item is balance else item for item in inventory],
             [dict(item, text='Attention balance +3') if item is namesake_balances[0] else item for item in inventory],
@@ -263,6 +264,74 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         ):
             with self.subTest(changed=changed):
                 self.assertFalse(journey.criteria_review(changed))
+
+    def assert_first_review(self, inventory):
+        panel_path = (0, 0)
+        panel = row(panel_path, 'landmark', journey.PRIORITIES)
+        projection = [dict(item, path=(*panel_path, 3, *item['path'][1:])) for item in inventory]
+        owner = (*panel_path, 3)
+        projection[0]['name'] = journey.REVIEW
+        save = row((*owner, 12, 0), 'push button', 'Save reviewed change',
+                   states=journey.draft.ENABLED | {'SHOWING'})
+        projection.append(save)
+        projection.append(row((*owner, 1), 'paragraph',
+                              journey.draft.GOAL + ' · ' + journey.draft.company_heading(journey.draft.ORIGINAL)))
+        # Place context and the warnings in their original heading-first order.
+        for item in projection[1:-2]:
+            if item['path'][len(owner)] > 0:
+                item['path'] = (*owner, item['path'][len(owner)] + 1, *item['path'][len(owner) + 1:])
+        ready = row((*panel_path, 1), 'status')
+        carrier = row((*ready['path'], 0), 'static', 'The reviewed change is ready.')
+        driver = journey.KeyboardJourney(Mock())
+        full = [panel, ready, carrier, *projection]
+
+        def observe():
+            return driver.see(journey.REVIEW, journey.criteria_review, initial_review=True)
+
+        def run(tree):
+            with (patch.object(driver, 'guard', return_value=(panel, tree)),
+                  patch.object(journey.draft, 'wait', side_effect=lambda _app, inspect, _stage: inspect(tree))):
+                return observe()
+
+        self.assertEqual(run(full), projection)
+        self.assertEqual(driver.review_status, (ready['path'], ready['identity']))
+        driver.app.key.assert_not_called()
+        driver.first_review = None
+        driver.review_status = None
+        cases = {
+            'owner': [item for item in full if item is not projection[-1]],
+            'ready-state': [item for item in full if item is not carrier],
+            'first-save-notice': [item for item in full if item['name'] != journey.FIRST_SAVE_NOTICE],
+            'scope-warning': [item for item in full if item['name'] != journey.SCOPE_WARNING],
+            'questions': [item for item in full if item['name'] != f'Question: What do we know about {journey.GENERAL}?'],
+            'totals': [dict(item, name='4') if item['role'] == 'description value' and item['name'] == '5'
+                       else item for item in full],
+            'comparison': [dict(item, name=journey.ORIGINAL_URL) if item['name'] == journey.PEER_URL
+                           else item for item in full],
+        }
+        for detail, tree in cases.items():
+            with self.subTest(detail=detail), self.assertRaises(journey.CheckFailure) as failure:
+                run(tree)
+            self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-' + detail)
+        duplicate = row((*panel_path, 4), 'section', journey.REVIEW)
+        with self.assertRaises(journey.CheckFailure) as failure:
+            run(full + [duplicate])
+        self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-owner')
+        with patch.object(journey.draft, 'wait', side_effect=journey.CheckFailure('company-draft-control')), \
+                self.assertRaises(journey.CheckFailure) as failure:
+            observe()
+        self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-acquisition')
+        warning = next(item for item in full if item['name'] == journey.FIRST_SAVE_NOTICE)
+        echo = row((*warning['path'], 0), 'static', journey.FIRST_SAVE_NOTICE)
+        self.assertEqual(run(full + [echo]), projection + [echo])
+        driver.app.key.assert_not_called()
+        replaced = [dict(item, identity=object()) if item is projection[0] else item for item in full]
+        with (patch.object(driver, 'acquire', return_value=save), patch.object(driver, 'focused'),
+              patch.object(driver, 'guard', return_value=(panel, replaced)),
+              patch.object(journey.draft, 'snapshot', return_value=replaced),
+              self.assertRaises(journey.CheckFailure)):
+            driver.press('Save reviewed change', section=journey.REVIEW, prove=journey.criteria_review)
+        driver.app.key.assert_not_called()
 
     def test_review_requires_the_pending_status_on_its_original_panel_before_save(self):
         panel = row((0, 0), 'landmark', journey.PRIORITIES)
