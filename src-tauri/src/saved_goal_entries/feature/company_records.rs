@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 mod commands;
 mod official_page;
 mod open_application;
+mod priorities;
 pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
@@ -21,6 +22,7 @@ pub(crate) use official_page::SavedEmployerReview;
 use official_page::{DetailWitness, SourceDetail, SourceSelection};
 pub(crate) use official_page::{SourceDecision, WebsiteDecision};
 pub(crate) use open_application::*;
+pub(crate) use priorities::*;
 #[cfg(test)]
 mod employer_tests;
 #[cfg(test)]
@@ -337,6 +339,7 @@ impl Entries {
                     Box::new(SourceDetail {
                         expected: detail.expected,
                         draft: open_application::Session::default(),
+                        priorities: priorities::Session::default(),
                         witness,
                     }),
                     || CompanyEvidence {

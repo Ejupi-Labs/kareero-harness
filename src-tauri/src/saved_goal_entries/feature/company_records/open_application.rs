@@ -240,7 +240,11 @@ impl Visit<'_> {
 impl CompanyRecords {
     /// Check and History use the original association even after a successful
     /// write retired the displayed file watch. Its owner must still be live.
-    fn draft_detail(&self, entry: Uuid, evidence: Uuid) -> Result<&SourceDetail, Unavailable> {
+    pub(super) fn current_detail_for_local_review(
+        &self,
+        entry: Uuid,
+        evidence: Uuid,
+    ) -> Result<&SourceDetail, Unavailable> {
         let SourceSelection::Ready(key, detail) = &self.source else {
             return Err(Unavailable);
         };
@@ -284,7 +288,9 @@ impl Entries {
                 let root = held.company_writing_root().ok_or(Unavailable)?;
                 root.check()?;
                 let company = entry.company_visit.lock().map_err(|_| Unavailable)?;
-                let detail = company.records.draft_detail(handle, evidence)?;
+                let detail = company
+                    .records
+                    .current_detail_for_local_review(handle, evidence)?;
                 let mut answer = None;
                 let mut work = Some((action, review));
                 held.with_open_application_owner(access, &mut |owner| {
