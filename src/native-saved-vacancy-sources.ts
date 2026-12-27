@@ -31,15 +31,14 @@ function validDefinition(value: unknown): value is SourceDefinition {
 
 function savedEntry(value: unknown): value is SavedSource {
   if (!exact(value, 'id', 'mode', 'definition', 'role') || !validRole(value.role) ||
-      typeof value.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value.id) ||
-      value.id === '00000000-0000-0000-0000-000000000000' || !validDefinition(value.definition)) return false;
+      typeof value.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.id) || !validDefinition(value.definition)) return false;
   const { name, platform, version, publisher } = value.definition;
   return value.mode === 'supplied' ||
     (value.mode === 'create' && name === platform && version === 1 && publisher === 'Kareero');
 }
 
 // The order of object keys in a transport reply has no bearing on the source identity.
-function rulesKey({ mode, definition, role }: Omit<SavedSource, 'id'>) {
+export function rulesKey({ mode, definition, role }: Omit<SavedSource, 'id'>) {
   return JSON.stringify([mode, role, definition.name, definition.publisher, definition.platform,
     definition.version, ...sourceFields.map(field => definition.fields[field])]);
 }

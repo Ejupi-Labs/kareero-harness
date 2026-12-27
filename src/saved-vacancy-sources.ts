@@ -2,7 +2,7 @@ import './saved-vacancy-sources.css';
 import type { Invoke } from './local-goals';
 import { sourceFields, type SourceDefinition, type SourceInput } from './native-vacancy-source-trial';
 import {
-  createSavedSourceLibrary, validRole, type SavedSource, type SourceLibraryInput, type SourceLibraryResult,
+  createSavedSourceLibrary, rulesKey, validRole, type SavedSource, type SourceLibraryInput, type SourceLibraryResult,
 } from './native-saved-vacancy-sources';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
@@ -41,6 +41,8 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   const notice = panel.querySelector<HTMLElement>('.saved-source-notice')!;
   const items = panel.querySelector<HTMLElement>('.saved-source-items')!;
   let entries: SavedSource[] | undefined;
+  const displayed = new Map<string, { key: string; article: HTMLElement; position: (index: number) => void }>();
+  let listWarning = '';
   let prompt: HTMLElement | undefined;
   let pending = false;
   let needsRefresh = false;
@@ -154,19 +156,37 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     return origin + ' · ' + source.platform + (entry.role ? ' · ' + entry.role : '');
   }
 
+  function warnAboutList(message: string) {
+    if (needsRefresh) listWarning = message;
+    if (needsRefresh && !panel.open) {
+      notice.hidden = true;
+      announce(recovery, message);
+    } else announce(notice, message);
+  }
+
   function renderEntries() {
     cancelPrompt();
-    items.replaceChildren();
     if (!entries) return;
+    items.querySelector(':scope > .hint')?.remove();
     const filter = search.value.trim().toLowerCase();
     const matches = entries.filter(({ definition, role }) =>
       [definition.name, definition.platform, role].some(value => value.toLowerCase().includes(filter)));
+    // Refresh and removal may finish after a reader has moved to a different
+    // mapping. Keep its actual nodes, text selection and disclosure state.
+    const retained = new Map(matches.map(entry => [entry.id, rulesKey(entry)]));
+    for (const [id, row] of displayed) {
+      if (row.key === retained.get(id)) continue;
+      row.article.remove();
+      displayed.delete(id);
+    }
     if (!matches.length) {
       items.append(node('p', entries.length ? 'No matching definitions. Try another name, platform or role.'
         : 'No definitions saved yet. Check a sample below, then choose Save definition.', 'hint'));
       return;
     }
-    for (const [index, entry] of matches.entries()) {
+    for (const entry of matches) {
+      if (displayed.has(entry.id)) continue;
+      let index = 0;
       const source = entry.definition;
       const article = node('article');
       const heading = node('h3', source.name);
@@ -197,13 +217,19 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       const remove = button('Remove', 'remove-saved-source', control => {
         confirm(control, entry, true, pressed => void removeEntry(entry, index, pressed));
       });
-      const identity = [source.name, 'version ' + source.version, description(entry), 'item ' + (index + 1)].join(', ');
-      use.setAttribute('aria-label', 'Use definition, ' + identity);
-      remove.setAttribute('aria-label', 'Remove, ' + identity);
+      function position(next: number) {
+        index = next;
+        const identity = [source.name, 'version ' + source.version, description(entry), 'item ' + (index + 1)].join(', ');
+        use.setAttribute('aria-label', 'Use definition, ' + identity);
+        remove.setAttribute('aria-label', 'Remove, ' + identity);
+      }
+      displayed.set(entry.id, { key: rulesKey(entry), article, position });
       actions.append(use, remove);
       article.append(title, origin, mapping, actions);
       items.append(article);
     }
+    let position = 0;
+    for (const row of displayed.values()) row.position(position++);
     showAvailability();
   }
 
@@ -213,13 +239,14 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     const result = await visit({ operation: 'list' }, notice, 'Reading saved definitions…');
     if (!result) return;
     if (result.state !== 'listed') {
-      entries = undefined;
-      renderEntries();
-      announce(notice, explanation(result));
+      if (entries) needsRefresh = true;
+      showAvailability();
+      warnAboutList(explanation(result));
       return;
     }
     entries = result.entries;
     needsRefresh = false;
+    listWarning = '';
     recovery.hidden = true;
     recovery.textContent = '';
     for (const previous of section.querySelectorAll<HTMLElement>('[data-library-refresh]')) {
@@ -259,7 +286,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     cancelPrompt();
     if (focused && !owns && !control.isConnected && original?.isConnected) focusWithoutMovingReadingPosition(original);
     if (result.state !== 'opened') {
-      announce(notice, explanation(result));
+      warnAboutList(explanation(result));
       if (owns) focusWorkspaceControl(refresh, notice);
       return;
     }
@@ -278,7 +305,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     const owns = control.isConnected && panel.open && doc.activeElement === control;
     cancelPrompt();
     if (result.state !== 'removed') {
-      announce(notice, explanation(result));
+      warnAboutList(explanation(result));
       if (owns) focusWorkspaceControl(refresh, notice);
       return;
     }
@@ -295,6 +322,10 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     if (!panel.open) {
       cancelPrompt();
       queuedList = false;
+      if (listWarning && recovery.textContent !== listWarning) {
+        notice.hidden = true;
+        announce(recovery, listWarning);
+      }
       reading++;
     } else if (!entries && !needsRefresh) {
       if (pending) queuedList = true;
