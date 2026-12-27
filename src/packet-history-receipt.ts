@@ -1,0 +1,72 @@
+import { captureDocumentScroll } from './document-recovery-feedback';
+import type { PacketHistoryReceipt } from './native-saved-campaign-packet-cv';
+import { revealSavedCvControl, savedCvReceiptControl } from './saved-cv-receipt-view';
+import { focusWithoutMovingReadingPosition } from './workspace-focus';
+
+type Receipt = Extract<PacketHistoryReceipt, { state: 'ready' }>;
+
+type Visit = {
+  reader: HTMLElement;
+  check: HTMLButtonElement;
+  receipt: Receipt;
+  position: ReturnType<typeof captureDocumentScroll>;
+  current(): boolean;
+  onClose(): void;
+};
+
+/** History owns a fresh file check. The packet supplies only the return destination. */
+export function presentPacketHistoryReceipt({ reader, check, receipt, current, onClose, position }: Visit) {
+  const doc = reader.ownerDocument;
+  const view = doc.createElement('section'), heading = doc.createElement('h3');
+  const context = doc.createElement('p'), identity = doc.createElement('p');
+  const { filename, fileVersionId } = receipt.selection.document;
+  view.className = 'saved-packet-cv-reader';
+  view.dataset.packetCvReceipt = '';
+  heading.tabIndex = -1;
+  heading.textContent = 'Saved CV receipt';
+  context.textContent = 'Document review history';
+  identity.id = 'packet-history-version-' + fileVersionId;
+  identity.dir = 'auto';
+  identity.textContent = `${filename} · Version ${fileVersionId}`;
+  heading.setAttribute('aria-describedby', identity.id);
+  const back = doc.createElement('button');
+  back.type = 'button';
+  back.textContent = 'Back to saved CV';
+  back.dataset.packetCvAction = 'close-receipt';
+  back.className = 'button button-secondary';
+  let closed = false;
+  function active() {
+    return !closed && current() && reader.hidden && reader.nextElementSibling === view &&
+      view.isConnected && !view.closest('[hidden], [inert], [aria-hidden=true]');
+  }
+  const control = savedCvReceiptControl(doc, receipt.selection, active);
+  view.append(context, heading, identity, back, control.panel);
+
+  function close(restore = false) {
+    if (closed) return;
+    const mayReturn = restore && active() && !doc.hidden && doc.hasFocus();
+    closed = true;
+    control.close();
+    view.remove();
+    reader.hidden = false;
+    onClose();
+    if (!mayReturn || !current() || !reader.contains(check)) return;
+    focusWithoutMovingReadingPosition(check);
+    if (!current() || doc.activeElement !== check) return;
+    position.restore();
+    revealSavedCvControl(check);
+  }
+  back.onclick = event => {
+    if (event.detail <= 1 && active() && view.contains(back)) close(true);
+  };
+  return {
+    show() {
+      reader.after(view);
+      reader.hidden = true;
+      if (!active()) { close(); return; }
+      focusWithoutMovingReadingPosition(heading);
+      if (active() && doc.activeElement === heading) revealSavedCvControl(heading);
+    },
+    close,
+  };
+}
