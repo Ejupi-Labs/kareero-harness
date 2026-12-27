@@ -140,14 +140,15 @@ def control(ui, probe):
 
 def focus(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edges=False, on_focused=None):
     """Traverse once, then settle the exact focused control without another Tab."""
+    observed = None
+    identity = None
     if exact_edges:
-        seed = ui.wait_control(control_probe(button, guard, exact_edges=True))
-        identity = seed['identity']
+        observed = ui.wait_control(control_probe(button, guard, exact_edges=True))
     else:
         wait(ui, f'({guard}) && ready({button}) && ownedFocus', label)
-        identity = None
     for count in range(limit + 1):
-        observed = control(ui, control_probe(button, guard, identity=identity, exact_edges=exact_edges))
+        if observed is None:
+            observed = control(ui, control_probe(button, guard, identity=identity, exact_edges=exact_edges))
         state = observed['state']
         ui.require(state in ('traverse', 'ready', 'settle-hidden-edge', 'settle-obscured-center',
                              'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge',
@@ -162,6 +163,7 @@ def focus(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edg
             return identity
         ui.require(count < limit, 'settle-tab-exhausted')
         ui.key('shift+Tab' if reverse else 'Tab')
+        observed = None
 
 
 def activate(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edges=False, on_focused=None):

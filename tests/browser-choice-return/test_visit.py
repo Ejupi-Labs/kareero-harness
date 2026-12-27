@@ -158,6 +158,27 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
         self.assertFalse(ui.calls or ui.keys or ui.phases)
 
 
+    def test_a_focused_seed_that_loses_focus_never_spends_another_key(self):
+        class FocusLost(RecordingWindow):
+            def wait_control(self, expression):
+                return {'state': 'settle-bottom-edge', 'identity': 19, 'owner': 19}
+
+            def read(self, expression):
+                # If traversal runs after the seed, the original is now unfocused.
+                return {'state': 'traverse', 'identity': 19, 'owner': 20}
+
+            def settle(self, expression, **kwargs):
+                self.calls.append(expression)
+                raise Refused('settle-focus-lost')
+
+        ui = FocusLost()
+        with self.assertRaisesRegex(Refused, '^settle-focus-lost$'):
+            activate(ui, 'someControl', 'bound-action', exact_edges=True, limit=1)
+        self.assertEqual(ui.keys, [])
+        self.assertEqual(len(ui.calls), 1)
+        self.assertIn('if (true && !isFocused)', ui.calls[0])
+        self.assertIn('identity !== 19', ui.calls[0])
+
     def test_exact_focused_node_remains_required_during_tab_settlement(self):
         class Replaced(RecordingWindow):
             def settle(self, expression, **kwargs):
