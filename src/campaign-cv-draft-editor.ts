@@ -418,6 +418,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return next;
   }
   function comparisonHold() {
+    if (recordedFileOnly)
+      return 'Recheck the file in Document review history before comparing layouts.';
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
     if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
