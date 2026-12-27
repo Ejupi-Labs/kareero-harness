@@ -353,13 +353,11 @@ mod launch_tests {
             .is_err()
         );
         assert_eq!(fs::read(&waiting).unwrap(), bytes);
-        assert!(
-            check(&LaunchClaim {
-                id: Uuid::new_v4(),
-                ..original.clone()
-            })
-            .is_err()
-        );
+        let competing = LaunchClaim {
+            id: Uuid::new_v4(),
+            ..original.clone()
+        };
+        assert!(check(&competing).is_err());
 
         fs::rename(&waiting, &retired).unwrap();
         assert!(check(&original).is_err());
