@@ -483,7 +483,7 @@ it('distinguishes a team named General and offers only relevant criteria in a fi
   expect(host.querySelector('.company-priority-review')?.textContent).toContain('Predictable shifts · Platform (team)');
 });
 
-it('uses the verified reread for the next editor when the original draft is discarded', async () => {
+async function interruptedDraft(timing: 'early' | 'delayed' | 'failed') {
   const api = port(async () => view(assessed));
   const later = { ...official, quote: 'Remote work now needs separate approval.' };
   const reread = {
@@ -496,7 +496,9 @@ it('uses the verified reread for the next editor when the original draft is disc
     }),
     official: { passage: later, outcome: 'confirmed' as const, observedAt: at + 50 },
   };
-  api.read.mockResolvedValueOnce(view(assessed)).mockResolvedValueOnce(reread);
+  const load = deferred<PriorityView>();
+  api.read.mockResolvedValueOnce(view(assessed)).mockReturnValueOnce(load.promise).mockResolvedValue(reread);
+  if (timing === 'early') load.resolve(reread);
   api.review.mockResolvedValue({ requestId, firstSave: false, assessment: assessed, comparison: view(assessed).comparison });
   api.save.mockResolvedValue({ kind: 'stale' });
   await opened(api);
@@ -509,6 +511,11 @@ it('uses the verified reread for the next editor when the original draft is disc
   button('Save reviewed change').click();
   await vi.waitFor(() => button('Read current priorities'));
   button('Read current priorities').click();
+  return { api, load, reread, later };
+}
+
+it('uses the verified reread for the next editor when the original draft is discarded', async () => {
+  const { api, later } = await interruptedDraft('early');
   await vi.waitFor(() => button('Reconcile draft with current priorities'));
   button('Cancel editing').click();
   button('Keep editing').click();
@@ -530,4 +537,31 @@ it('uses the verified reread for the next editor when the original draft is disc
   expect(api.read).toHaveBeenCalledTimes(2);
   expect(api.review).toHaveBeenCalledTimes(1);
   expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+});
+
+it.each(['delayed', 'failed'] as const)('requires a new read after discarding a draft with a %s reread', async timing => {
+  const { api, load, reread, later } = await interruptedDraft(timing);
+  if (timing === 'failed') {
+    load.reject();
+    await vi.waitFor(() => expect(host.textContent).toContain('Current priorities are unavailable'));
+  }
+  button('Cancel editing').click();
+  button('Discard changes').click();
+  if (timing === 'delayed') {
+    load.resolve(reread);
+    await load.promise;
+  }
+  expect(host.textContent).not.toContain('Set priorities');
+  expect(host.textContent).not.toContain('Record evidence');
+  expect(host.textContent).not.toContain(official.quote);
+  expect(api.read).toHaveBeenCalledTimes(2);
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+  expect(document.activeElement).toBe(button('Read current priorities'));
+  button('Read current priorities').click();
+  await vi.waitFor(() => button('Set priorities'));
+  expect(host.textContent).toContain(later.quote);
+  button('Set priorities').click();
+  expect(field('Priority 5').value).toBe('Weekend coverage');
+  expect(api.read).toHaveBeenCalledTimes(3);
+  expect(api.review).toHaveBeenCalledTimes(1);
 });
