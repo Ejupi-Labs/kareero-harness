@@ -353,9 +353,9 @@ def saved_version_context(select, version, original, *, layout=True):
       const lists = history?.querySelectorAll(':scope > ol');
       if (lists?.length !== 1 || !shown(history)) return null;
       const list = lists[0], rows = [...list.children], nodes = [history, list], labels = [];
-      if (rows.length !== 2 || history.querySelectorAll('time').length !== 2 ||
-          history.querySelectorAll('strong').length !== 1) return null;
       const descriptions = {str(not original).lower()};
+      if (rows.length !== 2 || history.querySelectorAll('time').length !== 2 ||
+          history.querySelectorAll('strong').length !== (descriptions ? 0 : 1)) return null;
       const visibleId = (node, kind) => {{
         if (!shown(node) || !new RegExp('^application-packet-' + kind + '-[1-9][0-9]*$').test(node.id)) return false;
         const matches = [...document.querySelectorAll('[id]')].filter(candidate => candidate.id === node.id);
@@ -367,8 +367,9 @@ def saved_version_context(select, version, original, *, layout=True):
         const [open, caption] = row.children;
         if (!shown(row) || !row.matches('li') || row.children.length !== 2 ||
             !shown(open) || !open.matches('button') || open.textContent !== 'Open saved version ' + number ||
-            !shown(caption) || !caption.matches('span') || row.querySelectorAll('button').length !== 1 ||
-            row.querySelectorAll('time').length !== 1 || row.querySelectorAll('strong').length !== Number(selected)) return null;
+            !shown(caption) || !(descriptions ? caption.matches('div.packet-version-caption') : caption.matches('span')) ||
+            row.querySelectorAll('button').length !== 1 || row.querySelectorAll('time').length !== 1 ||
+            row.querySelectorAll('strong').length !== (descriptions ? 0 : Number(selected))) return null;
         const dateLabel = descriptions ? caption.firstElementChild : caption;
         const date = dateLabel?.firstElementChild, marker = selected ? caption.lastElementChild : null;
         const time = number === 1 ? '2026-12-01T11:01:00.000Z' : '2026-12-02T11:01:00.000Z';
@@ -377,9 +378,12 @@ def saved_version_context(select, version, original, *, layout=True):
         if (!shown(date) || !date.matches('time') || date.dateTime !== time || date.textContent !== time ||
             caption.children.length !== 1 + Number(selected) ||
             caption.textContent !== prefix + time + (selected ? markerText : '') ||
-            (selected && (!shown(marker) || !marker.matches('strong') || marker.textContent !== markerText))) return null;
+            (selected && (!shown(marker) || marker.textContent !== markerText ||
+              !(descriptions ? marker.matches('p.packet-version-selection') && marker.childNodes.length === 1 &&
+                marker.childNodes[0].nodeType === 3 && marker.childNodes[0].nodeValue === markerText :
+                marker.matches('strong'))))) return null;
         if (descriptions) {{
-          if (!open.hasAttribute('data-packet-saved-version') || !dateLabel.matches('span') ||
+          if (!open.hasAttribute('data-packet-saved-version') || !dateLabel.matches('p') ||
               dateLabel.children.length !== 1 || dateLabel.textContent !== prefix + time ||
               !visibleId(dateLabel, 'saved-date') || (selected && !visibleId(marker, 'selected-version'))) return null;
           const expected = dateLabel.id + (selected ? ' ' + marker.id : '');

@@ -24,7 +24,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.ref == 'refs/heads/inspect-the-selected-agent-paragraph-at-the-open-button' &&
       github.sha == inputs.comparison_revision
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -62,7 +62,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.ref == 'refs/heads/inspect-the-selected-agent-paragraph-at-the-open-button' &&
       github.sha == inputs.comparison_revision
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -90,7 +90,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.ref == 'refs/heads/inspect-the-selected-agent-paragraph-at-the-open-button' &&
       github.sha == inputs.comparison_revision
     needs: [choice-controls, choice-analysis]
     runs-on: ubuntu-22.04
@@ -99,7 +99,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        product: [original, changed]
+        product: [changed]
         size: [regular, compact]
         method: [keyboard, pointer]
     env:
@@ -136,7 +136,7 @@ jobs:
           compression-level: 0
 
   linux-native:
-    if: github.ref != 'refs/heads/check-the-saved-cv-choice-on-return-from-settings'
+    if: github.ref != 'refs/heads/inspect-the-selected-agent-paragraph-at-the-open-button'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
@@ -176,7 +176,7 @@ jobs:
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
   windows-arm64:
-    if: github.ref != 'refs/heads/check-the-saved-cv-choice-on-return-from-settings'
+    if: github.ref != 'refs/heads/inspect-the-selected-agent-paragraph-at-the-open-button'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0

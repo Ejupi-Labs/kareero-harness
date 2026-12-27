@@ -366,7 +366,7 @@ const make = (tag, text, left, top, right, bottom) => ({
   attrs:{}, getAttribute(name){return this.attrs[name] ?? null;},
   hasAttribute(name){return Object.hasOwn(this.attrs,name);},
   closest(selector){return selector === '.packet-history' ? history : this === hidden ? this : null;},
-  matches(selector){return selector === this.tag;},
+  matches(selector){return selector === this.tag || selector === this.tag + '.' + this.className;},
   contains(node){return node === this || this.children.some(child => child.contains(node));},
   getClientRects(){return [this.getBoundingClientRect()];},
   getBoundingClientRect(){return {left,top,right,bottom,width:right-left,height:bottom-top};},
@@ -381,7 +381,9 @@ const make = (tag, text, left, top, right, bottom) => ({
 const history=make('section','',24,20,590,340), list=make('ol','',24,20,590,340);
 history.children=[list];
 const markerText='Selected in Agent · Version 1';
-const marker=make('strong',markerText,240,190,420,210);
+const marker=make(ORIGINAL ? 'strong' : 'p',markerText,240,190,420,210);
+marker.className=ORIGINAL ? '' : 'packet-version-selection';
+marker.childNodes=[{nodeType:3,nodeValue:markerText}];
 const build=(number, y, original)=>{
   const row=make('li','',24,y,570,y+110);
   const open=make('button','Open saved version '+number,32,y+35,200,y+82);
@@ -389,8 +391,9 @@ const build=(number, y, original)=>{
   const date=make('time',time,270,y+20,410,y+46);
   date.dateTime=time;
   const text=(number === 1 ? 'Saved · ' : 'Latest · ')+time;
-  const label=make('span',text,240,y+15,420,y+48);
-  const caption=make('span',text+(number === 1 ? markerText : ''),240,y+15,420,y+81);
+  const label=make(original ? 'span' : 'p',text,240,y+15,420,y+48);
+  const caption=make(original ? 'span' : 'div',text+(number === 1 ? markerText : ''),240,y+15,420,y+81);
+  caption.className=original ? '' : 'packet-version-caption';
   label.children=[date];
   caption.children=[original ? date : label,...(number === 1 ? [marker] : [])];
   row.children=[open,caption];
@@ -427,6 +430,11 @@ if (!ORIGINAL) {
   replacement={...earlier.label}; results.push(!!readOne()); replacement=null;
   earlier.open.attrs['aria-describedby'] += ' '+marker.id; results.push(!!readOne());
   earlier.open.attrs['aria-describedby']=saved;
+  earlier.caption.tag='span'; results.push(!!readOne()); earlier.caption.tag='div';
+  earlier.label.tag='span'; results.push(!!readOne()); earlier.label.tag='p';
+  marker.childNodes=[{nodeType:1,nodeValue:null}]; results.push(!!readOne());
+  marker.childNodes=[{nodeType:3,nodeValue:markerText}];
+  marker.className='other'; results.push(!!readOne()); marker.className='packet-version-selection';
 }
 const oldGeometry=latest.caption.getBoundingClientRect;
 latest.caption.getBoundingClientRect=()=>({left:240,top:520,right:420,bottom:560,width:180,height:40});
@@ -443,7 +451,7 @@ process.stdout.write(JSON.stringify(results));
                 source = source.replace('SECOND', expression(saved_version_context('latest.open', 2, original)))
                 result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
                 self.assertEqual(json.loads(result.stdout), [
-                    True, True, False, False, False, *([] if original else [False, False]), True, False, False, False,
+                    True, True, False, False, False, *([] if original else [False, False, False, False, False, False]), True, False, False, False,
                 ])
 
     def test_failed_focused_choice_capture_never_sends_either_open(self):
