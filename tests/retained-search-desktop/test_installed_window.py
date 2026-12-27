@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from journey_protocol import NativeReadFailure
 from installed_window import InstalledWindow, WindowFailure, _ClientProcess, _native_rows, _owned_xid
 
 _TITLE = "Kareero"
@@ -102,12 +103,29 @@ class InstalledIdentityTests(unittest.TestCase):
         self.assertIs(rows[3]["identity"], field)
         self.assertEqual(rows[3]["rect"], (35, 50, 100, 20))
 
+    def test_native_tree_distinguishes_valid_changing_count_from_malformed_count_and_defunct(self):
+        class Counted(NativeNode):
+            @property
+            def childCount(self):
+                return next(self.counts)
+
+        for counts, reason in (((0, 1), "native-change"), ((0, -1), "native-limit"),
+                               ((0, True), "native-limit")):
+            root = Counted("frame")
+            root.counts = iter(counts)
+            with self.subTest(counts=counts), self.assertRaisesRegex(NativeReadFailure, f"^{reason}$"):
+                _native_rows(root, native_library(), lambda pid: pid == _PID)
+        library = native_library()
+        library.STATE_DEFUNCT = "DEFUNCT"
+        with self.assertRaisesRegex(NativeReadFailure, "^native-change$"):
+            _native_rows(NativeNode("frame", states=("DEFUNCT",)), library, lambda pid: pid == _PID)
+
     def test_native_scan_refuses_foreign_nodes_and_ambiguous_label_relations(self):
         label = NativeNode("label", text="Aim", states=("VISIBLE",))
         foreign = NativeNode("label", "Foreign", pid=712)
         for children in ((foreign,), (NativeNode("entry", text="", labels=(foreign,)),),
                          (NativeNode("entry", text="", labels=(label, label)),)):
-            with self.subTest(children=children), self.assertRaises(WindowFailure):
+            with self.subTest(children=children), self.assertRaises(NativeReadFailure):
                 _native_rows(NativeNode("frame", children=children), native_library(), lambda pid: pid == _PID)
 
 
@@ -153,6 +171,12 @@ class InstalledWindowTests(unittest.TestCase):
         if method == ("wmctrl", "-ic"):
             self.inventory = b""
         return b""
+
+    def test_readiness_replaces_only_an_explicitly_changing_frame(self):
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        self.native.side_effect = [NativeReadFailure("native-change"), [{}]]
+        window.ready()
+        self.assertEqual(self.native.call_count, 2)
 
     def test_checks_foreground_after_native_read_and_before_any_keyboard_input(self):
         window = InstalledWindow(self.process, self.binary, self.digest)

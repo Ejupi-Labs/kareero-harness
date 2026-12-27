@@ -387,10 +387,6 @@ class NativeKeyboardTests(unittest.TestCase):
             window.toggle(Target("checkbox", "Keep"), False)
         self.assertEqual(driver.keys, ["space", "space"])
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TransitionEvidenceTests(unittest.TestCase):
     def test_only_passive_positive_observation_may_replace_a_transient_frame(self):
         from unittest.mock import patch
@@ -444,3 +440,6 @@ class TransitionEvidenceTests(unittest.TestCase):
         self.assertFalse(accepts_diagnostic("forgotten", "agent-open-native-change", "agent"))
         self.assertFalse(accepts_diagnostic("forgotten", "direct-panta-native-change", "opportunities"))
         self.assertFalse(accepts_diagnostic("finalize", "ready-native-change", "agent"))
+
+if __name__ == "__main__":
+    unittest.main()
