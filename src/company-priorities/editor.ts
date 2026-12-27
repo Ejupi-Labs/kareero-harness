@@ -164,8 +164,9 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   for (const item of criteria) criterion.append(option(doc, `${item.text} · ${scoped(item.team)}`, item.id));
   criterion.disabled = original !== null;
   const direction = el(doc, 'select');
-  direction.append(option(doc, directionLabel.supports, 'supports'), option(doc, directionLabel.opposes, 'opposes'));
-  direction.value = original?.direction ?? 'supports';
+  direction.append(option(doc, 'Choose direction', ''),
+    option(doc, directionLabel.supports, 'supports'), option(doc, directionLabel.opposes, 'opposes'));
+  direction.value = original?.direction ?? '';
   const source = el(doc, 'select');
   const attribution = el(doc, 'fieldset');
   attribution.append(el(doc, 'legend', 'Personal attribution'));
@@ -221,6 +222,8 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   return (): PriorityChange | string => {
     const item = selected();
     if (!item) return 'Choose a saved criterion.';
+    if (direction.value !== 'supports' && direction.value !== 'opposes') return 'Choose the direction of the evidence.';
+    const choice: Direction = direction.value;
     let evidence: PrioritySource;
     if (source.value === 'official' && canUseOfficial()) evidence = { kind: 'official' };
     else {
@@ -245,7 +248,6 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
       }
       evidence = { kind: 'personal', ...passage };
     }
-    const choice: Direction = direction.value === 'opposes' ? 'opposes' : 'supports';
     return original
       ? { kind: 'correct', judgment: original.id, direction: choice, source: evidence }
       : { kind: 'add', criterion: item.id, direction: choice, source: evidence };
