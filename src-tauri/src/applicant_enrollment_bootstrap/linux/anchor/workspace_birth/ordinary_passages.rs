@@ -510,6 +510,32 @@ impl LaunchPermit {
         Ok(reopened)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn controlled_passages(&self) -> Result<InspectionPassageEvidence, Unconfirmed> {
+        require(self.current())?;
+        let released = self.seal.released.lock().map_err(|_| Unconfirmed)?;
+        let CheckEvidence::Settled(SettledInspection::Recorded(record)) = &released.evidence else {
+            return Err(Unconfirmed);
+        };
+        require(record.is_launch_claimed() && record.reservation() == self.reservation())?;
+        Ok(record.passages.clone())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn controlled_source(
+        &self,
+        root: &Path,
+        lookup: &Lookup,
+    ) -> Result<OriginalObservation, Unconfirmed> {
+        self.reopen(root, lookup, &|| true)?;
+        let held = Held::open(root, false).map_err(|_| Unconfirmed)?;
+        let source = held.read_source(lookup).map_err(|_| Unconfirmed)?;
+        let exact = source.version().binding() == &self.reservation.request.binding;
+        release_custody(held, &source)?;
+        require(exact && self.current())?;
+        Ok(source)
+    }
+
     pub(crate) fn spend<T>(
         self,
         count: impl FnOnce(&AdmissionReservation) -> T,

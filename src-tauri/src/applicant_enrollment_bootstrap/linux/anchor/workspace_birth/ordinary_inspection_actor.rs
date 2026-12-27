@@ -387,6 +387,104 @@ fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str
     result
 }
 
+fn recorded_word_configuration() -> String {
+    if std::env::var_os("KAREERO_CONTROLLED_RECORDED_WORD").is_some() {
+        #[cfg(target_arch = "aarch64")]
+        {
+            controlled_recorded_case();
+            return crate::saved_cv_inspection::controlled_render::Artifacts {
+                root: Path::new("/"),
+            }
+            .configuration()
+            .expect("exact controlled Word tools");
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        panic!("controlled recorded Word needs the pinned ARM64 worker");
+    }
+    sha256(b"confirmed passages reservation configuration")
+}
+
+#[cfg(target_arch = "aarch64")]
+fn controlled_recorded_case() -> bool {
+    match std::env::var("KAREERO_CONTROLLED_RECORDED_WORD").as_deref() {
+        Ok("short") => false,
+        Ok("multipage") => true,
+        _ => panic!("a closed controlled recorded Word selector is required"),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn exercise_recorded_render(
+    permit: super::ordinary::inspection::passages::LaunchPermit,
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+) {
+    use crate::saved_cv_inspection::controlled_render::{
+        Artifacts, Observation, RecordedRendering,
+    };
+    use std::{cell::Cell, sync::atomic::AtomicBool};
+
+    let multipage = controlled_recorded_case();
+    let isolated = tempfile::tempdir().unwrap();
+    let artifacts = Artifacts {
+        root: isolated.path(),
+    };
+    let expected = permit.reservation().continuation().unwrap();
+    let passages = permit.controlled_passages().ok().unwrap();
+    let source = permit.controlled_source(root, original).ok().unwrap();
+    let launches = Cell::new(0);
+    let publications = Cell::new(0);
+    let observe = |_: &Path, event: Observation<'_>| {
+        if let Observation::WorkerRunning {
+            label: "writer", ..
+        } = event
+        {
+            launches.set(launches.get() + 1);
+        }
+    };
+    let renderer = RecordedRendering {
+        artifacts: &artifacts,
+        root,
+        lookup: original,
+        interrupted: &AtomicBool::new(false),
+        current: &|| true,
+        observer: Some(&observe),
+    };
+    let input = source.controlled_input().unwrap();
+    let binding = input.original.binding();
+    let result = renderer
+        .render(
+            permit,
+            &expected,
+            input,
+            &passages,
+            Box::new(|text, pages, fence| {
+                fence()?;
+                assert_eq!(launches.get(), 1);
+                assert!(text.matches && pages.text_matches && pages.coverage_complete);
+                assert!(if multipage {
+                    pages.pages.len() > 1
+                } else {
+                    pages.pages.len() == 1
+                });
+                for ordinal in 1..=pages.pages.len().try_into().unwrap() {
+                    let (image, ordered_text) = artifacts
+                        .page(binding, pages, ordinal)
+                        .expect("verified page");
+                    assert!(!image.is_empty() && !ordered_text.trim().is_empty());
+                }
+                fence()?;
+                publications.set(publications.get() + 1);
+                Ok(())
+            }),
+        )
+        .unwrap();
+    assert!(result.coverage_complete);
+    assert_eq!(launches.get(), 1);
+    assert_eq!(publications.get(), 1);
+    println!("CONTROLLED RECORDED WORD COMPLETE");
+}
+
 fn exercise_bound_publication(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
@@ -430,7 +528,7 @@ fn exercise_bound_publication(
             assert_eq!(reservation.attempt_id, attempt);
             assert_eq!(
                 reservation.requested_configuration,
-                sha256(b"confirmed passages reservation configuration")
+                recorded_word_configuration()
             );
             assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
         };
@@ -569,7 +667,7 @@ fn exercise_recorded_launch(
         panic!("missing exact recorded input");
     };
     let reservation = record.reservation();
-    let expected_configuration = sha256(b"confirmed passages reservation configuration");
+    let expected_configuration = recorded_word_configuration();
     assert_eq!(reservation.requested_configuration, expected_configuration);
     assert_eq!(reservation.request.binding, pending.binding);
     assert_eq!(before, bytes());
@@ -615,6 +713,35 @@ fn exercise_recorded_launch(
         return;
     }
 
+    #[cfg(target_arch = "aarch64")]
+    if mode == "launch-controlled-render" {
+        controlled_recorded_case();
+        let artifacts = crate::saved_cv_inspection::controlled_render::Artifacts { root };
+        let recheck = || {
+            artifacts
+                .configuration()
+                .is_ok_and(|hash| hash == expected_configuration)
+        };
+        let configuration =
+            LaunchConfiguration::for_controlled_configuration(&expected_configuration, &recheck);
+        let permit = claim_confirmed_launch(
+            root,
+            original,
+            &pending,
+            &configuration,
+            &LiveConsent,
+            &|point| trace_bound_reservation(point, reservation),
+        )
+        .ok()
+        .unwrap();
+        exercise_recorded_render(permit, root, original);
+        let after = bytes();
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..3], after[1..3]);
+        assert!(before[3].is_none() && after[3].is_some());
+        trace_bound_reservation("launch-controlled-rendered", reservation);
+        return;
+    }
     assert_eq!(mode, "launch-winner");
     let wrong = LaunchConfiguration::for_controlled_configuration("malformed", &|| true);
     assert!(
@@ -727,7 +854,7 @@ fn exercise_bound_reservation(
         ),
         _ => unreachable!("unsupported bound reservation actor"),
     };
-    let configuration = sha256(b"confirmed passages reservation configuration");
+    let configuration = recorded_word_configuration();
     let pause_current = |intent: &passages::FirstPassageReservation| {
         assert!(matches!(&intent.request.intent, AdmissionIntent::Start {}));
         let payload = (
@@ -1329,6 +1456,20 @@ fn first_reservation_actor() {
     let goal = receipts[0]["binding"]["scope"]["context"]["selection"]["goalId"]
         .as_str()
         .unwrap();
+    if std::env::var_os("KAREERO_CONTROLLED_RECORDED_WORD").is_some() {
+        let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
+        assert!(matches!(
+            mode.as_str(),
+            "bound-inspection-first"
+                | "bound-contender"
+                | "bound-cold-reserved"
+                | "bound-publication"
+                | "bound-publication-contender"
+                | "bound-cold-recorded"
+                | "launch-controlled-render"
+                | "launch-cold"
+        ));
+    }
     let reference = |index: usize, cold: bool| {
         let input = if cold {
             json!({"kind":"history", "goalId":goal,
@@ -1346,7 +1487,11 @@ fn first_reservation_actor() {
     let mode = std::env::var("KAREERO_INSPECTION_RESERVATION_CASE").unwrap();
     if matches!(
         mode.as_str(),
-        "launch-winner" | "launch-contender" | "launch-cold" | "launch-cold-unresolved"
+        "launch-winner"
+            | "launch-contender"
+            | "launch-cold"
+            | "launch-cold-unresolved"
+            | "launch-controlled-render"
     ) {
         exercise_recorded_launch(&root, &selected, &peer, &mode, goal, &receipts[0]);
         println!("FIRST RESERVATION COMPLETE");

@@ -103,7 +103,7 @@ pub(crate) enum Observation<'a> {
     },
 }
 
-type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
+pub(crate) type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
 
 struct Work<'a> {
     path: PathBuf,
@@ -988,23 +988,16 @@ use crate::{
 type RecordedPublication<'a> = dyn FnOnce(&TextEvidence, &PageSet, &dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>
     + 'a;
 
-#[allow(
-    dead_code,
-    reason = "The controlled recorded owner is not enabled in the ordinary command surface"
-)]
 pub(crate) struct RecordedRendering<'a> {
     pub(crate) artifacts: &'a Artifacts<'a>,
     pub(crate) root: &'a Path,
     pub(crate) lookup: &'a Lookup,
     pub(crate) interrupted: &'a AtomicBool,
     pub(crate) current: &'a dyn Fn() -> bool,
+    pub(crate) observer: Option<Observer<'a>>,
 }
 
 impl RecordedRendering<'_> {
-    #[allow(
-        dead_code,
-        reason = "No ordinary or fixture command issues a recorded conversion"
-    )]
     pub(crate) fn render(
         &self,
         permit: LaunchPermit,
@@ -1056,7 +1049,7 @@ impl RecordedRendering<'_> {
             WorkerSettings {
                 configuration: configuration.clone(),
                 stage_limits: [Limits::STAGE; 2],
-                observer: None,
+                observer: self.observer,
                 cleanup_wait: Duration::from_secs(2),
             },
             (authorize, || {
