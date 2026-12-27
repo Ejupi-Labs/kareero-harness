@@ -2,10 +2,36 @@
 import subprocess
 import unittest
 
-from window import ARM_POINTER, FINISH_POINTER, Refused, asset_path, json_line, valid_frame, valid_point
+from window import ARM_POINTER, FINISH_POINTER, Refused, asset_path, configure_view, json_line, valid_frame, valid_point
 
 
 class WindowProtocolTests(unittest.TestCase):
+    def test_require_the_actual_zoom_and_automatic_window_properties(self):
+        class Preferences:
+            def __init__(self):
+                self.values = {'zoom-text-only': False, 'javascript-can-open-windows-automatically': True}
+
+            def set_property(self, key, value):
+                if key not in self.values:
+                    raise TypeError
+                self.values[key] = value
+
+            def get_property(self, key):
+                return self.values[key]
+
+        settings = Preferences()
+        configure_view(settings)
+        self.assertEqual(settings.values, {'zoom-text-only': True, 'javascript-can-open-windows-automatically': False})
+        for name in settings.values:
+            missing = Preferences()
+            del missing.values[name]
+            with self.assertRaisesRegex(Refused, '^settings$'):
+                configure_view(missing)
+            ignored = Preferences()
+            ignored.get_property = lambda key: not ignored.values[key] if key == name else ignored.values[key]
+            with self.assertRaisesRegex(Refused, '^settings$'):
+                configure_view(ignored)
+
     def test_exact_capture_order_distinguishes_pointer_focus_from_direct_activation(self):
         # The checked-in snippets are the only code evaluated here. Use a new
         # listener table for each inert sequence, including two successful uses.

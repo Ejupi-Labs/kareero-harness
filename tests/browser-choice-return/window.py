@@ -21,7 +21,7 @@ VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
 FOCUS = ('resume-packet', 'cover-letter-heading', 'workspace-settings', 'open-connections', 'check-session')
 PHASES = ('startup', 'load-renderer', *journey.PHASES, 'capture', 'finished')
 REASONS = (
-    'pending', 'success', 'environment', 'assets', 'gtk', 'sandbox', 'load', 'ownership',
+    'pending', 'success', 'environment', 'assets', 'gtk', 'sandbox', 'settings', 'load', 'ownership',
     'javascript', 'wait-expired', 'input', 'snapshot', 'export', 'unexpected',
     'invalid-visit-case', 'saved-goal-ready', 'open-saved-goal', 'original-goal-heading', 'open-original-agent',
     'selected-original-version', 'reopen-original-packet', 'saved-version-available', 'open-saved-version',
@@ -184,6 +184,17 @@ return {width: innerWidth, height: innerHeight, dark: matchMedia('(prefers-color
 """
 
 
+def configure_view(preferences):
+    # These are the WebKitGTK properties supported by the production API.
+    # A missing property or an ineffective assignment cannot qualify a visit.
+    try:
+        for name, value in (('zoom-text-only', True), ('javascript-can-open-windows-automatically', False)):
+            preferences.set_property(name, value)
+            require(preferences.get_property(name) is value, 'settings')
+    except (TypeError, ValueError, AttributeError, RuntimeError):
+        raise Refused('settings') from None
+
+
 def gtk_modules():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -233,9 +244,7 @@ class Window:
         # The policy admits only START in this context, including after the peer is installed.
         self.view.get_user_content_manager().add_script(wk.UserScript.new(
             peer, wk.UserContentInjectedFrames.TOP_FRAME, wk.UserScriptInjectionTime.START, None, None))
-        prefs = self.view.get_settings()
-        prefs.set_property('zoom-text-only', True)
-        prefs.set_property('enable-javascript-can-open-windows-automatically', False)
+        configure_view(self.view.get_settings())
         self.view.set_zoom_level(self.zoom / 100)
         self.gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', self.dark)
         self.view.connect('load-changed', self.load_changed)
