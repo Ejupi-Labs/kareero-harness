@@ -531,7 +531,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'campaign-activity') {
       campaignActivity ??= mountCampaignActivity(content, {
-        activity, settings: activitySettings, makeId, back: () => showToday('campaign-activity'),
+        activity, settings: activitySettings, discovery: onlineDiscovery, makeId, back: () => showToday('campaign-activity'),
       });
       return;
     }

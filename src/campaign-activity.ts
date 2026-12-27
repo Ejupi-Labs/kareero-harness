@@ -1,4 +1,6 @@
-import { attemptStates } from './local-online-discovery';
+import { attemptStates, type OnlineDiscovery } from './local-online-discovery';
+import { dueSearchAvailable } from './due-campaign-search';
+import { mountDueSearchReview } from './review-due-search';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import type { CampaignSettingsService } from './local-campaign-run-settings';
 import { sameActivityPlan, type ActivityCursor, type ActivityPage, type ActivityRow, type createLocalCampaignActivity } from './local-campaign-activity';
@@ -8,6 +10,7 @@ import { mountRecordedRuns } from './campaign-recorded-runs';
 type Options = {
   activity: ReturnType<typeof createLocalCampaignActivity>;
   settings: CampaignSettingsService;
+  discovery: Pick<OnlineDiscovery, 'status' | 'run'>;
   makeId: () => string;
   back: () => void;
 };
@@ -50,7 +53,10 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   let live = true, read = 0, focusVersion = 0, busy = false, confirmed = false;
   let cursor: ActivityCursor = first;
   let page: ActivityPage | undefined, closeDetail: (() => void) | undefined;
-  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; runs: HTMLButtonElement; values: HTMLDListElement; row: ActivityRow }>();
+  const cards = new Map<string, {
+    section: HTMLElement; facts: HTMLElement; values: HTMLDListElement; row: ActivityRow;
+    settings: HTMLButtonElement; runs: HTMLButtonElement; due: HTMLButtonElement;
+  }>();
   const active = () => live && root.isConnected && !root.hidden;
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
   let pendingDraw: (() => void) | undefined;
@@ -93,7 +99,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   refresh.dataset.focus = 'campaign-activity-refresh';
   const back = button('Back to Today', options.back);
   actions.append(refresh, restart, previous, next);
-  const intro = el('p', 'An online search needs a worker and a connection, even when its scheduled time arrives. Manage local searches in each goal.');
+  const intro = el('p', 'Review a due search here to run it yourself. Automatic searches need a worker and a connection. Manage local searches in each goal.');
   intro.className = 'intro';
   const checks = el('div');
   checks.className = 'campaign-checks';
@@ -113,6 +119,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     for (const view of cards.values()) {
       view.settings.setAttribute('aria-disabled', String(busy || !confirmed));
       view.runs.setAttribute('aria-disabled', String(busy || !confirmed));
+      view.due.setAttribute('aria-disabled', String(busy || !confirmed));
     }
   }
 
@@ -138,6 +145,13 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
           const selected = cards.get(row.campaignId);
           if (selected?.runs === runs) openRuns(selected.row);
         });
+        const due = button('Review due search', control => {
+          const selected = cards.get(row.campaignId);
+          if (selected?.due === control && page && dueSearchAvailable(selected.row, page.checkedAt)) {
+            openDueSearch(selected.row);
+          }
+        });
+        due.className = 'button button-primary';
         const choices = el('div');
         choices.className = 'campaign-activity-actions';
         choices.append(settings, runs);
@@ -150,11 +164,11 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
           el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
         // A refresh of this same plan keeps the original opener and open disclosure in place.
         section.append(facts, choices, values, refs);
-        card = { section, facts, settings, runs, values, row };
+        card = { section, facts, settings, runs, due, values, row };
         cards.set(row.campaignId, card);
       }
       card.row = row;
-      const { section, facts, settings, runs, values } = card;
+      const { section, facts, settings, runs, due, values } = card;
       const goalReference = data.rows.some(other => other.goal.id !== row.goal.id &&
         reference(other.goal.id) === reference(row.goal.id)) ? row.goal.id : reference(row.goal.id);
       const campaignReference = data.rows.some(other => other.campaignId !== row.campaignId &&
@@ -166,6 +180,13 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       settings.setAttribute('aria-label', `Run settings · ${row.goal.title} · ${row.query} · ${campaignReference}`);
       runs.dataset.focus = title.id + '-runs';
       runs.setAttribute('aria-label', `Review recorded runs · ${row.goal.title} · ${row.query} · ${campaignReference}`);
+      if (dueSearchAvailable(row, data.checkedAt)) {
+        due.dataset.focus = title.id + '-due';
+        due.setAttribute('aria-label', `Review due search · ${row.goal.title} · ${row.query} · ${campaignReference}`);
+        if (!due.isConnected) settings.before(due);
+      } else {
+        due.remove();
+      }
       const blocked = blockers(row, data.checkedAt);
       const state = el('p', blocked.length ? blocked.join(' · ') : row.nextDue <= data.checkedAt ? 'Eligible time reached' : 'Authorized');
       state.className = blocked.length ? 'campaign-state needs-attention' : 'campaign-state';
@@ -194,11 +215,11 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     });
   }
 
-  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow, destination: 'settings' | 'runs' = 'settings') {
+  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow, destination: 'settings' | 'runs' | 'due' = 'settings') {
     if (!active()) return;
     pendingDraw = undefined;
     const token = ++read, stillFocused = trigger ? ownsFocus(trigger) : () => false;
-    const samePosition = destination === 'runs' ? reading.capture() : () => true;
+    const samePosition = reading.capture();
     busy = true;
     announce.textContent = 'Checking saved campaign activity…';
     updateControls();
@@ -216,22 +237,39 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     }
     const apply = (mayMove: boolean) => {
       if (!active() || token !== read) return;
-      const move = mayMove && stillFocused() && samePosition();
+      const move = mayMove && stillFocused() && (destination === 'settings' || samePosition());
       const focusedCard = [...cards.values()].find(card => card.section.contains(doc.activeElement));
+      const dueFocus = focusedCard?.due === doc.activeElement && doc.hasFocus() ? focusedCard : undefined;
+      const beforeDraw = focusVersion;
       cursor = requested; page = result; confirmed = true;
       draw(result);
       checked.textContent = 'Checked ' + seconds(result.checkedAt);
       const removed = focusedCard && !focusedCard.section.isConnected;
       const returned = returning && cards.get(returning.campaignId);
-      const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
-      announce.textContent = returning && !matchingReturn
+      const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) &&
+        (destination !== 'due' || (returned.row.goal.title === returning.goal.title &&
+          returned.row.goal.createdAt === returning.goal.createdAt)) ? returned : undefined;
+      const occurrenceChanged = destination === 'due' && returning && matchingReturn &&
+        (!matchingReturn.due.isConnected || matchingReturn.row.nextDue !== returning.nextDue || matchingReturn.row.used !== returning.used);
+      announce.textContent = occurrenceChanged
+        ? 'The scheduled search changed. Review recorded runs for this campaign.'
+        : returning && !matchingReturn
         ? returned
-          ? destination === 'runs' ? 'The selected campaign changed while its history was open.' : 'The selected campaign changed while settings were open.'
+          ? destination === 'due' ? 'The selected campaign changed while the search was open.'
+            : destination === 'runs' ? 'The selected campaign changed while its history was open.' : 'The selected campaign changed while settings were open.'
           : 'The selected campaign is no longer on this page.'
         : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
       updateControls();
-      if (move && matchingReturn) focusWorkspaceControl(matchingReturn[destination]);
-      else if ((removed && mayMove && samePosition()) || (move && trigger?.hidden)) focusWorkspaceControl(heading);
+      if (dueFocus && !dueFocus.due.isConnected && beforeDraw === focusVersion && doc.activeElement === doc.body) {
+        // A refresh can remove just this action while its campaign remains on the page.
+        const fallback = dueFocus.runs.isConnected ? dueFocus.runs : heading;
+        if (mayMove && samePosition()) focusWorkspaceControl(fallback);
+        else fallback.focus({ preventScroll: true });
+      } else if (move && matchingReturn) {
+        focusWorkspaceControl(occurrenceChanged ? matchingReturn.runs : matchingReturn[destination]);
+      } else if ((removed && mayMove && (destination === 'settings' || samePosition())) || (move && trigger?.hidden)) {
+        focusWorkspaceControl(heading);
+      }
     };
     if (selectingCards()) {
       // Keep the original text nodes while the reader is copying a search.
@@ -243,6 +281,25 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       return;
     }
     apply(true);
+  }
+
+  function openDueSearch(row: ActivityRow) {
+    if (!active() || busy || !confirmed) return;
+    const panel = el('div');
+    root.hidden = true;
+    host.append(panel);
+    const close = mountDueSearchReview(panel, row, {
+      activity: options.activity, service: options.discovery, makeId: options.makeId,
+      back: () => {
+        closeDetail?.();
+        closeDetail = undefined;
+        root.hidden = false;
+        focusWorkspaceControl(heading);
+        reading.revealed();
+        void load(cursor, heading, row, 'due');
+      },
+    });
+    closeDetail = () => { close(); panel.remove(); };
   }
 
   function openRuns(row: ActivityRow) {
