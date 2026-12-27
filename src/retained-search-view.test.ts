@@ -97,7 +97,129 @@ function mounted(area: typeof areas[number], override: Partial<RetainedSearchReq
   return { ...tracked, ...screen, host, ordinary, button, buttons, press, opt, start, preview: review, mainText };
 }
 
+function explicitChoice(host: HTMLElement, name: string) {
+  const labels = [...host.querySelectorAll('label')].filter(label => label.textContent?.trim() === name);
+  expect(labels, name).toHaveLength(1);
+  const label = labels[0]!;
+  const input = label.control;
+  expect(input).toBeInstanceOf(HTMLInputElement);
+  if (!(input instanceof HTMLInputElement)) throw new Error('Missing checkbox for ' + name);
+  expect(input.type).toBe('checkbox');
+  expect(input.id).not.toBe('');
+  expect(label.htmlFor).toBe(input.id);
+  expect(label.parentElement).toBe(input.parentElement);
+  expect(label.querySelector('input, button, select, textarea, a[href]')).toBeNull();
+  expect([...(input.labels ?? [])]).toEqual([label]);
+  expect(host.contains(input)).toBe(true);
+  return { label, input, row: label.parentElement! };
+}
+
+function choicePolicy(input: HTMLInputElement) {
+  const id = input.getAttribute('aria-describedby');
+  expect(id).toBeTruthy();
+  const matches = [...input.ownerDocument.querySelectorAll<HTMLElement>('[id]')].filter(node => node.id === id);
+  expect(matches).toHaveLength(1);
+  expect(matches[0]!.closest('[hidden], [inert]')).toBeNull();
+  return matches[0]!;
+}
+
 describe.each(areas)('Keep this search in %s', area => {
+  it('operates each visible label independently across pending history and review', async () => {
+    let finish!: (value: 'protected') => void;
+    const history = new Promise<'protected'>(resolve => { finish = resolve; });
+    const v = mounted(area, { history: () => history });
+    if (area === 'Direct') v.press('Open Panta search');
+    await flush();
+    const filter = explicitChoice(v.host, 'Internships only');
+    const keep = explicitChoice(v.host, 'Keep this search on this device');
+    const policy = choicePolicy(keep.input);
+    expect(filter.input.id).not.toBe(keep.input.id);
+    expect(filter.label.closest('[hidden], [inert]')).toBeNull();
+    expect(filter.input.disabled).toBe(false);
+    expect(keep.row.closest('[hidden], [inert]')).not.toBeNull();
+    expect(keep.input.disabled).toBe(true);
+    expect(keep.input.checked).toBe(false);
+    expect(policy.textContent).toMatch(/checking whether searches can be kept/i);
+    expect(keep.row.contains(policy)).toBe(false);
+    filter.input.focus();
+    keep.input.focus();
+    keep.label.click();
+    expect(document.activeElement).toBe(filter.input);
+    expect(keep.input.checked).toBe(false);
+    expect(filter.input.checked).toBe(false);
+    filter.label.click();
+    expect(filter.input.checked).toBe(true);
+    expect(keep.input.checked).toBe(false);
+    finish('protected');
+    await flush();
+
+    expect(document.activeElement).toBe(filter.input);
+    expect(keep.row.closest('[hidden], [inert]')).toBeNull();
+    expect(keep.input.disabled).toBe(false);
+    expect(choicePolicy(keep.input)).toBe(policy);
+    expect(policy.textContent).toMatch(/keep the terms, filters and results/i);
+    keep.label.click();
+    expect([filter.input.checked, keep.input.checked]).toEqual([true, true]);
+    filter.label.click();
+    expect([filter.input.checked, keep.input.checked]).toEqual([false, true]);
+    filter.label.click();
+    expect([filter.input.checked, keep.input.checked]).toEqual([true, true]);
+    expect(v.review).not.toHaveBeenCalled();
+    expect(v.confirm).not.toHaveBeenCalled();
+
+    v.host.querySelector<HTMLInputElement>('[name=terms]')!.value = brief.terms;
+    v.host.querySelector<HTMLSelectElement>('[name=canton]')!.value = 'ZH';
+    v.host.querySelector<HTMLSelectElement>('[name=location]')!.value = 'physical_ch';
+    v.press('Review search');
+    await flush();
+    expect(v.review).toHaveBeenCalledExactlyOnceWith(brief);
+    expect(v.confirm).not.toHaveBeenCalled();
+    expect(v.ordinary.mock.calls.some(([command]) => command === 'prepare_vacancy_read')).toBe(false);
+  });
+
+  it('clears consent on reentry and keeps a late eligible response out of an unavailable form', async () => {
+    let deliverOld!: (value: 'protected') => void;
+    let failCurrent!: (reason: Error) => void;
+    const old = new Promise<'protected'>(resolve => { deliverOld = resolve; });
+    const unavailable = new Promise<'protected'>((_, reject) => { failCurrent = reject; });
+    const v = mounted(area, { history: vi.fn<RetainedSearchRequests['history']>()
+      .mockResolvedValueOnce('protected').mockReturnValueOnce(old).mockReturnValueOnce(unavailable) });
+    await v.start();
+    explicitChoice(v.host, 'Keep this search on this device').label.click();
+    expect(v.opt()?.checked).toBe(true);
+
+    v.press('Keep working locally');
+    v.press('Open Panta search');
+    await flush();
+    const retired = explicitChoice(v.host, 'Keep this search on this device');
+    expect(retired.input.checked).toBe(false);
+    expect(retired.input.disabled).toBe(true);
+    v.press('Keep working locally');
+    v.press('Open Panta search');
+    await flush();
+    const current = explicitChoice(v.host, 'Keep this search on this device');
+    expect(retired.input.isConnected).toBe(false);
+    deliverOld('protected');
+    await flush();
+    expect(current.row.closest('[hidden], [inert]')).not.toBeNull();
+    expect(current.input.disabled).toBe(true);
+    expect(current.input.checked).toBe(false);
+    expect(choicePolicy(current.input).textContent).toMatch(/checking whether searches can be kept/i);
+
+    failCurrent(Error('History unavailable'));
+    await flush();
+    expect(current.row.closest('[hidden], [inert]')).not.toBeNull();
+    expect(current.input.disabled).toBe(true);
+    expect(choicePolicy(current.input).textContent).toMatch(/could not check search history/i);
+    const filter = explicitChoice(v.host, 'Internships only');
+    expect(filter.input.checked).toBe(false);
+    filter.label.click();
+    expect(filter.input.checked).toBe(true);
+    expect(current.input.checked).toBe(false);
+    expect(v.review).not.toHaveBeenCalled();
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
   it('explains first use before consent and leaves an unchecked request ordinary', async () => {
     const v = mounted(area, { history: async () => 'fresh' });
     await v.start();
@@ -665,6 +787,22 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(v.host.textContent).not.toContain('River Works');
     expect(v.confirm).not.toHaveBeenCalled();
   });
+});
+
+it('keeps both checkbox labels and descriptions owned by their form with Direct and Agent mounted together', async () => {
+  const direct = mounted('Direct'), agent = mounted('Agent');
+  await direct.start();
+  await agent.start();
+  const filter = explicitChoice(direct.host, 'Internships only'), peerFilter = explicitChoice(agent.host, 'Internships only');
+  const keep = explicitChoice(direct.host, 'Keep this search on this device'), peerKeep = explicitChoice(agent.host, 'Keep this search on this device');
+  expect(new Set([filter.input.id, peerFilter.input.id, keep.input.id, peerKeep.input.id]).size).toBe(4);
+  expect(direct.host.contains(choicePolicy(keep.input))).toBe(true);
+  expect(agent.host.contains(choicePolicy(peerKeep.input))).toBe(true);
+  peerFilter.label.click();
+  keep.label.click();
+  expect([filter.input.checked, peerFilter.input.checked, keep.input.checked, peerKeep.input.checked]).toEqual([true, false, true, false]);
+  expect(direct.review).not.toHaveBeenCalled();
+  expect(agent.review).not.toHaveBeenCalled();
 });
 
 it.each(areas)('keeps the newer destination outcome during a late %s library response', async area => {
