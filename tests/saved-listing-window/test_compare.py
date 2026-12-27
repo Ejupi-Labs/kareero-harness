@@ -1,5 +1,6 @@
 """Offline controls for source binding, isolated retirement and export."""
 from hashlib import sha256
+from itertools import product as combinations
 import json
 from pathlib import Path
 import subprocess
@@ -23,7 +24,7 @@ class ComparisonTests(unittest.TestCase):
                 def command(args, folder, timeout):
                     self.assertEqual(folder, root)
                     self.assertEqual(timeout, 160)
-                    self.assertEqual(args[-2:], ('changed', 'doubled-dark'))
+                    self.assertEqual(args[-3:], ('changed', 'doubled-dark', 'complete'))
                     (root / 'result' / 'status').write_bytes(
                         b'{"phase":"load-first-asset","reason":"pending"}\n')
                     raise subprocess.CalledProcessError(52, args)
@@ -31,7 +32,7 @@ class ComparisonTests(unittest.TestCase):
                 with (patch.object(compare, 'command', side_effect=command),
                       patch.object(Path, 'is_mount', return_value=mounted),
                       self.assertRaises(compare.Stopped) as stopped):
-                    compare.run_private(root, root / 'renderer', ('changed', 'doubled-dark'))
+                    compare.run_private(root, root / 'renderer', ('changed', 'doubled-dark', 'complete'))
                 self.assertEqual(str(stopped.exception), expected)
 
     def test_exact_renderer_inventory_rejects_swapped_extra_and_links(self):
@@ -103,14 +104,14 @@ class ComparisonTests(unittest.TestCase):
                 with patch.object(compare, 'command', side_effect=failure), \
                      patch.object(compare.receipt, 'read_case') as read:
                     with self.assertRaises(compare.Stopped if expected else subprocess.TimeoutExpired) as caught:
-                        compare.run_private(Path(temporary), Path('/synthetic'), ('original', 'light'))
+                        compare.run_private(Path(temporary), Path('/synthetic'), ('original', 'light', 'forward'))
                     if expected:
                         self.assertEqual(str(caught.exception), expected)
                     read.assert_not_called()
         with tempfile.TemporaryDirectory() as temporary, patch.object(compare, 'command'), \
              patch.object(Path, 'is_mount', return_value=True), patch.object(compare.receipt, 'read_case') as read:
             with self.assertRaises(compare.Stopped):
-                compare.run_private(Path(temporary), Path('/synthetic'), ('original', 'light'))
+                compare.run_private(Path(temporary), Path('/synthetic'), ('original', 'light', 'forward'))
             read.assert_not_called()
 
     def test_failed_or_wrong_case_is_never_exported(self):
@@ -120,37 +121,43 @@ class ComparisonTests(unittest.TestCase):
                 with patch.object(compare, 'REPO', root), patch.object(compare, 'identity', return_value='a' * 40), \
                      patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure), \
                      patch('builtins.print'):
-                    self.assertEqual(compare.main(['changed', 'light']), 1)
+                    self.assertEqual(compare.main(['changed', 'light', 'complete']), 1)
                 self.assertFalse((root / 'checked-frames').exists())
 
-    def test_bind_four_frames_to_the_selected_asset_inventory_and_appearance(self):
+    def test_bind_each_scope_to_the_selected_asset_inventory_and_appearance(self):
         for product, (revision, tree, inventory) in compare.SUBJECTS.items():
-            for appearance in compare.APPEARANCES:
-                with self.subTest(product=product, appearance=appearance), tempfile.TemporaryDirectory() as work:
+            for appearance, scope in combinations(compare.APPEARANCES, compare.SCOPES):
+                with self.subTest(product=product, appearance=appearance, scope=scope), tempfile.TemporaryDirectory() as work:
                     folder = Path(work)
-                    visit = {'product': product, 'appearance': appearance,
+                    visit = {'schema': 'saved-listing-window-v2', 'scope': scope,
+                             'product': product, 'appearance': appearance,
                              'inventory': inventory, 'outcome': 'observed'}
-                    frames = {name: name.encode() for name in compare.receipt.FILES if name.endswith('.png')}
-                    self.assertEqual(len(frames), 4)
+                    frames = {name: name.encode() for name in compare.receipt.files_for(scope) if name.endswith('.png')}
+                    self.assertEqual(len(frames), 3 if scope == 'forward' else 4)
+                    self.assertEqual('reverse-assess.png' in frames, scope == 'complete')
                     with patch.object(compare, 'check_app') as check, \
                          patch.object(compare, 'run_private', return_value=(visit, frames.copy())) as run:
-                        result = compare.verify_run(product, appearance, folder, 'b' * 40)
+                        result = compare.verify_run(product, appearance, scope, folder, 'b' * 40)
                     check.assert_called_with(folder / 'renderer', inventory)
                     self.assertEqual(check.call_count, 2)
                     run.assert_called_once()
-                    self.assertEqual(run.call_args.args[1:], (folder / 'renderer', (product, appearance)))
+                    self.assertEqual(run.call_args.args[1:], (folder / 'renderer', (product, appearance, scope)))
                     report = json.loads(result.pop('report.json'))
                     self.assertEqual(report['frames'], {k: digest(v) for k, v in frames.items()})
                     self.assertEqual(report['subject'], revision)
                     self.assertEqual(report['tree'], tree)
+                    self.assertEqual(report['scope'], scope)
                     self.assertEqual(report['visit'], visit)
                     self.assertEqual(result, frames)
 
     def test_never_mix_the_other_title_appearance_or_incomplete_views(self):
         inventory = compare.SUBJECTS['changed'][2]
-        visit = {'product': 'changed', 'appearance': 'light', 'inventory': inventory, 'outcome': 'observed'}
-        frames = {name: name.encode() for name in compare.receipt.FILES if name.endswith('.png')}
+        visit = {'schema': 'saved-listing-window-v2', 'scope': 'complete',
+                 'product': 'changed', 'appearance': 'light', 'inventory': inventory, 'outcome': 'observed'}
+        frames = {name: name.encode() for name in compare.receipt.files_for('complete') if name.endswith('.png')}
         for changes, files in (({'product': 'original'}, frames),
+                               ({'scope': 'forward'}, frames),
+                               ({'schema': 'saved-listing-window-v1'}, frames),
                                ({'appearance': 'doubled-dark'}, frames),
                                ({'inventory': compare.SUBJECTS['original'][2]}, frames),
                                ({'outcome': 'failed'}, frames),
@@ -160,7 +167,20 @@ class ComparisonTests(unittest.TestCase):
                  tempfile.TemporaryDirectory() as work, patch.object(compare, 'check_app'), \
                  patch.object(compare, 'run_private', return_value=({**visit, **changes}, files)), \
                  self.assertRaises(compare.Stopped):
-                compare.verify_run('changed', 'light', Path(work), 'c' * 40)
+                compare.verify_run('changed', 'light', 'complete', Path(work), 'c' * 40)
+
+
+    def test_require_the_exact_forward_end_even_with_a_valid_longer_visit(self):
+        visit = {'schema': 'saved-listing-window-v2', 'scope': 'forward', 'product': 'changed',
+                 'appearance': 'light', 'inventory': compare.SUBJECTS['changed'][2], 'outcome': 'observed'}
+        completed = {name: b'frame' for name in compare.receipt.files_for('complete') if name.endswith('.png')}
+        for scope in ('forward', 'unexpected'):
+            with self.subTest(scope=scope), tempfile.TemporaryDirectory() as work, \
+                 patch.object(compare, 'check_app'), \
+                 patch.object(compare, 'run_private', return_value=(visit, completed)) as acquire, \
+                 self.assertRaises(compare.Stopped):
+                compare.verify_run('changed', 'light', scope, Path(work), 'c' * 40)
+            self.assertEqual(acquire.call_count, int(scope == 'forward'))
 
 
 if __name__ == '__main__':

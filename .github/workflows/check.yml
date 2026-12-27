@@ -86,7 +86,7 @@ jobs:
           category: /saved-listing-window:${{ matrix.language }}
 
   listing-window:
-    name: Inspect ${{ matrix.product }} saved listing in ${{ matrix.appearance }}
+    name: Inspect ${{ matrix.product }} saved listing in ${{ matrix.appearance }} on the ${{ matrix.scope }} visit
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
@@ -99,8 +99,9 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        product: [original, changed]
+        scope: [forward, complete]
         appearance: [light, doubled-dark]
+        product: [original, changed]
     env:
       LISTING_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
     steps:
@@ -124,11 +125,11 @@ jobs:
             acl bubblewrap xdg-dbus-proxy dbus dbus-x11 at-spi2-core xvfb xauth xdotool x11-utils \
             x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
       - name: Inspect the saved role at each action in the pinned workspace
-        run: /usr/bin/python3 -Bs tests/saved-listing-window/compare.py ${{ matrix.product }} ${{ matrix.appearance }}
+        run: /usr/bin/python3 -Bs tests/saved-listing-window/compare.py ${{ matrix.product }} ${{ matrix.appearance }} ${{ matrix.scope }}
       - name: Retain the verified synthetic listing views for one day
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: listing-actions-${{ matrix.product }}-${{ matrix.appearance }}
+          name: listing-actions-${{ matrix.product }}-${{ matrix.appearance }}-${{ matrix.scope }}
           path: checked-frames/
           retention-days: 1
           if-no-files-found: error

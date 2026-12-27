@@ -18,6 +18,7 @@ REPO = HERE.parent.parent
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
 BRANCH = 'inspect-the-saved-listing-at-each-compact-action'
 APPEARANCES = ('light', 'doubled-dark')
+SCOPES = {'forward': 3, 'complete': 4}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -130,19 +131,20 @@ def run_private(root, app, args):
     return receipt.read_case(result, *args)
 
 
-def verify_run(product, appearance, folder, revision):
-    require(product in SUBJECTS and appearance in APPEARANCES)
+def verify_run(product, appearance, scope, folder, revision):
+    require(product in SUBJECTS and appearance in APPEARANCES and scope in SCOPES)
     app = folder / 'renderer'
     source, tree, inventory = SUBJECTS[product]
     check_app(app, inventory)
     with tempfile.TemporaryDirectory(dir=folder) as case:
-        report, files = run_private(Path(case), app, (product, appearance))
+        report, files = run_private(Path(case), app, (product, appearance, scope))
         require(report.get('product') == product and report.get('appearance') == appearance
+                and report.get('schema') == 'saved-listing-window-v2' and report.get('scope') == scope
                 and report.get('inventory') == inventory and report.get('outcome') == 'observed')
-        require(files.keys() == receipt.FILES - {'status', 'result.json'} and len(files) == 4)
+        require(files.keys() == receipt.files_for(scope) - {'status', 'result.json'} and len(files) == SCOPES[scope])
         check_app(app, inventory)
     proof = {
-        'schema': 'compact-listing-actions-v1', 'subject': source, 'tree': tree, 'verifier': revision,
+        'schema': 'compact-listing-actions-v2', 'scope': scope, 'subject': source, 'tree': tree, 'verifier': revision,
         'product': product, 'appearance': appearance, 'renderer': inventory, 'lock': LOCK,
         'visit': report, 'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }
@@ -170,7 +172,7 @@ def main(args):
         if args == ['check']:
             print('Pinned input identities verified')
             return 0
-        require(len(args) == 2 and args[0] in SUBJECTS and args[1] in APPEARANCES)
+        require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES and args[2] in SCOPES)
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
         stage = 'renderer'
@@ -183,7 +185,7 @@ def main(args):
         stage = 'export'
         require(identity() == revision)
         publish(destination, files)
-        print('Verified the four compact listing views in ' + args[1] + ' appearance')
+        print('Verified the ' + args[2] + ' compact listing visit in ' + args[1] + ' appearance')
         return 0
     except Stopped as error:
         stage = str(error) if stage == 'window' else stage

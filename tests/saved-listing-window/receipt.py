@@ -114,15 +114,19 @@ def viewer_stop(directory, code):
     return phase + '-' + VIEWER_EXIT[code]
 
 
-FILES = frozenset({'status', 'result.json', *(name + '.png' for name in visit.FRAMES)})
-CASE_FIELDS = frozenset({'schema', 'product', 'appearance', 'outcome', 'viewport', 'dark', 'defaultFont',
+def files_for(scope):
+    insist(type(scope) is str and scope in visit.SCOPES)
+    return frozenset({'status', 'result.json', *(name + '.png' for name in visit.SCOPES[scope])})
+
+
+CASE_FIELDS = frozenset({'schema', 'product', 'appearance', 'scope', 'outcome', 'viewport', 'dark', 'defaultFont',
                          'versions', 'inventory', 'served', 'frames', 'keyCount', 'ledger'})
 FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256'})
 
 
-def checked_report(value, product, appearance):
-    insist(value.keys() == CASE_FIELDS and value['schema'] == 'saved-listing-window-v1'
-           and (value['product'], value['appearance']) == (product, appearance)
+def checked_report(value, product, appearance, scope):
+    insist(value.keys() == CASE_FIELDS and value['schema'] == 'saved-listing-window-v2'
+           and (value['product'], value['appearance'], value['scope']) == (product, appearance, scope)
            and value['outcome'] == 'observed' and value['dark'] is (appearance == 'doubled-dark')
            and type(value['defaultFont']) is int and value['defaultFont'] == visit.FONTS[appearance])
     width, height = window.WIDTH, window.HEIGHT
@@ -145,11 +149,12 @@ def checked_report(value, product, appearance):
     insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds'}
            and visit.check_calls(ledger['calls']) and type(ledger['focusIds']) is list
            and len(ledger['focusIds']) == 3 and all(visit.integer(item) for item in ledger['focusIds'])
-           and len(set(ledger['focusIds'])) == 3 and visit.check_gestures(ledger['keys'], ledger['focusIds'])
+           and len(set(ledger['focusIds'])) == 3 and visit.check_gestures(ledger['keys'], ledger['focusIds'], scope)
            and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys']))
     rows = value['frames']
-    insist(type(rows) is list and len(rows) == len(visit.FRAMES))
-    for row, name, focus in zip(rows, visit.FRAMES, ('group', 'assess', 'prepare', 'assess'), strict=True):
+    names = visit.SCOPES[scope]
+    insist(type(rows) is list and len(rows) == len(names))
+    for row, name, focus in zip(rows, names, ('group', 'assess', 'prepare', 'assess')[:len(names)], strict=True):
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focus
                and type(row['sha256']) is str and re.fullmatch('[a-f0-9]{64}', row['sha256']) is not None
                and window.valid_geometry(row['measurements'], appearance)
@@ -158,17 +163,18 @@ def checked_report(value, product, appearance):
     return width, height
 
 
-def read_case(directory, product, appearance):
+def read_case(directory, product, appearance, scope):
     """Return one verified observation and the canonical release images."""
     insist(type(product) is str and product in window.SUBJECTS
            and type(appearance) is str and appearance in visit.FONTS)
+    files = files_for(scope)
     try:
         root = open_directory(directory)
         try:
             original = os.fstat(root)
-            insist(frozenset(os.listdir(root)) == FILES and status(root) == ('finished', 'success'))
+            insist(frozenset(os.listdir(root)) == files and status(root) == ('finished', 'success'))
             value = report(read_file(root, 'result.json', 65536))
-            width, height = checked_report(value, product, appearance)
+            width, height = checked_report(value, product, appearance, scope)
             images = {}
             for record in value['frames']:
                 filename = record['name'] + '.png'
@@ -176,7 +182,7 @@ def read_case(directory, product, appearance):
                 clean = frames.clean(data, width, height)
                 insist(clean == data and sha256(data).hexdigest() == record['sha256'])
                 images[filename] = clean
-            insist(frozenset(os.listdir(root)) == FILES and status(root) == ('finished', 'success')
+            insist(frozenset(os.listdir(root)) == files and status(root) == ('finished', 'success')
                    and same_file(original, os.fstat(root))
                    and same_file(original, directory.stat(follow_symlinks=False)))
             return value, images

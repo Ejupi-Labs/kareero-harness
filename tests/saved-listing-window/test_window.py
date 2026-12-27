@@ -3,6 +3,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, call
 
@@ -28,6 +29,8 @@ def geometry(appearance='light'):
 class ListingWindowTests(unittest.TestCase):
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
+        viewer.scope = 'complete'
+        viewer.deadline = time.monotonic() + 42
         viewer.keys = 0
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         checkpoint, edge_owner = Mock(), Mock()
@@ -35,19 +38,32 @@ class ListingWindowTests(unittest.TestCase):
         self.assertEqual(viewer.xdo.call_args_list, [
             call('keydown', 'Shift_L', reason='input'), call('keydown', 'Tab', reason='input'),
             call('keyup', 'Tab', reason='input'), call('keyup', 'Shift_L', reason='input')])
-        self.assertEqual(edge_owner.call_args_list, [call('prepare'), call('assess'), call('assess'), call('assess')])
+        self.assertEqual(edge_owner.call_args_list, [call('prepare', 1), call('assess', 2),
+                                                     call('assess', 3), call('assess', 4)])
         checkpoint.assert_called_once_with()
         self.assertEqual(viewer.keys, 1)
 
     def test_reverse_stops_before_tab_if_shift_moves_focus(self):
         viewer = object.__new__(window.Window)
+        viewer.scope = 'complete'
+        viewer.deadline = time.monotonic() + 42
         viewer.keys = 0
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         interrupted = Mock(side_effect=window.Refused('target'))
         with self.assertRaises(window.Refused):
             viewer.key('shift+Tab', Mock(), interrupted)
         viewer.xdo.assert_called_once_with('keydown', 'Shift_L', reason='input')
-        interrupted.assert_called_once_with('prepare')
+        interrupted.assert_called_once_with('prepare', 1)
+
+    def test_forward_viewer_refuses_to_dispatch_reverse_input(self):
+        viewer = object.__new__(window.Window)
+        viewer.scope = 'forward'
+        viewer.keys = 0
+        viewer.owner, viewer.xdo = Mock(), Mock()
+        with self.assertRaisesRegex(window.Refused, '^input$'):
+            viewer.key('shift+Tab', Mock(), Mock())
+        viewer.owner.assert_not_called()
+        viewer.xdo.assert_not_called()
 
     def test_asset_inventory_rejects_wrong_bytes_extra_members_and_links(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -32,11 +32,12 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'listing', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected')
+           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    **{reason: ('reverse-assess',) for reason in journey.REVERSE_REASONS},
 }
 
 class Refused(Exception):
@@ -94,8 +95,9 @@ def json_line(value):
 
 
 class Output:
-    def __init__(self):
+    def __init__(self, scope):
         self.fd = os.open(RESULT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        self.frames = journey.SCOPES[scope]
         self.names = set()
         self.last_phase = None
         self.last_reason = None
@@ -112,7 +114,7 @@ class Output:
         self.last_reason = reason
 
     def put(self, name, data):
-        require(name in ('result.json', *(f'{name}.png' for name in journey.FRAMES))
+        require(name in ('result.json', *(f'{name}.png' for name in self.frames))
                 and name not in self.names and type(data) is bytes and 0 < len(data) <= MAX_ASSET, 'export')
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o640, dir_fd=self.fd)
@@ -333,10 +335,12 @@ def layout(value, focus):
 
 
 class Window:
-    def __init__(self, modules, output, appearance, expected, peer, deadline):
+    def __init__(self, modules, output, appearance, scope, expected, peer, deadline):
         self.gdk, self.x11, self.gio, self.glib, self.gtk, self.webkit = modules
         self.output, self.appearance, self.expected = output, appearance, expected
         self.width, self.height = WIDTH, HEIGHT
+        self.scope = scope
+        self.frame_names = journey.SCOPES[scope]
         self.dark = appearance == 'doubled-dark'
         self.font = journey.FONTS[appearance]
         self.keys = 0
@@ -598,6 +602,7 @@ class Window:
 
     def key(self, key, checkpoint, reverse_edge):
         require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
+        require(key != 'shift+Tab' or self.scope == 'complete', 'input')
         # Explicit edges keep Shift pressed across the physical reverse Tab.
         sequence = (('keydown', 'Shift_L', 'prepare'), ('keydown', 'Tab', 'assess'),
                     ('keyup', 'Tab', 'assess'), ('keyup', 'Shift_L', 'assess'))
@@ -606,27 +611,28 @@ class Window:
         self.owner()
         if key == 'shift+Tab':
             require(callable(reverse_edge), 'input')
-            for operation, symbol, role in sequence:
+            for position, (operation, symbol, role) in enumerate(sequence, 1):
                 self.owner()
+                require(time.monotonic() < self.deadline, f'reverse-time-{position}')
                 self.xdo(operation, symbol, reason='input')
-                self.pump_after_input(.02)
+                self.pump_after_input(.02, f'reverse-time-{position}')
                 self.owner()
-                reverse_edge(role)
+                reverse_edge(role, position)
         else:
             self.xdo('key', '--clearmodifiers', '--delay', '35', key, reason='input')
         self.keys += 1
         self.pump_after_input(.09)
         self.owner()
 
-    def pump_after_input(self, seconds):
+    def pump_after_input(self, seconds, reason='input'):
         end = time.monotonic() + seconds
-        require(end < self.deadline, 'input')
+        require(end < self.deadline, reason)
         while time.monotonic() < end:
             self.pump()
             remaining = end - time.monotonic()
             if remaining > 0:
                 time.sleep(min(.005, remaining))
-        require(time.monotonic() < self.deadline, 'input')
+        require(time.monotonic() < self.deadline, reason)
 
     def appearance_ready(self):
         self.settings()
@@ -634,13 +640,13 @@ class Window:
 
     def frame(self, name, focus, observe):
         from frames import clean, MAX_FILE
-        require(len(self.frames) < len(journey.FRAMES) and name == journey.FRAMES[len(self.frames)], 'export')
+        require(len(self.frames) < len(self.frame_names) and name == self.frame_names[len(self.frames)], 'export')
         self.owner()
         self.settings()
         previous = None
 
-        def measure():
-            observed = observe()
+        def measure(*, after_capture=False):
+            observed = observe(after_capture=after_capture)
             require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 1, 20000)
                     and valid_geometry(observed[1], self.appearance), 'geometry')
             return observed
@@ -663,7 +669,7 @@ class Window:
             lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot-image')
         require(surface is not None and surface.get_width() == WIDTH and surface.get_height() == HEIGHT,
                 'snapshot-image')
-        final_serial, after = measure()
+        final_serial, after = measure(after_capture=True)
         require(final_serial >= serial and after == before, 'snapshot-viewport-changed')
         self.settings()
         out = io.BytesIO()
@@ -683,12 +689,12 @@ def main(args):
     stage, reason, output, window = 'startup', 'unexpected', None, None
     complete = False
     try:
-        require(len(args) == 2, 'environment')
-        product, appearance = args
-        require(product in SUBJECTS and appearance in journey.FONTS and os.getuid() != 0
+        require(len(args) == 3, 'environment')
+        product, appearance, scope = args
+        require(product in SUBJECTS and appearance in journey.FONTS and scope in journey.SCOPES and os.getuid() != 0
                 and os.environ.get('GDK_BACKEND') in (None, 'x11')
                 and 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' not in os.environ, 'environment')
-        output = Output()
+        output = Output(scope)
         output.status(stage, 'pending')
         stage = 'load-renderer'
         with Path(__file__).with_name('peer.js').open('rb') as script:
@@ -698,9 +704,10 @@ def main(args):
             modules = gtk_modules()
         except (ImportError, ValueError, RuntimeError):
             raise Refused('gtk') from None
-        window = Window(modules, output, appearance, SUBJECTS[product][2], text.decode('utf-8'), time.monotonic() + 42)
-        ledger = journey.visit(window)
-        require(len(window.frames) == len(journey.FRAMES) and window.keys == len(ledger['keys']), 'export')
+        window = Window(modules, output, appearance, scope, SUBJECTS[product][2], text.decode('utf-8'),
+                        time.monotonic() + 42)
+        ledger = journey.visit(window, scope)
+        require(len(window.frames) == len(journey.SCOPES[scope]) and window.keys == len(ledger['keys']), 'export')
         gtk, wk = window.gtk, window.webkit
 
         def version(library):
@@ -711,7 +718,7 @@ def main(args):
         require('index.html' in window.served and any(name.endswith('.js') for name in window.served)
                 and any(name.endswith('.css') for name in window.served)
                 and all(inventory.get(name) == digest for name, digest in window.served.items()), 'assets')
-        value = {'schema': 'saved-listing-window-v1', 'product': product, 'appearance': appearance,
+        value = {'schema': 'saved-listing-window-v2', 'product': product, 'appearance': appearance, 'scope': scope,
                  'outcome': 'observed', 'viewport': {'width': WIDTH, 'height': HEIGHT}, 'dark': window.dark,
                  'defaultFont': window.font, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
                  'inventory': inventory, 'served': window.served, 'frames': window.frames,

@@ -15,7 +15,7 @@
     operationId: '123e4567-e89b-42d3-a456-426614174039', payloadSha256: 'a'.repeat(64), payload };
   const calls = [], events = [], callbacks = new Set(), listeners = new Set();
   const identities = new WeakMap();
-  let nextIdentity = 0, nextCallback = 0, refused = false;
+  let nextIdentity = 0, nextCallback = 0, failure = null;
   let paint = 0;
   function rememberPaint() {
     paint++;
@@ -31,7 +31,7 @@
     && !Array.isArray(object)
     && Object.keys(object).filter(name => object[name] !== undefined).length === fields.length
     && fields.every(name => Object.hasOwn(object, name) && object[name] !== undefined);
-  const deny = () => { refused = true; throw Error('fixture-refused'); };
+  const deny = () => { failure ??= 'call'; throw Error('fixture-refused'); };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(callback) {
@@ -41,7 +41,7 @@
     },
     unregisterCallback(token) { callbacks.delete(token); },
     async invoke(command, args = {}) {
-      if (refused || calls.length >= 40) return deny();
+      if (failure || calls.length >= 40) return deny();
       const input = args?.input;
       const goalId = input?.id ?? input?.goalId ?? args?.goalId;
       const goal = goalId === recent.id ? recent : goalId === earlier.id ? earlier : null;
@@ -169,7 +169,7 @@
         node && { id: id(node), visible: visible(node) }])),
       identity: [view.main, view.heading, view.group, view.summary, view.body, view.article, view.title, view.caption,
         view.controls.assess, view.controls.prepare].map(id),
-      refused,
+      refused: failure !== null, failure,
     };
   }
 
@@ -190,7 +190,7 @@
 
   for (const kind of ['keydown', 'keyup', 'click']) {
     window.addEventListener(kind, event => {
-      if (events.length >= 250) { refused = true; return; }
+      if (events.length >= 250) { failure ??= 'event-count'; return; }
       const view = targets();
       const node = event.target instanceof Element
         ? (kind === 'click' ? event.target.closest('button,summary,a') : event.target) : null;
@@ -264,7 +264,8 @@
   Object.defineProperty(window, 'listingVisit', { value: Object.freeze({
     inspect, geometry, paint: () => paint,
     trace: offset => Number.isInteger(offset) && offset >= 0 && offset <= events.length
-      ? { events: events.slice(offset), count: events.length, calls: calls.map(row => [...row]), refused,
+      ? { events: events.slice(offset), count: events.length, calls: calls.map(row => [...row]),
+        refused: failure !== null, failure,
         observedAt: clock() } : null,
   }) });
 })();

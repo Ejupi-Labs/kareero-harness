@@ -2,6 +2,7 @@
 from collections import Counter
 
 FRAMES = ('group', 'assess', 'prepare', 'reverse-assess')
+SCOPES = {'forward': FRAMES[:3], 'complete': FRAMES}
 PHASES = ('today', 'recent', 'recent-empty', 'back', 'earlier-list', 'earlier',
           'earlier-linked', *FRAMES)
 KEYS = ('Tab', 'Return', 'shift+Tab')
@@ -10,6 +11,12 @@ INTENTS = ('recent', 'back', 'toggle', 'earlier', 'group')
 ACTIONS = (('Return', 'group', 'group'), ('Tab', 'group', 'assess'),
            ('Tab', 'assess', 'prepare'), ('shift+Tab', 'prepare', 'assess'))
 REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
+REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
+                    'post-capture-trace', 'final-gestures')
+POSITIONAL_REVERSE_FAILURES = ('changed-call', 'time', 'trust-focus', 'modifiers', 'key-name',
+                               'physical-code', 'key-code', 'edge-order', 'owner')
+REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
+    f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5))
 GOAL_READS = ('list_goal_campaign_shortlist', 'get_goal_browser_listings', 'list_goal_manual_listings',
               'list_goal_vacancies', 'get_goal_search', 'return_to_goal_search')
 FONTS = {'light': 16, 'doubled-dark': 32}
@@ -63,16 +70,53 @@ def check_calls(calls):
                     for goal in ('recent', 'earlier')))
 
 
+def reverse_issue(edges, before, after, *, start, end, through=4):
+    """Return only the first closed failure of the original physical gesture."""
+    if not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
+        return 'reverse-time'
+    if type(edges) is not list or not integer(through, 1, 4):
+        return 'reverse-event-count'
+    order = [('keydown', ('shift',), 'ShiftLeft', 16, True, before),
+             ('keydown', REVERSE_KEYS, 'Tab', 9, True, before),
+             ('keyup', REVERSE_KEYS, 'Tab', 9, True, after),
+             ('keyup', ('shift',), 'ShiftLeft', 16, False, after)]
+    latest = start
+    for position, edge in enumerate(edges, 1):
+        if type(edge) is dict and edge.get('kind') == 'click':
+            return 'reverse-activation'
+        if position > through:
+            return 'reverse-event-count'
+        kind, names, code, number, shift, owner = order[position - 1]
+        if type(edge) is not dict or edge.get('kind') != kind:
+            return f'reverse-edge-order-{position}'
+        if not integer(edge.get('observedAt'), latest, end):
+            return f'reverse-time-{position}'
+        latest = edge['observedAt']
+        if edge.get('trusted') is not True or edge.get('focused') is not True:
+            return f'reverse-trust-focus-{position}'
+        if edge.get('shift') is not shift or any(edge.get(flag) is not False
+                for flag in ('control', 'alt', 'meta', 'altGraph', 'repeat', 'composing')):
+            return f'reverse-modifiers-{position}'
+        # A browser can omit the logical name when a physical field is wrong.
+        # Preserve the physical cause before classifying its logical name.
+        if edge.get('code') != code:
+            return f'reverse-physical-code-{position}'
+        if not integer(edge.get('keyCode'), number, number):
+            return f'reverse-key-code-{position}'
+        if edge.get('key') not in names:
+            return f'reverse-key-name-{position}'
+        if type(edge.get('identity')) is not int or (edge.get('owner'), edge.get('identity')) != owner:
+            return f'reverse-owner-{position}'
+    return None if len(edges) == through else 'reverse-event-count'
+
+
 def check_edges(edges, key, before, after, *, start, end):
     """Check all product events of a physical gesture, including original owners."""
+    if key == 'shift+Tab':
+        return reverse_issue(edges, before, after, start=start, end=end) is None
     if type(edges) is not list or not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
         return False
-    if key == 'shift+Tab':
-        order = [('keydown', ('shift',), 'ShiftLeft', 16, True, before),
-                 ('keydown', REVERSE_KEYS, 'Tab', 9, True, before),
-                 ('keyup', REVERSE_KEYS, 'Tab', 9, True, after),
-                 ('keyup', ('shift',), 'ShiftLeft', 16, False, after)]
-    elif key in ('Return', 'Tab'):
+    if key in ('Return', 'Tab'):
         names, code, number = (('return',), 'Enter', 13) if key == 'Return' else (('tab',), 'Tab', 9)
         order = [('keydown', names, code, number, False, before), ('keyup', names, code, number, False, after)]
     else:
@@ -106,8 +150,11 @@ def check_edges(edges, key, before, after, *, start, end):
     return True
 
 
-def check_gestures(rows, frame_ids):
-    if type(rows) is not list or not 8 <= len(rows) <= 78:
+def check_gestures(rows, frame_ids, scope):
+    if scope not in SCOPES or type(rows) is not list:
+        return False
+    count = len(SCOPES[scope])
+    if not len(INTENTS) + count - 1 <= len(rows) <= 78:
         return False
     returns, forward = [], []
     for row in rows:
@@ -121,26 +168,35 @@ def check_gestures(rows, frame_ids):
         if key == 'Return':
             returns.append(before)
         forward.append((key, before, after, first_id, second_id))
-    if tuple(returns) != INTENTS or any(row[0] == 'shift+Tab' for row in rows[:-1]):
+    prior = rows[:-1] if scope == 'complete' else rows
+    if tuple(returns) != INTENTS or any(row[0] == 'shift+Tab' for row in prior):
         return False
     group, assess, prepare = frame_ids
-    return forward[-4:] == [(key, before, after, ids[0], ids[1])
-                            for (key, before, after), ids in zip(ACTIONS,
-                                ((group, group), (group, assess), (assess, prepare), (prepare, assess)), strict=True)]
+    pairs = ((group, group), (group, assess), (assess, prepare), (prepare, assess))
+    expected = [(key, before, after, ids[0], ids[1])
+                for (key, before, after), ids in zip(ACTIONS[:count], pairs[:count], strict=True)]
+    return forward[-count:] == expected
 
 
 class Journey:
-    def __init__(self, ui):
+    def __init__(self, ui, scope):
         self.ui = ui
+        self.scope = scope
         self.offset = 0
         self.gestures = []
         self.original = None
         self.calls = None
 
-    def state(self):
+    def state(self, reason='document'):
         value = self.ui.read('window.listingVisit?.inspect()')
-        self.ui.require(type(value) is dict and value.get('document') is True
-                        and value.get('refused') is False, 'document')
+        self.ui.require(type(value) is dict and value.get('document') is True, reason)
+        if reason.startswith('reverse-') and value.get('refused') is True:
+            position = reason.rsplit('-', 1)[-1]
+            code = {'event-count': 'reverse-event-count', 'call': 'reverse-changed-call'}.get(value.get('failure'), reason)
+            if code == 'reverse-changed-call' and position in ('1', '2', '3', '4'):
+                code += '-' + position
+            self.ui.require(False, code)
+        self.ui.require(value.get('refused') is False, reason)
         return value
 
     def ready(self, predicate, reason):
@@ -149,15 +205,26 @@ class Journey:
             return state if predicate(state) else None
         return self.ui.until(read, reason, 5)
 
-    def trace(self):
+    def trace(self, *, reverse=False, position=None, after_capture=False):
+        def reason(code, indexed=False):
+            if not reverse:
+                return 'ledger'
+            if after_capture:
+                return 'reverse-post-capture-trace'
+            return f'reverse-{code}-{position}' if indexed and position is not None else f'reverse-{code}'
+
         value = self.ui.read(f'window.listingVisit.trace({self.offset})')
-        self.ui.require(type(value) is dict and value.get('refused') is False
-                        and type(value.get('events')) is list and type(value.get('calls')) is list
-                        and integer(value.get('observedAt'), 0, 120_000_000)
-                        and value.get('count') == self.offset + len(value['events']), 'ledger')
+        self.ui.require(type(value) is dict and type(value.get('events')) is list
+                        and value.get('count') == self.offset + len(value['events']), reason('event-count'))
+        self.ui.require(type(value.get('calls')) is list, reason('changed-call', indexed=True))
+        failure = value.get('failure')
+        self.ui.require(value.get('refused') is False and failure is None,
+                        reason('event-count' if failure == 'event-count' else 'changed-call',
+                               indexed=failure != 'event-count'))
+        self.ui.require(integer(value.get('observedAt'), 0, 120_000_000), reason('time', indexed=True))
         return value
 
-    def shelf(self, state, focused, expanded):
+    def shelf(self, state, focused, expanded, reason='listing'):
         identity = state['identity']
         self.ui.require(state['route'] == 'earlier' and state['group'] == 'linked' and state['count'] == 1
                         and state['listing'] is True and state['expanded'] is expanded
@@ -165,38 +232,58 @@ class Journey:
                         and len(set(identity)) == len(identity)
                         and self.original in (None, identity)
                         and state['focus'] == focused and state['controls'][focused]['visible'] is True
-                        and state['controls'][focused]['id'] == state['focused'], 'listing')
+                        and state['controls'][focused]['id'] == state['focused'], reason)
         return identity
 
     def send(self, key, before, *, expect=None):
         start = None
+        reverse = key == 'shift+Tab'
+        owner_reason = 'reverse-owner' if reverse else 'target'
+        reverse_owners = None
+        if reverse:
+            self.ui.require(self.original is not None, owner_reason)
+            reverse_owners = (('prepare', self.original[9]), ('assess', self.original[8]))
 
         def preflight():
             nonlocal start
-            current = self.state()
-            self.ui.require(current == before, 'target')
-            ledger = self.trace()
-            self.ui.require(not ledger['events'] and (self.calls is None or self.calls == ledger['calls']), 'ledger')
+            current = self.state('reverse-trust-focus' if reverse else 'document')
+            self.ui.require(current == before, owner_reason)
+            ledger = self.trace(reverse=reverse)
+            self.ui.require(self.calls is None or self.calls == ledger['calls'],
+                            'reverse-changed-call' if reverse else 'ledger')
+            self.ui.require(not ledger['events'], 'reverse-event-count' if reverse else 'ledger')
             start = ledger['observedAt']
 
-        def reverse_edge(role):
-            self.shelf(self.state(), role, True)
-            self.ui.require(self.trace()['calls'] == self.calls, 'ledger')
+        def reverse_edge(role, position):
+            state = self.state(f'reverse-trust-focus-{position}')
+            self.shelf(state, role, True, f'reverse-owner-{position}')
+            ledger = self.trace(reverse=True, position=position)
+            self.ui.require(ledger['calls'] == self.calls, f'reverse-changed-call-{position}')
+            issue = reverse_issue(ledger['events'], *reverse_owners,
+                                  start=start, end=ledger['observedAt'], through=position)
+            self.ui.require(issue is None, issue or 'reverse-event-count')
 
         preflight()
-        self.ui.key(key, preflight, reverse_edge if key == 'shift+Tab' else None)
-        after = self.state()
+        self.ui.key(key, preflight, reverse_edge if reverse else None)
+        after = self.state('reverse-trust-focus' if reverse else 'document')
         self.ui.require(integer(before['focused']) and integer(after['focused'])
-                        and (expect is None or after['focus'] == expect), 'target')
-        trace = self.trace()
+                        and (expect is None or after['focus'] == expect), owner_reason)
+        if reverse:
+            self.shelf(after, expect, True, owner_reason)
+        trace = self.trace(reverse=reverse)
         owners = ((before['focus'], before['focused']), (after['focus'], after['focused']))
         # During a route activation the release may still belong to the outgoing
         # button if the product moves focus after the physical key sequence.
         bounds = {'start': start, 'end': trace['observedAt']}
-        allowed = check_edges(trace['events'], key, *owners, **bounds)
-        if expect is None:
-            allowed = allowed or check_edges(trace['events'], key, owners[0], owners[0], **bounds)
-        self.ui.require(allowed and (self.calls is None or self.calls == trace['calls']), 'ledger')
+        if reverse:
+            self.ui.require(trace['calls'] == self.calls, 'reverse-changed-call')
+            issue = reverse_issue(trace['events'], *reverse_owners, **bounds)
+            self.ui.require(issue is None, issue or 'reverse-event-count')
+        else:
+            allowed = check_edges(trace['events'], key, *owners, **bounds)
+            if expect is None:
+                allowed = allowed or check_edges(trace['events'], key, owners[0], owners[0], **bounds)
+            self.ui.require(allowed and (self.calls is None or self.calls == trace['calls']), 'ledger')
         self.offset = trace['count']
         self.gestures.append([key, *owners[0], *owners[1]])
         return after
@@ -214,16 +301,27 @@ class Journey:
             self.send('Tab', state)
         self.ui.require(False, 'focus-order')
 
-    def check_frozen_trace(self):
-        trace = self.trace()
-        self.ui.require(not trace['events'] and trace['calls'] == self.calls, 'ledger')
+    def check_frozen_trace(self, *, reverse=False, after_capture=False):
+        trace = self.trace(reverse=reverse, after_capture=after_capture)
+        if reverse:
+            if after_capture:
+                self.ui.require(not trace['events'] and trace['calls'] == self.calls, 'reverse-post-capture-trace')
+            else:
+                self.ui.require(trace['calls'] == self.calls, 'reverse-changed-call')
+                self.ui.require(not any(type(event) is dict and event.get('kind') == 'click'
+                                        for event in trace['events']), 'reverse-activation')
+                self.ui.require(not trace['events'], 'reverse-event-count')
+        else:
+            self.ui.require(not trace['events'] and trace['calls'] == self.calls, 'ledger')
 
     def capture(self, name, role):
         self.ui.phase(name)
-        def snapshot():
-            state = self.state()
-            self.shelf(state, role, True)
-            self.check_frozen_trace()
+        reverse = name == 'reverse-assess'
+
+        def snapshot(*, after_capture=False):
+            state = self.state('reverse-trust-focus' if reverse else 'document')
+            self.shelf(state, role, True, 'reverse-owner' if reverse else 'listing')
+            self.check_frozen_trace(reverse=reverse, after_capture=after_capture)
             return self.ui.read('[window.listingVisit.paint(), window.listingVisit.geometry()]')
         self.ui.frame(name, role, snapshot)
 
@@ -254,17 +352,24 @@ class Journey:
         self.ui.phase('group')
         self.send('Return', closed, expect='group')
         self.capture('group', 'group')
-        for (key, before, after), name in zip(ACTIONS[1:], FRAMES[1:], strict=True):
+        names = SCOPES[self.scope]
+        for (key, before, after), name in zip(ACTIONS[1:len(names)], names[1:], strict=True):
             self.ui.phase(name)
-            state = self.state()
-            self.shelf(state, before, True)
+            reverse = name == 'reverse-assess'
+            state = self.state('reverse-trust-focus' if reverse else 'document')
+            self.shelf(state, before, True, 'reverse-owner' if reverse else 'listing')
             self.send(key, state, expect=after)
             self.capture(name, after)
-        self.check_frozen_trace()
+        complete = self.scope == 'complete'
+        if not complete:
+            self.shelf(self.state(), 'prepare', True)
+        self.check_frozen_trace(reverse=complete, after_capture=True)
         focus_ids = [self.original[index] for index in (3, 8, 9)]
-        self.ui.require(check_gestures(self.gestures, focus_ids), 'ledger')
+        self.ui.require(check_gestures(self.gestures, focus_ids, self.scope),
+                        'reverse-final-gestures' if complete else 'ledger')
         return {'calls': self.calls, 'keys': self.gestures, 'focusIds': focus_ids}
 
 
-def visit(ui):
-    return Journey(ui).run()
+def visit(ui, scope):
+    ui.require(type(scope) is str and scope in SCOPES, 'environment')
+    return Journey(ui, scope).run()

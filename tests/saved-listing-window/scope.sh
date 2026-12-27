@@ -6,7 +6,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 umask 077
 stage=31
 trap 'exit "$stage"' ERR
-[[ $$ == 1 && $EUID == 0 && $# == 5 ]]
+[[ $$ == 1 && $EUID == 0 && $# == 6 ]]
 files=$1
 app=$2
 case_root=$3
@@ -14,6 +14,7 @@ shift 3
 [[ $files == /* && $app == /* && $case_root == /* ]]
 [[ $1 == original || $1 == changed ]]
 [[ $2 == light || $2 == doubled-dark ]]
+[[ $3 == forward || $3 == complete ]]
 [[ -d $case_root/root && ! -L $case_root/root && -z $(ls -A "$case_root/root") ]]
 [[ -d $case_root/result && ! -L $case_root/result && -z $(ls -A "$case_root/result") ]]
 [[ $(awk 'NR>2{print $1}' /proc/net/dev) == lo: ]]
