@@ -135,3 +135,13 @@ selection, scroll and return. Cover both ordinary and repeated paragraphs,
 mixed writing directions, the Unicode note and separate source details.
 Keep the installed comparison checks above unchanged. If a reader cannot
 establish an attribution independently, hold that result.
+
+## Keep the original file check when a reply conflicts
+
+A person saving the edited CV needs a reliable answer about the file they just saved. If the editor and the shared receipt history disagree, keep the same unconfirmed save available to check. Never offer the conflicting file as the saved Word document.
+
+Apply the same decision to Save and explicit Check during the current visit. Require the current original binding, head operation, generated origin, document and immutable version identity. Check the version without remembering it. Before accepting a new version, require agreement from the shared receipt history whenever that history is present. A conflict with the original operation, document identity or recorded revision lineage must not poison the editor's record of accepted files, clear the unresolved operation, create an inspection entry or announce success. The existing refusal and recovery rules continue to apply. An exact subsequent reply for the original operation can still confirm the file after the shared history accepts it.
+
+Keep Check for this save available under the original operation. Do not retry Save, export or inspect automatically. Keep the existing rules for working text, Back, late replies, disposal, deliberate focus moves and selected text. Do not announce a new result over another reader. The absence of the optional history in a standalone editor must preserve the existing valid path. Do not modify the stored file, native service, transport, permission or delivery protocols.
+
+Mount the real editor with a real shared history. Exercise a conflicting Save and a conflicting same-visit Check after an uncertain Save, including a delayed reply, original recovery, repeated reads and the wrong source or file on an otherwise matching operation. Assert the observed question, the absence of a false receipt and success feedback, the exact operation on each Check and a single Save. Verify correct answers, independent versions, the retained cold Check, Back and reader ownership. A simulated lost reply in the renderer is not installed interruption evidence. Keep installation, visual review and speech separate.
