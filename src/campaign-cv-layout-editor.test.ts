@@ -211,7 +211,7 @@ it('keeps unsaved movement and unresolved recovery ahead of comparison', () => {
 function retainedReceipt(view: DraftView): ExportReceipt {
   return { binding: view.binding, revision: view.head.operation,
     origin: { kind: 'generated', review: view.head.operation },
-    document: { fileVersionId: fixtureId(851), filename: 'CV.docx', format: 'docx', interpretation: 'document',
+    document: { fileVersionId: fixtureId(851), filename: 'CV variant.docx', format: 'docx', interpretation: 'document',
       byteLength: 2310, contentDigest: view.review.contentDigest, parentVersionId: null, duplicateOf: null } };
 }
 
