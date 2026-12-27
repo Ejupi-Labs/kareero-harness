@@ -84,29 +84,54 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   message.textContent = 'Checking this scheduled search and its saved connection…';
   focusWorkspaceControl(heading, top);
 
-  function showPlan(review: DueSearchReview) {
-    const summary = el('dl');
-    summary.className = 'due-search-limits';
-    const remaining = row.maxRuns - row.used;
-    for (const [label, value] of [
-      ['Runs remaining', `${remaining} of ${row.maxRuns}`],
-      ['Authorization expires', instant(row.expiresAt)],
-      ['Provider', 'OpenAI web search · api.openai.com'],
-      ['Model', review.model],
-      ['Maximum web searches', String(review.maxWebCalls)],
-      ['Maximum output tokens', String(review.maxOutputTokens)],
-      ['Maximum leads', String(review.maxCandidates)],
-      ['Search domains', review.allowedDomains.join(', ') || 'No domain restriction'],
-    ]) {
+  function limitGroup(name: string, values: readonly (readonly [string, string])[]) {
+    const group = el('div');
+    group.tabIndex = 0;
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', name);
+    const list = el('dl');
+    for (const [label, value] of values) {
       const pair = el('div');
       pair.append(el('dt', label), el('dd', value));
-      summary.append(pair);
+      list.append(pair);
     }
-    const note = el('p', 'Run this authorized search once. The provider may charge for usage. Review any results separately. No application will be sent.');
-    note.id = 'due-search-disclosure';
-    plan.append(summary, note);
+    group.append(list);
+    group.onfocus = () => {
+      if (active() && doc.activeElement === group) revealWorkspaceControl(group);
+    };
+    return group;
+  }
+
+  function showPlan(review: DueSearchReview) {
+    const limits = el('div');
+    limits.className = 'due-search-limits';
+    const remaining = row.maxRuns - row.used;
+    const domains = review.allowedDomains.join(', ') || 'No domain restriction';
+    limits.append(
+      limitGroup('Search authorization', [
+        ['Runs remaining', `${remaining} of ${row.maxRuns}`],
+        ['Authorization expires', instant(row.expiresAt)],
+      ]),
+      limitGroup('Search destination', [
+        ['Provider', 'OpenAI web search · api.openai.com'],
+        ['Model', review.model],
+        ['Search domains', domains],
+      ]),
+      limitGroup('Search limits', [
+        ['Maximum web searches', String(review.maxWebCalls)],
+        ['Maximum output tokens', String(review.maxOutputTokens)],
+        ['Maximum leads', String(review.maxCandidates)],
+      ]),
+    );
+    plan.append(limits);
+
+    const terms = el('div');
+    terms.className = 'due-search-terms';
+    terms.id = 'due-search-terms';
+    terms.append(el('strong', row.query), ' ', el('span', 'OpenAI · ' + domains), ' ',
+      el('span', 'Charges may apply. No application will be sent.'));
     const run = button('Run due search', true);
-    run.setAttribute('aria-describedby', query.id + ' ' + note.id);
+    run.setAttribute('aria-describedby', terms.id);
     let used = false;
     run.onfocus = () => revealWorkspaceControl(run, decision);
     run.onclick = async () => {
@@ -123,8 +148,8 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
       message.textContent = outcomes[result === 'ignored' ? 'unconfirmed' : result];
       if (reveal) revealWorkspaceControl(run, decision);
     };
-    decision.prepend(run);
-    message.textContent = 'Search checked. Nothing has been started here.';
+    decision.prepend(terms, run);
+    message.textContent = 'Ready to run once.';
   }
 
   void reviewDueSearch(row, options.activity, options.service, options.makeId, active).then(result => {

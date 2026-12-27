@@ -166,3 +166,71 @@ it('does not publish a late run after leaving and does not repeat the request', 
     ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
   ]);
 });
+
+it.each([
+  { query: row.query, domains: ['example.test'] },
+  { query: 'Warehouse support across multiple regions '.repeat(7) + 'remote',
+    domains: ['careers.example.test', 'jobs.example.test', 'hiring.example.test'] },
+  { query: 'Local operations assistant', domains: [] as string[] },
+])('exposes an owned, keyboard-readable decision for $query', async ({ query, domains }) => {
+  const selected = { ...row, query };
+  const reviewedPlan = { ...plan, query, allowedDomains: domains };
+  const reviewedCampaign = { ...campaign, plan: reviewedPlan };
+  const reviewedStatus = { ...status, campaigns: [reviewedCampaign] };
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage)
+    .mockResolvedValueOnce(page([selected], true, false)).mockResolvedValueOnce(selection(selected));
+  const request = pending();
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(reviewedStatus).mockReturnValueOnce(request.promise);
+  const view = mount(activity, discovery); await flush();
+  await view.press(view.button('Campaign activity')); await view.press(view.button('Next'));
+  await view.press(view.button('Review due search'));
+
+  const review = view.host.querySelector<HTMLElement>('.campaign-due-review')!;
+  const refs = review.querySelector<HTMLElement>('.campaign-activity-references')!;
+  const labels = ['Search authorization', 'Search destination', 'Search limits'];
+  const groups = [...review.querySelectorAll<HTMLElement>('[role="group"]')];
+  expect(groups.map(group => group.getAttribute('aria-label'))).toEqual(labels);
+  const run = view.button('Run due search');
+  for (const [index, group] of groups.entries()) {
+    expect(group.tabIndex).toBe(0);
+    expect(group.closest('[hidden], [inert]')).toBeNull();
+    const previous = index ? groups[index - 1] : refs;
+    expect(previous.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(group.compareDocumentPosition(run) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  expect(groups[0].textContent).toContain('Runs remaining');
+  expect(groups[0].textContent).toContain('3 of 4');
+  expect(groups[0].textContent).toContain('Authorization expires');
+  expect(groups[1].textContent).toContain('OpenAI web search · api.openai.com');
+  expect(groups[1].textContent).toContain('Synthetic model');
+  expect(groups[1].textContent).toContain(domains.join(', ') || 'No domain restriction');
+  for (const value of ['Maximum web searches', '2', 'Maximum output tokens', '1024', 'Maximum leads', '7']) {
+    expect(groups[2].textContent).toContain(value);
+  }
+
+  const descriptionIds = (run.getAttribute('aria-describedby') ?? '').trim().split(/\s+/);
+  expect(descriptionIds).toHaveLength(1);
+  const decision = review.querySelector<HTMLElement>(`#${descriptionIds[0]}`)!;
+  expect(decision).toBeTruthy();
+  expect(decision.closest('.due-search-decision')).toBe(run.closest('.due-search-decision'));
+  expect(decision.closest('[hidden], [inert], [aria-live], [role="status"]')).toBeNull();
+  expect(decision.querySelector('strong')?.textContent).toBe(query);
+  for (const value of ['OpenAI', domains.join(', ') || 'No domain restriction', 'Charges may apply.',
+    'No application will be sent.']) expect(decision.textContent).toContain(value);
+  expect(run.textContent?.trim()).toBe('Run due search');
+  expect(review.textContent).toContain('once');
+  expect(review.textContent).toContain(other.id);
+  expect(review.textContent).toContain(row.campaignId);
+
+  const beforeFocus = view.online.mock.calls.length;
+  for (const group of [...groups, ...groups.slice().reverse()]) {
+    group.focus(); expect(document.activeElement).toBe(group);
+  }
+  expect(view.online.mock.calls).toHaveLength(beforeFocus);
+  run.focus(); run.click(); run.click(); await flush();
+  expect(view.online.mock.calls.map(([, args]) => (args?.input as { action: string }).action)).toEqual(['status', 'run_due']);
+  request.resolve({ version: 1, status: 'completed', operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+  await flush();
+  run.click(); await flush();
+  expect(view.online.mock.calls).toHaveLength(2);
+});
