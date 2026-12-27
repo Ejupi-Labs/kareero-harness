@@ -2,6 +2,10 @@
 mod decode;
 mod pdf;
 mod process;
+mod retained;
+#[cfg(test)]
+mod retained_tests;
+pub(crate) use retained::Evidence as RetainedEvidence;
 
 use crate::{
     contract::*,
@@ -110,16 +114,22 @@ struct Work<'a> {
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     captured: RefCell<BTreeMap<String, String>>,
+    captured_physical: Option<RefCell<BTreeMap<String, Option<(u64, u64)>>>>,
 }
 
 impl<'a> Work<'a> {
     fn locate(root: &Path, attempt: &str) -> Option<Self> {
-        valid_id(attempt).then(|| Self {
-            path: root.join(format!("saved-cv-render-{attempt}")),
+        valid_id(attempt).then(|| Self::at(root.join(format!("saved-cv-render-{attempt}"))))
+    }
+
+    fn at(path: PathBuf) -> Self {
+        Self {
+            path,
             observer: None,
             cleanup_wait: Duration::from_secs(2),
             captured: RefCell::default(),
-        })
+            captured_physical: None,
+        }
     }
 
     fn create(root: &Path, attempt: &str) -> Result<Self, Failure> {
@@ -167,6 +177,11 @@ impl<'a> Work<'a> {
             self.captured
                 .borrow_mut()
                 .insert(leaf.into(), digest.into());
+            if let Some(physical) = &self.captured_physical {
+                physical
+                    .borrow_mut()
+                    .insert(path.into(), file_identity(&self.path.join(path)).ok());
+            }
         }
     }
 
@@ -385,6 +400,16 @@ impl Manifest {
         if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || !work.output_within_bound() {
             return None;
         }
+        Self::read_work(&work, attempt, digest, binding, include_images)
+    }
+
+    fn read_work(
+        work: &Work,
+        attempt: &str,
+        digest: Option<&str>,
+        binding: &SavedBinding,
+        include_images: bool,
+    ) -> Option<Self> {
         let bytes = work.read("artifacts.json", Limits::DIAGNOSTIC).ok()?;
         if sha256(&bytes) != digest? {
             return None;
@@ -399,7 +424,7 @@ impl Manifest {
         {
             return None;
         }
-        record.compare_inventory(&work, include_images).ok()?;
+        record.compare_inventory(work, include_images).ok()?;
         Some(record)
     }
 }
@@ -509,9 +534,26 @@ struct Publication<'a> {
     manifest: &'a str,
     deadline: Instant,
     interrupted: &'a AtomicBool,
+    sealed: Option<retained::Sealed>,
 }
 
 impl Publication<'_> {
+    fn check_retained(
+        &self,
+        evidence: &RetainedEvidence,
+        parent: &File,
+        pages: &PageSet,
+    ) -> Result<(), Failure> {
+        self.work.observe(Observation::BeforeStagePublication {
+            stage: Stage::PagesReady,
+            deadline: self.deadline,
+        });
+        check_active(self.deadline, self.interrupted)?;
+        self.pdf.check()?;
+        evidence.validate(parent, self.binding, pages)?;
+        check_active(self.deadline, self.interrupted)
+    }
+
     fn check(&self, include_images: bool) -> Result<(), UnresolvedReason> {
         self.work.observe(Observation::BeforeStagePublication {
             stage: if include_images {
@@ -649,6 +691,7 @@ impl Rendering<'_> {
                 stage_limits,
                 observer,
                 cleanup_wait,
+                retain: false,
             },
             (|| Ok(()), release),
             |Completed { fresh, text, pages }, publication| {
@@ -710,6 +753,7 @@ struct WorkerSettings<'a> {
     stage_limits: [Duration; 2],
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
+    retain: bool,
 }
 
 struct RenderedPages {
@@ -742,12 +786,16 @@ impl Worker<'_> {
             stage_limits,
             observer,
             cleanup_wait,
+            retain,
         } = settings;
         let attempt = self.attempt;
         authorize()?;
         let mut work = Work::create(self.artifacts.root, attempt)?;
         work.observer = observer;
         work.cleanup_wait = cleanup_wait;
+        if retain {
+            work.captured_physical = Some(RefCell::default());
+        }
         work.write("saved.docx", source.bytes)?;
         work.write("fonts.conf", process::FONT_CONFIG.as_bytes())?;
         let font_config = file_identity(&work.path.join("fonts.conf"))?;
@@ -851,6 +899,11 @@ impl Worker<'_> {
                 .collect(),
         }
         .seal(&work)?;
+        let sealed = if retain && !decoded.pages.is_empty() {
+            Some(retained::Sealed::capture(&work)?)
+        } else {
+            None
+        };
         work.observe(Observation::BeforeRelease(deadline));
         check_active(deadline, self.interrupted)?;
         let fresh = release()
@@ -873,6 +926,7 @@ impl Worker<'_> {
             manifest: &manifest,
             deadline,
             interrupted: self.interrupted,
+            sealed,
         };
         let effective_fonts = process::FONTS
             .into_iter()
@@ -995,7 +1049,12 @@ use crate::{
 
 /// The admitted original's private publication owner. A call receives no
 /// persistent authority and must check the supplied fence at its write.
-type RecordedPublication<'a> = dyn FnOnce(&TextEvidence, &PageSet, &dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>
+type RecordedPublication<'a> = dyn FnOnce(
+        &TextEvidence,
+        &PageSet,
+        &RetainedEvidence,
+        &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<(), Failure>
     + 'a;
 
 pub(crate) struct RecordedRendering<'a> {
@@ -1005,6 +1064,7 @@ pub(crate) struct RecordedRendering<'a> {
     pub(crate) interrupted: &'a AtomicBool,
     pub(crate) current: &'a dyn Fn() -> bool,
     pub(crate) observer: Option<Observer<'a>>,
+    pub(crate) attempt_directory: &'a File,
 }
 
 impl RecordedRendering<'_> {
@@ -1061,6 +1121,7 @@ impl RecordedRendering<'_> {
                 stage_limits: [Limits::STAGE; 2],
                 observer: self.observer,
                 cleanup_wait: Duration::from_secs(2),
+                retain: true,
             },
             (authorize, || {
                 let current = permit.reopen(self.root, self.lookup, &live).ok()?;
@@ -1080,7 +1141,7 @@ impl RecordedRendering<'_> {
                 {
                     return Err(Failure::evidence());
                 }
-                let check = || {
+                let check_owner = || {
                     authorize()?;
                     if !reopened
                         .borrow()
@@ -1089,7 +1150,22 @@ impl RecordedRendering<'_> {
                     {
                         return Err(Failure::custody());
                     }
-                    artifacts.check(true).map_err(|_| artifacts.failure())?;
+                    Ok(())
+                };
+                check_owner()?;
+                artifacts.check(true).map_err(|_| artifacts.failure())?;
+                let retained = artifacts
+                    .sealed
+                    .as_ref()
+                    .ok_or_else(Failure::custody)?
+                    .retain(artifacts.work, self.attempt_directory)?;
+                check_active(artifacts.deadline, self.interrupted)?;
+                artifacts
+                    .pdf
+                    .rebind(retained.pdf_path(self.attempt_directory)?)?;
+                let check = || {
+                    check_owner()?;
+                    artifacts.check_retained(&retained, self.attempt_directory, &rendered.pages)?;
                     if !live()
                         || !permit.current()
                         || !reopened
@@ -1105,7 +1181,9 @@ impl RecordedRendering<'_> {
                     }
                     Ok(())
                 };
-                publish_once(&check, |current| publish(&text, &rendered.pages, current))?;
+                publish_once(&check, |current| {
+                    publish(&text, &rendered.pages, &retained, current)
+                })?;
                 Ok(rendered.pages)
             },
         )

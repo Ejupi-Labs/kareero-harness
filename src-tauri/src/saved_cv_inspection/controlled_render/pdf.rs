@@ -2,6 +2,7 @@
 use super::{Failure, Limits, file_identity, process};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     fs::File,
     io,
     marker::PhantomData,
@@ -80,7 +81,7 @@ impl Drop for LeaseSignal {
 }
 
 pub(super) struct Pdf {
-    path: PathBuf,
+    path: RefCell<PathBuf>,
     held: File,
     identity: (u64, u64),
     sha256: String,
@@ -108,7 +109,7 @@ impl Pdf {
             return Err(Failure::evidence());
         }
         let mut pdf = Self {
-            path,
+            path: RefCell::new(path),
             held,
             identity,
             sha256: String::new(),
@@ -136,13 +137,21 @@ impl Pdf {
     }
 
     pub(super) fn alive(&self) -> Result<(), Failure> {
-        if file_identity(&self.path).map_err(|_| Failure::custody())? != self.identity
+        if file_identity(&self.path.borrow()).map_err(|_| Failure::custody())? != self.identity
             || LeaseSignal::pending().map_err(|_| Failure::custody())?
             || unsafe { libc::fcntl(self.descriptor(), libc::F_GETLEASE) } != libc::F_RDLCK
         {
             return Err(Failure::custody());
         }
         Ok(())
+    }
+
+    pub(super) fn rebind(&self, path: PathBuf) -> Result<(), Failure> {
+        if file_identity(&path).map_err(|_| Failure::custody())? != self.identity {
+            return Err(Failure::custody());
+        }
+        *self.path.borrow_mut() = path;
+        self.check()
     }
 
     pub(super) fn check(&self) -> Result<(), Failure> {
