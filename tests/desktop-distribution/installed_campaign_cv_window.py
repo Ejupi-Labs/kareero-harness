@@ -8,7 +8,7 @@ import time
 from installed_workspace_window import (WindowFailure, belongs, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
                                         CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, MAX_NODES,
-                                        POST_DRAFT_TREE_REASONS, verify_initial_empty_today)
+                                        POST_DRAFT_TREE_REASONS, WINDOW_ROLES, verify_initial_empty_today)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -71,6 +71,37 @@ class DraftEntryFailure(WindowFailure):
     def __init__(self, reason):
         self.reason = reason if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS | LIVE_INSPECT_REASONS else 'window-identity'
         Exception.__init__(self, self.reason)
+
+
+FIRST_COPY_TREE_STAGES = ('reader', 'details', 'panel', 'cancel-opener', 'cancel-result')
+FIRST_COPY_TREE_GUARDS = ('acquisition', 'recheck', 'projection', 'ancestry', 'document',
+                          'extra-window-hidden', 'extra-window-showing')
+FIRST_COPY_TREE_REASONS = frozenset(f'word-copy-tree-{stage}-{guard}'
+                                   for stage in FIRST_COPY_TREE_STAGES for guard in FIRST_COPY_TREE_GUARDS)
+
+
+class FirstCopyTreeFailure(WindowFailure):
+    def __init__(self, stage, guard):
+        reason = f'word-copy-tree-{stage}-{guard}'
+        self.reason = reason if reason in FIRST_COPY_TREE_REASONS else 'campaign-tree'
+        self.identity_guard = None
+        Exception.__init__(self, self.reason)
+
+
+def first_copy_projection_guard(rows, owner, ancestry):
+    windows = [row for row in rows if row['role'] in WINDOW_ROLES]
+    if len(windows) > 1:
+        main = [row for row in windows if row['pid'] == owner and row['native_role'] == row['role']
+                and row['role'] in ('frame', 'window') and row['name'] == 'Kareero'
+                and {'VISIBLE', 'SHOWING'} <= row['states']
+                and (ancestry is None or row['id'] == ancestry[1][0])]
+        if len(main) == 1:
+            showing = {'SHOWING' in row['states'] for row in windows if row is not main[0]}
+            if showing == {True}:
+                return 'extra-window-showing'
+            if showing == {False}:
+                return 'extra-window-hidden'
+    return 'projection'
 
 
 def campaign_failure(reason):
@@ -1481,14 +1512,19 @@ class Journey:
         self.starting_document_path = getattr(app, 'campaign_document_ancestry', None)
         self.after_draft = False
         self.word_choice_inverse_labels = False
+        self.first_copy_tree_stage = None
 
     def snapshot(self):
         def reason(stage):
-            return 'campaign-draft-tree-' + stage if self.after_draft else 'campaign-tree'
+            if self.first_copy_tree_stage:
+                return FirstCopyTreeFailure(self.first_copy_tree_stage, stage)
+            return WindowFailure('campaign-draft-tree-' + stage if self.after_draft else 'campaign-tree')
 
         try:
             options = {}
-            if self.after_draft:
+            if self.first_copy_tree_stage:
+                options['interactive_diagnostics'] = 'word-copy'
+            elif self.after_draft:
                 options['interactive_diagnostics'] = self.after_draft
             if self.word_choice_inverse_labels:
                 options['inverse_labels'] = True
@@ -1496,33 +1532,42 @@ class Journey:
         except WindowFailure as error:
             if error.reason == 'window-identity' or (self.after_draft and error.reason in POST_DRAFT_TREE_REASONS):
                 raise
-            raise WindowFailure(reason('acquisition')) from None
+            stage = 'acquisition'
+            if self.first_copy_tree_stage and error.reason in POST_DRAFT_TREE_REASONS:
+                guard = error.reason.removeprefix('campaign-draft-tree-')
+                if guard.startswith('recheck-') or guard in ('root-change', 'embedding-recheck'):
+                    stage = 'recheck'
+            raise reason(stage) from None
         try:
             projected = campaign_window_rows(rows, self.app.process.pid)
         except WindowFailure as error:
-            if not self.after_draft or error.reason != 'campaign-tree':
+            if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage):
                 raise
-            raise WindowFailure(reason('projection')) from None
+            stage = (first_copy_projection_guard(rows, self.app.process.pid, self.ancestry)
+                     if self.first_copy_tree_stage else 'projection')
+            raise reason(stage) from None
         current = campaign_ancestry(projected)
-        require(self.ancestry is None or current == self.ancestry, reason('ancestry'))
+        if self.ancestry is not None and current != self.ancestry:
+            raise reason('ancestry')
         if self.starting_document_path is not None:
             try:
                 path = campaign_document_path(projected)
             except WindowFailure as error:
-                if not self.after_draft or error.reason != 'campaign-tree':
+                if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage):
                     raise
-                raise WindowFailure(reason('document')) from None
-            require(path == self.starting_document_path, reason('document'))
+                raise reason('document') from None
+            if path != self.starting_document_path:
+                raise reason('document')
         if self.word_choice_inverse_labels:
             # The actionable frame projection cannot hide a competing
             # label or description claim from another application branch.
             relation_fields = ('label_for_ids', 'description_for_ids', 'description_ids')
             projected_ids = {row['id'] for row in projected}
-            require(all(isinstance(row.get(field), tuple) for row in rows for field in relation_fields),
-                    reason('projection'))
-            require(not any(projected_ids.intersection(row[field])
-                            for row in rows if row['id'] not in projected_ids for field in relation_fields),
-                    reason('projection'))
+            if not all(isinstance(row.get(field), tuple) for row in rows for field in relation_fields):
+                raise reason('projection')
+            if any(projected_ids.intersection(row[field])
+                   for row in rows if row['id'] not in projected_ids for field in relation_fields):
+                raise reason('projection')
         self.ancestry = current
         return projected, view
 

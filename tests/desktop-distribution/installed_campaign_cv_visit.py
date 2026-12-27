@@ -70,7 +70,7 @@ WORD_CHOOSER_ACTOR = frozenset(('word-copy-packet', 'word-copy-reader', 'word-co
 WORD_REASONS = {
     'campaign-file-bound': frozenset(('word-copy-packet-records', 'word-copy-original', 'word-copy-library',
                                      'word-copy-review', 'word-copy-review-unconfirmed', 'word-copy-save', 'word-copy-packet')),
-    'word-copy-packet-bound': WORD_CHOOSER_ACTOR | {'word-copy-cancel-records'},
+    'word-copy-packet-bound': WORD_CHOOSER_ACTOR | actor.FIRST_COPY_TREE_REASONS | {'word-copy-cancel-records'},
     'word-copy-cancelled': WORD_CHOOSER_ACTOR | {'word-copy-save-records'},
     'word-copy-saved-verified': {'word-copy-first-exit', 'word-copy-cold-source'},
     'word-copy-writer-retired': {'word-copy-cold-source'},
@@ -256,6 +256,7 @@ class InitialWordWindowFailure(windows.WindowFailure):
 
 def app_session(launcher, digest, sample, action, *, empty_today=False, word_inputs=False):
     phase = 'acquisition'
+    first_copy_tree_failure = None
     try:
         with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
             phase = 'today'
@@ -270,6 +271,9 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
             phase = 'inputs'
             try:
                 value = action(app)
+            except actor.FirstCopyTreeFailure as error:
+                first_copy_tree_failure = error
+                raise
             except windows.WindowFailure as error:
                 if word_inputs and error.reason == 'campaign-tree':
                     raise windows.WindowFailure('word-copy-input-tree') from None
@@ -279,8 +283,10 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
             phase = None
             app.close()
             return value
-    except windows.WindowFailure as error:
-        if (word_inputs and error.reason == 'window-identity'
+    except Exception as error:
+        if first_copy_tree_failure is not None and error is not first_copy_tree_failure:
+            raise first_copy_tree_failure from None
+        if (word_inputs and isinstance(error, windows.WindowFailure) and error.reason == 'window-identity'
                 and (phase, error.identity_guard) in WORD_INITIAL_WINDOW_REASONS):
             raise InitialWordWindowFailure(phase, error.identity_guard) from None
         raise

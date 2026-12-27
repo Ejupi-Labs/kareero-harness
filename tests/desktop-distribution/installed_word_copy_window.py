@@ -1,5 +1,6 @@
 """Drive the original saved Campaign packet and its local Word copy controls."""
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import re
 import time
@@ -741,14 +742,27 @@ def copy_panel(tree, packet):
     return scope
 
 
-def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42')):
+@contextmanager
+def observe_first_copy_tree(journey, stage):
+    previous = journey.first_copy_tree_stage
+    journey.first_copy_tree_stage = stage
+    try:
+        yield
+    finally:
+        journey.first_copy_tree_stage = previous
+
+
+def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42'), *, first_cancel=False):
     def reader_entry(tree):
         card = packet_card(tree, packet.document, identity, True, packet.packet_id)
         return card.action if card else None
 
-    activate(journey, cv.action_label('Read saved CV', packet.document.version), reader_entry, 'reader')
-    binding = expand_reader_details(journey, packet)
-    activate(journey, COPY, lambda tree: original_reader(tree, packet, binding), 'reader')
+    with observe_first_copy_tree(journey, 'reader') if first_cancel else nullcontext():
+        activate(journey, cv.action_label('Read saved CV', packet.document.version), reader_entry, 'reader')
+    with observe_first_copy_tree(journey, 'details') if first_cancel else nullcontext():
+        binding = expand_reader_details(journey, packet)
+    with observe_first_copy_tree(journey, 'panel') if first_cancel else nullcontext():
+        activate(journey, COPY, lambda tree: original_reader(tree, packet, binding), 'reader')
 
 
 def use_chooser(journey, packet, folder, action):
@@ -758,9 +772,10 @@ def use_chooser(journey, packet, folder, action):
         scope = copy_panel(tree, packet)
         return button(scope, label, 'panel') if scope is not None else None
 
-    _, _, before = wait(journey, lambda tree: node if (node := opener(tree)) is not None and
-                        READY <= node['states'] else None, 'panel')
-    activate(journey, label, opener, 'panel', before_input=lambda: gtk.pin_main(journey.app))
+    with observe_first_copy_tree(journey, 'cancel-opener') if action == 'cancel' else nullcontext():
+        _, _, before = wait(journey, lambda tree: node if (node := opener(tree)) is not None and
+                            READY <= node['states'] else None, 'panel')
+        activate(journey, label, opener, 'panel', before_input=lambda: gtk.pin_main(journey.app))
     gtk.choose_folder(journey.app, action, packet.packet_id, packet.document.filename, folder)
 
     def result(tree):
@@ -774,11 +789,12 @@ def use_chooser(journey, packet, folder, action):
         require(not any(has(scope, other) for key, other in RESULT.items() if key != action), 'result')
         return None
 
-    wait(journey, result, 'result')
+    with observe_first_copy_tree(journey, 'cancel-result') if action == 'cancel' else nullcontext():
+        wait(journey, result, 'result')
 
 
 def copy_from_packet(journey, packet, folder, cancel_verified):
-    open_copy_panel(journey, packet)
+    open_copy_panel(journey, packet, first_cancel=True)
     use_chooser(journey, packet, folder, 'cancel')
     cancel_verified()
     use_chooser(journey, packet, folder, 'save')
