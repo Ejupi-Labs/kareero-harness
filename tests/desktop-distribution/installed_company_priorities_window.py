@@ -50,6 +50,9 @@ CRITERIA_CONTROL = 'company-priorities-' + WRITE_STEPS[1]
 FIRST_CRITERIA_REFUSALS = frozenset(CRITERIA_CONTROL + '-' + detail for detail in (
     'set', 'first-wording', 'first-weight', 'add', 'second-wording', 'second-scope',
     'team-name', 'second-weight', 'submit', 'review-arrival',
+    *('first-wording-' + reason for reason in (
+        'old-view', 'editor', 'target', 'focus', 'editable', 'value', 'input', 'readback',
+    )),
 ))
 REASONS = (frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
            | FIRST_COMPARISON_REFUSALS | FIRST_CRITERIA_REFUSALS)
@@ -303,6 +306,155 @@ class KeyboardJourney:
                 require(prove(proposal), CONTROL)
         self.app.key('Return')
         return original
+
+    def fill_first_wording(self, opener, text):
+        import installed_applicant_window as desktop
+
+        editor = 'Set priorities'
+        label = 'Priority 1 wording'
+        editor_binding = None
+        pending = 'old-view'
+
+        def inspect(tree):
+            nonlocal editor_binding, pending
+            with criteria_check('first-wording-editor'):
+                _, branch = self.guard(tree)
+                current = _exact(branch, CURRENT, ('heading',))
+                headings = _exact(tree, editor, ('heading',))
+                actions = _exact(branch, editor, draft.BUTTONS)
+                fields = [row for row in _visible(tree) if row['role'] in EDITABLE
+                          and row['name'] == label]
+                require(len(current) <= 1 and len(headings) <= 1 and not (current and headings),
+                        CONTROL)
+
+            if not headings:
+                with criteria_check('first-wording-old-view'):
+                    require(editor_binding is None and len(current) == 1 and len(actions) == 1
+                            and not fields, CONTROL)
+                    old = _branch(branch, CURRENT)
+                    control = actions[0]
+                    require(control in old and _binding(control) == _binding(opener)
+                            and control['role'] == opener['role'] and control['name'] == editor
+                            and draft.ENABLED | WINDOW_FOCUS <= control['states'], CONTROL)
+                    draft.require_note_focus(tree, control)
+                pending = 'old-view'
+                return None
+
+            with criteria_check('first-wording-editor'):
+                heading = headings[0]
+                owner = _one(row for row in branch if row['path'] == heading['path'][:-1])
+                require(heading in branch and draft.values(heading) == {editor}
+                        and owner['role'] in ('form', 'landmark', 'section', 'panel', 'grouping')
+                        and owner['name'] == editor and 'VISIBLE' in owner['states']
+                        and not actions, CONTROL)
+                incoming = _binding(owner), _binding(heading)
+                require(editor_binding is None or incoming == editor_binding, CONTROL)
+                editor_binding = incoming
+
+            with criteria_check('first-wording-target'):
+                require(len(fields) <= 1, CONTROL)
+                field = fields[0] if fields else None
+                if field is not None:
+                    require(draft.inside(field, owner['path'])
+                            and draft.ENABLED | {'FOCUSABLE'} <= field['states'], CONTROL)
+                    _binding(field)
+                require(not any(row is not field and ('EDITABLE' in row['states']
+                                or row['role'] == 'entry'
+                                or row['role'] in EDITABLE and 'FOCUSABLE' in row['states'])
+                                for row in _visible(branch)), CONTROL)
+            pending = 'target'
+            return heading, field
+
+        def arrival(tree):
+            result = inspect(tree)
+            if result is None:
+                return None
+            heading, target = result
+            with criteria_check('first-wording-focus'):
+                require('FOCUSABLE' in heading['states'], CONTROL)
+                draft.require_note_focus(tree, heading)
+            if target is None:
+                return None
+            with criteria_check('first-wording-editable'):
+                require('EDITABLE' in target['states'], CONTROL)
+            return heading, target
+
+        try:
+            heading, original = draft.wait(self.app, arrival, 'first-wording-arrival')
+        except FirstCriteriaRefusal:
+            raise
+        except CheckFailure as failed:
+            detail = pending if failed.reason == 'company-draft-first-wording-arrival' else 'editor'
+            raise FirstCriteriaRefusal('first-wording-' + detail) from None
+
+        def bound(tree):
+            result = inspect(tree)
+            with criteria_check('first-wording-target'):
+                require(result is not None and result[1] is not None, CONTROL)
+                owner_heading, field = result
+                require(_binding(field) == _binding(original) and field['role'] == original['role'],
+                        CONTROL)
+            return owner_heading, field
+
+        def prove_field(tree, field):
+            draft.require_note_focus(tree, field)
+            require(WINDOW_FOCUS <= field['states'], CONTROL)
+            self.app.visible(field)
+            draft.keyboard(self.app)
+
+        deadline = time.monotonic() + 24
+        with criteria_check('first-wording-focus'):
+            self.app.visible(heading)
+            draft.keyboard(self.app)
+            require(time.monotonic() < deadline, CONTROL)
+            self.app.key('Tab')
+        for _ in range(60):
+            with criteria_check('first-wording-focus'):
+                require(time.monotonic() < deadline, CONTROL)
+                tree = draft.snapshot(self.app)
+            current_heading, field = bound(tree)
+            with criteria_check('first-wording-focus'):
+                require(time.monotonic() < deadline, CONTROL)
+                if 'FOCUSED' in field['states']:
+                    prove_field(tree, field)
+                    require(time.monotonic() < deadline, CONTROL)
+                    break
+                # A complete projection can still report the same heading's
+                # focus after Tab. Observe it passively, never send Tab again.
+                draft.require_note_focus(tree, current_heading)
+            time.sleep(.06)
+        else:
+            raise FirstCriteriaRefusal('first-wording-focus')
+
+        with criteria_check('first-wording-editable'):
+            require('EDITABLE' in field['states'], CONTROL)
+        # A focus arrival is not the final pre-input check. Retain the
+        # separate fresh owner and keyboard proof used by other fields.
+        with criteria_check('first-wording-focus'):
+            require(time.monotonic() < deadline, CONTROL)
+            tree = draft.snapshot(self.app)
+            _, field = bound(tree)
+            prove_field(tree, field)
+        with criteria_check('first-wording-editable'):
+            require('EDITABLE' in field['states'], CONTROL)
+        with criteria_check('first-wording-value'):
+            require(draft.raw_note_value(desktop, field['identity']) == '', CONTROL)
+        with criteria_check('first-wording-input'):
+            require(time.monotonic() < deadline, CONTROL)
+            desktop.input_command('xdotool', 'type', '--clearmodifiers', text, reason=CONTROL)
+
+        def readback(tree):
+            _, current = bound(tree)
+            prove_field(tree, current)
+            require('EDITABLE' in current['states'], CONTROL)
+            value = draft.raw_note_value(desktop, current['identity'])
+            require(isinstance(value, str) and text.startswith(value), CONTROL)
+            return True if value == text else None
+
+        try:
+            draft.wait(self.app, readback, 'control')
+        except CheckFailure:
+            raise FirstCriteriaRefusal('first-wording-readback') from None
 
     def fill(self, section, label, text):
         import installed_applicant_window as desktop
@@ -625,10 +777,10 @@ def write_priorities(app, documents, observe):
             journey.see(CURRENT, None, first_fault=empty_fault)
         with stage(WRITE_STEPS[1], observe):
             with criteria_check('set'):
-                journey.press('Set priorities', section=CURRENT)
+                criteria_opener = journey.press('Set priorities', section=CURRENT)
             editor = 'Set priorities'
             with criteria_check('first-wording'):
-                journey.fill(editor, 'Priority 1 wording', GENERAL)
+                journey.fill_first_wording(criteria_opener, GENERAL)
             with criteria_check('first-weight'):
                 journey.choose('Importance 1', WEIGHTS, WEIGHTS[0], WEIGHTS[2], section=editor)
             with criteria_check('add'):

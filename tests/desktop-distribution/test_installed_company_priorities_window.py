@@ -94,12 +94,12 @@ class FirstWordingHandoff(unittest.TestCase):
             self.assertTrue(all(call.args[1] == self.field['identity'] for call in raw.call_args_list))
 
     def test_exact_old_view_and_heading_only_frames_wait_passively_before_the_one_tab(self):
-        self.exercise([self.current, self.editor, self.arrived, self.focused, self.focused],
-                      expected_reads=5, tabs=1, typed=1)
+        self.exercise([self.current, self.editor, self.arrived, self.arrived, self.focused, self.focused, self.focused],
+                      expected_reads=7, tabs=1, typed=1)
 
     def test_direct_editor_arrival_starts_from_the_heading_and_types_only_once(self):
-        self.exercise([self.arrived, self.focused, self.focused],
-                      expected_reads=3, tabs=1, typed=1)
+        self.exercise([self.arrived, self.focused, self.focused, self.focused],
+                      expected_reads=4, tabs=1, typed=1)
 
     def test_unavailable_handoff_times_out_without_input(self):
         for frame, refusal in ((self.current, 'old-view'), (self.editor, 'target')):
@@ -109,6 +109,7 @@ class FirstWordingHandoff(unittest.TestCase):
     def test_crossed_ambiguous_or_regressed_frames_fail_before_keyboard_input(self):
         competing = row((*self.group['path'], 1), 'entry', 'Unexpected wording', states=self.field['states'])
         duplicate = dict(self.field, path=(*self.group['path'], 1), identity=object())
+        disabled = dict(self.field, states=self.field['states'] - {'ENABLED'})
         replaced_panel = [dict(item, identity=object()) if item is self.panel else item for item in self.arrived]
         old_replaced = [*self.current[:-1], dict(self.opener, identity=object())]
         owner_conflict = [*self.arrived, row((0, 1), 'push button', 'Other focus', states=self.ready | self.focus)]
@@ -116,6 +117,7 @@ class FirstWordingHandoff(unittest.TestCase):
             ([old_replaced], 'old-view'), ([replaced_panel], 'editor'),
             ([self.arrived + self.current[-2:]], 'editor'), ([self.editor, self.current], 'old-view'),
             ([self.editor + [competing]], 'target'), ([self.arrived + [duplicate]], 'target'),
+            ([self.editor + [disabled]], 'target'),
             ([self.focused], 'focus'), ([owner_conflict], 'focus'),
         ):
             with self.subTest(refusal=refusal, observations=len(frames)):
@@ -130,9 +132,12 @@ class FirstWordingHandoff(unittest.TestCase):
             ([self.arrived, replaced], 'target', ('',), False, 0),
             ([self.arrived, readonly], 'editable', ('',), False, 0),
             ([self.arrived, unrelated], 'focus', ('',), False, 0),
-            ([self.arrived, self.focused], 'value', ('Already written',), False, 0),
-            ([self.arrived, self.focused], 'input', ('',), True, 1),
-            ([self.arrived, self.focused, replaced], 'readback', ('',), False, 1),
+            ([self.arrived, self.focused, replaced], 'target', ('',), False, 0),
+            ([self.arrived, self.focused, unrelated], 'focus', ('',), False, 0),
+            ([self.arrived, self.focused, readonly], 'editable', ('',), False, 0),
+            ([self.arrived, self.focused, self.focused], 'value', ('Already written',), False, 0),
+            ([self.arrived, self.focused, self.focused], 'input', ('',), True, 1),
+            ([self.arrived, self.focused, self.focused, replaced], 'readback', ('',), False, 1),
         ):
             with self.subTest(refusal=refusal):
                 self.app.reset_mock()
