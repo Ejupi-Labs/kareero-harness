@@ -26,6 +26,10 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
+PEER_REFUSALS = frozenset(f'company-draft-peer-{cue}' for cue in (
+    'channel', 'history', 'content', 'note',
+))
+REASONS |= PEER_REFUSALS
 DRAFT_SAVE_REFUSALS = frozenset(f'company-draft-save-{condition}' for condition in (
     'before', 'binding', 'pending', 'status', 'result', 'revision',
 ))
@@ -2329,13 +2333,13 @@ def read_drafts(app, documents, observe):
         press(app, company, 'Go back to the list')
         app._word_draft_company = None
         peer = open_company(app, PEER)
-        evidence(app, peer, 'peer', 'Application channel unknown')
+        evidence(app, peer, 'peer-channel', 'Application channel unknown')
         press(app, peer, 'Saved drafts')
         history = (peer, 'Saved drafts')
-        branch = evidence(app, history, 'peer', 'No drafts saved for this company and goal.')
-        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
+        branch = evidence(app, history, 'peer-history', 'No drafts saved for this company and goal.')
+        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer-content')
         press(app, history, 'Back to company')
         peer_note = (peer, 'Private note')
         press(app, peer_note, 'Open private note')
-        opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
+        opened_note_evidence(app, peer_note, 'peer-note', 'No private note saved.')
         observe(READ_STEPS[3])
