@@ -6,6 +6,8 @@ use crate::{
 };
 use tauri::{Manager, Runtime};
 
+mod runs;
+
 const PAGE_LIMIT: usize = 20;
 const SCAN_LIMIT: usize = 256;
 const EVIDENCE_LIMIT: i64 = 4 * 1024 * 1024;
@@ -36,6 +38,28 @@ enum Input {
         #[serde(rename = "campaignId")]
         campaign: Uuid,
         revision: i64,
+    },
+    Runs {
+        version: u8,
+        #[serde(rename = "goalId")]
+        goal: Uuid,
+        #[serde(rename = "campaignId")]
+        campaign: Uuid,
+        revision: i64,
+        group: runs::Group,
+        cursor: Option<runs::Cursor>,
+    },
+    RunResults {
+        version: u8,
+        #[serde(rename = "goalId")]
+        goal: Uuid,
+        #[serde(rename = "campaignId")]
+        campaign: Uuid,
+        revision: i64,
+        #[serde(rename = "operationId")]
+        operation: Uuid,
+        #[serde(rename = "recordKey")]
+        record_key: String,
     },
 }
 
@@ -71,6 +95,20 @@ enum ReplyStatus {
     Selection {
         checked_at: i64,
         row: Box<Row>,
+    },
+    Runs {
+        checked_at: i64,
+        row: Box<Row>,
+        group: runs::Group,
+        has_previous: bool,
+        has_next: bool,
+        runs: Vec<runs::Run>,
+    },
+    RunResults {
+        checked_at: i64,
+        row: Box<Row>,
+        run: runs::Run,
+        candidates: Vec<runs::Candidate>,
     },
     Stale,
     Unavailable,
@@ -123,6 +161,20 @@ enum Outcome {
     Uncertain,
 }
 
+impl Outcome {
+    fn from_evidence(status: &str, evidence: &Evidence) -> Option<Self> {
+        Some(match evidence.outcome(status) {
+            "completed" => Self::Completed,
+            "partial" => Self::Partial,
+            "rejected" => Self::Rejected,
+            "unavailable" => Self::Unavailable,
+            "invalid_response" => Self::InvalidResponse,
+            "uncertain" => Self::Uncertain,
+            _ => return None,
+        })
+    }
+}
+
 fn unavailable<T>(_: T) -> Failure {
     Failure::Unavailable
 }
@@ -163,11 +215,36 @@ fn parse(window: &str, envelope: &Value) -> Option<Input> {
             goal,
             campaign,
             revision,
+        }
+        | Input::Runs {
+            version,
+            goal,
+            campaign,
+            revision,
+            ..
+        }
+        | Input::RunResults {
+            version,
+            goal,
+            campaign,
+            revision,
+            ..
         } => {
             *version == 1
                 && canonical_id(*goal)
                 && canonical_id(*campaign)
                 && valid_revision(*revision)
+                && match &input {
+                    Input::Runs { cursor, .. } => {
+                        cursor.as_ref().is_none_or(runs::Cursor::canonical)
+                    }
+                    Input::RunResults {
+                        operation,
+                        record_key,
+                        ..
+                    } => canonical_id(*operation) && runs::valid_record_key(record_key),
+                    _ => true,
+                }
         }
     };
     valid.then_some(input)
@@ -273,7 +350,9 @@ fn page(tx: &Transaction<'_>, request: &Input) -> ActivityResult<Page> {
         Input::First { .. } => (None, false),
         Input::After { campaign, .. } => (Some(campaign.to_string()), false),
         Input::Before { campaign, .. } => (Some(campaign.to_string()), true),
-        Input::Select { .. } => return Err(Failure::Unavailable),
+        Input::Select { .. } | Input::Runs { .. } | Input::RunResults { .. } => {
+            return Err(Failure::Unavailable);
+        }
     };
     if let Some(key) = &anchor {
         let exists = tx
@@ -470,14 +549,8 @@ fn last_attempt(
     let Some(evidence) = raw.as_deref().and_then(|raw| stored::<Evidence>(raw).ok()) else {
         return Ok(Last::Unavailable);
     };
-    let outcome = match evidence.outcome(&status) {
-        "completed" => Outcome::Completed,
-        "partial" => Outcome::Partial,
-        "rejected" => Outcome::Rejected,
-        "unavailable" => Outcome::Unavailable,
-        "invalid_response" => Outcome::InvalidResponse,
-        "uncertain" => Outcome::Uncertain,
-        _ => return Ok(Last::Unavailable),
+    let Some(outcome) = Outcome::from_evidence(&status, &evidence) else {
+        return Ok(Last::Unavailable);
     };
     Ok(Last::Attempt {
         revision,
@@ -551,23 +624,38 @@ fn read_existing(
     let (mut db, campaign) = open_initialized_read(root, FILE).map_err(unavailable)?;
     let tx = db.transaction().map_err(unavailable)?;
     validate_campaign_store(&tx).map_err(unavailable)?;
-    let selection = matches!(input, Input::Select { .. });
-    let Page {
-        plans,
-        has_previous,
-        has_next,
-    } = match input {
+    let selected = match &input {
         Input::Select {
             goal,
             campaign,
             revision,
             ..
-        } => Page {
+        }
+        | Input::Runs {
+            goal,
+            campaign,
+            revision,
+            ..
+        }
+        | Input::RunResults {
+            goal,
+            campaign,
+            revision,
+            ..
+        } => Some((*goal, *campaign, *revision)),
+        _ => None,
+    };
+    let Page {
+        plans,
+        has_previous,
+        has_next,
+    } = match selected {
+        Some((goal, campaign, revision)) => Page {
             plans: vec![exact_plan(&tx, goal, campaign, revision)?],
             has_previous: false,
             has_next: false,
         },
-        other => page(&tx, &other)?,
+        None => page(&tx, &input)?,
     };
     // The first query has now fixed the SQLite snapshot. A worker that committed
     // before that query must not look newer than a clock taken before opening.
@@ -598,11 +686,22 @@ fn read_existing(
                     .zip(goals)
                     .map(|(plan, goal)| project_row(&tx, plan, goal, checked_at))
                     .collect::<ActivityResult<Vec<_>>>()?;
-                let status = if selection {
+                let status = if selected.is_some() {
                     let [row]: [Row; 1] = rows.try_into().map_err(unavailable)?;
-                    ReplyStatus::Selection {
-                        checked_at,
-                        row: Box::new(row),
+                    match &input {
+                        Input::Select { .. } => ReplyStatus::Selection {
+                            checked_at,
+                            row: Box::new(row),
+                        },
+                        Input::Runs { group, cursor, .. } => {
+                            runs::list(&tx, checked_at, row, *group, cursor.as_ref())?
+                        }
+                        Input::RunResults {
+                            operation,
+                            record_key,
+                            ..
+                        } => runs::results(&tx, checked_at, row, *operation, record_key)?,
+                        _ => return Err(Failure::Unavailable),
                     }
                 } else {
                     ReplyStatus::Page {
@@ -621,7 +720,7 @@ fn read_existing(
                 Ok(reply)
             },
             |error| {
-                if selection && error.code == ErrorCode::GoalNotFound {
+                if selected.is_some() && error.code == ErrorCode::GoalNotFound {
                     Failure::Stale
                 } else {
                     Failure::Unavailable
