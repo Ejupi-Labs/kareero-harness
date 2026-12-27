@@ -52,5 +52,7 @@ class OrdinarySavedPageBuild(unittest.TestCase):
             "campaign_materials_commands::inspection::pages::tests::both_page_envelopes_are_closed_and_never_admit_setup_or_a_path",
             "campaign_materials::draft_order::tests::section_restore::section_files::saved_binding_tests::bundled_binding_command_only_serves_the_local_main_window",
         ])
-        self.assertNotIn("--ignored", self.job)
-        self.assertNotIn("--no-run", self.job)
+        self.assertIn('test -z "$(git status --porcelain --ignored)"', self.job)
+        command, = [line for line in self.job.splitlines() if line.strip().startswith("cargo test ")]
+        self.assertNotIn("--ignored", command)
+        self.assertNotIn("--no-run", command)
