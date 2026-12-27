@@ -271,3 +271,24 @@ run_route company-draft kareero-company-draft 2>&1
         self.assertIsNone(applicant.valid_receipt(receipt, "first-launch", PINS, 0))
         self.assertIsNone(applicant.valid_receipt(receipt, route, PINS, 97))
         self.assertNotIn("company-draft", applicant.ROUTES)
+
+    def test_goal_detail_access_refusals_require_the_exact_visit_prefix(self):
+        route = draft.ROUTE
+        expected = list(applicant.required_observations(route))
+        for visit, marker, view_count in (("writer", "writing-window", 2), ("reader", "reader-window", 3)):
+            end = expected.index(marker) + 1
+            keys = ("enrollment", "genesis", "originals", "saved") if visit == "reader" else (
+                "enrollment", "genesis", "originals")
+            for suffix in ("read", *(f"{stage}-read-{operation}" for stage in ("settle", "traverse")
+                             for operation in ("desktop", "identity", "cache-owner", "role-state", "label",
+                                               "content", "geometry", "children", "inventory", "unattributed"))):
+                with self.subTest(visit=visit, suffix=suffix):
+                    reason = f"company-draft-tree-{visit}-goal-detail-{suffix}"
+                    receipt = applicant.new_receipt(route, PINS)
+                    receipt.update(outcome="FAIL", reason=reason, viewports=[VIEW] * view_count,
+                                   observations=expected[:end], evidence=dict.fromkeys(keys, "a" * 64))
+                    self.assertEqual(applicant.valid_receipt(receipt, route, PINS, 0), receipt)
+                    crossed = reason.replace(f"-{visit}-", "-reader-" if visit == "writer" else "-writer-")
+                    for changed in (dict(reason=crossed), dict(reason=reason + "-private"), dict(outcome="PASS"),
+                                    *(dict(observations=expected[:wrong]) for wrong in (end - 1, end + 1))):
+                        self.assertIsNone(applicant.valid_receipt(receipt | changed, route, PINS, 0))
