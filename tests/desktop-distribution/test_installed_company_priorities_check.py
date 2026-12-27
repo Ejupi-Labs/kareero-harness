@@ -134,7 +134,9 @@ class ComparisonEnvelope(unittest.TestCase):
                 app = Mock()
                 app.key.side_effect = keys.append
 
-                def focus(_app, heading, label):
+                def focus(_app, heading, label, *, visit=None, surface=None):
+                    self.assertIsNone(visit)
+                    self.assertIsNone(surface)
                     self.assertEqual(heading, company)
                     checks.append(label)
                     if fault == "fresh-read" and label == fresh["name"]:
