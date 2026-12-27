@@ -22,7 +22,7 @@ copy_source() {
 for name in installed_webkit_bridge.py installed_form_reader.py installed_packet_question.py installed_first_fact.py installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py; do
     copy_source "$reference/tests/desktop-distribution/$name"
 done
-for name in choice_inputs.py choice_check.py choice_receiver.py choice_records.py choice_listing.py choice_headings.py choice_packet.py choice_settings.py choice_stages.py run_choice.sh; do
+for name in choice_inputs.py choice_check.py choice_receiver.py choice_records.py choice_listing.py choice_headings.py choice_packet.py choice_owners.py choice_settings.py choice_stages.py run_choice.sh; do
     copy_source "$driver/$name"
 done
 if [[ "$target" == "$RUNNER_TEMP"/choice-controls.?????????? ]]; then

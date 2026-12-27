@@ -7,8 +7,8 @@ import stat
 import sys
 
 
-SOURCE = '04491aa674ddd83096e080c6714739ccf100fb90'
-TREE = '27dbb5c7208c83a8e7559e54c555adabc59c29f6'
+SOURCE = '183706980c2b79bad66164c5aa89b375abf1a62d'
+TREE = 'da74db8dea8a9e41ac75e1ef9af925905d960010'
 HELPERS = {
     'installed_capture_records.py': '4243222b9fb09caae1570f83b24e3c101a95ae3fb827dce095e1168865762258',
     'installed_capture_window.py': '31df334266221edc1c3e91f3e62fa238296ec796b871f143f5e5ecef6e8fcdfe',
@@ -26,7 +26,7 @@ HELPERS = {
     'linux_package_smoke.py': '241ac7185bb7e5f61d07774e8cde2922b082b22a0d70d948c927c7b46a876724',
 }
 DRIVER = ('choice_inputs.py', 'choice_check.py', 'choice_receiver.py', 'choice_records.py', 'choice_listing.py',
-          'choice_headings.py', 'choice_packet.py', 'choice_settings.py', 'choice_stages.py')
+          'choice_headings.py', 'choice_packet.py', 'choice_owners.py', 'choice_settings.py', 'choice_stages.py')
 SOURCES = tuple(HELPERS) + DRIVER
 
 
@@ -51,6 +51,6 @@ def inventory(folder, *, staged):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 1 or len(set(SOURCES)) != 23:
+    if len(sys.argv) != 1 or len(SOURCES) != 24 or len(set(SOURCES)) != 24:
         sys.exit(2)
     print(inventory(Path(__file__).resolve().parent, staged=False), *SOURCES)

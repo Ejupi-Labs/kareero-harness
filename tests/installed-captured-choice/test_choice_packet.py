@@ -342,7 +342,7 @@ class ChoicePacketControls(unittest.TestCase):
               patch.object(packet, 'read_saved') as read, patch.object(packet, 'read_headings') as headings,
               patch.object(packet, 'linked_focus') as focused):
             packet.read_selected(window, FIRST, SECOND, FIRST_AT, SECOND_AT, mark)
-        opened.assert_called_once_with(window, 2, (2, 1), TIMES, selected_version=2)
+        opened.assert_called_once_with(window, 2, (2, 1), TIMES, selected_version=2, indexed_restore=True)
         read.assert_called_once_with(window, FIRST, SECOND, 2, True, packet.CURRENT_MOTIVATION, expected_time=SECOND_AT)
         headings.assert_called_once_with(window, 2, True)
         self.assertEqual(window.click.call_args_list, [call(packet.AGENT_OPENER, 'choice-packet-open'),

@@ -2,6 +2,8 @@
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 
+from choice_owners import OWNER_FAILURES
+
 
 HEADING_FAILURES = {'choice-cv-heading', 'choice-letter-heading'}
 ORIGINAL_STEPS = ('original-packet-opened', 'original-packet-reviewed', 'original-packet-saved',
@@ -21,7 +23,7 @@ FAILURES = {
     'choice-packet-agent', 'choice-packet-use', 'choice-packet-return',
     'capture-packet-form-reader-unavailable', 'capture-packet-form-reader-retirement',
     'return-focus',
-} | HEADING_FAILURES
+} | HEADING_FAILURES | OWNER_FAILURES
 FAILURES.update(prefix + '-' + suffix for prefix in (
     'capture-fact', 'capture-packet-motivation', 'capture-packet-approval', 'capture-packet-wording',
 ) for suffix in ('control', 'name', 'relation', 'role', 'state', 'duplicate', 'focus', 'clipped',

@@ -10,6 +10,7 @@ from installed_first_fact import exact_field
 from installed_form_reader import form_observation
 
 from choice_headings import read_headings
+from choice_owners import OwnerFailure, verify_indexed_history
 from choice_stages import COLD_STEPS, FAILURES, ORIGINAL_STEPS, REVISION_STEPS, SELECTED_STEPS
 from choice_listing import (
     GROUP, STAMP, direct_action, foreign_receipt_visible, identity_values, linked_focus, selected_reference,
@@ -356,9 +357,16 @@ def verify_history(rows, versions, times, *, selected_version=None):
     require(bool(visible_markers) == (selected_version is not None), MARKER_ABSENCE)
 
 
-def open_version(window, version, versions, times, *, selected_version=None):
+def open_version(window, version, versions, times, *, selected_version=None, indexed_restore=False):
     rows = window.wait(lambda tree: history(tree, versions), HISTORY_CONTROLS)
     verify_history(rows, versions, times, selected_version=selected_version)
+    def verify_restored_owner():
+        if indexed_restore:
+            try:
+                verify_indexed_history(window, times)
+            except OwnerFailure as refused:
+                require(False, refused.reason)
+
     heading = saved_title(version, version == versions[0])
     if heading not in shown_text(rows):
         name = 'Open saved version ' + str(version)
@@ -367,7 +375,10 @@ def open_version(window, version, versions, times, *, selected_version=None):
         verify_history(rows, versions, times, selected_version=selected_version)
         action, = controls(rows, name, BUTTONS)
         require('FOCUSED' in action['states'] and in_view(action, window.client()), HISTORY_CONTROLS)
+        verify_restored_owner()
         window.key('Return', HISTORY_CONTROLS)
+    else:
+        verify_restored_owner()
     result = window.wait(lambda tree: heading in shown_text(tree), HISTORY_OPENED)
     verify_opened(result, version, version == versions[0])
     verify_history(result, versions, times, selected_version=selected_version)
@@ -473,7 +484,7 @@ def read_selected(window, first, second, first_at, second_at, mark):
     window.wait(lambda rows: selected(rows, first, second), 'choice-packet-agent')
     window.click(AGENT_OPENER, 'choice-packet-open')
     packet_identity(window, first, second, original_link=True)
-    open_version(window, 2, (2, 1), (second_at, first_at), selected_version=2)
+    open_version(window, 2, (2, 1), (second_at, first_at), selected_version=2, indexed_restore=True)
     read_saved(window, first, second, 2, True, CURRENT_MOTIVATION, expected_time=second_at)
     mark(SELECTED_STEPS[0])
     read_headings(window, 2, True)
