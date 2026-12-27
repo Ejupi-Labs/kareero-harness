@@ -39,6 +39,7 @@ pub(crate) enum CompanyListing {
         companies: Vec<follow::SavedCompany>,
     },
 }
+pub(crate) mod priorities;
 mod priority_log;
 mod projection;
 mod schema;

@@ -27,7 +27,7 @@ impl Date {
         self.0.to_string()
     }
 
-    pub(super) fn at(seconds: i64) -> Result<Self> {
+    pub(crate) fn at(seconds: i64) -> Result<Self> {
         let date = time::OffsetDateTime::from_unix_timestamp(seconds)
             .map_err(|_| Invalid)?
             .date();

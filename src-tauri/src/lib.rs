@@ -23,6 +23,8 @@ pub mod career_documents;
 pub mod career_history;
 pub mod career_history_drafts;
 mod companion_delivery_commands;
+#[cfg(target_os = "linux")]
+mod company_priorities;
 mod controlled_portal;
 mod cv_order_feedback;
 mod desktop_accessibility;

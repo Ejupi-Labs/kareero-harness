@@ -123,6 +123,37 @@ pub(crate) fn saved_companies(
     Ok(companies)
 }
 
+/// One admitted projection for the complete current goal. No private reason,
+/// document, exclusion or application content is included in this result.
+pub(in super::super) fn sources_for_review(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+) -> Result<Vec<(projection::ScopedAssociation, SourceEvidence)>> {
+    if goal.is_nil() {
+        return Err(PrivateStoreUnavailable);
+    }
+    projection::read_scope(rows, ready, goal)?
+        .into_iter()
+        .map(|linked| {
+            let (original, first_save) =
+                verify_winner(rows, ready, goal, linked.company, linked.id)?;
+            let saved = SavedCompany {
+                scope: ready.scope,
+                label: linked.label.clone(),
+                original: ColdReceipt {
+                    receipt: original.receipt,
+                    intent: original.intent,
+                    first_save,
+                },
+            };
+            let observed = read_observation(rows, ready, goal, &linked, linked.current)?;
+            let status = CompanyCheckStatus::from_record(&linked.status)?;
+            Ok((linked, SourceEvidence::new(&saved, observed, status)))
+        })
+        .collect()
+}
+
 pub(crate) fn read_company(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
