@@ -55,6 +55,43 @@ export function option(doc: Document, text: string, value: string) {
   return control;
 }
 
+let choiceListSequence = 0;
+
+export function choiceList(doc: Document, name: string, showSelection = false) {
+  const element = el(doc, 'div');
+  element.className = 'company-priority-choice';
+  const select = el(doc, 'select');
+  select.id = 'company-priority-choice-' + ++choiceListSequence;
+  const heading = el(doc, 'label', name);
+  heading.htmlFor = select.id;
+  element.append(heading, select);
+
+  const caption = showSelection ? el(doc, 'p') : null;
+  if (caption) {
+    caption.id = select.id + '-selection';
+    caption.className = 'company-priority-choice-selection';
+    select.setAttribute('aria-describedby', caption.id);
+    element.append(caption);
+  }
+
+  function showSelected() {
+    if (caption) caption.textContent = select.selectedOptions[0]?.label ?? '';
+  }
+  select.addEventListener('input', showSelected);
+  select.addEventListener('change', showSelected);
+  return {
+    element, select,
+    setOptions(options: HTMLOptionElement[], selected: string) {
+      // Setting size can change the browser's default selection. Set the
+      // exact intended value after both the options and row count are set.
+      select.replaceChildren(...options);
+      select.size = Math.max(2, Math.min(4, options.length));
+      select.value = selected;
+      showSelected();
+    },
+  };
+}
+
 export const scoped = (team: string | null) => team === null ? 'General' : `${team} (team)`;
 
 export function includesScope(scope: string, team: string | null) {

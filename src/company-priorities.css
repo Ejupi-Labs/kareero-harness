@@ -129,3 +129,26 @@
   min-block-size: 2.75rem;
   align-content: center;
 }
+
+.company-priority-criteria-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0 1rem;
+  align-items: start;
+}
+
+.company-priority-choice {
+  min-inline-size: 0;
+  max-inline-size: 34rem;
+  margin-block: .65rem;
+}
+
+.company-priority-choice > label {
+  margin-block: 0 .35rem;
+}
+
+.company-priority-choice-selection {
+  margin-block: .35rem 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -1,5 +1,5 @@
 import { focusWorkspaceControl } from '../workspace-focus';
-import { button, describeJudgment, describePassage, directionLabel, el, importanceLabel, includesScope, label, option, scoped } from './presentation';
+import { button, choiceList, describeJudgment, describePassage, directionLabel, el, importanceLabel, includesScope, label, option, scoped } from './presentation';
 import type {
   Criterion, CriterionDraft, Direction, Importance, JudgmentView, OfficialView, PriorityChange, PrioritySource, PriorityView,
 } from './types';
@@ -97,19 +97,23 @@ function criteriaFields(form: HTMLFormElement, current: Criterion[], changed: ()
       const group = el(doc, 'fieldset');
       group.append(el(doc, 'legend', `Priority ${number}`));
       const text = field(doc, 'text', row.text);
-      const scope = el(doc, 'select');
-      scope.append(option(doc, 'General', 'general'), option(doc, 'Named team', 'team'));
-      scope.value = row.team === null ? 'general' : 'team';
+      const scopeChoice = choiceList(doc, `Scope ${number}`);
+      const scope = scopeChoice.select;
+      scopeChoice.setOptions([option(doc, 'General', 'general'), option(doc, 'Named team', 'team')],
+        row.team === null ? 'general' : 'team');
       const team = field(doc, 'text', row.team ?? '');
       const teamField = label(doc, `Team name ${number}`, team);
-      const weight = el(doc, 'select');
-      ([1, 2, 3] as const).forEach(n => weight.append(option(doc, `${n} · ${importanceLabel[n]}`, String(n))));
-      weight.value = String(row.importance);
+      const weightChoice = choiceList(doc, `Importance ${number}`);
+      const weight = weightChoice.select;
+      weightChoice.setOptions(([1, 2, 3] as const).map(n =>
+        option(doc, `${n} · ${importanceLabel[n]}`, String(n))), String(row.importance));
       const sync = () => { teamField.hidden = scope.value === 'general'; };
       scope.addEventListener('change', sync);
       sync();
-      group.append(label(doc, `Priority ${number} wording`, text), label(doc, `Scope ${number}`, scope),
-        teamField, label(doc, `Importance ${number}`, weight));
+      const choices = el(doc, 'div');
+      choices.className = 'company-priority-criteria-choices';
+      choices.append(scopeChoice.element, teamField, weightChoice.element);
+      group.append(label(doc, `Priority ${number} wording`, text), choices);
       const actions = el(doc, 'div');
       actions.className = 'actions company-priority-actions';
       function move(offset: number) {
@@ -176,19 +180,24 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   const original = intent.kind === 'correct' ? intent.judgment : null;
   const initial = original?.official ? null : original?.passage;
   let criteria = intent.kind === 'add' ? intent.criteria : [intent.criterion];
-  const criterion = el(doc, 'select');
+  const criterionChoice = choiceList(doc, 'Criterion', true);
+  const criterion = criterionChoice.select;
   function criterionOptions(selected: string) {
-    criterion.replaceChildren(option(doc, 'Choose criterion', ''));
-    for (const item of criteria) criterion.append(option(doc, `${item.text} · ${scoped(item.team)}`, item.id));
-    criterion.value = criteria.some(item => item.id === selected) ? selected : '';
+    const options = [option(doc, 'Choose criterion', ''),
+      ...criteria.map(item => option(doc, `${item.text} · ${scoped(item.team)}`, item.id))];
+    criterionChoice.setOptions(options, criteria.some(item => item.id === selected) ? selected : '');
   }
   criterionOptions(original?.criterion ?? '');
   criterion.disabled = original !== null;
-  const direction = el(doc, 'select');
-  direction.append(option(doc, 'Choose direction', ''),
-    option(doc, directionLabel.supports, 'supports'), option(doc, directionLabel.opposes, 'opposes'));
-  direction.value = original?.direction ?? '';
-  const source = el(doc, 'select');
+  const directionChoice = choiceList(doc, 'Direction');
+  const direction = directionChoice.select;
+  directionChoice.setOptions([
+    option(doc, 'Choose direction', ''),
+    option(doc, directionLabel.supports, 'supports'),
+    option(doc, directionLabel.opposes, 'opposes'),
+  ], original?.direction ?? '');
+  const sourceChoice = choiceList(doc, 'Evidence source');
+  const source = sourceChoice.select;
   const attribution = el(doc, 'fieldset');
   attribution.append(el(doc, 'legend', 'Personal attribution'));
   const description = field(doc, 'text', initial?.description ?? '');
@@ -211,8 +220,8 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
     label(doc, 'Consulted on', accessed), label(doc, 'Published on (optional)', published), teamLabel);
   const observed = el(doc, 'div');
 
-  form.append(label(doc, 'Criterion', criterion), label(doc, 'Direction', direction), eligibility,
-    label(doc, 'Evidence source', source), attribution, observed);
+  form.append(criterionChoice.element, directionChoice.element, eligibility,
+    sourceChoice.element, attribution, observed);
 
   const selected = () => criteria.find(item => item.id === criterion.value);
   const canUseOfficial = () => selected()?.team === null
@@ -230,9 +239,10 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   }
 
   function sourceChoices(preferred: string) {
-    source.replaceChildren(option(doc, 'Choose evidence source', ''), option(doc, 'Personal quotation', 'personal'));
-    if (canUseOfficial()) source.append(option(doc, 'Saved official observation', 'official'));
-    source.value = preferred === 'official' && !canUseOfficial() ? '' : preferred;
+    const options = [option(doc, 'Choose evidence source', ''), option(doc, 'Personal quotation', 'personal')];
+    const officialAvailable = canUseOfficial();
+    if (officialAvailable) options.push(option(doc, 'Saved official observation', 'official'));
+    sourceChoice.setOptions(options, preferred === 'official' && !officialAvailable ? '' : preferred);
     observed.replaceChildren();
     if (official) observed.append(describePassage(doc, official.passage, true));
     sourceFields();
