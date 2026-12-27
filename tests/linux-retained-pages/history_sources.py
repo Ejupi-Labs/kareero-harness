@@ -123,6 +123,14 @@ def _expose(data, label):
     return updated
 
 
+MARKER_FUNCTION = b"fn removal_marker(store: [u8; 32], first: &PantaFirstIdentity, operation: Uuid) -> [u8; 53] {"
+
+
+def _expose_marker(data):
+    _require(hashlib.sha256(data).hexdigest() == "abc3c5ec2b97db221d454ee68e1653d73fb85cc6b604c458eebaece6d37aba38")
+    return _replace(data, MARKER_FUNCTION, b"pub(super) " + MARKER_FUNCTION)
+
+
 def _derivative(inputs):
     files = {path: data for path, data in inputs.items() if not path.startswith(FIXTURES + "/")}
     storage = f"{STORAGE}/src"
@@ -164,6 +172,8 @@ def _derivative(inputs):
     export += "".join(f"    {item},\n" for item in (*_TYPES, *_FUNCTIONS)) + "};\n\n"
     test_module = b'#[cfg(all(test, target_os = "linux"))]\nmod tests;'
     files[linux] = _replace(files[linux], test_module, export.encode() + test_module)
+    settlement = f"{PROVIDER}/src/retained_settlement.rs"
+    files[settlement] = _expose_marker(files[settlement])
     for name, destination in INJECTIONS.items():
         path = f"{PROVIDER}/{destination}"
         _require(path not in files)
