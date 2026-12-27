@@ -450,6 +450,9 @@ export function createCampaignPacket(options: Options) {
       }
       connectLabel(name, check);
       check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
+      check.onclick = event => {
+        if (!live(check) || check.disabled || !editable()) event.preventDefault();
+      };
       check.onchange = () => {
         if (!live(check) || check.disabled || !editable()) return;
         if (check.checked) choices.choose(id); else choices.clear(id);
