@@ -124,3 +124,11 @@ After **Use this version in agent session**, the person may open **Settings** or
 For an exact match, preserve the original deliberate action once. Ordinary Back, viewing a saved version and reopening Settings do not authorize a new action. Keep the existing application review, delivery and provider boundaries.
 
 Verify both entries on the running workspace with a delayed initial reply and a later current read. Cover a missing choice, a replacement, a changed summary under the original ID, the unchanged selection and an intentional focus move. Count session updates and verify that the next visit inherits no obsolete message or action. Repeat the relevant original Direct and Agent journeys.
+
+## Read the saved version before opening it
+
+When I return from the first saved version to the captured application and use Tab to reach **Open saved version 2**, I need to see the whole focused button before I decide whether to open it. This also applies when moving backwards with Shift+Tab. Keep the date and selection on the same row visible with it whenever the row fits. Give the button and its focus ring priority when the row is too tall. Scroll only as far as necessary after the browser finishes moving to the button.
+
+Use the existing captured packet keyboard and viewport checks. The action and the row must still belong to the same visible packet. Cancel any pending correction if the reader moves on, scrolls deliberately, starts selecting text, changes input, leaves the window or loses the original enabled control or row. Preserve pointer use, programmatic focus, normal tab order, uncaptured packets and the existing review and decision controls. Moving focus never opens a version, changes the selection or submits a session request.
+
+Exercise a partially hidden button at each edge, a row that cannot fit, an already visible row and an interrupted or replaced row in the mounted reader. In the running workspace, visit versions one and two in order, keep the same session and hand back only the version explicitly chosen. Check the ring, row and next action at 600 × 480 with enlarged dark text and at 960 × 700 with standard light text before continuing through Settings.
