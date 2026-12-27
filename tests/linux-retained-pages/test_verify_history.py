@@ -101,7 +101,7 @@ class PreparedRootControl(unittest.TestCase):
             receipt = root / "prepared.json"
             receipt.write_bytes(worker._receipt_bytes({
                 "root": list(worker._directory(root)), "derivative": list(worker._directory(derivative)),
-                "source": evidence,
+                "objects": worker._derivative_objects(derivative), "source": evidence,
             }))
             receipt.chmod(0o600)
             (root / "target").mkdir()
