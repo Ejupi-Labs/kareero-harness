@@ -647,10 +647,16 @@ fn exercise_recorded_launch(
     .ok()
     .unwrap();
     assert_eq!(next.get(), stages.len());
-    permit.spend(|granted| {
-        assert!(std::any::type_name_of_val(&granted).starts_with('&'),
-                "consuming the permit must never export an owned reservation");
-    });
+    permit
+        .spend(|granted| {
+            assert!(
+                std::any::type_name_of_val(&granted).starts_with('&'),
+                "consuming the permit must never export an owned reservation"
+            );
+            assert_eq!(granted, reservation);
+        })
+        .ok()
+        .unwrap();
     let after = bytes();
     assert_ne!(before[0], after[0]);
     assert_eq!(before[1..3], after[1..3]);

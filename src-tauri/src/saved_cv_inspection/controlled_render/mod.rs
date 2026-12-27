@@ -631,244 +631,57 @@ impl Rendering<'_> {
                 return Err(failure);
             }
         };
-        let attempt = &self.attempt.attempt_id;
         self.store
-            .claim_launch(source.original, self.request, attempt)
+            .claim_launch(source.original, self.request, &self.attempt.attempt_id)
             .map_err(|_| Failure::custody())?;
-        let result = (|| {
-            let mut work = Work::create(self.artifacts.root, attempt)?;
-            work.observer = observer;
-            work.cleanup_wait = cleanup_wait;
-            work.write("saved.docx", source.bytes)?;
-            work.write("fonts.conf", process::FONT_CONFIG.as_bytes())?;
-            let staged_path = work.path.join("saved.docx");
-            let staged_identity = file_identity(&staged_path)?;
-            let staged = || {
-                if file_identity(&staged_path)? != staged_identity {
-                    return Err(io::Error::other("staged file identity changed"));
-                }
-                process::digest(&staged_path, Limits::TEXT as u64)
-            };
-            if staged()? != ordered.input_digest() {
-                return Err(Failure::custody());
-            }
-            let fonts = process::FontOpens::stage_and_watch(&work)?;
-            let start = Instant::now();
-            process::run(
-                &work,
-                process::Tool::Writer,
-                &[],
-                "writer",
-                start + stage_limits[0],
-                self.interrupted,
-                None,
-            )?;
-            let opened = fonts.observed()?;
-            let out = work.path.join("render");
-            if out.read_dir()?.count() != 1 {
-                return Err(Failure::evidence());
-            }
-            let pdf = pdf::Pdf::acquire(out.join("saved.pdf"))?;
-            let output = pdf.digest().to_owned();
-            let deadline = Instant::now() + stage_limits[1];
-            let decoded = decode::decode(
-                &work,
-                attempt,
-                &pdf,
-                &ordered,
-                opened,
-                deadline,
-                self.interrupted,
-            )?;
-            check_active(deadline, self.interrupted)?;
-            let comparison = compare_pages(&ordered, attempt, &output, &decoded.output);
-            let comparison_digest = comparison
-                .as_ref()
-                .map(|good| good.digest().to_owned())
-                .unwrap_or_else(|failure| sha256(format!("{:?}:{}", failure, output).as_bytes()));
-            let text_digest = sha256(
-                &serde_json::to_vec(
-                    &decoded
-                        .output
-                        .pages
-                        .iter()
-                        .map(|page| &page.raw_text)
-                        .collect::<Vec<_>>(),
-                )
-                .map_err(|_| Failure::evidence())?,
-            );
-            let account = match &comparison {
-                Ok(result) => serde_json::to_vec(&(result.occurrences(), result.boundaries()))
-                    .map_err(|_| Failure::evidence())?,
-                Err(failure) => format!("{failure:?}").into_bytes(),
-            };
-            work.write("decode/ordered-comparison", &account)?;
-            let page_record =
-                serde_json::to_vec(&decoded.pages).map_err(|_| Failure::evidence())?;
-            work.write("decode/page-evidence.json", &page_record)?;
-            work.observe(Observation::BeforeSeal);
-            check_active(deadline, self.interrupted)?;
-            let manifest = Manifest {
-                request: self.request.clone(),
-                attempt: attempt.clone(),
-                configuration: configuration.clone(),
-                pdf: output.clone(),
-                pdf_identity: pdf.identity(),
-                text: text_digest.clone(),
-                text_leaves: decoded
-                    .output
-                    .pages
-                    .iter()
-                    .map(|page| page.key.text_digest.clone())
-                    .collect(),
-                comparison: comparison_digest.clone(),
-                pages: decoded.pages.clone(),
-                files: work
-                    .captured
-                    .borrow()
-                    .iter()
-                    .filter(|(leaf, _)| !decoded.pages.is_empty() || !decode::raster_member(leaf))
-                    .map(|(leaf, digest)| (leaf.clone(), digest.clone()))
-                    .collect(),
-            }
-            .seal(&work)?;
-            work.observe(Observation::BeforeRelease(deadline));
-            check_active(deadline, self.interrupted)?;
-            let fresh = release()
-                .filter(|fresh| fresh.binding() == source.original.binding())
-                .ok_or_else(Failure::custody)?;
-            let staged_digest = staged().map_err(|_| Failure::custody())?;
-            if staged_digest != fresh.binding().content_digest
-                || self.artifacts.configuration()? != configuration
-            {
-                return Err(Failure::custody());
-            }
-            pdf.check()?;
-            check_active(deadline, self.interrupted)?;
-            let publication = Publication {
-                backing: self.artifacts,
-                work: &work,
-                pdf: &pdf,
-                binding: fresh.binding(),
-                attempt,
-                manifest: &manifest,
-                deadline,
-                interrupted: self.interrupted,
-            };
-            let effective_fonts = process::FONTS
-                .into_iter()
-                .zip(decoded.font_members)
-                .enumerate()
-                .filter(|(_, (_, observed))| *observed)
-                .map(|(index, ((_, name, digest), _))| EffectiveFont {
-                    face: identity(name, "Liberation Serif 2.1.5", digest),
-                    face_index: 0,
-                    role: if index == 0 {
-                        FontRole::Regular
-                    } else {
-                        FontRole::Bold
-                    },
-                })
-                .collect();
-            let text = TextEvidence {
-                attempt_id: attempt.clone(),
-                input_digest: staged_digest.clone(),
-                output_digest: output.clone(),
-                ordered_text_digest: text_digest,
-                artifact_manifest_digest: Some(manifest.clone()),
-                comparison_digest: comparison_digest.clone(),
-                matches: comparison.is_ok(),
-            };
-            if !self.artifacts.confirms_text(fresh.binding(), &text) {
-                return Err(Failure::evidence());
-            }
-            if let Some(failure) = decoded.raster_failure {
-                if text.matches {
-                    self.store
-                        .publish_text_checked(&fresh, &staged_digest, text, || {
-                            publication.check(false)
-                        })
-                        .map_err(|_| publication.failure())?;
-                }
-                return Err(failure);
-            }
-            let mut pages = PageSet {
-                key: EvidenceKey {
-                    attempt_id: attempt.clone(),
-                    output_digest: output,
-                    page_set_digest: String::new(),
-                    comparison_digest,
-                    coverage_digest: sha256(b"unverified controlled coverage"),
-                },
-                render: RenderIdentity {
-                    configuration_digest: configuration,
-                    artifact_manifest_digest: Some(manifest.clone()),
-                    renderer: identity(
-                        "LibreOffice Writer",
-                        process::WRITER_VERSION,
-                        process::renderer_digest(),
-                    ),
-                    decoder: identity(
-                        "Poppler utilities",
-                        process::POPPLER_VERSION,
-                        &process::decoder_digest(),
-                    ),
-                    decoder_library: identity(
-                        "libpoppler",
-                        process::POPPLER_VERSION,
-                        process::decoder_library_digest(),
-                    ),
-                    effective_fonts,
-                    output_format: OutputFormat::Pdf,
-                },
-                pages: decoded.pages,
-                text_matches: comparison.is_ok(),
-                coverage_complete: false,
-            };
-            pages.key.page_set_digest = page_manifest_digest(&pages);
-            let mut findings = Vec::new();
-            if let Err(failure) = &comparison {
-                let where_ = failure
-                    .page
-                    .clone()
-                    .map_or(FindingLocation::Unverified {}, |page| {
-                        FindingLocation::Page { page }
-                    });
-                findings.push(finding(
-                    "Ordered text",
-                    &format!("{:?}", failure.issue),
-                    where_,
-                    ordered.expected_passages(failure),
-                ));
-            }
-            let proof = comparison.as_ref().ok().and_then(|comparison| {
-                let roles = roles?;
-                verified_page_coverage(&ordered, comparison, roles, &mut pages)
-            });
-            if proof.is_none() {
-                let omitted = comparison.as_ref().is_ok_and(|comparison| {
-                    matches!(coverage(&ordered, comparison, roles), Coverage::Omitted(_))
-                });
-                findings.push(finding("Required coverage",
-                    if omitted { "An approved passage is missing and needs a corrected saved CV." }
-                    else { "The approved name, contact or essential sections could not be established for this saved CV." },
-                    FindingLocation::Unverified {}, Vec::new()));
-            }
-            self.store
-                .publish_text_checked(&fresh, &staged_digest, text, || publication.check(false))
-                .map_err(|_| publication.failure())?;
-            self.store
-                .publish_pages(
-                    &fresh,
-                    &staged_digest,
-                    pages.clone(),
-                    proof.as_ref(),
-                    findings,
-                    &publication,
-                )
-                .map_err(|_| publication.failure())?;
-            Ok(pages)
-        })();
+        let worker = Worker {
+            artifacts: self.artifacts,
+            request: self.request,
+            attempt: &self.attempt.attempt_id,
+            interrupted: self.interrupted,
+        };
+        let result = worker.execute(
+            &source,
+            ordered,
+            roles,
+            WorkerSettings {
+                configuration,
+                stage_limits,
+                observer,
+                cleanup_wait,
+            },
+            (|| Ok(()), release),
+            |Completed { fresh, text, pages }, publication| {
+                let staged_digest = text.input_digest.clone();
+                let pages = match pages {
+                    Ok(pages) => pages,
+                    Err(failure) => {
+                        if text.matches {
+                            self.store
+                                .publish_text_checked(fresh, &staged_digest, text, || {
+                                    publication.check(false)
+                                })
+                                .map_err(|_| publication.failure())?;
+                        }
+                        return Err(failure);
+                    }
+                };
+                self.store
+                    .publish_text_checked(fresh, &staged_digest, text, || publication.check(false))
+                    .map_err(|_| publication.failure())?;
+                self.store
+                    .publish_pages(
+                        fresh,
+                        &staged_digest,
+                        pages.pages.clone(),
+                        pages.proof.as_ref(),
+                        pages.findings,
+                        publication,
+                    )
+                    .map_err(|_| publication.failure())?;
+                Ok(pages.pages)
+            },
+        );
         if let Err(failure) = result {
             self.end(source.original, failure);
         }
@@ -882,6 +695,554 @@ impl Rendering<'_> {
             failure.reason,
             failure.cleanup,
         );
+    }
+}
+
+struct Worker<'a> {
+    artifacts: &'a Artifacts<'a>,
+    request: &'a AdmissionRequest,
+    attempt: &'a String,
+    interrupted: &'a AtomicBool,
+}
+
+struct WorkerSettings<'a> {
+    configuration: String,
+    stage_limits: [Duration; 2],
+    observer: Option<Observer<'a>>,
+    cleanup_wait: Duration,
+}
+
+struct RenderedPages {
+    pages: PageSet,
+    proof: Option<crate::ordered_content::VerifiedPageCoverage>,
+    findings: Vec<Finding>,
+}
+
+struct Completed<'a> {
+    fresh: &'a VerifiedSavedVersion,
+    text: TextEvidence,
+    pages: Result<RenderedPages, Failure>,
+}
+
+impl Worker<'_> {
+    fn execute(
+        &self,
+        source: &Input<'_>,
+        ordered: crate::ordered_content::OrderedDocument,
+        roles: Option<&RoleEvidence>,
+        settings: WorkerSettings<'_>,
+        (authorize, release): (
+            impl Fn() -> Result<(), Failure>,
+            impl FnOnce() -> Option<VerifiedSavedVersion>,
+        ),
+        deliver: impl FnOnce(Completed<'_>, &Publication<'_>) -> Result<PageSet, Failure>,
+    ) -> Result<PageSet, Failure> {
+        let WorkerSettings {
+            configuration,
+            stage_limits,
+            observer,
+            cleanup_wait,
+        } = settings;
+        let attempt = self.attempt;
+        authorize()?;
+        let mut work = Work::create(self.artifacts.root, attempt)?;
+        work.observer = observer;
+        work.cleanup_wait = cleanup_wait;
+        work.write("saved.docx", source.bytes)?;
+        work.write("fonts.conf", process::FONT_CONFIG.as_bytes())?;
+        let staged_path = work.path.join("saved.docx");
+        let staged_identity = file_identity(&staged_path)?;
+        let staged = || {
+            if file_identity(&staged_path)? != staged_identity {
+                return Err(io::Error::other("staged file identity changed"));
+            }
+            process::digest(&staged_path, Limits::TEXT as u64)
+        };
+        if staged()? != ordered.input_digest() {
+            return Err(Failure::custody());
+        }
+        let fonts = process::FontOpens::stage_and_watch(&work)?;
+        let start = Instant::now();
+        authorize()?;
+        process::run(
+            &work,
+            process::Tool::Writer,
+            &[],
+            "writer",
+            start + stage_limits[0],
+            self.interrupted,
+            None,
+        )?;
+        let opened = fonts.observed()?;
+        let out = work.path.join("render");
+        if out.read_dir()?.count() != 1 {
+            return Err(Failure::evidence());
+        }
+        let pdf = pdf::Pdf::acquire(out.join("saved.pdf"))?;
+        let output = pdf.digest().to_owned();
+        let deadline = Instant::now() + stage_limits[1];
+        let decoded = decode::decode(
+            &work,
+            attempt,
+            &pdf,
+            &ordered,
+            opened,
+            deadline,
+            self.interrupted,
+        )?;
+        check_active(deadline, self.interrupted)?;
+        let comparison = compare_pages(&ordered, attempt, &output, &decoded.output);
+        let comparison_digest = comparison
+            .as_ref()
+            .map(|good| good.digest().to_owned())
+            .unwrap_or_else(|failure| sha256(format!("{:?}:{}", failure, output).as_bytes()));
+        let text_digest = sha256(
+            &serde_json::to_vec(
+                &decoded
+                    .output
+                    .pages
+                    .iter()
+                    .map(|page| &page.raw_text)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| Failure::evidence())?,
+        );
+        let account = match &comparison {
+            Ok(result) => serde_json::to_vec(&(result.occurrences(), result.boundaries()))
+                .map_err(|_| Failure::evidence())?,
+            Err(failure) => format!("{failure:?}").into_bytes(),
+        };
+        work.write("decode/ordered-comparison", &account)?;
+        let page_record = serde_json::to_vec(&decoded.pages).map_err(|_| Failure::evidence())?;
+        work.write("decode/page-evidence.json", &page_record)?;
+        work.observe(Observation::BeforeSeal);
+        check_active(deadline, self.interrupted)?;
+        let manifest = Manifest {
+            request: self.request.clone(),
+            attempt: attempt.clone(),
+            configuration: configuration.clone(),
+            pdf: output.clone(),
+            pdf_identity: pdf.identity(),
+            text: text_digest.clone(),
+            text_leaves: decoded
+                .output
+                .pages
+                .iter()
+                .map(|page| page.key.text_digest.clone())
+                .collect(),
+            comparison: comparison_digest.clone(),
+            pages: decoded.pages.clone(),
+            files: work
+                .captured
+                .borrow()
+                .iter()
+                .filter(|(leaf, _)| !decoded.pages.is_empty() || !decode::raster_member(leaf))
+                .map(|(leaf, digest)| (leaf.clone(), digest.clone()))
+                .collect(),
+        }
+        .seal(&work)?;
+        work.observe(Observation::BeforeRelease(deadline));
+        check_active(deadline, self.interrupted)?;
+        let fresh = release()
+            .filter(|fresh| fresh.binding() == source.original.binding())
+            .ok_or_else(Failure::custody)?;
+        let staged_digest = staged().map_err(|_| Failure::custody())?;
+        if staged_digest != fresh.binding().content_digest
+            || self.artifacts.configuration()? != configuration
+        {
+            return Err(Failure::custody());
+        }
+        pdf.check()?;
+        check_active(deadline, self.interrupted)?;
+        let publication = Publication {
+            backing: self.artifacts,
+            work: &work,
+            pdf: &pdf,
+            binding: fresh.binding(),
+            attempt,
+            manifest: &manifest,
+            deadline,
+            interrupted: self.interrupted,
+        };
+        let effective_fonts = process::FONTS
+            .into_iter()
+            .zip(decoded.font_members)
+            .enumerate()
+            .filter(|(_, (_, observed))| *observed)
+            .map(|(index, ((_, name, digest), _))| EffectiveFont {
+                face: identity(name, "Liberation Serif 2.1.5", digest),
+                face_index: 0,
+                role: if index == 0 {
+                    FontRole::Regular
+                } else {
+                    FontRole::Bold
+                },
+            })
+            .collect();
+        let text = TextEvidence {
+            attempt_id: attempt.clone(),
+            input_digest: staged_digest.clone(),
+            output_digest: output.clone(),
+            ordered_text_digest: text_digest,
+            artifact_manifest_digest: Some(manifest.clone()),
+            comparison_digest: comparison_digest.clone(),
+            matches: comparison.is_ok(),
+        };
+        if !self.artifacts.confirms_text(fresh.binding(), &text) {
+            return Err(Failure::evidence());
+        }
+        if let Some(failure) = decoded.raster_failure {
+            return deliver(
+                Completed {
+                    fresh: &fresh,
+                    text,
+                    pages: Err(failure),
+                },
+                &publication,
+            );
+        }
+        let mut pages = PageSet {
+            key: EvidenceKey {
+                attempt_id: attempt.clone(),
+                output_digest: output,
+                page_set_digest: String::new(),
+                comparison_digest,
+                coverage_digest: sha256(b"unverified controlled coverage"),
+            },
+            render: RenderIdentity {
+                configuration_digest: configuration,
+                artifact_manifest_digest: Some(manifest.clone()),
+                renderer: identity(
+                    "LibreOffice Writer",
+                    process::WRITER_VERSION,
+                    process::renderer_digest(),
+                ),
+                decoder: identity(
+                    "Poppler utilities",
+                    process::POPPLER_VERSION,
+                    &process::decoder_digest(),
+                ),
+                decoder_library: identity(
+                    "libpoppler",
+                    process::POPPLER_VERSION,
+                    process::decoder_library_digest(),
+                ),
+                effective_fonts,
+                output_format: OutputFormat::Pdf,
+            },
+            pages: decoded.pages,
+            text_matches: comparison.is_ok(),
+            coverage_complete: false,
+        };
+        pages.key.page_set_digest = page_manifest_digest(&pages);
+        let mut findings = Vec::new();
+        if let Err(failure) = &comparison {
+            let where_ = failure
+                .page
+                .clone()
+                .map_or(FindingLocation::Unverified {}, |page| {
+                    FindingLocation::Page { page }
+                });
+            findings.push(finding(
+                "Ordered text",
+                &format!("{:?}", failure.issue),
+                where_,
+                ordered.expected_passages(failure),
+            ));
+        }
+        let proof = comparison.as_ref().ok().and_then(|comparison| {
+            let roles = roles?;
+            verified_page_coverage(&ordered, comparison, roles, &mut pages)
+        });
+        if proof.is_none() {
+            let omitted = comparison.as_ref().is_ok_and(|comparison| {
+                matches!(coverage(&ordered, comparison, roles), Coverage::Omitted(_))
+            });
+            findings.push(finding("Required coverage",
+                    if omitted { "An approved passage is missing and needs a corrected saved CV." }
+                    else { "The approved name, contact or essential sections could not be established for this saved CV." },
+                    FindingLocation::Unverified {}, Vec::new()));
+        }
+        deliver(
+            Completed {
+                fresh: &fresh,
+                text,
+                pages: Ok(RenderedPages {
+                    pages,
+                    proof,
+                    findings,
+                }),
+            },
+            &publication,
+        )
+    }
+}
+
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::inspection::passages::LaunchPermit,
+    campaign_materials::draft_order::saved_binding::{Lookup, required_passages::InspectionPassageEvidence},
+};
+
+/// The admitted original's private publication owner. A call receives no
+/// persistent authority and must check the supplied fence at its write.
+type RecordedPublication<'a> = dyn FnOnce(&TextEvidence, &PageSet, &dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>
+    + 'a;
+
+#[allow(
+    dead_code,
+    reason = "The controlled recorded owner is not enabled in the ordinary command surface"
+)]
+pub(crate) struct RecordedRendering<'a> {
+    pub(crate) artifacts: &'a Artifacts<'a>,
+    pub(crate) root: &'a Path,
+    pub(crate) lookup: &'a Lookup,
+    pub(crate) interrupted: &'a AtomicBool,
+    pub(crate) current: &'a dyn Fn() -> bool,
+}
+
+impl RecordedRendering<'_> {
+    #[allow(
+        dead_code,
+        reason = "No ordinary or fixture command issues a recorded conversion"
+    )]
+    pub(crate) fn render(
+        &self,
+        permit: LaunchPermit,
+        expected: &AdmissionContinuation,
+        source: Input<'_>,
+        passages: &InspectionPassageEvidence,
+        publish: Box<RecordedPublication<'_>>,
+    ) -> Result<PageSet, Failure> {
+        let reservation = permit.reservation();
+        let configuration = self.artifacts.configuration()?;
+        validate_recorded_input(
+            reservation,
+            expected,
+            source.original.binding(),
+            passages,
+            &configuration,
+        )?;
+        let ordered = compare_docx(source.original, source.bytes, source.review)
+            .map_err(|_| Failure::custody())?;
+        let live = || (self.current)() && !self.interrupted.load(Ordering::Acquire);
+        let authorize = || {
+            if self.interrupted.load(Ordering::Acquire) {
+                return Err(Failure::exited(EndReason::Interrupted));
+            }
+            if !live()
+                || !permit.current()
+                || self.artifacts.configuration()? != configuration
+                || !live()
+            {
+                return Err(Failure::custody());
+            }
+            Ok(())
+        };
+        authorize()?;
+        permit
+            .reopen(self.root, self.lookup, &live)
+            .map_err(|_| Failure::custody())?;
+        let worker = Worker {
+            artifacts: self.artifacts,
+            request: &reservation.request,
+            attempt: &reservation.attempt_id,
+            interrupted: self.interrupted,
+        };
+        let reopened = RefCell::new(None);
+        worker.execute(
+            &source,
+            ordered,
+            Some(&passages.roles),
+            WorkerSettings {
+                configuration: configuration.clone(),
+                stage_limits: [Limits::STAGE; 2],
+                observer: None,
+                cleanup_wait: Duration::from_secs(2),
+            },
+            (authorize, || {
+                let current = permit.reopen(self.root, self.lookup, &live).ok()?;
+                if current.binding != *source.original.binding() {
+                    return None;
+                }
+                *reopened.borrow_mut() = Some(current.seal);
+                Some(source.original.clone())
+            }),
+            |Completed { text, pages, .. }, artifacts| {
+                let rendered = pages?;
+                if rendered.proof.is_none()
+                    || !text.matches
+                    || !rendered.pages.text_matches
+                    || !rendered.pages.coverage_complete
+                    || !rendered.findings.is_empty()
+                {
+                    return Err(Failure::evidence());
+                }
+                let check = || {
+                    authorize()?;
+                    if !reopened
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|seal| seal.current())
+                    {
+                        return Err(Failure::custody());
+                    }
+                    artifacts.check(true).map_err(|_| artifacts.failure())?;
+                    if !permit.current()
+                        || !reopened
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|seal| seal.current())
+                    {
+                        return Err(Failure::custody());
+                    }
+                    check_active(artifacts.deadline, self.interrupted)
+                };
+                publish_once(&check, |current| publish(&text, &rendered.pages, current))?;
+                Ok(rendered.pages)
+            },
+        )
+    }
+}
+
+fn publish_once(
+    check: &dyn Fn() -> Result<(), Failure>,
+    publish: impl FnOnce(&dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    check()?;
+    publish(check)?;
+    check()
+}
+
+fn validate_recorded_input(
+    reservation: &AdmissionReservation,
+    expected: &AdmissionContinuation,
+    binding: &SavedBinding,
+    passages: &InspectionPassageEvidence,
+    configuration: &str,
+) -> Result<(), Failure> {
+    if !reservation.first_snapshot
+        || &reservation.continuation().map_err(|_| Failure::custody())? != expected
+        || &reservation.request.binding != binding
+        || reservation.requested_configuration != configuration
+        || reservation.passage_commitment
+            != Some(passages.commitment().map_err(|_| Failure::custody())?)
+    {
+        return Err(Failure::custody());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod recorded_controls {
+    use super::*;
+    use crate::{fault_controls::binding, saved_cv_inspection::native_custody::PassageClaim};
+    use std::cell::Cell;
+
+    #[test]
+    fn exact_recorded_continuation_rejects_crossed_attempt_binding_passages_and_configuration() {
+        let binding = binding();
+        let configuration = sha256(b"controlled identity fixture");
+        let mut passages = InspectionPassageEvidence {
+            claim: PassageClaim {
+                file_version_id: binding.file_version_id.clone(),
+                binding_digest: sha256(b"saved binding"),
+                comparison_digest: sha256(b"ordered comparison"),
+                owner_digest: sha256(b"owner"),
+            },
+            page_binding_digest: sha256(b"page binding"),
+            generation: Uuid::new_v4(),
+            operation: Uuid::new_v4(),
+            revision: 1,
+            confirmed_at_ms: 1000,
+            roles: RoleEvidence {
+                review: binding.review.clone(),
+                authority:
+                    crate::saved_cv_inspection::role_evidence::RoleAuthority::IdentifiedSource,
+                roles: Vec::new(),
+            },
+        };
+        let reservation = AdmissionReservation {
+            request: AdmissionRequest {
+                operation_id: "original-request".into(),
+                binding: binding.clone(),
+                intent: AdmissionIntent::Start {},
+            },
+            attempt_id: "original-attempt".into(),
+            requested_configuration: configuration.clone(),
+            store_witness: Uuid::new_v4(),
+            first_snapshot: true,
+            passage_commitment: Some(passages.commitment().unwrap()),
+            lock: AdmissionLockWitness {
+                file: ((1, 2), (1, 3)),
+                nonce: Uuid::new_v4(),
+            },
+        };
+        let exact = reservation.continuation().unwrap();
+        assert!(
+            validate_recorded_input(&reservation, &exact, &binding, &passages, &configuration)
+                .is_ok()
+        );
+        let mut crossed = exact.clone();
+        crossed.attempt_id = "another-attempt".into();
+        assert!(
+            validate_recorded_input(&reservation, &crossed, &binding, &passages, &configuration)
+                .is_err()
+        );
+        let mut another = binding.clone();
+        another.content_digest = sha256(b"other saved bytes");
+        assert!(
+            validate_recorded_input(&reservation, &exact, &another, &passages, &configuration)
+                .is_err()
+        );
+        assert!(
+            validate_recorded_input(
+                &reservation,
+                &exact,
+                &binding,
+                &passages,
+                &sha256(b"other tools")
+            )
+            .is_err()
+        );
+        passages.revision += 1;
+        assert!(
+            validate_recorded_input(&reservation, &exact, &binding, &passages, &configuration)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn publication_dispatches_once_and_refuses_loss_during_the_callback() {
+        for (case, expected, successful) in [
+            ("valid", 1, true),
+            ("release", 0, false),
+            ("interrupted", 1, false),
+            ("owner", 1, false),
+        ] {
+            let count = Cell::new(0);
+            let held = Cell::new(case != "release");
+            let check = || {
+                if held.get() {
+                    Ok(())
+                } else {
+                    Err(Failure::custody())
+                }
+            };
+            let result = publish_once(&check, |fence| {
+                count.set(count.get() + 1);
+                fence()?;
+                if case == "interrupted" {
+                    held.set(false);
+                    fence()?;
+                }
+                if case == "owner" {
+                    return Err(Failure::evidence());
+                }
+                Ok(())
+            });
+            assert_eq!(count.get(), expected, "{case}");
+            assert_eq!(result.is_ok(), successful, "{case}");
+        }
     }
 }
 

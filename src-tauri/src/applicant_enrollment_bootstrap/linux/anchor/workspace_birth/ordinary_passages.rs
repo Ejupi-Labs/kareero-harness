@@ -476,15 +476,46 @@ pub(crate) fn publish_confirmed_first(
     not(test),
     expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
 )]
-pub(crate) struct LaunchPermit(AdmissionReservation);
+pub(crate) struct LaunchPermit {
+    reservation: AdmissionReservation,
+    seal: ParentSeal,
+}
 
+#[cfg(test)]
 impl LaunchPermit {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
-    )]
-    pub(crate) fn spend<T>(self, launch: impl FnOnce(AdmissionReservation) -> T) -> T {
-        launch(self.0)
+    pub(crate) fn reservation(&self) -> &AdmissionReservation {
+        &self.reservation
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.seal.current()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn reopen(
+        &self,
+        root: &Path,
+        lookup: &Lookup,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Record, Unconfirmed> {
+        require(self.current() && current())?;
+        let reopened = check(root, lookup, current).map_err(|_| Unconfirmed)?;
+        require(reopened.seal.identity == self.seal.identity && reopened.seal.current())?;
+        let same = {
+            let original = self.seal.released.lock().map_err(|_| Unconfirmed)?;
+            let fresh = reopened.seal.released.lock().map_err(|_| Unconfirmed)?;
+            original.evidence == fresh.evidence
+        };
+        require(same && self.current() && current())?;
+        Ok(reopened)
+    }
+
+    pub(crate) fn spend<T>(
+        self,
+        count: impl FnOnce(&AdmissionReservation) -> T,
+    ) -> Result<T, Unconfirmed> {
+        require(self.current())?;
+        Ok(count(self.reservation()))
     }
 }
 
@@ -576,7 +607,10 @@ pub(crate) fn claim_confirmed_launch(
             && cold.seal.current()
             && consent.current(),
     )?;
-    Ok(LaunchPermit(claimed.reservation().clone()))
+    Ok(LaunchPermit {
+        reservation: claimed.reservation().clone(),
+        seal: cold.seal,
+    })
 }
 
 #[cfg(test)]
