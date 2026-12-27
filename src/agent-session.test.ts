@@ -787,8 +787,11 @@ describe('goal agent session through the normal desktop shell', () => {
     const saved = { ...empty(), context: { note: 'Private session note',
       selectedVacancyId: vacancy.id, selectedVacancy: vacancy }, vacancies: [vacancy] };
     const native = vi.fn<Call>(async () => saved);
-    const provider = vi.fn<Call>(async () => { throw new Error('Unexpected provider request'); });
-    const first = setup(native, undefined, { vacancyAdapter: createVacancyAdapter(provider) });
+    const vacancies = vi.fn<Call>(async name => {
+      if (name === 'list_goal_vacancies') return { vacancies: [] };
+      throw new Error('Unexpected provider request');
+    });
+    const first = setup(native, undefined, { vacancyAdapter: createVacancyAdapter(vacancies) });
     const second = setup(native);
     await first.open();
     await second.open();
@@ -812,7 +815,8 @@ describe('goal agent session through the normal desktop shell', () => {
     first.button('Back to agent session').click();
     await flush();
     expect(document.activeElement).toBe(first.button('Open Panta search'));
-    expect(provider).not.toHaveBeenCalled();
+    const localList = ['list_goal_vacancies', { input: { goalId } }];
+    expect(vacancies.mock.calls).toEqual([localList, localList]);
     const reopened = modelChoices(first.root);
     expect(new Set([...reopened, ...secondChoices].map(choice => choice.input.id)).size).toBe(6);
     expect(reopened[0].input.checked).toBe(true);
