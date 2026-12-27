@@ -298,6 +298,19 @@ class ComparisonControls(unittest.TestCase):
                 root.getChildAtIndex(1).getChildAtIndex = lambda _: (_ for _ in ()).throw(RuntimeError("lost row"))
                 self.assertEqual(desktop.accessibility(17), [])
 
+    def test_only_the_original_web_details_container_can_supply_disclosure_state(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (_, _, desktop, _):
+            for role, tags, expected in (
+                ("details", [], True), ("details", ["tag:div"], False),
+                ("panel", ["tag:details"], True), ("section", ["tag:details", "xml-roles:group"], True),
+                ("section", ["tag:details", "xml-roles:button"], False),
+                ("button", ["tag:details"], False), ("group", ["xml-roles:group"], False),
+                ("group", ["tag:summary"], False), ("panel", ["tag:details", "tag:details"], False),
+            ):
+                with self.subTest(role=role, tags=tags):
+                    self.assertIs(desktop.exact_details(role, tags), expected)
+
     def test_anonymous_panel_requires_explicit_article_semantics(self):
         compare.stage_sources(SOURCE, self.stage)
         with imports(self.stage) as (_, _, desktop, _):

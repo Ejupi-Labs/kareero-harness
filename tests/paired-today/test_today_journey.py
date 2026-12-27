@@ -108,6 +108,9 @@ class TodayControls(unittest.TestCase):
 
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
         for fault in (None, "wrapped", "expandable", "mixed-closed-states",
+                      "container-flags", "container-and-summary", "container-expansion", "unproved-container",
+                      "hidden-container", "editable-container", "owner-swapped", "owner-aliased", "parent-conflict",
+                      "extra-summary", "initially-expanded", "manual-missing", "unproved-owner-identity",
                       "missing-state", "contradictory-state", "closed-hidden", "closed-early-body",
                       "closed-early-listing", "crossed-identities", "manual-replacement",
                       "browser-replaced-during-manual", "manual-no-expansion", "manual-crossed-guidance",
@@ -124,8 +127,36 @@ class TodayControls(unittest.TestCase):
                 manual = row(journey.MANUAL_EMPTY, "toggle button", ACTION | {"COLLAPSED"},
                              native_button=object(), path=(0, 2, 0))
                 rows = [row(journey.GOAL, "heading", path=(0, 0)),
-                        row("", "details", path=(0, 1)), browser,
-                        row("", "details", path=(0, 2)), manual]
+                        row("", "details", set(VISIBLE), path=(0, 1), native_owner=object(), details=True), browser,
+                        row("", "details", set(VISIBLE), path=(0, 2), native_owner=object(), details=True), manual]
+                browser_parent, manual_parent = rows[1], rows[3]
+                if fault in ("container-flags", "container-and-summary", "unproved-container"):
+                    browser["states"] = set(ACTION)
+                    browser_parent["states"].add("COLLAPSED")
+                    if fault == "container-flags":
+                        manual["states"] = set(ACTION)
+                        manual_parent["states"].add("EXPANDABLE")
+                    if fault == "unproved-container":
+                        browser_parent.update(role="panel", details=False)
+                if fault == "hidden-container":
+                    manual_parent["states"].discard("VISIBLE")
+                if fault == "editable-container":
+                    browser_parent["states"].add("EDITABLE")
+                if fault == "owner-aliased":
+                    manual_parent["native_owner"] = browser_parent["native_owner"]
+                if fault == "unproved-owner-identity":
+                    browser_parent.pop("native_owner")
+                if fault == "extra-summary":
+                    rows.append(row("Another choice", "push button", set(ACTION), path=(0, 1, 2),
+                                    native_button=object(), summary=True))
+                if fault == "parent-conflict":
+                    browser_parent["states"].add("EXPANDED")
+                if fault == "initially-expanded":
+                    browser["states"] = ACTION | {"EXPANDED"}
+                if fault == "manual-missing":
+                    manual["states"] = set(ACTION)
+                if fault == "container-expansion":
+                    manual["states"] = ACTION | {"EXPANDABLE"}
                 if fault in ("expandable", "mixed-closed-states"):
                     browser["states"] = ACTION | {"EXPANDABLE"}
                     if fault == "expandable":
@@ -170,6 +201,14 @@ class TodayControls(unittest.TestCase):
                     if not (selected is manual and fault == "manual-no-expansion"
                             or selected is browser and fault == "browser-no-expansion"):
                         selected["states"].add("EXPANDED")
+                    if fault in ("container-flags", "container-and-summary", "container-expansion"):
+                        parent = manual_parent if selected is manual else browser_parent
+                        parent["states"].discard("COLLAPSED")
+                        if fault == "container-flags" or (selected is manual and fault == "container-expansion"):
+                            selected["states"].discard("EXPANDED")
+                            parent["states"].add("EXPANDED")
+                    if selected is manual and fault == "owner-swapped":
+                        browser_parent["native_owner"] = object()
                     if selected is browser and fault == "browser-contradiction":
                         selected["states"].add("COLLAPSED")
                     if selected is manual:
@@ -228,15 +267,26 @@ class TodayControls(unittest.TestCase):
 
                     window.observe.side_effect = replace_article
                 expected = (2, None)
-                if fault in (None, "wrapped", "expandable", "mixed-closed-states"):
+                if fault in (None, "wrapped", "expandable", "mixed-closed-states",
+                             "container-flags", "container-and-summary", "container-expansion"):
                     journey.reopen_original_listing(window, STAMP)
                     window.observe.assert_called_once()
                 else:
                     with self.assertRaises(CheckFailure) as raised:
                         journey.reopen_original_listing(window, STAMP)
                     expected = {
-                        "missing-state": (0, "today-saved-shelves-browser-state"),
-                        "contradictory-state": (0, "today-saved-shelves-browser-state"),
+                        "missing-state": (0, "today-saved-shelves-browser-missing"),
+                        "manual-missing": (0, "today-saved-shelves-manual-missing"),
+                        "unproved-container": (0, "today-saved-shelves-browser-missing"),
+                        "initially-expanded": (0, "today-saved-shelves-browser-open"),
+                        "contradictory-state": (0, "today-saved-shelves-browser-conflict"),
+                        "parent-conflict": (0, "today-saved-shelves-browser-conflict"),
+                        "owner-swapped": (1, "today-manual-shelf-owner"),
+                        "owner-aliased": (0, "today-saved-shelves-owner"),
+                        "unproved-owner-identity": (0, "today-saved-shelves-owner"),
+                        "hidden-container": (0, "today-saved-shelves-owner"),
+                        "editable-container": (0, "today-saved-shelves-owner"),
+                        "extra-summary": (0, "today-saved-shelves-owner"),
                         "closed-hidden": (0, "today-saved-shelves-browser-summary"),
                         "closed-early-body": (0, "today-saved-shelves-early-content"),
                         "closed-early-listing": (0, "today-saved-shelves-early-content"),
