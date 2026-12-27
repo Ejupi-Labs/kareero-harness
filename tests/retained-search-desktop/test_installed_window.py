@@ -192,6 +192,33 @@ class InstalledWindowTests(unittest.TestCase):
             window.client()
         self.assertNotIn(("xdotool", "key", "--clearmodifiers", "Return"), [call.args for call in self.command.call_args_list])
 
+    def test_first_client_tab_requires_actual_x_input_focus_and_late_clock(self):
+        window = InstalledWindow(self.process, self.binary, self.digest)
+        window.ready()
+        focused = _XID
+        commands = []
+
+        def observe_command(*args):
+            commands.append(args)
+            if args == ("xdotool", "getwindowfocus", "-f"):
+                return str(focused).encode()
+            return self.run_command(*args)
+
+        self.command.side_effect = observe_command
+        self.assertTrue(window.keyboard_owner())
+        focused += 1
+        with self.assertRaisesRegex(NativeReadFailure, "^native-owner$"):
+            window.keyboard_entry_tab(lambda: self.fail("no dispatch after focus loss"))
+        focused = _XID
+        with self.assertRaisesRegex(NativeReadFailure, "^native-limit$"):
+            def expired():
+                raise NativeReadFailure("native-limit")
+
+            window.keyboard_entry_tab(expired)
+        self.assertFalse(any(args[:2] == ("xdotool", "key") for args in commands))
+        window.keyboard_entry_tab(lambda: commands.append(("clock",)))
+        self.assertEqual(commands[commands.index(("clock",)) + 1], ("xdotool", "key", "--clearmodifiers", "Tab"))
+
     def test_disputes_replaced_generation_and_refuses_unapproved_keyboard_input(self):
         window = InstalledWindow(self.process, self.binary, self.digest)
         window.ready()

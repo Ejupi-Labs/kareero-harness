@@ -61,7 +61,7 @@ _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
 })
 _FIRST_REACH = frozenset({
-    "document-absent", "document-owner", "focus-lost", "focus-repeat",
+    "document-absent", "document-owner", "keyboard-owner", "focus-lost", "focus-repeat",
     "target-changed", "target-unusable", "tab-limit",
 })
 _DIAGNOSTICS.update({

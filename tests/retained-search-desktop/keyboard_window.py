@@ -24,6 +24,8 @@ class Driver(Protocol):
     def snapshot(self) -> list[AccessibleRow]: ...
     def client(self) -> tuple[int, int, int, int]: ...
     def key(self, key: str) -> None: ...
+    def keyboard_owner(self) -> bool: ...
+    def keyboard_entry_tab(self, before_input: Callable[[], None]) -> None: ...
     def type_text(self, value: str) -> None: ...
 
 
@@ -142,12 +144,14 @@ class _Frame:
     ) -> tuple[AccessibleRow, tuple]:
         documents = [
             row for row in self.rows.values()
-            if row["role"] in _DOCUMENT_ROLES and self.visible(row)
+            if row["role"] in _DOCUMENT_ROLES
         ]
         if len(documents) != 1:
             detail = "document-absent" if not documents else "document-owner"
             raise KeyboardFailure("control", detail)
         document = documents[0]
+        if not self.visible(document):
+            raise KeyboardFailure("control", "document-absent")
         try:
             headings = self.find(_TODAY)
         except KeyboardFailure:
@@ -161,6 +165,15 @@ class _Frame:
         ):
             raise KeyboardFailure("control", "document-owner")
         return document, binding
+
+    def unfocused_entry(self, document: AccessibleRow) -> tuple[tuple[int, ...], ...]:
+        chain = self._chain(document)
+        if (
+            chain is None or not self.owns_focus(document) or "FOCUSED" in document["states"]
+            or any({"EDITABLE", "DEFUNCT"} & row["states"] or not self.visible(row) for row in chain)
+        ):
+            raise KeyboardFailure("control", "document-owner")
+        return tuple(sorted(row["path"] for row in self.rows.values() if "FOCUSED" in row["states"]))
 
     def focus_path(self, row: AccessibleRow) -> tuple[object, ...]:
         path = row["path"]
@@ -409,6 +422,7 @@ class KeyboardWindow:
             raise KeyboardFailure("control", detail if startup else "reach")
 
         for step in range(self._tab_limit + 1):
+            enter_from_client = False
             root = frame.rows.get(())
             if root is None or root["identity"] != original_identity:
                 refuse("target-changed")
@@ -436,10 +450,28 @@ class KeyboardWindow:
                     refuse("target-unusable")
             if focused is None and startup and step == 0:
                 document, binding = frame.today_document(row, self._today_binding)
-                if "FOCUSED" not in document["states"]:
-                    refuse("document-absent")
                 if not frame.owns_focus(document) or "EDITABLE" in document["states"]:
                     refuse("document-owner")
+                if "FOCUSED" not in document["states"]:
+                    if step == self._tab_limit:
+                        refuse("tab-limit")
+                    before = frame.unfocused_entry(document)
+                    owner = getattr(self._driver, "keyboard_owner", None)
+                    if owner is None:
+                        refuse("document-absent")
+                    if not owner():
+                        refuse("keyboard-owner")
+                    self._check_reach_time(deadline)
+                    frame = self._frame()
+                    self._check_reach_time(deadline)
+                    matches = frame.find(target)
+                    if len(matches) != 1 or frame.binding(matches[0]) != binding:
+                        refuse("target-changed")
+                    row = matches[0]
+                    document, _ = frame.today_document(row, self._today_binding)
+                    if frame.unfocused_entry(document) != before:
+                        refuse("document-owner")
+                    enter_from_client = True
             elif focused is None:
                 refuse("focus-lost")
             else:
@@ -455,7 +487,10 @@ class KeyboardWindow:
             if step == self._tab_limit:
                 refuse("tab-limit")
             self._check_reach_time(deadline)
-            self._driver.key("Tab")
+            if enter_from_client:
+                self._driver.keyboard_entry_tab(lambda: self._check_reach_time(deadline))
+            else:
+                self._driver.key("Tab")
             sleep(_POLL_INTERVAL)
             self._check_reach_time(deadline)
             frame = self._frame()

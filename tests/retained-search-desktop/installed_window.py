@@ -424,6 +424,21 @@ class InstalledWindow:
         _require(rows, "native-missing")
         return rows
 
+    @_closed("native-owner")
+    def keyboard_owner(self) -> bool:
+        self._guard()
+        _require(self._geometry()[2:] == _CLIENT_SIZE, "geometry")
+        focused = _command("xdotool", "getwindowfocus", "-f").strip()
+        self._guard()
+        return bool(re.fullmatch(rb"[0-9]{1,10}", focused)) and int(focused) == self._xid
+
+    @_closed("native-owner")
+    def keyboard_entry_tab(self, before_input: Callable[[], None]) -> None:
+        _require(self.keyboard_owner(), "native-owner")
+        before_input()
+        _command("xdotool", "key", "--clearmodifiers", "Tab")
+        self._guard()
+
     @_closed("input")
     def key(self, key: str) -> None:
         _require(key in _KEYS, "input")
