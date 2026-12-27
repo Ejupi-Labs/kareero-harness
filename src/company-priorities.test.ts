@@ -189,7 +189,8 @@ it('previews goal-wide changes, preserves the draft on cancel, and checks a lost
   button('Review changes').click();
   await vi.waitFor(() => button('Save reviewed change'));
   button('Save reviewed change').click();
-  expect(button('Save reviewed change').disabled).toBe(true);
+  expect(button('Save reviewed change').getAttribute('aria-disabled')).toBe('true');
+  expect(button('Save reviewed change').disabled).toBe(false);
   button('Save reviewed change').click();
   expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
   reply.reject();
@@ -273,7 +274,7 @@ it('requires explicit team attribution instead of promoting the official excerpt
   await vi.waitFor(() => expect(host.textContent).toContain('could not review'));
   button('Cancel editing').click();
   button('Discard changes').click();
-  button('Correct statement 1 for Predictable shifts').click();
+  button('Correct statement 1 for Predictable shifts · Platform (team)').click();
   expect(field('Quotation').value).toBe(timing.quote);
   expect(host.querySelector('option[value=official]')).toBeNull();
 });
@@ -325,9 +326,11 @@ it('keeps criterion identity on a reweight and retires a stale review without a 
   expect(api.review).toHaveBeenCalledTimes(1);
   expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
   expect(api.check).not.toHaveBeenCalled();
+  change('Priority 2', 'Focused work');
   button('Read current priorities').click();
   await vi.waitFor(() => expect(host.querySelector('[role=status]')?.textContent).toBe(''));
   expect(field('Importance 2').value).toBe('3');
+  expect(field('Priority 2').value).toBe('Focused work');
 });
 
 it('withdraws only the explicitly reviewed statement and keeps a restored editor on verified absence', async () => {
@@ -336,7 +339,7 @@ it('withdraws only the explicitly reviewed statement and keeps a restored editor
   api.save.mockResolvedValue({ kind: 'unresolved' });
   api.check.mockResolvedValue({ kind: 'absent' });
   await opened(api);
-  button('Withdraw statement 2 for Predictable shifts').click();
+  button('Withdraw statement 2 for Predictable shifts · Platform (team)').click();
   expect(host.textContent).toContain(opposed.passage.quote);
   expect(host.textContent).not.toContain(timing.quote);
   button('Review changes').click();
@@ -369,4 +372,110 @@ it('keeps later keyboard focus and refuses a superseded review response', async 
   expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 6, 'backward']);
   expect([...host.querySelectorAll('button')].map(control => control.textContent)).not.toContain('Save reviewed change');
   expect(api.save).not.toHaveBeenCalled();
+});
+
+it('explains first use and the numerical weights and does not review an empty first revision', async () => {
+  const api = port(async () => view());
+  await opened(api);
+  expect(host.textContent).toContain('Set priorities, then Record evidence');
+  expect(host.textContent).toContain('Compare followed companies');
+  expect(host.textContent).toContain('favorable weight minus contrary weight');
+  expect(host.textContent).toContain('Conflicting and unknown weights count on neither side.');
+  button('Set priorities').click();
+  for (const weight of ['1 · Useful', '2 · Important', '3 · Essential to investigate']) {
+    expect(field('Importance 1').textContent).toContain(weight);
+  }
+  button('Remove priority 1').click();
+  button('Review changes').click();
+  expect(api.review).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Add at least one priority');
+});
+
+it('keeps a changed official observation out of a stale draft until deliberate reconciliation', async () => {
+  const api = port(async () => view(assessed));
+  const later = { ...official, quote: 'Remote work now needs separate approval.' };
+  api.read.mockResolvedValueOnce(view(assessed)).mockResolvedValueOnce({
+    ...view({ ...assessed, criteriaRevision: 2 }),
+    official: { passage: later, outcome: 'confirmed', observedAt: at + 50 },
+  });
+  api.review.mockResolvedValue({ requestId, firstSave: false, assessment: assessed, comparison: view(assessed).comparison });
+  api.save.mockResolvedValue({ kind: 'stale' });
+  await opened(api);
+  button('Record evidence').click();
+  change('Criterion', 'remote');
+  change('Evidence source', 'official');
+  change('Direction', 'supports');
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  button('Save reviewed change').click();
+  await vi.waitFor(() => button('Read current priorities'));
+  change('Direction', 'opposes');
+  button('Read current priorities').click();
+  await vi.waitFor(() => button('Reconcile draft with current priorities'));
+  expect(field('Direction').value).toBe('opposes');
+  expect(field('Evidence source').value).toBe('official');
+  button('Review changes').click();
+  expect(api.review).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain(official.quote);
+  expect(host.textContent).toContain(later.quote);
+  button('Reconcile draft with current priorities').click();
+  expect(field('Direction').value).toBe('opposes');
+  expect(field('Evidence source').value).toBe('');
+  expect(host.textContent).toContain('Choose the evidence source again');
+});
+
+it('makes the next save action reachable only from focus and reading position the person still owns', async () => {
+  for (const laterFocus of [false, true]) {
+    const api = port(async () => view());
+    const reply = deferred<PriorityOutcome>();
+    api.save.mockReturnValue(reply.promise);
+    api.review.mockResolvedValue({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
+    await opened(api);
+    button('Set priorities').click();
+    change('Priority 1', 'Predictable shifts');
+    button('Review changes').click();
+    await vi.waitFor(() => button('Save reviewed change'));
+    const save = button('Save reviewed change');
+    const back = button('Back to company');
+    save.focus();
+    save.click();
+    expect(document.activeElement).toBe(save);
+    if (laterFocus) back.focus();
+    reply.resolve({ kind: 'unresolved' });
+    await vi.waitFor(() => button('Check save'));
+    expect(document.activeElement).toBe(laterFocus ? back : button('Check save'));
+    dispose?.();
+    dispose = undefined;
+  }
+});
+
+it('distinguishes a team named General and offers only relevant criteria in a filtered editor', async () => {
+  const assessment = { ...assessed, criteria: [...assessed.criteria, {
+    criterion: { id: 'named-general', team: 'General', text: 'Day shift', importance: 2 as const },
+    outcome: 'unknown' as const, judgments: [],
+  }] };
+  const api = port(async () => view(assessment));
+  api.review.mockResolvedValue({
+    requestId, firstSave: false, assessment, comparison: view(assessment).comparison,
+  });
+  await opened(api);
+  const scope = field('View priorities') as HTMLSelectElement;
+  expect([...scope.options].map(item => item.label)).toEqual([
+    'All priorities', 'General', 'Support (team)', 'Platform (team)', 'General (team)',
+  ]);
+  change('View priorities', 'team:Platform');
+  button('Record evidence').click();
+  const options = [...(field('Criterion') as HTMLSelectElement).options].map(item => item.value);
+  expect(options).toEqual(['', 'shifts', 'travel']);
+  change('Criterion', 'shifts');
+  change('Direction', 'supports');
+  change('Attributed team', 'Platform');
+  change('Source description', timing.description);
+  change('Source type', timing.sourceType);
+  change('Public HTTPS citation', timing.url);
+  change('Quotation', timing.quote);
+  change('Consulted on', timing.accessed);
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  expect(host.querySelector('.company-priority-review')?.textContent).toContain('Predictable shifts · Platform (team)');
 });
