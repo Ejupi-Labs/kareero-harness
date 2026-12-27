@@ -1243,14 +1243,14 @@ class FirstReaderConfirmation(unittest.TestCase):
             'details-ownership-timeout': 'navigation',
         }
 
-        def project(content):
+        def project(content, document='document'):
             tree = [row('application', None, 'application'),
                     row('window', 'application', 'frame', 'Kareero'),
-                    row('document', 'window', 'document web')]
+                    row(document, 'window', 'document web')]
             tree[1]['states'].add('ACTIVE')
             for item in content:
-                tree.append(dict(item, parent=item['parent'] or 'document',
-                                 actual_parent=item['actual_parent'] or 'document'))
+                tree.append(dict(item, parent=item['parent'] or document,
+                                 actual_parent=item['actual_parent'] or document))
             caption_counts(tree)
             for item in tree:
                 node = native.setdefault(item['id'], Mock())
@@ -1274,6 +1274,27 @@ class FirstReaderConfirmation(unittest.TestCase):
         packet_tree[-1]['states'].add('FOCUSED')
         first = project(packet_tree)
         journey.starting_document_path = actor.cv.campaign_document_path(first)
+        if fault == 'document-initial-changed':
+            previous = project(packet_tree, 'prior-document')
+            journey.starting_document_path = actor.cv.campaign_document_path(previous)
+        path_of = actor.cv.campaign_document_path
+
+        def document_path(tree):
+            return None if fault == 'document-initial-absent' else path_of(tree)
+
+        def change_live_document(detail):
+            node = native['document']
+            if detail == 'role':
+                node.getRoleName.return_value = 'section'
+            elif detail == 'visibility':
+                node.getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
+            elif detail == 'parent':
+                node.get_index_in_parent.return_value = 1
+            elif detail == 'application':
+                node.getApplication.return_value = Mock()
+            elif detail == 'owner':
+                node.get_process_id.return_value = 57
+
         constants = SimpleNamespace(**{'STATE_' + flag: flag for flag in (
             'FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'ACTIVE', 'EDITABLE',
         )})
@@ -1316,6 +1337,8 @@ class FirstReaderConfirmation(unittest.TestCase):
                         project(changed)
 
                     queued.append(replace_during_drain)
+                if fault and fault.startswith('document-before-'):
+                    queued.append(lambda: change_live_document(fault.removeprefix('document-before-')))
                 return True
 
             def deregister(kind):
@@ -1345,7 +1368,8 @@ class FirstReaderConfirmation(unittest.TestCase):
                 if fault in ('relations', 'recheck'):
                     detail = 'relations' if fault == 'relations' else 'recheck-structure'
                     raise actor.WindowFailure('campaign-draft-tree-' + detail)
-                return project(reader(packet, focused='button' if fault == 'wrong-status' else 'confirmed')), viewport
+                return project(reader(packet, focused='button' if fault == 'wrong-status' else 'confirmed'),
+                               'replacement-document' if fault == 'document-final-changed' else 'document'), viewport
             if step == 'navigation' and fault == 'navigation':
                 raise actor.WindowFailure('campaign-draft-tree-relations')
             return project(reader(packet, expanded=step == 'expanded',
@@ -1369,6 +1393,22 @@ class FirstReaderConfirmation(unittest.TestCase):
                     other_document.getRoleName.return_value = 'document web'
                     other_document.get_parent.return_value = None
                     source.get_parent.return_value = other_document
+                if fault == 'document-ancestry-detached':
+                    source.get_parent.return_value = None
+                if fault == 'document-ancestry-cycle':
+                    source.get_parent.return_value = source
+                if fault == 'document-ancestry-depth':
+                    parent = native['document']
+                    for _ in range(56):
+                        node = Mock()
+                        node.get_process_id.return_value = source.get_process_id()
+                        node.getApplication.return_value = source.getApplication()
+                        node.getRoleName.return_value = 'section'
+                        node.get_parent.return_value = parent
+                        parent = node
+                    source.get_parent.return_value = parent
+                if fault and fault.startswith('document-after-'):
+                    change_live_document(fault.removeprefix('document-after-'))
                 if fault in ('hidden', 'defunct'):
                     states = {'FOCUSED'} if fault == 'hidden' else {'FOCUSED', 'VISIBLE', 'SHOWING', 'DEFUNCT'}
                     source.getState.return_value.contains.side_effect = states.__contains__
@@ -1403,10 +1443,12 @@ class FirstReaderConfirmation(unittest.TestCase):
         detail = {
             'setup': 'setup', 'absent': 'event-timeout', 'stale': 'event-timeout',
             'timeout-and-teardown': 'event-timeout', 'unrelated': 'event-timeout',
-            'owner': 'owner', 'document': 'document', 'hidden': 'event-timeout', 'defunct': 'event-timeout',
+            'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout', 'defunct': 'event-timeout',
             'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
             'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
         }.get(fault)
+        if fault and fault.startswith('document-'):
+            detail = fault
         if fault in registration_changes:
             detail = 'evidence'
         if fault in ownership_cutoffs:
@@ -1414,6 +1456,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         refusal = self.assertRaisesRegex(actor.WindowFailure, '^word-copy-confirm-' + detail + '$') if detail else nullcontext()
         with (patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
               patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
+              patch.object(actor.cv, 'campaign_document_path', side_effect=document_path),
               patch.object(actor.cv, 'command', side_effect=keyboard_command),
               patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]),
               patch.object(actor.time, 'sleep', side_effect=sleep),
@@ -1434,6 +1477,18 @@ class FirstReaderConfirmation(unittest.TestCase):
                 'packet': [], 'confirmation': ['reader-return'], 'navigation': ['reader-return', 'details-tab'],
             }
             self.assertEqual(dispatched, required_prefix[boundary])
+            return
+        if fault == 'document' or (fault and fault.startswith('document-')):
+            initial = fault.startswith('document-initial-')
+            before_key = initial or fault.startswith('document-before-')
+            after_read = fault == 'document-final-changed'
+            self.assertEqual(log.count('register'), 0 if initial else 1)
+            self.assertEqual(log.count('deregister'), 0 if initial else 1)
+            self.assertEqual(log.count('reader-return'), 0 if before_key else 1)
+            self.assertEqual(log.count('read-confirmation'), int(after_read))
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
             return
         self.assertEqual(log.count('reader-return'), 0 if fault == 'setup' else 1)
         if fault:
@@ -1470,5 +1525,17 @@ class FirstReaderConfirmation(unittest.TestCase):
 
     def test_original_deadline_applies_after_keyboard_ownership_before_each_guarded_key(self):
         for fault in ('return-ownership-timeout', 'tab-ownership-timeout', 'details-ownership-timeout'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_document_guards_do_not_replay_the_reader_or_advance_to_details(self):
+        for fault in (
+            'document-initial-absent', 'document-initial-changed',
+            *(f'document-{edge}-{guard}' for edge in ('before', 'after')
+              for guard in ('role', 'visibility', 'parent', 'application', 'owner')),
+            'document-ancestry-detached', 'document-ancestry-cycle', 'document',
+            'document-ancestry-depth', 'document-final-changed',
+        ):
             with self.subTest(fault=fault):
                 self.visit(fault)

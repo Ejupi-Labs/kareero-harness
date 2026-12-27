@@ -444,13 +444,20 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
                   'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
                   'extra-window-hidden', 'extra-window-showing')
         reasons.extend(stage + '-' + guard for stage in ('read', 'navigation') for guard in guards)
+        reasons.extend((
+            'document-initial-absent', 'document-initial-changed',
+            *(f'document-{edge}-{guard}' for edge in ('before', 'after')
+              for guard in ('role', 'visibility', 'parent', 'application', 'owner')),
+            'document-ancestry-detached', 'document-ancestry-cycle', 'document-ancestry-nested',
+            'document-ancestry-depth', 'document-final-changed',
+        ))
         for mode in (None, 'word-copy'):
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
             progress = visit.Progress(mode)
             bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
             for length in (bound - 1, bound, bound + 1):
                 progress.phases = list(progress.expected[:length])
-                for suffix in [*reasons, 'unknown', 'save-relations']:
+                for suffix in [*reasons, 'unknown', 'save-relations', 'document-save-owner', 'document-after-unknown']:
                     reason = 'word-copy-confirm-' + suffix
                     progress.reason = reason
                     with self.subTest(mode=mode, length=length, reason=reason):
