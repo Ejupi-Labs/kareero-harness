@@ -9,10 +9,12 @@ import sys
 
 import installed_inbox_check as installed
 from installed_inbox_check import CheckFailure, PIN_LENGTHS, exact_hex, require
-from local_listing import LOCAL_FAILURES, PRODUCT_REVISION, paired_local, verify_local_closed
+from local_listing import (
+    LOCAL_FAILURES, PRODUCT_REVISION, paired_local, protected_application_state, verify_local_closed,
+)
 
 PRODUCT_TREE = "d0bb0b4aaec9c61c6e50145b980a37d948da3a80"
-SCHEMA = "installed-local-listing-return-v1"
+SCHEMA = "installed-local-listing-return-v2"
 STEPS = (
     "ordinary-account", "installed-package", "empty-workspace",
     "first-window", "two-goals-created", "first-window-closed", "fresh-goals-verified",
@@ -20,6 +22,7 @@ STEPS = (
     "waiting-item-reviewed", "deferred-with-focus", "second-window-closed", "first-records-verified",
     "third-window", "pending-after-restart", "linked-to-earlier-goal", "third-window-closed",
     "only-owner-changed", "fourth-window", "newer-goal-empty", "original-listing-reopened",
+    "assessment-opened", "assessment-returned", "packet-opened", "packet-returned",
     "fourth-window-closed", "original-records-unchanged", "pairing-removed", "scope-retired",
 )
 WINDOWS = ("first-window", "second-window", "third-window", "fourth-window")
@@ -68,6 +71,11 @@ FAILURE_AT = {
     "local-listing-send-spent": {"second-window"}, "local-listing-submit": {"second-window"},
     "local-listing-status": {"second-window"}, "local-listing-cleanup": {"original-records-unchanged"},
     "local-listing-records": COLD, "local-listing-record-drift": COLD,
+    "local-listing-protected-drift": {"only-owner-changed", "fourth-window-closed"},
+    "today-assessment-open": {"original-listing-reopened"},
+    "today-assessment-return": {"assessment-opened"},
+    "today-packet-open": {"assessment-returned"},
+    "today-packet-return": {"packet-opened"},
     "goal-save": {"first-window"}, "inbox-review": {"local-receipt-confirmed", "third-window"},
     "inbox-defer": {"waiting-item-reviewed"}, "inbox-link": {"pending-after-restart"},
     "goal-other-empty": {"fourth-window"}, "goal-earlier": {"newer-goal-empty"},
@@ -134,6 +142,148 @@ def registration(home, workspace, receipt):
         raise
 
 
+def descends(path, parent):
+    return path is not None and len(path) > len(parent) and path[:len(parent)] == parent
+
+
+def destination(rows, browser, stamp, receipt_id, route, journey):
+    """Bind the loaded child reader, provenance and Back to one indexed Browser owner."""
+    title, back_name = (("Assess for this goal", "Back to vacancy") if route == "assessment"
+                        else ("Application packet", "Back to listing"))
+    headings = journey.visible(rows, title, "heading")
+    actions = journey.controls(rows, back_name, journey.BUTTONS)
+    if len(headings) != 1 or len(actions) != 1:
+        return None
+    heading, back = headings[0], actions[0]
+    if not {"VISIBLE", "ENABLED", "SENSITIVE"} <= back["states"]:
+        return None
+    browser_path = journey.indexed_path(browser)
+    paths = [journey.indexed_path(node) for node in (heading, back)]
+    if not browser_path or any(not descends(path, browser_path[:-1]) or
+                               path[:len(browser_path)] == browser_path for path in paths):
+        return None
+    first, second = paths
+    common = first[:next((i for i, (left, right) in enumerate(zip(first, second))
+                          if left != right), min(len(first), len(second)))]
+    if not descends(common, browser_path[:-1]) or not all(descends(path, common) for path in paths):
+        return None
+    owners = [row for row in rows if journey.indexed_path(row) == common]
+    if (len(owners) != 1 or "VISIBLE" not in owners[0]["states"] or
+            owners[0].get("native_owner") is None or back.get("native_button") is None):
+        return None
+    owned = [row for row in rows if descends(journey.indexed_path(row), common)]
+    owned_paths = [journey.indexed_path(row) for row in owned]
+    if (len(owned_paths) != len(set(owned_paths)) or any(
+            path[:depth] not in owned_paths for path in owned_paths
+            for depth in range(len(common) + 1, len(path)))):
+        return None
+
+    def shows(*alternatives, role=None):
+        return any(journey.visible(owned, text, role) for text in alternatives)
+
+    if route == "assessment":
+        def field(term, expected):
+            terms = [row for row in journey.visible(owned, term)
+                     if row["role"] in ("description term", "term")]
+            if len(terms) != 1:
+                return False
+            path = journey.indexed_path(terms[0])
+            next_path = (*path[:-1], path[-1] + 1)
+            values = [row for row in owned if journey.indexed_path(row) == next_path
+                      and row["role"] in ("description value", "definition") and "VISIBLE" in row["states"]]
+            if len(values) != 1:
+                return False
+            value = values[0]
+            direct = {value["name"], value["text"]} - {""}
+            if direct:
+                return direct == {expected}
+            children = [row for row in owned if descends(journey.indexed_path(row), next_path)]
+            return len(journey.visible(children, expected)) == 1
+
+        if not (shows("Original posting for this assessment") and
+                all(field(term, value) for term, value in (
+                    ("Goal", journey.GOAL), ("Vacancy", journey.TITLE), ("Employer", journey.EMPLOYER),
+                    ("Browser source", "odoo-recruitment"), ("Original listing", journey.ADDRESS),
+                    ("Read in the browser", stamp))) and not shows("Could not open the saved posting for review.")):
+            return None
+    else:
+        if not (shows(journey.GOAL + " · Browser") and shows(journey.TITLE, role="heading")
+                and (shows(journey.EMPLOYER + " · Captured " + stamp)
+                     or shows(journey.EMPLOYER + " · Captured") and shows(stamp))
+                and (shows("Receipt " + receipt_id) or shows("Receipt") and shows(receipt_id))):
+            return None
+    return back, (common, owners[0]["native_owner"], journey.binding(back))
+
+
+def open_saved_readers(window, delivery, mark, journey):
+    """Deliberately open and leave each read-only reader on the fourth launch."""
+    initial = window.snapshot()
+    pair = journey.goal_shelves(initial, earlier=True)
+    shelves = journey.shelf_bindings(initial, *pair) if pair else None
+    require(shelves is not None, "today-assessment-open")
+
+    def current_shelves(rows):
+        pair = journey.goal_shelves(rows, earlier=True)
+        if (pair and journey.shelf_bindings(rows, *pair) == shelves
+                and all(journey.disclosure_state(rows, summary) == "open" for summary in pair)
+                and journey.manual_guidance(rows, pair[1])):
+            return pair
+        return None
+
+    def article(rows):
+        pair = current_shelves(rows)
+        if pair and journey.odoo_listing_ready(rows, delivery.stamp):
+            return journey.evidence_binding(rows, *pair, delivery.stamp, both_actions=True)
+        return None
+
+    initial_article = article(initial)
+    require(initial_article is not None, "today-assessment-open")
+    for route, label, name, index in (
+            ("assessment", journey.ASSESS, "Back to vacancy", 0),
+            ("packet", journey.PREPARE, "Back to listing", 1)):
+        template = initial_article[1][index][3]
+        require(template.startswith(label + " for "), "today-" + route + "-open")
+
+        def opener(rows, *, pinned=None):
+            proven = article(rows)
+            if (not proven or pinned is not None and proven != pinned or
+                    [action[3] for action in proven[1]] != [action[3] for action in initial_article[1]]):
+                return None
+            path, owner, role, action_name = proven[1][index]
+            matches = [row for row in journey.controls(rows, action_name, journey.BUTTONS)
+                       if journey.indexed_path(row) == path and row.get("native_owner") == owner and row["role"] == role]
+            return matches[0] if len(matches) == 1 else None
+
+        opening = "today-" + route + "-open"
+        returning = "today-" + route + "-return"
+        pinned_article = initial_article
+        journey.press(window, template, journey.BUTTONS, opening, lambda rows: opener(rows, pinned=pinned_article))
+
+        def loaded(rows):
+            pair = current_shelves(rows)
+            if not pair or any(node["role"] != "heading"
+                               for action in (journey.ASSESS, journey.PREPARE)
+                               for node in journey.browser_action_rows(rows, action, visible_only=True)):
+                return None
+            return destination(rows, pair[0], delivery.stamp, delivery.receipt_id, route, journey)
+
+        arrived = window.wait(loaded, opening)
+        accepted = loaded(arrived)
+        require(accepted is not None, opening)
+        mark(route + "-opened")
+        back_binding = accepted[1]
+
+        def back_control(rows):
+            ready = loaded(rows)
+            return ready[0] if ready and ready[1] == back_binding else None
+
+        journey.press(window, name, journey.BUTTONS, returning, back_control)
+        returned = window.wait(lambda rows: journey.focused_owner(rows, opener(rows), window.client()), returning)
+        initial_article = article(returned)
+        require(initial_article is not None, returning)
+        mark(route + "-returned")
+
+
 def prove_return(desktop, home, workspace, receipt, journey):
     steps = receipt["observations"]
     with journey.visit(desktop, receipt, "first") as window:
@@ -164,14 +314,17 @@ def prove_return(desktop, home, workspace, receipt, journey):
             steps.append("linked-to-earlier-goal")
         verify_local_closed(workspace, goals, delivery, linked=True, expected=original)
         steps.append("only-owner-changed")
+        protected = protected_application_state(workspace)
         with journey.visit(desktop, receipt, "fourth") as window:
             journey.later_goal_empty(window)
             steps.append("newer-goal-empty")
             journey.earlier_goal(window)
             journey.reopen_original_listing(window, delivery.stamp, local_diagnostics=True)
             steps.append("original-listing-reopened")
+            open_saved_readers(window, delivery, steps.append, journey)
         require(len(set(desktop.past_processes)) == len(desktop.past_processes) == 4, "window-identity")
         verify_local_closed(workspace, goals, delivery, linked=True, expected=original)
+        require(protected_application_state(workspace) == protected, "local-listing-protected-drift")
         steps.append("original-records-unchanged")
     steps.append("pairing-removed")
 

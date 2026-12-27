@@ -15,7 +15,7 @@ import uuid
 from installed_firefox_listing import ObservedListing, capture
 from installed_inbox_check import CheckFailure, account_preflight, command, require
 from installed_inbox_receipts import (
-    GOAL, HOST_TIMEOUT, INBOX, MAX_FRAME, ORIGIN, OTHER_GOAL, VerificationError,
+    GOAL, HOST_TIMEOUT, INBOX, MAX_DATABASE, MAX_FRAME, ORIGIN, OTHER_GOAL, VerificationError,
     absent, canonical, cold_db, decode, decode_frame, empty_optional_store, header,
     instant, no_inbox, operation_id, owned_file, private_directory, retained_goals, rows, sha,
 )
@@ -25,6 +25,7 @@ LOCAL_FAILURES = frozenset({
     'local-listing-scope', 'local-listing-preexisting', 'local-listing-registration',
     'local-listing-cleanup', 'local-listing-send-spent', 'local-listing-submit',
     'local-listing-status', 'local-listing-records', 'local-listing-record-drift',
+    'local-listing-protected-drift',
 })
 PRODUCT_REVISION = '9ad59a9a8096bb68375f125e82878dae915fe491'
 HOST_NAME = 'com.ejupilabs.kareero.listing'
@@ -33,6 +34,7 @@ EFFECT_STORES = (
     'application-packets.sqlite3', 'application-actions.sqlite3', 'application-followup.sqlite3',
     'campaign-document-packets.sqlite3', 'campaign-reviewed-materials.sqlite3', 'campaigns.sqlite3',
     'career-documents.sqlite3', 'prior-application-reports.sqlite3', 'manual-listings.sqlite3',
+    'goal-vacancies.sqlite3', 'career-profile.sqlite3',
 )
 
 
@@ -355,6 +357,30 @@ def _retained(db, delivery, goal):
     ]), reason)
     require(rows(db, 'SELECT receipt,payload,goal_id FROM listings', 1) == [(delivery.receipt_id, payload, goal)], reason)
     return ObservedListing(delivery.receipt_id, sha(canonical([operations, exchanges])))
+
+
+def protected_application_state(workspace):
+    """Compare the exact closed effect stores, including present-but-empty stores."""
+    reason = 'local-listing-protected-drift'
+    try:
+        witness = _directories((workspace,))
+        protected = []
+        for name in EFFECT_STORES:
+            empty_optional_store(workspace, name)
+            path = workspace / name
+            if absent(path):
+                protected.append((name, None))
+            else:
+                before = _ident(path.lstat())
+                raw = owned_file(path, MAX_DATABASE, 0o600)
+                require(_ident(path.lstat()) == before, reason)
+                protected.append((name, (before, sha(raw))))
+            require(all(absent(workspace / (name + suffix)) for suffix in ('-wal', '-shm', '-journal')), reason)
+        require(_directories((workspace,)) == witness and absent(workspace / 'application-history-recovery')
+                and absent(workspace / 'application-exports'), reason)
+        return tuple(protected)
+    except (OSError, VerificationError):
+        raise CheckFailure(reason) from None
 
 
 def verify_local_closed(workspace, goals=None, delivery=None, *, linked=False, expected=None):

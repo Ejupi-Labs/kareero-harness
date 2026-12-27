@@ -10,6 +10,7 @@ from unittest.mock import Mock, call, patch
 
 import installed_inbox_check as installed
 import local_desktop as local
+from test_today_journey import ACTION, STAMP, row
 
 with patch.dict(sys.modules, {"pyatspi": ModuleType("pyatspi"),
                               "gi.repository": SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))}):
@@ -92,6 +93,21 @@ class ReceiverVisit(unittest.TestCase):
                        reason="today-manual-shelf-guidance-arbitrary")
         self.assertIsNone(local.validate(unknown, PINS, 0))
 
+    def test_read_only_destination_refusals_only_match_their_exact_prefix(self):
+        completed = self.completed()
+        for prior, reason in (
+            ("original-listing-reopened", "today-assessment-open"),
+            ("assessment-opened", "today-assessment-return"),
+            ("assessment-returned", "today-packet-open"),
+            ("packet-opened", "today-packet-return"),
+        ):
+            with self.subTest(reason=reason):
+                boundary = local.STEPS.index(prior) + 1
+                failed = dict(completed, observations=list(local.STEPS[:boundary]), outcome="FAIL", reason=reason)
+                self.assertEqual(local.validate(failed, PINS, 0), failed)
+                for crossed in (boundary - 1, boundary + 1):
+                    self.assertIsNone(local.validate(dict(failed, observations=list(local.STEPS[:crossed])), PINS, 0))
+
     def test_original_delivery_and_distinct_goals_survive_four_processes(self):
         desktop = Mock(past_processes={1, 2, 3, 4})
         windows = [Mock(viewport={"width": 960, "height": 700}) for _ in range(4)]
@@ -122,7 +138,13 @@ class ReceiverVisit(unittest.TestCase):
                 "earlier_goal", "reopen_original_listing")}
             stack.enter_context(patch.object(local, "paired_local", paired))
             stack.enter_context(patch.object(local, "verify_local_closed", verify))
+            protected = stack.enter_context(patch.object(local, "protected_application_state", return_value=()))
+            readers = stack.enter_context(patch.object(local, "open_saved_readers", side_effect=lambda window, item, mark,
+                reader: [mark(step) for step in local.STEPS[22:26]]))
             local.prove_return(desktop, Path("home"), Path("data"), value, journey)
+        self.assertEqual(protected.call_args_list, [call(Path("data")), call(Path("data"))])
+        self.assertEqual(readers.call_count, 1)
+        self.assertEqual(readers.call_args.args[:2], (windows[3], delivery))
         self.assertEqual(value["observations"], list(local.STEPS[:-1]))
         self.assertEqual(value["recordsSha256"], original.records_sha256)
         self.assertEqual(verify.call_args_list, [call(Path("data")), call(Path("data"), goals, delivery),
@@ -153,3 +175,102 @@ class ReceiverVisit(unittest.TestCase):
         self.assertIs(failed.exception, error)
         self.assertEqual(value["cleanupOwners"], ["pairing"])
         self.assertIs(value["cleanupIncomplete"], True)
+
+
+class ReaderControls(unittest.TestCase):
+    receipt = "22222222-2222-4222-8222-222222222222"
+    browser = row("Browser", "toggle button", path=(0, 0), native_owner="browser")
+
+    def destination(self, route):
+        assess = route == "assessment"
+        rows = [self.browser, row("", "section", path=(0, 1), native_owner=route),
+                row("Assess for this goal" if assess else "Application packet", "heading", path=(0, 1, 0)),
+                row("Back to vacancy" if assess else "Back to listing", "push button",
+                    ACTION, path=(0, 1, 1), native_button=route)]
+        if assess:
+            rows.extend([row("Original posting for this assessment", "heading", path=(0, 1, 2)),
+                         row("", "description list", path=(0, 1, 3))])
+            for i, (term, value) in enumerate((
+                ("Goal", journey.GOAL), ("Vacancy", journey.TITLE), ("Employer", journey.EMPLOYER),
+                ("Browser source", "odoo-recruitment"), ("Original listing", journey.ADDRESS),
+                ("Read in the browser", STAMP),
+            )):
+                rows.extend((row(term, "term", path=(0, 1, 3, 2*i)),
+                             row(value, "definition", path=(0, 1, 3, 2*i+1))))
+        else:
+            rows.extend(row(value, role, path=(0, 1, index)) for index, (value, role) in enumerate((
+                (journey.GOAL + " · Browser", "paragraph"), (journey.TITLE, "heading"),
+                (journey.EMPLOYER + " · Captured " + STAMP, "paragraph"),
+                ("Receipt " + self.receipt, "paragraph")), 2))
+        return rows
+
+    def test_exact_destination_refuses_missing_or_crossed_evidence(self):
+        for route in ("assessment", "packet"):
+            with self.subTest(route=route):
+                rows = self.destination(route)
+                prove = lambda evidence: local.destination(evidence, self.browser, STAMP, self.receipt, route, journey)
+                self.assertIs(prove(rows)[0], rows[3])
+                self.assertIsNone(prove(rows[:-1]))
+                self.assertIsNone(prove([*rows[:-1], {**rows[-1], "path": (2, 0)}]))
+                changed = {"text": "Other original"} if route == "assessment" else {"name": "Receipt wrong"}
+                self.assertIsNone(prove([*rows[:-1], {**rows[-1], **changed}]))
+
+    def test_both_returns_reacquire_exact_action_and_stop_on_wrong_focus(self):
+        def listing(generation, focused=None):
+            return [self.browser, *(row(
+                label + " for fixture", "push button",
+                ACTION | ({"FOCUSED"} if label == focused else set()),
+                path=(0, 2, i), native_button=(generation, i), native_owner=(generation, i))
+                for i, label in enumerate((journey.ASSESS, journey.PREPARE)))]
+
+        def evidence(rows, *_args, **_kwargs):
+            return ((0, 2), tuple((node["path"], node["native_owner"], node["role"], node["name"])
+                                  for node in rows[1:])) if len(rows) == 3 else None
+
+        for wrong in ("", "assessment", "packet"):
+            with self.subTest(wrong=wrong), ExitStack() as stack:
+                frames = [listing(0), self.destination("assessment"),
+                          listing(1, journey.PREPARE if wrong == "assessment" else journey.ASSESS),
+                          self.destination("packet"),
+                          listing(2, journey.ASSESS if wrong == "packet" else journey.PREPARE)]
+                window = Mock()
+                window.client.return_value = (0, 0, 960, 700)
+                progress = 0
+
+                def focus(name, roles, reason):
+                    node, = journey.controls(frames[progress], name, roles)
+                    for candidate in frames[progress][1:]:
+                        candidate["states"] = candidate["states"] - {"FOCUSED"}
+                    node["states"] |= {"FOCUSED"}
+                    return node
+
+                def key(name, reason, *, before_dispatch):
+                    nonlocal progress
+                    self.assertEqual(name, "Return")
+                    before_dispatch()
+                    progress += 1
+
+                def wait(predicate, reason):
+                    installed.require(predicate(frames[progress]), reason)
+                    return frames[progress]
+
+                window.focus.side_effect, window.key.side_effect, window.wait.side_effect = focus, key, wait
+                window.snapshot.side_effect = lambda: frames[progress]
+                for name, result in (
+                    ("goal_shelves", (self.browser, object())), ("shelf_bindings", ("stable",)),
+                    ("disclosure_state", "open"), ("manual_guidance", True), ("odoo_listing_ready", True),
+                ):
+                    stack.enter_context(patch.object(journey, name, return_value=result))
+                stack.enter_context(patch.object(journey, "evidence_binding", side_effect=evidence))
+                mark = Mock()
+                invoke = lambda: local.open_saved_readers(window, SimpleNamespace(
+                    stamp=STAMP, receipt_id=self.receipt), mark, journey)
+                if wrong:
+                    with self.assertRaises(installed.CheckFailure) as failure:
+                        invoke()
+                    self.assertEqual(failure.exception.reason, f"today-{wrong}-return")
+                    self.assertEqual(progress, 2 if wrong == "assessment" else 4)
+                else:
+                    invoke()
+                    self.assertEqual(progress, 4)
+                    self.assertEqual(mark.call_args_list, [call(label) for label in local.STEPS[22:26]])

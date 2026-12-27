@@ -51,6 +51,26 @@ def database(delivery, owner=None):
 
 
 class LocalListingControls(unittest.TestCase):
+    def test_new_or_changed_protected_stores_are_not_unchanged(self):
+        for name in ("goal-vacancies.sqlite3", "career-profile.sqlite3"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                baseline = local.protected_application_state(root)
+                path = root / name
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("CREATE TABLE protected (entry TEXT)")
+                    db.commit()
+                path.chmod(0o600)
+                created = local.protected_application_state(root)
+                self.assertNotEqual(created, baseline)
+                self.assertEqual(local.protected_application_state(root), created)
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("INSERT INTO protected VALUES ('synthetic')")
+                    db.commit()
+                with self.assertRaises(CheckFailure) as failure:
+                    local.protected_application_state(root)
+                self.assertEqual(failure.exception.reason, "local-listing-protected-drift")
+
     def deliver(self, reply=answer):
         with patch.object(local, '_stamp', return_value=STAMP), patch.object(local, '_exchange', side_effect=lambda _host, request: reply(request)) as exchange:
             delivery = local._deliver(Path('/synthetic/receiver'), lambda: None)
