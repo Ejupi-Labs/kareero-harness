@@ -1291,8 +1291,11 @@ class FirstReaderConfirmation(unittest.TestCase):
                     return False
                 registered.append(kind)
                 if fault == 'stale':
+                    # An earlier focus event is queued, but the live packet still owns the button.
                     project(reader(packet))
-                    queued.append(lambda: emit(native['confirmed']))
+                    previous_status = native['confirmed']
+                    project(packet_tree)
+                    queued.append(lambda: emit(previous_status))
                 if fault in registration_changes:
                     def replace_during_drain():
                         log.append('changed-during-registration')
