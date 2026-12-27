@@ -47,7 +47,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     campaignWordCopyEnabled();
   const active = () => retained() && !doc.hidden && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
   const selectedLetter = () => include.checked ? letterIndex : null;
-  let letterIndex: number | null = null, ready = false;
+  let letterIndex: number | null = null, ready = false, reviewing = false;
   let request: FolderRequest | undefined;
   let feedback: { letter: number | null; message: string; uncertain: boolean } | undefined;
   let press: FolderPress | undefined;
@@ -62,8 +62,15 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     const node = doc.createElement('button');
     node.type = 'button'; node.className = 'button button-secondary';
     node.dataset.packetCvAction = key; node.textContent = text;
+    const available = () => active() && node.getAttribute('aria-disabled') !== 'true';
+    let pressedWhileUnavailable = false;
+    node.addEventListener('pointerdown', event => {
+      if (event.button === 0) pressedWhileUnavailable = !available();
+    });
+    node.addEventListener('pointercancel', () => { pressedWhileUnavailable = false; });
     node.onclick = event => {
-      if (!active() || event.detail > 1 || node.getAttribute('aria-disabled') === 'true') return;
+      if (event.detail > 0 && pressedWhileUnavailable) return;
+      if (!available() || event.detail > 1) return;
       activate(node, event);
     };
     return node;
@@ -71,6 +78,13 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   const save = button('Choose folder and save', 'word-copy-save', activateFolder);
   const check = button('Check saved copy', 'word-copy-check', activateFolder);
   const back = button('Back to saved CV', 'word-copy-back', () => close(true));
+  const retry = button('Check original files again', 'word-copy-originals', () => {
+    if (!retry.isConnected || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return;
+    void reviewFiles();
+  });
+  retry.onkeydown = event => {
+    if (event.repeat && physicalActivation(event)) event.preventDefault();
+  };
 
   function close(restore: boolean) {
     const ownsFocus = restore && active() && doc.hasFocus() && doc.activeElement === back;
@@ -254,7 +268,8 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   letterFile.textContent = 'Cover letter.docx';
   files.append(cvFile, letterFile);
   status.setAttribute('role', 'status');
-  status.textContent = 'Checking the original Word files…';
+  status.id = heading.id + '-status';
+  retry.setAttribute('aria-describedby', status.id);
   controls.className = 'packet-cv-actions'; controls.append(save, check, back);
   panel.append(heading, paragraph(review.draft.source.listingTitle),
     paragraph('Packet version ' + packetVersion),
@@ -269,22 +284,40 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     revealSavedCvControl(heading);
   }
 
+  function unavailableOriginals() {
+    if (!retained()) return;
+    if (!retry.isConnected) panel.insertBefore(retry, label);
+    retry.setAttribute('aria-disabled', 'false');
+    status.textContent = 'The original Word files could not be verified. No copy was made.';
+  }
+
   async function reviewFiles() {
+    if (reviewing || ready || !active()) return;
+    reviewing = true;
+    const recovering = retry.isConnected;
+    retry.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Checking the original Word files…';
     try {
+      // Each attempt has its own deadline. A late reply cannot resolve a later attempt.
       const result = await boundedReply(() => service.review(original), { state: 'unavailable' });
       if (!retained()) return;
-      if (result.state !== 'ready') { status.textContent = 'The original Word files could not be verified.'; return; }
+      if (result.state !== 'ready') { unavailableOriginals(); return; }
       letterIndex = result.letterIndex;
+      include.checked = false;
       if (letterIndex !== null) {
         const letter = reference.packet.binding.members[letterIndex];
         label.append(include, doc.createTextNode(' Include my cover letter · ' + letter.filename + ' · Version ' + letter.fileVersionId));
         label.hidden = false;
       }
       ready = true;
-      status.textContent = '';
       updateControls();
+      // Keep the disabled action in place so the following controls do not move on focus.
+      if (recovering) retry.tabIndex = -1;
+      status.textContent = recovering ? 'Original Word files verified. No copy was made.' : '';
     } catch {
-      if (retained()) status.textContent = 'The original Word files could not be verified.';
+      unavailableOriginals();
+    } finally {
+      reviewing = false;
     }
   }
   if (active()) void reviewFiles();

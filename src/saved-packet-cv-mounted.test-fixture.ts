@@ -7,6 +7,7 @@ import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaig
 import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import type { CampaignShortlist } from './campaign-shortlist';
 import { isGoal, type Goal, type GoalAdapter, type Invoke } from './local-goals';
+import type { ApplicationDelivery } from './application-delivery';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 
 const packetRead = 'read_saved_campaign_packet_cv';
@@ -32,8 +33,8 @@ export function bindingFor({ reference, review }: ConfirmedPacketCv, root = revi
 }
 
 export function mountSavedPacketFixture(disposals: Array<() => void>, {
-  enabled = true, data = savedPacketCvFixture(), wordCopy,
-}: { enabled?: boolean; data?: ReturnType<typeof savedPacketCvFixture>; wordCopy?: Invoke } = {}) {
+  enabled = true, data = savedPacketCvFixture(), wordCopy, applicationDelivery,
+}: { enabled?: boolean; data?: ReturnType<typeof savedPacketCvFixture>; wordCopy?: Invoke; applicationDelivery?: ApplicationDelivery } = {}) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: enabled });
   const { packet, review, confirmed, matched, earlier } = data;
   const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00.000Z' };
@@ -116,7 +117,7 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
       controller.mount(root); disposals.push(controller.dispose);
     } else {
       const app = mountApp(root, { adapter, retainedInvoke: retained, readCampaignShortlist: shortlist,
-        careerDocumentsInvoke: call, entrance: false, readAgentChoices: async () => ({ models: [], accounts: [] }),
+        careerDocumentsInvoke: call, applicationDelivery, entrance: false, readAgentChoices: async () => ({ models: [], accounts: [] }),
         agentAdapter: createAgentAdapter(async name => {
           if (name === 'get_goal_agent_session') return session;
           throw new Error('Unexpected Agent request');

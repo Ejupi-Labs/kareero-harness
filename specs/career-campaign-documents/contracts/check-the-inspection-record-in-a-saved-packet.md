@@ -21,3 +21,29 @@ After checking a saved Word CV in an earlier packet, a person must be able to di
 Retain the closed native shape, original binding, packet ownership and retirement checks. Reject an extra field, different binding or unknown response as unconfirmed. A reply received after leaving the packet cannot become feedback on another one. Keep the existing unavailable-file behavior. No setup, initiation, conversion, page claim, approval, export or delivery may result from this read.
 
 Exercise a real mounted packet from both entries with an exact response, rejected payloads, a subsequent deliberate read and a delayed reply after departure. Require the original operation, no extra command, correct status, and separate unchanged reserved and uninspected results. Keep installed Word copying and native publication as distinct checks.
+
+## Open the receipt for the exact saved version
+
+After checking a Word CV in an earlier application, I need a direct path to the saved receipt where I can review the setup choice. I may have saved another CV with the same name or identical content. In Direct and the person-operated Agent Documents, show **Open this saved CV receipt** only after a current **Setup available** result with an available History reader. Keep the existing filename, version, inspection status and packet choices. A Check alone never opens anything.
+
+### Resolve the original under a new read
+
+On a deliberate activation, retain the original goal and ordered packet member. Read the complete frozen packet and original file again before and after the History lookup. Require exact agreement both times. Ask the existing History adapter for the single original operation in that goal, including its validated section root where needed. Refuse missing, held, unavailable, multiple, paginated, altered or ambiguous results. Compare the entire original material, retained document and operation. For a section edit, compare the packet projection only after the normal History validation of the whole lineage, including omitted sections. A filename, matching bytes, a matching version or the latest row alone never suffice.
+
+Use a fresh History receipt selection for this exact review. Keep it independent of the retired Check selection. Do not copy any inspection proof, setup choice or send permission. Keep the existing inspection and navigation gates. An unconfirmed original retires the original actions under the existing rules. A History-only failure leaves the reader usable with a brief explanation and a deliberate retry. Preserve the existing deadline, interruption and held-input rules. Retire a late or unused selection. Changed focus, selection, reading position, navigation, another goal or disposal supersedes a pending transition without stealing the reading place.
+
+### Read and return
+
+Open a distinct **Saved CV receipt** view labelled **Document review history**, with the original filename and version, **Back to saved CV** and the standard receipt control. Move focus to the new heading. Keep packet actions unavailable there. Navigation never checks or prepares setup automatically. Only separate deliberate receipt actions can confirm the file, check again, prepare setup and confirm setup under the receipt's existing rules. Offer no draft editing, page generation, export, approval, provider or delivery action in this view. Close and retire the receipt on return or departure. Return to the same original and restore its reading position while owned. The receipt opener expires on return, so focus **Check inspection record** in that same reader. Do not treat the previous setup result as current after leaving the receipt. Explain how to check again. A later interaction takes precedence over deferred positioning.
+
+### Evidence
+
+Start with failing adapter and mounted controls for both entries. Exercise the exact operation, section projections, duplicate and changed versions, missing or conflicting rows, a changed packet on either side of the lookup, disabled navigation, held input, supersession, timeout, disposal, return and repeat visits. Count the reads and prove that navigation has no side effects. Include the existing receipt and packet suites, type checking and production build. Check the installed compact and ordinary keyboard and pointer journeys, focus and speech separately. Preserve the earlier export and installed inspection gates.
+
+### Keep the entire packet out of the receipt
+
+The receipt takes the place of the packet in the same workspace. Use its own page heading, filename, version, standard file control and return. While open, exclude the whole previous packet surface from display, accessibility navigation and keyboard and pointer interaction. This includes the original reader opener, saved-file and role choices, prior review links, navigation and application channel actions. Preserve their existing selection and availability for return. Do not disable independent workspace navigation.
+
+Check the same live goal, exact review, member and opener association while the packet is suspended. Reject stale or detached callbacks and reject packet actions even if invoked through retained controls. Back retires the receipt, removes its surface, restores the same packet and returns to **Check inspection record**. A departure or disposal during a pending receipt check or setup preparation must never confirm a setup, trigger a delivery action, revive a view or move later focus.
+
+Verify both entries, available delivery callbacks and retained hidden controls as well as a delayed receipt reply. Check keyboard traversal and the original focus outline separately on a running desktop.

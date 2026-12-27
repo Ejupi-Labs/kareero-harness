@@ -128,6 +128,57 @@ it.each(['reviewed', 'panta'] as const)('does not expose the passive reader on %
   expect(readers(data.host)).toHaveLength(0); expect(data.call.mock.calls.some(([name]) => name === read)).toBe(false);
 });
 
+it.each(['reply', 'deadline', 'selected progress', 'second attempt'] as const)(
+  'ends the superseded saved CV check before a delayed browser event on %s', async ending => {
+    const wait = deferred(), retry = ending === 'second attempt';
+    let reads = 0;
+    const data = mount(name => {
+      if (name !== read) return;
+      reads++;
+      if (retry && reads === 1) return { state: 'unavailable', reason: 'file_unconfirmed' };
+      if (reads === (retry ? 2 : 1)) return wait.response;
+    });
+    await flush(); press(action(data.host, 'View saved packet')); await flush();
+    const opener = readers(data.host)[1];
+    if (retry) { press(opener); await flush(); }
+    const chosen = retry ? action(data.host, 'Read saved CV again')! : opener;
+    if (ending === 'deadline') vi.useFakeTimers();
+    chosen.focus();
+    chosen.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    chosen.click();
+    chosen.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+    await flush();
+    const status = data.host.querySelector<HTMLElement>('[data-saved-packet-cv-reader] .feedback')!;
+    const checking = 'Checking the original saved CV…';
+    expect(status.textContent).toBe(checking);
+    const scroller = document.scrollingElement ?? document.documentElement;
+    const top = scroller.scrollTop, selection = document.getSelection()!;
+    const count = data.call.mock.calls.length;
+    try {
+      // The DOM can already expose the new position or range when the read
+      // ends, even before scroll or selectionchange has reached the listener.
+      if (ending === 'selected progress') selection.selectAllChildren(status);
+      else scroller.scrollTop = top + 81;
+      if (ending === 'deadline') await vi.advanceTimersByTimeAsync(10_000);
+      wait.deliver(data.confirmed); await flush();
+      expect(data.call).toHaveBeenCalledTimes(count);
+      expect(document.activeElement).toBe(chosen);
+      expect(action(data.host, 'Compare saved text')).toBeUndefined();
+      if (ending === 'selected progress') {
+        expect(selection.toString()).toBe(checking);
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      } else expect(scroller.scrollTop).toBe(top + 81);
+      expect(status.textContent).toBe(retry ? 'Choose Read saved CV again.' : 'To retry, choose Read saved CV.');
+      expect(document.activeElement).toBe(chosen);
+      expect(data.call).toHaveBeenCalledTimes(count);
+      press(chosen); await flush();
+      expect(reads).toBe(retry ? 3 : 2);
+      expect(status.textContent).toContain('Original saved CV confirmed.');
+      expect(document.activeElement).toBe(status);
+    } finally { selection.removeAllRanges(); scroller.scrollTop = top; }
+  });
+
 it.each(['read', 'compare'] as const)('ends the pending %s message on departure and allows a fresh deliberate read', async stage => {
   const wait = deferred(); let attempts = 0;
   const data = mount(command => command === (stage === 'read' ? read : compare) && ++attempts === 1 ? wait.response : undefined);

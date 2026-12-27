@@ -40,6 +40,7 @@ it.each(['Direct', 'Agent'] as const)('saves the original Word files explicitly 
     expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false');
     return current!;
   });
+  expect(f.button('Check original files again')).toBeUndefined();
   expect(panel.textContent).toContain(data.review.draft.source.listingTitle);
   expect(panel.textContent).toContain(data.review.document.fileVersionId);
   expect(panel.textContent).toContain('Kareero application ' + data.packet.operation.packetVersionId);
@@ -414,4 +415,147 @@ it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leak
     call.mockResolvedValue(payload);
     expect(await service.finish(confirmed, null, 'save', ticket)).toEqual({ state: 'unconfirmed' });
   }
+});
+
+it.each(['Direct', 'Agent'] as const)('rechecks the same original explicitly from %s before choosing a folder', async route => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let count = 0, release!: (value: unknown) => void;
+  const wordCopy = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === review) {
+      count++;
+      if (count === 1) return { state: 'ready', reference: { ...reference, memberIndex: 99 }, letterIndex: 1 };
+      return new Promise(resolve => { release = resolve; });
+    }
+    if (command === choose) return { state: 'chosen', ...input, ticket };
+    return { state: 'saved', reference, letterIndex: input.letterIndex, action: input.action };
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open(route); await f.press(offer);
+  const retry = await vi.waitFor(() => {
+    const control = f.button('Check original files again');
+    expect(control).toBeTruthy();
+    return control!;
+  });
+  const panel = f.root.querySelector<HTMLElement>('[data-packet-word-copy]')!;
+  expect(panel.textContent).toMatch(/original.*could not be verified/i);
+  expect(panel.textContent).toMatch(/no copy was made|no files were changed/i);
+  expect(f.button(save)?.getAttribute('aria-disabled')).toBe('true');
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
+  expect([...panel.querySelectorAll('button')].indexOf(retry)).toBeLessThan([...panel.querySelectorAll('button')].indexOf(f.button(save)!));
+  expect(wordCopy.mock.calls).toEqual([[review, { input: { reference } }]]);
+  retry.focus(); retry.click(); retry.click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(wordCopy.mock.calls).toEqual([[review, { input: { reference } }], [review, { input: { reference } }]]);
+  release({ state: 'ready', reference, letterIndex: 1 });
+  await vi.waitFor(() => expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false'));
+  expect(document.activeElement).toBe(retry);
+  expect(retry.isConnected).toBe(true);
+  expect(retry.getAttribute('aria-disabled')).toBe('true');
+  const letter = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  expect(letter.checked).toBe(false);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+  await f.press(save);
+  await vi.waitFor(() => expect(panel.textContent).toContain('Word copy saved'));
+  expect(wordCopy.mock.calls.slice(-2)).toEqual([[choose, { input: { reference, letterIndex: null, action: 'save' } }],
+    [finish, { input: { reference, letterIndex: null, action: 'save', ticket } }]]);
+});
+
+it('ignores a timed-out original review even if it arrives during the explicit recheck', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  const releases: Array<(value: unknown) => void> = [];
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) return new Promise(resolve => { releases.push(resolve); });
+    throw new Error('Review recovery cannot open a folder');
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  vi.useFakeTimers();
+  await f.press(offer);
+  expect(releases).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const retry = f.button('Check original files again')!;
+  expect(retry).toBeTruthy();
+  retry.focus(); retry.click(); retry.click();
+  expect(releases).toHaveLength(2);
+  releases[0]({ state: 'ready', reference, letterIndex: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
+  expect(f.button(save)?.getAttribute('aria-disabled')).toBe('true');
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+  releases[1]({ state: 'ready', reference, letterIndex: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('false');
+  expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false');
+  expect(document.activeElement).toBe(retry);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+});
+
+it.each(['Back', 'changed owner'] as const)('cannot revive the recheck after %s', async departure => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release!: (value: unknown) => void, count = 0;
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command !== review) throw new Error('No destination action is permitted');
+    if (++count === 1) return { state: 'unavailable' };
+    return new Promise(resolve => { release = resolve; });
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open(); await f.press(offer);
+  await f.press('Check original files again');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  if (departure === 'Back') await f.press(back);
+  else Object.defineProperty(window, '__KAREERO_CAMPAIGN_WORD_COPY__', { configurable: true, value: false });
+  release({ state: 'ready', reference, letterIndex: 1 });
+  await Promise.resolve(); await Promise.resolve();
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+  expect(f.button(save)?.getAttribute('aria-disabled')).not.toBe('false');
+  if (departure === 'Back') expect(f.root.querySelector('[data-packet-word-copy]')).toBeNull();
+});
+
+it.each([save, check])('requires a new pointer press on %s after checking the original', async name => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let reviews = 0, release!: (value: unknown) => void;
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) {
+      if (++reviews === 1) return { state: 'unavailable' };
+      return new Promise(resolve => { release = resolve; });
+    }
+    if (command === choose) return { state: 'cancelled' };
+    throw new Error('No copy should be made');
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  const retry = await f.press('Check original files again');
+  const target = f.button(name)!;
+  const pointer = (kind: string) => target.dispatchEvent(new MouseEvent(kind, {
+    bubbles: true, cancelable: true, button: 0, detail: 1,
+  }));
+  expect(target.getAttribute('aria-disabled')).toBe('true');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  pointer('pointerdown');
+  target.focus();
+  release({ state: 'ready', reference, letterIndex: 1 });
+  await vi.waitFor(() => expect(target.getAttribute('aria-disabled')).toBe('false'));
+  pointer('pointerup');
+  pointer('click');
+  expect(document.activeElement).toBe(target);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
+  const letter = f.root.querySelector<HTMLInputElement>('[data-packet-word-copy] input[type=checkbox]')!;
+  for (const control of [letter, f.button(save)!, f.button(check)!]) {
+    control.focus();
+    expect(retry.isConnected).toBe(true);
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    expect(retry.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  pointer('pointerdown');
+  target.focus();
+  pointer('pointerup');
+  pointer('click');
+  await vi.waitFor(() => expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review, choose]));
+  expect(wordCopy.mock.calls[2][1]).toEqual({ input: { reference, letterIndex: null, action: name === save ? 'save' : 'check' } });
 });

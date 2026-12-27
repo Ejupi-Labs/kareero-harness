@@ -2654,7 +2654,7 @@ class OriginalDraftArrival(unittest.TestCase):
 
     def test_save_a_structural_failure_is_final_and_labels_the_failed_read(self):
         for origin, detail in (('editor', 'editor'), ('section', 'file-section'), ('heading', 'file-heading'),
-                               ('children', 'children'), ('recheck', 'recheck')):
+                               ('children', 'children-child-read'), ('recheck', 'recheck')):
             with self.subTest(origin=origin):
                 fixture = self.save_fixture()
                 failed = []
@@ -2696,6 +2696,87 @@ class OriginalDraftArrival(unittest.TestCase):
                 self.assertEqual(fixture.journey.snapshot.call_count, 1)
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_original_save_reports_the_first_unverified_child_in_each_read(self):
+        def unreadable():
+            raise RuntimeError('private accessible error')
+
+        cases = (
+            ('children-count-invalid', 'count', lambda: None),
+            ('signal', 'text-probe-count', lambda: None),
+            ('children-count-read', 'count', unreadable),
+            ('children-count-changed', 'changed-count', lambda: 2),
+            ('children-child-missing', 'getChildAtIndex', lambda: None),
+            ('children-child-read', 'getChildAtIndex', unreadable),
+            ('children-edge-stale', 'get_parent', lambda: None),
+            ('children-edge-stale', 'get_index_in_parent', lambda: 1),
+            ('children-edge-read', 'get_parent', unreadable),
+            ('children-role-invalid', 'getRoleName', lambda: 'document web'),
+            ('children-role-read', 'getRoleName', unreadable),
+            ('children-state-invalid', 'getState', lambda: None),
+            ('children-state-invalid', 'getState', lambda: SimpleNamespace(contains=lambda state: state == 'DEFUNCT')),
+            ('children-state-read', 'getState', unreadable),
+            ('children-presentation-read', 'name', unreadable),
+        )
+        for read in ('pending', 'presentation'):
+            for detail, operation, damaged in cases:
+                with self.subTest(read=read, detail=detail, operation=operation):
+                    fixture = self.save_fixture()
+                    reads = []
+                    counts = []
+
+                    def fault():
+                        reads.append(operation)
+                        return damaged()
+
+                    class Branch(ArrivalNode):
+                        @property
+                        def childCount(self):
+                            counts.append(True)
+                            if operation in ('count', 'text-probe-count') and len(counts) == 1:
+                                return fault()
+                            if operation == 'changed-count' and len(counts) == 2:
+                                return fault()
+                            return super().childCount
+
+                    class Result(ArrivalNode):
+                        @property
+                        def name(self):
+                            if operation == 'name' and not reads:
+                                return fault()
+                            return self.saved_name
+
+                        @name.setter
+                        def name(self, value):
+                            self.saved_name = value
+
+                    def save(_):
+                        section = self.replace_section(fixture)
+                        role = 'section' if operation == 'text-probe-count' else 'grouping'
+                        branch = Branch(role, parent=section)
+                        child = Result('paragraph', 'Saving this file', branch)
+                        if operation not in ('count', 'changed-count', 'name', 'text-probe-count'):
+                            target = branch if operation == 'getChildAtIndex' else child
+                            original = getattr(target, operation)
+
+                            def read_value(*args):
+                                return fault() if not reads else original(*args)
+
+                            setattr(target, operation, read_value)
+                        if read == 'presentation':
+                            complete = ArrivalNode(
+                                'grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                section)
+                            self.event(fixture, complete, 'object:state-changed:showing')
+
+                    fixture.journey.key.side_effect = save
+                    with (self.clock(), self.assertRaisesRegex(
+                            cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
+                        self.activate(fixture, 'save')
+                    self.assertEqual(reads, [operation])
+                    fixture.journey.snapshot.assert_called_once_with()
+                    fixture.journey.key.assert_called_once_with('Return')
+                    self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
     def test_reads_a_new_editor_in_the_original_slot_without_a_notification(self):
         fixture = self.fixture()
@@ -3851,6 +3932,344 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.activate.assert_not_called()
                 fixture.journey.mark.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
+class InitialWordInputDiagnostics(unittest.TestCase):
+    def test_exact_input_step_attribution_keeps_the_original_operations(self):
+        class Recorder:
+            def __init__(self):
+                self.input_tree_step = None
+                self.calls = []
+            def __getattr__(self, name):
+                def record(*args, **kwargs):
+                    self.calls.append((name, args, kwargs, self.input_tree_step))
+                return record
+
+        def run(word_copy):
+            actor = Recorder()
+            def profile(journey, words, source, caption):
+                journey.calls.append(('profile_read', (words, source, caption), {}, journey.input_tree_step))
+            with (patch.object(cv, 'read_profile_source', side_effect=profile),
+                  patch.object(cv, 'read_saved_profile_fact', side_effect=profile)):
+                if word_copy:
+                    cv.create_inputs(actor, word_copy=True)
+                else:
+                    cv.create_inputs(actor)
+            self.assertIsNone(actor.input_tree_step)
+            return actor.calls
+
+        ordinary, checked = run(False), run(True)
+        self.assertEqual([call[:3] for call in checked], [call[:3] for call in ordinary])
+        def stage(name, value, occurrence=0):
+            return [call[3] for call in checked if call[0] == name and call[1] and call[1][0] == value][occurrence]
+        for name, value, occurrence, expected in (
+            ('activate', 'Create a goal', 0, 'create'), ('text', 'Goal title', 0, 'goal-title'),
+            ('activate', 'Save goal', 0, 'goal-save'), ('activate', 'Career profile', 0, 'profile'),
+            ('activate', 'Add a fact', 0, 'fact-two-entry'), ('activate', 'Review fact', 0, 'fact-two-review'),
+            ('activate', 'Confirm and save', 0, 'fact-two-save'), ('activate', 'Add a fact', 1, 'fact-one-entry'),
+            ('activate', 'Review fact', 1, 'fact-one-review'), ('activate', 'Confirm and save', 1, 'fact-one-save'),
+            ('activate', 'Back to Today', 1, 'today'), ('read', 'Today', 0, 'today'),
+        ):
+            with self.subTest(step=expected):
+                self.assertEqual(stage(name, value, occurrence), expected)
+        for index, phase in enumerate(cv.FACT_READBACK_STEPS):
+            saved = [call for call in checked if call[0] == 'profile_read' and call[1][-1] == 'Source:'][index]
+            self.assertEqual(saved[3], phase)
+        facts = [call[1][1] for call in checked if call[0] == 'text' and call[1][0] == 'What did you do?']
+        self.assertEqual(facts, [words for words, _ in reversed(cv.FACTS)])
+
+    def test_native_tree_failure_preserves_first_guard_and_dispatches_no_key(self):
+        for native_reason, guard in (('campaign-draft-tree-recheck-content', 'recheck-content'),
+                                     ('today-tree', 'acquisition')):
+            with self.subTest(guard=guard):
+                app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(
+                    side_effect=cv.WindowFailure(native_reason)))
+                journey = cv.Journey(app, Mock())
+                self.assertIsNone(journey.input_tree_step)
+                journey.input_tree_step = 'create'
+                with patch.object(cv, 'command') as command, self.assertRaises(cv.InputTreeFailure) as caught:
+                    journey.wait(lambda *_: self.fail('read after refusal'), 'campaign-control')
+                self.assertEqual(caught.exception.reason, f'word-copy-input-create-{guard}')
+                app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics='word-copy')
+                command.assert_not_called()
+
+    def test_projection_ancestry_document_and_initial_binding_refuse_once(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(return_value=([], (0, 0, 100, 100))))
+        for guard in ('projection', 'ancestry', 'document'):
+            with self.subTest(guard=guard):
+                journey = cv.Journey(app, Mock())
+                journey.input_tree_step = 'create' if guard == 'document' else 'fact-two-review'
+                journey.ancestry = 'prior' if guard == 'ancestry' else None
+                journey.starting_document_path = ('old',) if guard == 'document' else None
+                projection = Mock(side_effect=cv.WindowFailure('campaign-tree')) if guard == 'projection' else Mock(return_value=[])
+                app.snapshot.reset_mock()
+                with patch.object(cv, 'campaign_window_rows', projection), \
+                     patch.object(cv, 'campaign_ancestry', return_value='new'), \
+                     patch.object(cv, 'campaign_document_path', return_value=('other',)), \
+                     self.assertRaises(cv.InputTreeFailure) as caught:
+                    journey.snapshot()
+                self.assertEqual(caught.exception.reason, f'word-copy-input-{journey.input_tree_step}-{guard}')
+                app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics='word-copy')
+        journey = cv.Journey(app, Mock())
+        journey.input_tree_step = 'create'
+        journey.starting_document_path = ('old',)
+        with patch.object(journey, 'snapshot', return_value=([], (0, 0, 100, 100))) as snapshot, \
+             patch.object(cv, 'verify_initial_empty_today', return_value=(object(), 'different')), \
+             patch.object(journey, 'key') as key, self.assertRaises(cv.InputTreeFailure) as caught:
+            journey.activate_initial_goal('expected', 'campaign-control', False)
+        self.assertEqual(caught.exception.reason, 'word-copy-input-create-binding')
+        snapshot.assert_called_once()
+        key.assert_not_called()
+
+    def test_refused_wait_is_not_retried_after_a_transition(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(
+            side_effect=cv.WindowFailure('campaign-draft-tree-recheck-content')))
+        journey = cv.Journey(app, Mock())
+        journey.input_tree_step = 'fact-one-save'
+        with patch.object(cv.time, 'sleep') as sleep, patch.object(journey, 'key') as key, \
+             self.assertRaises(cv.InputTreeFailure) as caught:
+            journey.wait(lambda *_: True, 'campaign-control')
+        self.assertEqual(caught.exception.reason, 'word-copy-input-fact-one-save-recheck-content')
+        app.snapshot.assert_called_once()
+        sleep.assert_not_called()
+        key.assert_not_called()
+
+
+    @staticmethod
+    def saved_fact(words, source, *, split=False):
+        result = [row('profile', None, 'landmark', 'Career profile'),
+                  row('profile-title', 'profile', 'heading', 'Career profile'),
+                  row('record', 'profile', 'article'), row('kind', 'record', 'heading', 'Employment'),
+                  row('words', 'record', 'paragraph', text=words)]
+        if split:
+            result.extend((row('source', 'record', 'paragraph'), row('prefix', 'source', 'static', 'Source:'),
+                           row('citation', 'source', 'text', source)))
+        else:
+            result.append(row('source', 'record', 'paragraph', text='Source: ' + source))
+        result.append(row('confirmed', 'record', 'paragraph', text='Confirmed by you · Saved on this device'))
+        return result
+
+    def test_both_saved_fact_readbacks_are_owned_bounded_and_do_not_activate(self):
+        for index, (words, source) in enumerate(reversed(cv.FACTS)):
+            with self.subTest(index=index):
+                saved = self.saved_fact(words, source, split=index == 1)
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = cv.FACT_READBACK_STEPS[index]
+                journey.owned_keyboard = Mock()
+                journey.snapshot = Mock(return_value=(saved, (0, 0, 100, 100)))
+                with (patch.object(cv.time, 'monotonic', return_value=0),
+                      patch.object(cv.time, 'sleep') as sleep, patch.object(journey, 'key') as key,
+                      patch.object(cv, 'command') as command):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                sleep.assert_called_once_with(cv.FACT_REDRAW_PAUSE)
+                self.assertEqual(journey.owned_keyboard.call_count, 2)
+                journey.snapshot.assert_called_once_with()
+                key.assert_not_called()
+                command.assert_not_called()
+
+    def test_readback_refuses_wrong_source_review_caption_and_crossed_record(self):
+        words, source = cv.FACTS[0]
+        for kind in ('wrong-source', 'review-caption', 'crossed-record', 'malformed-source', 'changed-wording'):
+            with self.subTest(kind=kind):
+                saved = self.saved_fact(words, source)
+                if kind == 'wrong-source':
+                    saved[-2]['text'] = 'Source: Other record'
+                elif kind == 'review-caption':
+                    saved[-2]['text'] = 'Source reference: ' + source
+                elif kind == 'crossed-record':
+                    saved[-2]['parent'] = 'other-record'
+                    saved.append(row('other-record', 'profile', 'article'))
+                elif kind == 'malformed-source':
+                    saved.append(row('contradiction', 'source', 'text', 'Other record'))
+                else:
+                    saved[-3]['text'] = 'Other wording'
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                journey.owned_keyboard = Mock()
+                journey.snapshot = Mock(return_value=(saved, (0, 0, 100, 100)))
+                with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                journey.snapshot.assert_called_once_with()
+                command.assert_not_called()
+
+    def test_pre_dispatch_failure_never_changes_to_readback(self):
+        class Recorder:
+            input_tree_step = None
+            stopped = None
+            def activate(self, label):
+                if label == 'Confirm and save':
+                    self.stopped = self.input_tree_step
+                    raise cv.WindowFailure('campaign-input')
+            def __getattr__(self, _name):
+                return Mock()
+
+        journey = Recorder()
+        with (patch.object(cv, 'read_profile_source'), patch.object(cv, 'read_saved_profile_fact') as result,
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-input$')):
+            cv.create_inputs(journey, word_copy=True)
+        self.assertEqual(journey.stopped, 'fact-two-save')
+        self.assertIsNone(journey.input_tree_step)
+        result.assert_not_called()
+
+    def test_passive_pause_failure_and_first_structure_refusal_never_retry(self):
+        words, source = cv.FACTS[0]
+        for case in ('owner', 'deadline', 'structure'):
+            with self.subTest(case=case):
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                expired = [0]
+                journey.owned_keyboard = Mock(side_effect=[None, cv.WindowFailure('campaign-keyboard')]
+                                              if case == 'owner' else None)
+                journey.snapshot = Mock(side_effect=cv.InputTreeFailure('fact-one-readback', 'recheck-structure'))
+                expected = {'owner': 'campaign-keyboard', 'deadline': 'word-copy-input-fact-one-readback-deadline',
+                            'structure': 'word-copy-input-fact-one-readback-recheck-structure'}[case]
+
+                def sleep(seconds):
+                    expired[0] += 15 if case == 'deadline' else seconds
+
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: expired[0]),
+                      patch.object(cv.time, 'sleep', side_effect=sleep) as pause,
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.WindowFailure, '^' + expected + '$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                pause.assert_called_once()
+                self.assertEqual(journey.snapshot.call_count, int(case == 'structure'))
+                command.assert_not_called()
+
+    def test_unchanged_pending_review_never_satisfies_saved_readback(self):
+        words, source = cv.FACTS[0]
+        pending = [row('review', None, 'section'), row('title', 'review', 'heading', 'Review fact'),
+                   row('words', 'review', 'paragraph', text=words),
+                   row('source', 'review', 'paragraph', text='Source reference: ' + source),
+                   row('save', 'review', 'push button', 'Saving…')]
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(return_value=(pending, (0, 0, 100, 100)))
+        clock = [0]
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with (patch.object(cv.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(cv.time, 'sleep', side_effect=sleep),
+              patch.object(journey, 'scan') as scan,
+              self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-deadline$')):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        scan.assert_not_called()
+        self.assertGreater(journey.snapshot.call_count, 1)
+
+
+    def test_returned_record_positioning_shares_deadline_and_retains_native_leaves(self):
+        words, source = cv.FACTS[0]
+        original = self.saved_fact(words, source)
+        original[-2]['rect'] = (10, 160, 50, 20)
+        moved = [dict(item) for item in original]
+        moved[-2]['id'] = 'another-source'
+        moved[-2]['rect'] = (5, 5, 50, 20)
+        for variant in ('deadline', 'replaced-source'):
+            with self.subTest(variant=variant):
+                journey = cv.Journey(Mock(), Mock())
+                journey.input_tree_step = 'fact-one-readback'
+                clock = [0]
+                journey.snapshot = Mock(side_effect=[(original, (0, 0, 100, 100)), (moved, (0, 0, 100, 100))])
+                journey.owned_keyboard = Mock(side_effect=lambda: None)
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                def owner():
+                    if variant == 'deadline' and journey.owned_keyboard.call_count == 3:
+                        clock[0] = 15
+
+                journey.owned_keyboard.side_effect = owner
+                expected = 'deadline' if variant == 'deadline' else 'binding'
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: clock[0]),
+                      patch.object(cv.time, 'sleep', side_effect=sleep),
+                      patch.object(cv, 'command') as command,
+                      self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-' + expected + '$')):
+                    cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                if variant == 'deadline':
+                    command.assert_not_called()
+                    journey.snapshot.assert_called_once_with()
+                else:
+                    command.assert_called_once()
+                    self.assertEqual(journey.snapshot.call_count, 2)
+
+
+    def test_returned_profile_refresh_is_pending_until_one_exact_complete_record(self):
+        words, source = cv.FACTS[0]
+        ready = self.saved_fact(words, source)
+        refreshing = self.saved_fact(words, source)
+        refreshing[2]['parent'] = refreshing[2]['actual_parent'] = 'session-results'
+        refreshing[2:2] = [row('refresh', 'profile', 'paragraph', text=cv.FACT_REFRESHING),
+                           row('session-results', 'profile', 'section'),
+                           row('session-notice', 'session-results', 'paragraph', text=cv.FACT_SESSION_ONLY)]
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(side_effect=[(refreshing, (0, 0, 100, 100)), (ready, (0, 0, 100, 100))])
+        with (patch.object(cv.time, 'monotonic', return_value=0),
+              patch.object(cv.time, 'sleep'), patch.object(journey, 'key') as key, patch.object(cv, 'command') as command):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        self.assertEqual(journey.snapshot.call_count, 2)
+        key.assert_not_called()
+        command.assert_not_called()
+
+
+    def test_exact_fact_in_refused_refresh_is_never_a_durable_readback(self):
+        words, source = cv.FACTS[0]
+        for positioning in (False, True):
+            notices = (*cv.FACT_READBACK_REFUSALS, cv.FACT_REFRESHING) if positioning else cv.FACT_READBACK_REFUSALS
+            for notice in notices:
+                with self.subTest(positioning=positioning, notice=notice):
+                    ready = self.saved_fact(words, source)
+                    fallback = self.saved_fact(words, source)
+                    fallback[2]['parent'] = 'session-results'
+                    fallback[2]['actual_parent'] = 'session-results'
+                    fallback[2:2] = [row('session-results', 'profile', 'section'),
+                                     row('refresh-notice', 'session-results', 'paragraph', text=notice)]
+                    acquisition = [(fallback, (0, 0, 100, 100))]
+                    if positioning:
+                        ready[-2]['rect'] = (10, 160, 50, 20)
+                        acquisition.insert(0, (ready, (0, 0, 100, 100)))
+                    journey = cv.Journey(Mock(), Mock())
+                    journey.input_tree_step = 'fact-one-readback'
+                    journey.owned_keyboard = Mock()
+                    journey.snapshot = Mock(side_effect=acquisition)
+                    with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+                          patch.object(journey, 'key') as key, patch.object(cv, 'command') as command,
+                          self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+                        cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                    self.assertEqual(journey.snapshot.call_count, len(acquisition))
+                    self.assertEqual(command.call_count, int(positioning))
+                    key.assert_not_called()
+
+
+    def test_fact_readback_has_no_initial_document_refusal_label(self):
+        for step in cv.FACT_READBACK_STEPS:
+            with self.subTest(step=step):
+                self.assertEqual(cv.InputTreeFailure(step, 'document').reason, 'campaign-tree')
+
+
+    def test_conflicting_failed_refresh_precedes_a_loading_frame(self):
+        words, source = cv.FACTS[0]
+        contradictory = self.saved_fact(words, source)
+        contradictory.extend((row('loading', 'profile', 'paragraph', text=cv.FACT_REFRESHING),
+                              row('failure', 'profile', 'paragraph', text=cv.FACT_REFRESH_FAILED),
+                              row('notice', 'profile', 'paragraph', text=cv.FACT_SESSION_ONLY)))
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(return_value=(contradictory, (0, 0, 100, 100)))
+        with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+              patch.object(cv, 'command') as command,
+              self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        journey.snapshot.assert_called_once_with()
+        command.assert_not_called()
 
 
 if __name__ == '__main__':

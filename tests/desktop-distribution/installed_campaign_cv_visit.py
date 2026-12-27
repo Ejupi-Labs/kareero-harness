@@ -70,7 +70,8 @@ WORD_CHOOSER_ACTOR = frozenset(('word-copy-packet', 'word-copy-reader', 'word-co
 WORD_REASONS = {
     'campaign-file-bound': frozenset(('word-copy-packet-records', 'word-copy-original', 'word-copy-library',
                                      'word-copy-review', 'word-copy-review-unconfirmed', 'word-copy-save', 'word-copy-packet')),
-    'word-copy-packet-bound': WORD_CHOOSER_ACTOR | actor.FIRST_COPY_TREE_REASONS | {'word-copy-cancel-records'},
+    'word-copy-packet-bound': (WORD_CHOOSER_ACTOR | actor.FIRST_COPY_TREE_REASONS |
+                               actor.WORD_CONFIRMATION_REASONS | {'word-copy-cancel-records'}),
     'word-copy-cancelled': WORD_CHOOSER_ACTOR | {'word-copy-save-records'},
     'word-copy-saved-verified': {'word-copy-first-exit', 'word-copy-cold-source'},
     'word-copy-writer-retired': {'word-copy-cold-source'},
@@ -198,6 +199,7 @@ def result(pins, progress, *, passed, outer=False):
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
         if word_copy and progress.phases == ['birth-verified']:
             word_failure = (progress.reason in WORD_INITIAL_TREE_REASONS
+                            or progress.reason in actor.INPUT_TREE_REASONS
                             or progress.reason in WORD_INITIAL_WINDOW_REASONS.values() or word_failure)
         if word_copy and progress.phases[-1:] == ['campaign-file-bound']:
             from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
@@ -247,6 +249,17 @@ def native_source(home, inputs, pins):
                 raise RuntimeError('Source process did not retire.')
 
 
+class InitialTreeFailure(windows.WindowFailure):
+    def __init__(self, *, word_copy, startup):
+        route = 'word-copy' if word_copy else 'campaign'
+        phase = 'startup' if startup else 'input'
+        # This is visit vocabulary. The common constructor deliberately
+        # normalizes reasons it does not recognize to window-identity.
+        self.reason = f'{route}-{phase}-tree'
+        self.identity_guard = None
+        Exception.__init__(self, self.reason)
+
+
 class InitialWordWindowFailure(windows.WindowFailure):
     def __init__(self, phase, guard):
         self.reason = WORD_INITIAL_WINDOW_REASONS[phase, guard]
@@ -263,10 +276,8 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
             try:
                 app.ready_ordinary(empty_today=empty_today)
             except windows.WindowFailure as error:
-                if word_inputs and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('word-copy-startup-tree') from None
                 if empty_today and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('campaign-startup-tree') from None
+                    raise InitialTreeFailure(word_copy=word_inputs, startup=True) from None
                 raise
             phase = 'inputs'
             try:
@@ -275,10 +286,8 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
                 first_copy_tree_failure = error
                 raise
             except windows.WindowFailure as error:
-                if word_inputs and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('word-copy-input-tree') from None
                 if empty_today and error.reason == 'campaign-tree':
-                    raise windows.WindowFailure('campaign-input-tree') from None
+                    raise InitialTreeFailure(word_copy=word_inputs, startup=False) from None
                 raise
             phase = None
             app.close()
@@ -329,7 +338,11 @@ def desktop_visit(archive, receipt, pins, progress):
         progress.mark('birth-verified')
 
         progress.reason = 'inputs'
-        app_session(launcher, pins.first.desktop, sample, lambda app: actor.create_inputs(actor.Journey(app, progress.mark)),
+        def create_initial_inputs(app):
+            journey = actor.Journey(app, progress.mark)
+            return actor.create_inputs(journey, word_copy=True) if word_copy else actor.create_inputs(journey)
+
+        app_session(launcher, pins.first.desktop, sample, create_initial_inputs,
                     empty_today=True, word_inputs=word_copy)
         inputs_snapshot = workspace.snapshot()
         changed_files(original, inputs_snapshot, added=(cv.observe.WORKSPACE + '/' + cv.FACT_DB,),

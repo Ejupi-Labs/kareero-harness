@@ -226,7 +226,10 @@ export function createCampaignPacket(options: Options) {
   function retireCvReader() {
     cvReader?.dispose(); cvReader = undefined;
   }
-  function openSavedCv(item: PacketReceipt, memberIndex: number, slot: HTMLElement, opener: HTMLButtonElement) {
+  function openSavedCv(item: PacketReceipt, memberIndex: number, slot: HTMLElement, opener: HTMLButtonElement,
+    surface: HTMLElement) {
+    const packetHost = host;
+    if (!packetHost || surface.parentElement !== packetHost || !surface.contains(slot)) return;
     if (!review || !exactSavedPacketValue(review, item) || !canReadSavedCv(review) ||
         review.binding.members[memberIndex]?.role !== 'cv' || !live(opener)) return;
     if (cvReader?.opener === opener) { cvReader.startRead(); return; }
@@ -234,7 +237,17 @@ export function createCampaignPacket(options: Options) {
     const reference: SavedPacketCvReference = { packet: structuredClone(item), memberIndex,
       entry: { goalId: context.selection.goalId, campaignId: context.campaignId!, vacancyId: context.selection.vacancyId } };
     const current = () => !!review && exactSavedPacketValue(review, reference.packet) && canReadSavedCv(review) && !!live(opener);
-    const reader = mountSavedPacketCvReader({ slot, opener, reference, service: options.savedCv!, current,
+    // Only the receipt can read its owner while the entire packet is suspended.
+    // All packet actions, including retained callbacks, still require live().
+    const receiptCurrent = (panel: HTMLElement): boolean => !disposed && !awaitingRelease &&
+      host === packetHost && packetHost.isConnected && !packetHost.closest('[hidden], [inert], [aria-hidden=true]') &&
+      surface.parentElement === packetHost && surface.contains(slot) && surface.hidden && surface.hasAttribute('inert') &&
+      controls.has(opener) && opener.parentElement === slot && panel.parentElement === slot &&
+      cvReader?.panel === panel && cvReader.opener === opener && cvReader.reference === reference &&
+      context.selection.goalId === reference.entry.goalId && context.campaignId === reference.entry.campaignId &&
+      context.selection.vacancyId === reference.entry.vacancyId && !!review && canReadSavedCv(review) &&
+      exactSavedPacketValue(review, reference.packet) && review.binding.members[memberIndex]?.role === 'cv';
+    const reader = mountSavedPacketCvReader({ slot, opener, reference, service: options.savedCv!, current, surface, receiptCurrent,
       checkpoint: retainsSelection => reading?.checkpoint(retainsSelection), continues: readerPress?.continues, deadlineMs: options.deadlineMs,
       onBack() {
         if (cvReader !== reader) return;
@@ -355,7 +368,7 @@ export function createCampaignPacket(options: Options) {
         if (options.savedCv && context.campaignId && review.state === 'saved' && review.binding.campaignId === context.campaignId && member.role === 'cv') {
           const saved = structuredClone(review);
           const slot = doc.createElement('div'); slot.className = 'packet-saved-cv';
-          const opener = button(doc, 'Read saved CV', `read-cv-${member.fileVersionId}`, () => openSavedCv(saved, index, slot, opener), !canReadSavedCv(review));
+          const opener = button(doc, 'Read saved CV', `read-cv-${member.fileVersionId}`, () => openSavedCv(saved, index, slot, opener, section), !canReadSavedCv(review));
           opener.setAttribute('aria-label', `Read saved CV · ${member.filename} · Version ${member.fileVersionId}`);
           opener.setAttribute('aria-expanded', 'false');
           slot.append(opener); item.append(slot);
@@ -455,6 +468,9 @@ export function createCampaignPacket(options: Options) {
       }
       connectLabel(name, check);
       check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
+      check.onclick = event => {
+        if (!live(check) || check.disabled || !editable()) event.preventDefault();
+      };
       check.onchange = () => {
         if (!live(check) || check.disabled || !editable()) return;
         if (check.checked) choices.choose(id); else choices.clear(id);

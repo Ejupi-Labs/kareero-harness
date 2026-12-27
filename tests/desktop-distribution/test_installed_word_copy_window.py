@@ -1219,3 +1219,677 @@ class FirstWordCopyTreeControls(unittest.TestCase):
         self.journey.key.assert_called_once_with('Return')
         self.assertEqual(self.app.snapshot.call_count, 4)
         self.cancel.assert_not_called()
+
+
+class FirstReaderConfirmation(unittest.TestCase):
+    def visit(self, fault=None, *, structural=None, gains=(), timeout=None,
+              terminal=None, expected_terminal=None, terminal_reads=0):
+        from contextlib import nullcontext
+
+        if terminal is None and (fault in ('absent', 'stale') or timeout == 'no-gain'):
+            terminal, terminal_reads = 'snapshot-error', 1
+            if fault not in ('timeout-and-teardown', 'native-event-pending-at-timeout'):
+                expected_terminal = 'terminal-snapshot'
+
+        packet = saved_cv_packet()
+        viewport = (0, 0, 800, 600)
+        app = Mock(process=SimpleNamespace(pid=43), window='0x2',
+                   campaign_ancestry=None, campaign_document_ancestry=None)
+        journey = actor.cv.Journey(app, Mock())
+        log, queued, registered = [], [], []
+        clock = [0.0]
+        phase = ['packet']
+        native = {}
+        focus_event = 'object:state-changed:focused'
+        registration_changes = ('register-focus', 'register-name', 'register-role',
+                                'register-identity', 'register-disabled', 'register-not-showing')
+        ownership_cutoffs = {
+            'return-ownership-timeout': 'packet',
+            'tab-ownership-timeout': 'confirmation',
+            'details-ownership-timeout': 'navigation',
+        }
+
+        def project(content, document='document', *, frame='window', document_role='document web'):
+            tree = [row('application', None, 'application'),
+                    row(frame, 'application', 'frame', 'Kareero'),
+                    row(document, frame, document_role)]
+            tree[1]['states'].add('ACTIVE')
+            for item in content:
+                tree.append(dict(item, parent=item['parent'] or document,
+                                 actual_parent=item['actual_parent'] or document))
+            caption_counts(tree)
+            for item in tree:
+                node = native.setdefault(item['id'], Mock())
+                node.getRoleName.return_value = item['native_role']
+                node.get_process_id.return_value = item['pid']
+                node.name, node.childCount = item['name'], item['child_count']
+                node.getState.return_value.contains.side_effect = item['states'].__contains__
+                node.queryText.return_value.characterCount = len(item['name'])
+                node.queryText.return_value.getText.return_value = item['name']
+            for item in tree:
+                node = native[item['id']]
+                node.getApplication.return_value = native['application']
+                node.get_parent.return_value = native.get(item['parent'])
+                node.get_index_in_parent.return_value = item['position']
+                children = tuple(native[child['id']] for child in tree if child['parent'] == item['id'])
+                node.getChildAtIndex.side_effect = children.__getitem__
+            return [dict(item, id=native[item['id']], parent=native.get(item['parent']),
+                         actual_parent=native.get(item['actual_parent'])) for item in tree]
+
+        packet_tree = card(saved=True)
+        packet_tree[-1]['states'].add('FOCUSED')
+        if terminal == 'stale-reader':
+            stale = reader(packet)
+            stale[0]['parent'] = stale[0]['actual_parent'] = 'member'
+            next(item for item in stale if item['id'] == 'member')['id'] = 'reader-member'
+            for item in stale:
+                item['states'].discard('FOCUSED')
+            packet_tree.extend(stale)
+        first = project(packet_tree)
+        if terminal == 'crossed-ancestry':
+            journey.ancestry = actor.cv.campaign_ancestry(first)
+        journey.starting_document_path = actor.cv.campaign_document_path(first)
+        original_path = journey.starting_document_path
+        different_path = (*original_path[:-1], (*original_path[-1][:-1], 999))
+        if fault == 'projected-initial-document':
+            journey.starting_document_path = different_path
+        path_of = actor.cv.campaign_document_path
+        confirmation = actor.ReaderConfirmation
+
+        def document_path(tree):
+            # The complete projection must first verify the original path.
+            if (fault == 'document-final-changed' and phase[0] == 'confirmation'
+                    and journey.word_confirmation_stage is None):
+                return different_path
+            return path_of(tree)
+
+        def at_confirmation_entry(*args):
+            # Inject the defensive path failure only at the subsequent check.
+            if fault == 'document-initial-absent':
+                with patch.object(actor.cv, 'campaign_document_path', return_value=None):
+                    return confirmation(*args)
+            if fault == 'document-initial-changed':
+                with patch.object(actor.cv, 'campaign_document_path', return_value=different_path):
+                    return confirmation(*args)
+            return confirmation(*args)
+
+        visibility = fault.split("-", 3)[1:] if fault and fault.startswith("visibility-") else None
+
+        def change_visibility():
+            _, surface, state = visibility
+            node = native['window' if surface == 'frame' else 'document']
+            node.getState.return_value.contains.reset_mock()
+            if state == 'absent':
+                node.getState.return_value = None
+                return
+            states = {
+                'defunct': {'DEFUNCT'},
+                'not-visible': set(),
+                'not-showing': {'VISIBLE'},
+            }
+            node.getState.return_value.contains.side_effect = states[state].__contains__
+
+        def arrival_api():
+            if visibility and visibility[0] == 'setup':
+                change_visibility()
+            if structural in ('setup', 'all'):
+                native['document'].getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
+            return api, pump, constants, type(None)
+
+        def change_live_document(detail):
+            node = native['document']
+            if detail == 'role':
+                node.getRoleName.return_value = 'section'
+            elif detail == 'visibility':
+                node.getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
+            elif detail == 'parent':
+                node.get_index_in_parent.return_value = 1
+            elif detail == 'application':
+                node.getApplication.return_value = Mock()
+            elif detail == 'owner':
+                node.get_process_id.return_value = 57
+
+        constants = SimpleNamespace(**{'STATE_' + flag: flag for flag in (
+            'FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'ACTIVE', 'EDITABLE',
+        )})
+
+        def factory(receive, _):
+            def emit(source):
+                before = len(source.mock_calls) if source is not None else 0
+                receive(SimpleNamespace(type=focus_event, detail1=1, source=source), None)
+                if source is not None:
+                    self.assertEqual(len(source.mock_calls), before, 'Callback must remain passive')
+
+            def register(kind, _, application):
+                self.assertEqual((kind, application), (focus_event, native['application']))
+                log.append('register')
+                if fault == 'setup':
+                    return False
+                registered.append(kind)
+                if fault == 'stale':
+                    # An earlier focus event is queued, but the live packet still owns the button.
+                    project(reader(packet))
+                    previous_status = native['confirmed']
+                    project(packet_tree)
+                    queued.append(lambda: emit(previous_status))
+                if fault in registration_changes:
+                    def replace_during_drain():
+                        log.append('changed-during-registration')
+                        changed = card(saved=True)
+                        action = changed[-1]
+                        action['states'].add('FOCUSED')
+                        if fault == 'register-focus':
+                            action['states'].discard('FOCUSED')
+                            changed[1]['states'].add('FOCUSED')
+                        elif fault == 'register-name':
+                            action['name'] += ' changed'
+                        elif fault == 'register-role':
+                            action['role'] = action['native_role'] = 'heading'
+                        elif fault == 'register-identity':
+                            action['id'] = 'another-native-button'
+                        elif fault == 'register-disabled':
+                            action['states'].discard('ENABLED')
+                        elif fault == 'register-not-showing':
+                            action['states'].discard('SHOWING')
+                        project(changed)
+
+                    queued.append(replace_during_drain)
+                if visibility and visibility[0] == 'dispatch':
+                    queued.append(change_visibility)
+                if structural == 'dispatch':
+                    queued.append(lambda: setattr(native['document'].getState.return_value.contains,
+                                                  'side_effect', {'VISIBLE'}.__contains__))
+                elif structural == 'setup':
+                    queued.append(lambda: setattr(native['document'].getState.return_value.contains,
+                                                  'side_effect', {'VISIBLE', 'SHOWING'}.__contains__))
+                if fault and fault.startswith('document-before-'):
+                    queued.append(lambda: change_live_document(fault.removeprefix('document-before-')))
+                return True
+
+            def deregister(kind):
+                log.append('deregister')
+                self.assertEqual(registered.pop(), kind)
+                if fault == 'late-event-on-removal':
+                    queued.append(lambda: self.fail('No dispatch after removal'))
+                if fault == 'lost-terminal-session':
+                    app.active.side_effect = OSError('private session fault')
+                if fault == 'changed-terminal-owner':
+                    app.window = '0x3'
+                return (fault not in ('timeout-and-teardown', 'nonquiet-and-teardown', 'teardown')
+                        and visibility != ['event', 'frame', 'defunct'])
+
+            deliver.side_effect = emit
+            native['emit-event'] = receive
+            return SimpleNamespace(register_with_app=register, deregister=deregister)
+
+        deliver = Mock()
+        api = SimpleNamespace(EventListener=SimpleNamespace(new=factory), Accessible=Mock)
+        pump = SimpleNamespace(pending=lambda: bool(queued), iteration=lambda _: queued.pop(0)())
+
+        def sleep(seconds):
+            clock[0] += max(seconds, .001)
+            if fault in ('native-event-pending-at-timeout', 'nonquiet-and-teardown') and clock[0] >= 15:
+                def late_event():
+                    self.fail('The terminal timeout must not dispatch another event')
+                queued.append(late_event)
+
+        def terminal_snapshot():
+            self.assertEqual(registered, [], 'The original listener must have retired')
+            self.assertEqual(queued, [], 'An unexamined event is not a pure no-gain timeout')
+            log.append('read-terminal')
+            self.assertEqual(log.count('read-terminal'), 1)
+            if terminal == 'snapshot-error':
+                raise actor.WindowFailure('campaign-draft-tree-recheck-structure')
+            if terminal == 'window-replaced':
+                raise actor.WindowFailure('window-identity')
+            content = card(saved=True)
+            content[-1]['states'].add('FOCUSED')
+            if terminal == 'crossed-packet':
+                content[2]['name'] = 'Packet version ' + 'c' * 64
+            if terminal == 'replaced-opener':
+                content[-1]['id'] = 'another-opener'
+            if terminal == 'hidden-opener':
+                content[-1]['states'].discard('VISIBLE')
+            if terminal == 'clipped-opener':
+                content[-1]['rect'] = (790, 0, 20, 20)
+            if terminal in ('opener-only', 'crossed-packet', 'replaced-opener', 'hidden-opener', 'clipped-opener'):
+                return project(content), viewport
+
+            # Readers in the packet retain the original document identity and
+            # their own heading and status, separately from the packet opener.
+            body = reader(packet)
+            body[0]['parent'] = body[0]['actual_parent'] = 'member'
+            heading = next(item for item in body if item['id'] == 'heading')
+            member = next(item for item in body if item['id'] == 'member')
+            member['id'] = 'reader-member'
+            status = next(item for item in body if item['id'] == 'confirmed')
+            for item in body:
+                item['states'].discard('FOCUSED')
+            content[-1]['states'].discard('FOCUSED')
+            if terminal == 'reader-confirmed-focused':
+                status['states'].add('FOCUSED')
+            else:
+                heading['states'].add('FOCUSED')
+            if terminal in ('reader-pending', 'reader-retry', 'reader-unavailable',
+                            'malformed-status', 'contradictory-status'):
+                body = [item for item in body if item['id'] != 'button']
+                status['name'] = {
+                    'reader-pending': 'Checking the original saved CV…',
+                    'reader-retry': 'To retry, choose Read saved CV.',
+                    'reader-unavailable': ('The workspace could not be checked. '
+                                           'Choose Read saved CV again or Back to packet.'),
+                    'malformed-status': 'Checking another saved CV…',
+                    'contradictory-status': 'Checking the original saved CV…',
+                }[terminal]
+                if terminal == 'reader-unavailable':
+                    body.append(row('retry', 'reader', 'push button', 'Read saved CV again'))
+                if terminal == 'contradictory-status':
+                    body.append(row('another-status', 'reader', 'paragraph', actor.CONFIRMED))
+            if terminal == 'missing-heading':
+                body.remove(heading)
+                content[-1]['states'].add('FOCUSED')
+                status['name'] = 'Checking the original saved CV…'
+                body.remove(next(item for item in body if item['id'] == 'button'))
+            if terminal == 'extra-sibling':
+                content[-1]['states'].add('FOCUSED')
+                body = [row('unclassified', 'member', 'section')]
+            if terminal == 'crossed-file':
+                member['name'] = f'Another.docx · Version {FILE.version}'
+            if terminal == 'competing-reader':
+                body.extend([row('peer', 'card', 'section'),
+                             row('peer-heading', 'peer', 'heading', 'Original saved CV')])
+            if terminal == 'wrong-reader-slot':
+                body[0]['parent'] = body[0]['actual_parent'] = 'card'
+            if terminal == 'foreign-owner':
+                for item in body:
+                    item['pid'] = 999
+            if terminal == 'unavailable-status':
+                status['states'].discard('SHOWING')
+            if terminal == 'missing-focus':
+                heading['states'].discard('FOCUSED')
+            if terminal == 'competing-focus':
+                status['states'].add('FOCUSED')
+            # Let Journey verify the complete native rows. An application
+            # snapshot exception would only exercise the acquisition guard.
+            return project(content + body,
+                           'replacement-document' if terminal == 'changed-document' else 'document',
+                           frame='replacement-frame' if terminal == 'crossed-ancestry' else 'window',
+                           document_role='document frame' if terminal == 'crossed-document' else 'document web'), viewport
+
+        def snapshot(**_):
+            step = phase[0]
+            if step == 'confirmation' and terminal is not None:
+                return terminal_snapshot()
+            log.append('read-' + step)
+            if step == 'packet':
+                return first, viewport
+            if step == 'confirmation':
+                self.assertIn('focus-delivery', log, 'No full read may precede the native event')
+                if fault == 'read-timeout':
+                    clock[0] = 15.0
+                if fault in ('relations', 'recheck'):
+                    detail = 'relations' if fault == 'relations' else 'recheck-structure'
+                    raise actor.WindowFailure('campaign-draft-tree-' + detail)
+                return project(reader(packet, focused='button' if fault == 'wrong-status' else 'confirmed'),
+                               'replacement-document' if fault == 'projected-final-document' else 'document'), viewport
+            if step == 'navigation' and fault == 'navigation':
+                raise actor.WindowFailure('campaign-draft-tree-relations')
+            return project(reader(packet, expanded=step == 'expanded',
+                                  focused='button' if step == 'expanded' else 'summary')), viewport
+
+        def key(value):
+            if (value, phase[0]) == ('Return', 'packet'):
+                log.append('reader-return')
+                phase[0] = 'confirmation'
+                if fault in ('absent', 'stale', 'timeout-and-teardown', 'native-event-pending-at-timeout',
+                             'late-event-on-removal', 'nonquiet-and-teardown',
+                             'lost-terminal-session', 'changed-terminal-owner'):
+                    return
+                project(reader(packet))
+                if timeout == 'dispatch':
+                    clock[0] = 15.0
+                    return
+                if gains:
+                    for kind in gains:
+                        def gain(kind=kind):
+                            log.append('focus-delivery')
+                            if kind in ('focus-loss', 'wrong-kind', 'malformed'):
+                                event = Mock(type=focus_event, rawType=None, detail1=1)
+                                if kind == 'focus-loss':
+                                    event.detail1 = 0
+                                elif kind == 'wrong-kind':
+                                    event.type = 'object:property-change'
+                                else:
+                                    event = SimpleNamespace(type=focus_event, detail1=1)
+                                native['emit-event'](event, None)
+                                return
+                            if kind == 'missing-source':
+                                deliver(None)
+                                return
+                            if kind == 'prior-confirmation':
+                                deliver(native['action'])
+                                return
+                            state = {'FOCUSED', 'VISIBLE', 'SHOWING'}
+                            node = Mock(name='native confirmation source')
+                            node.name = actor.CONFIRMED
+                            node.get_process_id.return_value = 43
+                            node.getApplication.return_value = native['application']
+                            node.get_parent.return_value = native['document']
+                            if kind == 'state-unavailable':
+                                node.getState.return_value = None
+                            else:
+                                if kind == 'defunct':
+                                    state.add('DEFUNCT')
+                                elif kind in ('unfocused', 'invisible', 'not-showing'):
+                                    state.remove({'unfocused': 'FOCUSED', 'invisible': 'VISIBLE',
+                                                  'not-showing': 'SHOWING'}[kind])
+                                node.getState.return_value.contains.side_effect = state.__contains__
+                            if kind == 'text-unavailable':
+                                node.name = ''
+                                node.queryText.side_effect = NotImplementedError('private detail')
+                            elif kind == 'wording':
+                                node.name = 'Different private wording'
+                            elif kind == 'ancestry':
+                                def read_parent():
+                                    clock[0] = 15.0
+                                    return native['document']
+                                node.get_parent.side_effect = read_parent
+                            elif kind == 'queued':
+                                clock[0] = 15.0
+                            deliver(node)
+                            if kind == 'queued':
+                                node.getState.assert_not_called()
+                        queued.append(gain)
+                    return
+                source = native['button' if fault == 'unrelated' else 'confirmed']
+                if fault == 'owner':
+                    source.get_process_id.return_value = 57
+                    source.getApplication.return_value = Mock()
+                if fault == 'document':
+                    other_document = Mock()
+                    other_document.get_process_id.return_value = source.get_process_id()
+                    other_document.getApplication.return_value = source.getApplication()
+                    other_document.getRoleName.return_value = 'document web'
+                    other_document.get_parent.return_value = None
+                    source.get_parent.return_value = other_document
+                if fault == 'document-ancestry-detached':
+                    source.get_parent.return_value = None
+                if fault == 'document-ancestry-cycle':
+                    source.get_parent.return_value = source
+                if fault == 'document-ancestry-depth':
+                    parent = native['document']
+                    for _ in range(56):
+                        node = Mock()
+                        node.get_process_id.return_value = source.get_process_id()
+                        node.getApplication.return_value = source.getApplication()
+                        node.getRoleName.return_value = 'section'
+                        node.get_parent.return_value = parent
+                        parent = node
+                    source.get_parent.return_value = parent
+                if visibility and visibility[0] == 'event':
+                    change_visibility()
+                if structural in ('event', 'all'):
+                    native['document'].getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
+                if fault and fault.startswith('document-after-'):
+                    change_live_document(fault.removeprefix('document-after-'))
+                if fault in ('hidden', 'defunct', 'status-not-showing'):
+                    states = {'FOCUSED', 'VISIBLE'}
+                    if fault == 'hidden':
+                        states.discard('VISIBLE')
+                    elif fault == 'defunct':
+                        states.update(('SHOWING', 'DEFUNCT'))
+                    source.getState.return_value.contains.side_effect = states.__contains__
+
+                def deliver_after_return():
+                    log.append('focus-delivery')
+                    deliver(source)
+
+                queued.append(deliver_after_return)
+            elif (value, phase[0]) == ('shift+Tab', 'confirmation'):
+                log.append('details-tab')
+                phase[0] = 'navigation'
+            elif (value, phase[0]) == ('Return', 'navigation'):
+                log.append('details-return')
+                phase[0] = 'expanded'
+            else:
+                self.assertEqual((value, phase[0]), ('Return', 'expanded'))
+                log.append('copy-return')
+
+        def keyboard_command(*args, reason):
+            if args == ('xdotool', 'getwindowfocus'):
+                log.append('ownership-' + phase[0])
+                if ownership_cutoffs.get(fault) == phase[0]:
+                    clock[0] = 15.0
+                return '2\n'
+            self.assertEqual(args[:3], ('xdotool', 'key', '--clearmodifiers'))
+            self.assertEqual(reason, 'campaign-input')
+            key(args[3])
+            return ''
+
+        app.snapshot.side_effect = snapshot
+        detail = {
+            'setup': 'setup', 'absent': 'event-timeout-no-gain', 'stale': 'event-timeout-no-gain',
+            'timeout-and-teardown': 'event-timeout-terminal-removal', 'unrelated': 'event-timeout-unfocused',
+            'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout-invisible',
+            'defunct': 'event-timeout-defunct', 'status-not-showing': 'event-timeout-not-showing',
+            'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
+            'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
+        }.get(fault)
+        if timeout:
+            detail = 'evidence' if timeout == 'malformed' else 'event-timeout-' + timeout
+        if expected_terminal is not None:
+            detail = 'event-timeout-' + expected_terminal
+        if fault and fault.startswith('document-'):
+            detail = fault
+        if visibility:
+            detail = 'visibility-' + '-'.join(visibility)
+        if fault in registration_changes:
+            detail = 'evidence'
+        if fault in ownership_cutoffs:
+            detail = 'read-timeout'
+        refusal = self.assertRaisesRegex(actor.WindowFailure, '^word-copy-confirm-' + detail + '$') if detail else nullcontext()
+        if fault in ('projected-initial-document', 'projected-final-document'):
+            reason = ('word-copy-tree-reader-document' if fault == 'projected-initial-document'
+                      else 'word-copy-confirm-read-document')
+            refusal = self.assertRaisesRegex(actor.WindowFailure, '^' + reason + '$')
+        with (patch.object(actor, 'ReaderConfirmation', side_effect=at_confirmation_entry),
+              patch.object(actor.cv, 'native_arrival_api', side_effect=arrival_api),
+              patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
+              patch.object(actor.cv, 'campaign_document_path', side_effect=document_path),
+              patch.object(actor.cv, 'command', side_effect=keyboard_command),
+              patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(actor.time, 'sleep', side_effect=sleep),
+              refusal):
+            actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
+        self.assertEqual(registered, [])
+        if terminal is not None:
+            self.assertEqual(log.count('read-terminal'), terminal_reads)
+            if terminal_reads:
+                self.assertLess(log.index('deregister'), log.index('read-terminal'))
+        if timeout:
+            self.assertEqual(log.count('reader-return'), 1)
+            self.assertEqual(log.count('register'), 1)
+            self.assertEqual(log.count('deregister'), 1)
+            self.assertEqual(log.count('read-packet'), 3)
+            for forbidden in ('read-confirmation', 'details-tab', 'details-return', 'copy-return'):
+                self.assertNotIn(forbidden, log)
+            return
+        if visibility:
+            boundary, surface, state = visibility
+            self.assertEqual(log.count('register'), int(boundary != 'setup'))
+            self.assertEqual(log.count('deregister'), int(boundary != 'setup'))
+            self.assertEqual(log.count('reader-return'), int(boundary == 'event'))
+            self.assertNotIn('read-confirmation', log)
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
+            if state != 'absent':
+                node = native['window' if surface == 'frame' else 'document']
+                checked = [call.args[0] for call in node.getState.return_value.contains.call_args_list]
+                ordered = ['DEFUNCT', 'VISIBLE', 'SHOWING']
+                self.assertEqual(checked, ordered[:ordered.index({
+                    'defunct': 'DEFUNCT', 'not-visible': 'VISIBLE', 'not-showing': 'SHOWING',
+                }[state]) + 1])
+            return
+        if fault in ('projected-initial-document', 'projected-final-document'):
+            expected = int(fault == 'projected-final-document')
+            for step in ('reader-return', 'register', 'deregister', 'read-confirmation'):
+                self.assertEqual(log.count(step), expected)
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('copy-return', log)
+            return
+        if fault in registration_changes:
+            self.assertIn('changed-during-registration', log)
+            self.assertIn('deregister', log)
+            self.assertNotIn('reader-return', log)
+            self.assertNotIn('read-confirmation', log)
+            return
+        if fault in ownership_cutoffs:
+            boundary = ownership_cutoffs[fault]
+            self.assertIn('ownership-' + boundary, log)
+            dispatched = [step for step in log if step in ('reader-return', 'details-tab', 'details-return', 'copy-return')]
+            required_prefix = {
+                'packet': [], 'confirmation': ['reader-return'], 'navigation': ['reader-return', 'details-tab'],
+            }
+            self.assertEqual(dispatched, required_prefix[boundary])
+            return
+        if fault == 'document' or (fault and fault.startswith('document-')):
+            initial = fault.startswith('document-initial-')
+            before_key = initial or fault.startswith('document-before-')
+            after_read = fault == 'document-final-changed'
+            self.assertEqual(log.count('register'), 0 if initial else 1)
+            self.assertEqual(log.count('deregister'), 0 if initial else 1)
+            self.assertEqual(log.count('reader-return'), 0 if before_key else 1)
+            self.assertEqual(log.count('read-confirmation'), int(after_read))
+            self.assertNotIn('details-tab', log)
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
+            return
+        self.assertEqual(log.count('reader-return'), 0 if fault == 'setup' else 1)
+        if fault:
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
+            if fault not in ('wrong-status', 'read-timeout', 'relations', 'recheck', 'navigation'):
+                self.assertNotIn('read-confirmation', log)
+            if fault in ('wrong-status', 'read-timeout', 'relations', 'recheck'):
+                self.assertEqual(log.count('read-confirmation'), 1)
+            return
+        positions = [log.index(item) for item in (
+            'register', 'reader-return', 'focus-delivery', 'deregister', 'read-confirmation',
+            'details-tab', 'details-return', 'copy-return',
+        )]
+        self.assertEqual(positions, sorted(positions))
+        # The full confirmation inventory and the first navigation read both precede Shift+Tab.
+        self.assertEqual(log.count('read-confirmation'), 2)
+        for step in ('register', 'deregister', 'reader-return', 'focus-delivery',
+                     'details-tab', 'details-return', 'copy-return'):
+            self.assertEqual(log.count(step), 1, step)
+
+    def test_event_timeout_reports_the_furthest_existing_confirmation_observation(self):
+        for timeout, gains in (
+            ('dispatch', ()), ('no-gain', ('wrong-kind', 'focus-loss')),
+            ('queued', ('queued',)), ('missing-source', ('missing-source',)),
+            ('prior-confirmation', ('prior-confirmation',)),
+            ('state-unavailable', ('state-unavailable',)), ('defunct', ('defunct',)),
+            ('unfocused', ('unfocused',)), ('invisible', ('invisible',)),
+            ('not-showing', ('not-showing',)), ('text-unavailable', ('text-unavailable',)),
+            ('wording', ('wording',)), ('ancestry', ('ancestry',)),
+            ('wording', ('missing-source', 'wording', 'prior-confirmation')),
+            ('wording', ('wording', 'missing-source')),
+            ('defunct', ('defunct', 'unfocused')),
+            ('unfocused', ('unfocused', 'defunct')),
+            ('malformed', ('wording', 'malformed')),
+        ):
+            with self.subTest(timeout=timeout, gains=gains):
+                self.visit(gains=gains, timeout=timeout)
+
+    def test_pure_no_gain_samples_one_terminal_surface_after_retirement(self):
+        for terminal in ('opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
+                         'reader-confirmed-unfocused', 'reader-confirmed-focused'):
+            with self.subTest(terminal=terminal):
+                self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
+                           expected_terminal=terminal, terminal_reads=1)
+
+    def test_terminal_snapshot_must_qualify_the_original_packet_document_and_unique_status(self):
+        for terminal, refusal in (
+            ('changed-document', 'owner'), ('foreign-owner', 'reader-owner'),
+            ('crossed-packet', 'member'), ('crossed-file', 'file-label'),
+            ('competing-reader', 'heading'), ('stale-reader', 'heading'), ('wrong-reader-slot', 'reader-owner'),
+            ('malformed-status', 'feedback-identity'), ('contradictory-status', 'feedback-identity'),
+            ('unavailable-status', 'feedback-visibility'), ('missing-heading', 'heading'),
+            ('extra-sibling', 'member'), ('snapshot-error', 'snapshot'),
+            ('window-replaced', 'owner'), ('crossed-ancestry', 'owner'), ('crossed-document', 'owner'),
+            ('replaced-opener', 'opener-identity'), ('hidden-opener', 'opener-visibility'),
+            ('clipped-opener', 'opener-visibility'), ('missing-focus', 'focus'), ('competing-focus', 'focus'),
+        ):
+            with self.subTest(terminal=terminal):
+                self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
+                           expected_terminal='terminal-' + refusal, terminal_reads=1)
+
+    def test_queue_and_failed_teardown_never_authorize_a_terminal_snapshot(self):
+        self.visit(timeout='queued', gains=('queued',), terminal='reader-confirmed-focused')
+        for fault, refusal in (
+            ('native-event-pending-at-timeout', 'loop-before'), ('nonquiet-and-teardown', 'loop-before'),
+            ('timeout-and-teardown', 'removal'),
+            ('late-event-on-removal', 'loop-after'), ('lost-terminal-session', 'session'),
+            ('changed-terminal-owner', 'owner'),
+        ):
+            with self.subTest(fault=fault):
+                self.visit(fault=fault, timeout='no-gain', terminal='reader-confirmed-focused',
+                           expected_terminal='terminal-' + refusal)
+
+    def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
+        self.visit()
+
+    def test_first_confirmation_refuses_without_replay_resampling_or_weakening(self):
+        for fault in ('setup', 'absent', 'stale', 'timeout-and-teardown', 'unrelated', 'owner', 'document',
+                      'hidden', 'defunct', 'status-not-showing', 'wrong-status', 'read-timeout', 'teardown',
+                      'relations', 'recheck', 'navigation'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_listener_setup_cannot_leave_a_changed_reader_button_authorized(self):
+        for fault in ('register-focus', 'register-name', 'register-role', 'register-identity', 'register-disabled',
+                      'register-not-showing'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+    def test_original_deadline_applies_after_keyboard_ownership_before_each_guarded_key(self):
+        for fault in ('return-ownership-timeout', 'tab-ownership-timeout', 'details-ownership-timeout'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_document_guards_do_not_replay_the_reader_or_advance_to_details(self):
+        for fault in (
+            'document-initial-absent', 'document-initial-changed',
+            *(f'document-{edge}-{guard}' for edge in ('before', 'after')
+              for guard in ('role', 'parent', 'application', 'owner')),
+            'document-ancestry-detached', 'document-ancestry-cycle', 'document',
+            'document-ancestry-depth', 'document-final-changed',
+        ):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_complete_projection_refuses_a_changed_document_first(self):
+        for fault in ('projected-initial-document', 'projected-final-document'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_same_visible_structural_document_confirms_without_showing_at_each_boundary(self):
+        for boundary in ('setup', 'dispatch', 'event', 'all'):
+            with self.subTest(boundary=boundary):
+                self.visit(structural=boundary)
+
+    def test_first_unavailable_native_surface_refuses_at_the_actual_listener_boundary(self):
+        for boundary in ('setup', 'dispatch', 'event'):
+            for surface in ('frame', 'document'):
+                for state in ('absent', 'defunct', 'not-visible', 'not-showing'):
+                    if surface == 'document' and state == 'not-showing':
+                        continue
+                    fault = f'visibility-{boundary}-{surface}-{state}'
+                    with self.subTest(fault=fault):
+                        self.visit(fault)

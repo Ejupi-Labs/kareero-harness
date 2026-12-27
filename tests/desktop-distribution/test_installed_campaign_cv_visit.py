@@ -152,6 +152,57 @@ class VisitControls(unittest.TestCase):
                             with self.assertRaises(RuntimeError):
                                 visit.validate_result(dict(report, reason=reason), pins, 1)
 
+    def test_input_tree_detail_is_only_admitted_for_word_copy_at_birth(self):
+        reasons = ('word-copy-input-create-binding', 'word-copy-input-fact-two-review-projection',
+                   'word-copy-input-create-document', 'word-copy-input-today-ancestry',
+                   'word-copy-input-fact-two-readback-recheck-structure',
+                   'word-copy-input-fact-one-readback-binding', 'word-copy-input-fact-one-readback-deadline')
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in (*reasons, 'word-copy-input-create-private-content',
+                           'word-copy-input-today-document', 'word-copy-input-fact-two-review-binding',
+                           'word-copy-input-startup-binding', 'word-copy-input-create-binding extra',
+                           'word-copy-input-fact-two-save-deadline', 'word-copy-input-fact-three-readback-binding',
+                           'word-copy-input-fact-one-readback-document', 'word-copy-input-fact-two-readback-document'):
+                for length in (0, 1, 2):
+                    with self.subTest(mode=mode, reason=reason, length=length):
+                        progress = visit.Progress(mode)
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == 1 and reason in reasons
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_input_tree_failure_preserves_retirement_and_identity_precedence(self):
+        for step, guard in (('create', 'binding'), ('fact-two-review', 'projection')):
+            reason = f'word-copy-input-{step}-{guard}'
+            for terminal in (None, 'application-retirement', 'window-identity'):
+                with self.subTest(reason=reason, terminal=terminal):
+                    desktop, app = MagicMock(), Mock()
+                    desktop.__enter__.return_value = desktop
+                    desktop.launch.return_value.__enter__.return_value = app
+                    original = visit.actor.InputTreeFailure(step, guard)
+                    transition = []
+                    def action(_):
+                        if 'fact-two' in reason:
+                            transition.append('first fact confirmed')
+                        raise original
+                    if terminal:
+                        desktop.launch.return_value.__exit__.side_effect = visit.windows.WindowFailure(terminal)
+                    with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                         self.assertRaises(visit.windows.WindowFailure) as caught:
+                        visit.app_session('launcher', 'digest', Mock(), action, empty_today=True, word_inputs=True)
+                    self.assertEqual(caught.exception.reason, terminal or reason)
+                    if not terminal:
+                        self.assertIs(caught.exception, original)
+                    self.assertEqual(bool(transition), 'fact-two' in reason)
+                    app.close.assert_not_called()
+
     def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
         pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
         count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
@@ -232,6 +283,79 @@ class VisitControls(unittest.TestCase):
                     if phase in ('acquisition', 'today'):
                         action.assert_not_called()
                     if phase != 'close':
+                        app.close.assert_not_called()
+
+    def test_session_routes_only_initial_today_and_input_tree_failures_to_their_receipts(self):
+        for mode, prefix, schema in (
+            (None, 'campaign', visit.SCHEMA), ('word-copy', 'word-copy', visit.WORD_SCHEMA),
+        ):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for initial in (False, True):
+                for phase in ('acquisition', 'today', 'inputs', 'close'):
+                    with self.subTest(mode=mode, initial=initial, phase=phase):
+                        desktop, app, action = MagicMock(), Mock(), Mock()
+                        desktop.__enter__.return_value = desktop
+                        launch = desktop.launch.return_value.__enter__
+                        launch.return_value = app
+                        failing = {'acquisition': launch, 'today': app.ready_ordinary,
+                                   'inputs': action, 'close': app.close}[phase]
+                        failure = visit.windows.WindowFailure('campaign-tree')
+                        failing.side_effect = failure
+                        with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                                self.assertRaises(visit.windows.WindowFailure) as stopped:
+                            visit.app_session('launcher', 'digest', Mock(), action,
+                                              empty_today=initial, word_inputs=mode == 'word-copy')
+                        failing.assert_called_once()
+                        if phase in ('acquisition', 'today'):
+                            action.assert_not_called()
+                        if phase != 'close':
+                            app.close.assert_not_called()
+                        if not initial or phase not in ('today', 'inputs'):
+                            self.assertIs(stopped.exception, failure)
+                            continue
+                        label = 'startup' if phase == 'today' else 'input'
+                        expected = f'{prefix}-{label}-tree'
+                        self.assertEqual(stopped.exception.reason, expected)
+                        self.assertIsNone(stopped.exception.identity_guard)
+                        progress = visit.Progress(mode)
+                        progress.phases = ['birth-verified']
+                        progress.reason = stopped.exception.reason
+                        report = visit.result(pins, progress, passed=False)
+                        self.assertEqual((report['schema'], report['reason'], report['observations']),
+                                         (schema, expected, ['birth-verified']))
+                        self.assertEqual(report['outcome'], 'INCOMPLETE')
+                        visit.validate_result(report, pins, 1)
+                        for wrong in ([], list(progress.expected[:2])):
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, observations=wrong), pins, 1)
+                        crossed = SimpleNamespace(variant=None if mode else 'word-copy', fields=pins.fields)
+                        opposite = visit.Progress(crossed.variant)
+                        opposite.phases = ['birth-verified']
+                        opposite.reason = expected
+                        wrong = visit.result(crossed, opposite, passed=False)
+                        self.assertEqual(wrong['reason'], 'receipt')
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(wrong, reason=expected), crossed, 1)
+
+    def test_initial_tree_classification_does_not_replace_terminal_identity_or_retirement_failure(self):
+        for word_inputs in (False, True):
+            for phase in ('today', 'inputs'):
+                for reason in ('window-identity', 'application-retirement', 'window-manager-retirement'):
+                    with self.subTest(word_inputs=word_inputs, phase=phase, reason=reason):
+                        desktop, app, action = MagicMock(), Mock(), Mock()
+                        desktop.__enter__.return_value = desktop
+                        desktop.launch.return_value.__enter__.return_value = app
+                        failed = app.ready_ordinary if phase == 'today' else action
+                        failed.side_effect = visit.windows.WindowFailure('campaign-tree')
+                        terminal = visit.windows.WindowFailure(reason)
+                        desktop.__exit__.side_effect = terminal
+                        with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                                self.assertRaises(visit.windows.WindowFailure) as stopped:
+                            visit.app_session('launcher', 'digest', Mock(), action,
+                                              empty_today=True, word_inputs=word_inputs)
+                        self.assertIs(stopped.exception, terminal)
+                        failed.assert_called_once()
+                        desktop.__exit__.assert_called_once()
                         app.close.assert_not_called()
 
     def test_native_reply_requires_the_exact_successful_filtered_entry(self):
@@ -395,6 +519,32 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             visit.validate_result(dict(receipt, reason=reason), pins, 1)
 
+    def test_child_read_reasons_validate_only_at_the_original_save(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        expected = visit.PHASES.index('campaign-draft-created') + 1
+        for detail in (
+            'count-invalid', 'count-read', 'count-changed', 'child-missing', 'child-read',
+            'edge-stale', 'edge-read', 'role-invalid', 'role-read', 'state-invalid', 'state-read',
+            'presentation-read',
+        ):
+            for action, count in (
+                ('save', expected), ('save', expected - 1), ('save', expected + 1),
+                ('review', expected), ('inspect', visit.PHASES.index('campaign-file-bound') + 1),
+            ):
+                with self.subTest(detail=detail, action=action, count=count):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    reason = f'campaign-draft-original-{action}-arrival-children-{detail}'
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    if action == 'save' and count == expected:
+                        self.assertEqual(receipt['reason'], reason)
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        self.assertEqual(receipt['reason'], 'receipt')
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
     def test_precise_save_structure_reasons_do_not_validate_for_other_actions(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         for action, phase in (('review', 'campaign-draft-created'), ('inspect', 'campaign-file-bound')):
@@ -437,6 +587,73 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             progress.phases = list(progress.expected[:bound])
             progress.reason = 'campaign-tree'
             visit.validate_result(visit.result(pins, progress, passed=False), pins, 1)
+
+    def test_confirmation_reasons_require_exact_first_word_copy_prefix(self):
+        reasons = ['setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown']
+        reasons.extend('event-timeout-' + stage for stage in (
+            'dispatch', 'no-gain', 'queued', 'missing-source', 'prior-confirmation',
+            'state-unavailable', 'defunct', 'unfocused', 'invisible', 'not-showing',
+            'text-unavailable', 'wording', 'ancestry',
+        ))
+        reasons.extend('event-timeout-' + terminal for terminal in (
+            'opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
+            'reader-confirmed-unfocused', 'reader-confirmed-focused',
+            'terminal-loop-before', 'terminal-removal', 'terminal-loop-after',
+            'terminal-session', 'terminal-snapshot', 'terminal-owner',
+            'terminal-opener-identity', 'terminal-opener-visibility', 'terminal-member',
+            'terminal-heading', 'terminal-reader-owner', 'terminal-file-label',
+            'terminal-feedback-identity', 'terminal-feedback-visibility', 'terminal-focus',
+        ))
+        guards = ('acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
+                  'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
+                  'extra-window-hidden', 'extra-window-showing')
+        reasons.extend(stage + '-' + guard for stage in ('read', 'navigation') for guard in guards)
+        reasons.extend((
+            'document-initial-absent', 'document-initial-changed',
+            *(f'document-{edge}-{guard}' for edge in ('before', 'after')
+              for guard in ('role', 'visibility', 'parent', 'application', 'owner')),
+            'document-ancestry-detached', 'document-ancestry-cycle', 'document-ancestry-nested',
+            'document-ancestry-depth', 'document-final-changed',
+        ))
+        reasons.extend(f'visibility-{boundary}-{surface}-{state}'
+                       for boundary in ('setup', 'dispatch', 'event')
+                       for surface in ('frame', 'document')
+                       for state in ('absent', 'defunct', 'not-visible', 'not-showing'))
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            progress = visit.Progress(mode)
+            bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+            for length in (bound - 1, bound, bound + 1):
+                progress.phases = list(progress.expected[:length])
+                for suffix in [*reasons, 'unknown', 'save-relations', 'document-save-owner', 'document-after-unknown',
+                                          'event-timeout-native-value', 'event-timeout-ancestry-extra',
+                                          'event-timeout-terminal-private', 'terminal-owner']:
+                    reason = 'word-copy-confirm-' + suffix
+                    progress.reason = reason
+                    with self.subTest(mode=mode, length=length, reason=reason):
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == bound and suffix in reasons
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_terminal_confirmation_refuses_reordered_or_duplicate_observations(self):
+        pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
+        progress = visit.Progress('word-copy')
+        bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+        progress.phases = list(progress.expected[:bound])
+        progress.reason = 'word-copy-confirm-event-timeout-terminal-focus'
+        report = visit.result(pins, progress, passed=False)
+        visit.validate_result(report, pins, 1)
+        for observations in (
+            [*progress.phases[:-3], progress.phases[-2], progress.phases[-3], progress.phases[-1]],
+            [*progress.phases[:-2], progress.phases[-3], progress.phases[-1]],
+        ):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(report, observations=observations), pins, 1)
 
     def test_first_copy_tree_failure_survives_later_window_retirement_failure(self):
         from installed_campaign_cv_window import FirstCopyTreeFailure

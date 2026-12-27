@@ -1,7 +1,7 @@
 import { validGoalReceipt, type PacketReceipt } from './campaign-document-packet';
 import { validHistoricalMaterial, validHistoricalProjection, type MaterialReview, type Paragraph } from './campaign-reviewed-material';
 import { validDraftContext, validDraftSaveHistory, validDraftView, type DraftScope, type DraftView } from './campaign-cv-draft';
-import { createNativeCvDraftService } from './native-campaign-reviewed-material';
+import { createNativeCvDraftService, readMaterialHistoryPage } from './native-campaign-reviewed-material';
 import { compareSavedSections, type SectionComparison } from './saved-cv-section-changes';
 import { isGoalId } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
@@ -32,6 +32,11 @@ export type PacketDraftComparison =
   | { state: PacketDraftComparisonPhase | 'no_draft' | 'unsupported' | 'superseded' };
 type PacketDraftComparisonControl = { signal: AbortSignal; phase(state: PacketDraftComparisonPhase): void };
 export type PacketCvInspection = { state: InspectionRecordRead['state'] | 'superseded' } | PacketCvFailure;
+export type PacketHistoryReceipt =
+  | { state: 'ready'; selection: NonNullable<ReturnType<SavedCvReceipts['select']>> }
+  | { state: 'unconfirmed' | 'superseded' }
+  | PacketCvFailure;
+type ResolvePacketHistoryReceipt = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketHistoryReceipt>;
 type CheckPacketCvInspection = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketCvInspection>;
 type WordCopyRefusal = { state: 'unavailable' };
 export type WordCopyAction = 'save' | 'check';
@@ -57,6 +62,7 @@ export type SavedPacketCvService = {
   compare(original: ConfirmedPacketCv): Promise<PacketCvComparison>;
   compareDraft?(original: ConfirmedPacketCv, current: () => boolean, control?: PacketDraftComparisonControl): Promise<PacketDraftComparison>;
   inspectionFor?(goalId: string): CheckPacketCvInspection | undefined;
+  receiptFor?(goalId: string): ResolvePacketHistoryReceipt | undefined;
   wordCopy?: CampaignWordCopyService;
 };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -449,6 +455,83 @@ function packetInspection(goalId: string, call: Call, read: SavedPacketCvService
   };
 }
 
+function packetHistoryReceipt(goalId: string, call: Call, read: SavedPacketCvService['read']): ResolvePacketHistoryReceipt {
+  return async (original, owned, signal) => {
+    const superseded = { state: 'superseded' } as const;
+    const unconfirmed = { state: 'unconfirmed' } as const;
+    const active = () => {
+      try { return !signal.aborted && owned(); }
+      catch { return false; }
+    };
+    if (!active()) return superseded;
+
+    let frozen: ConfirmedPacketCv | undefined;
+    try { frozen = freezeOriginal(original); } catch { return failure('review_unconfirmed'); }
+    if (!frozen || frozen.reference.entry.goalId !== goalId) return failure('review_unconfirmed');
+
+    // Only the recorded material operation and the already qualified section
+    // root may be read, even if a changed History row names a different root.
+    const expected = frozen;
+    const operationId = expected.review.operation.operationId;
+    const rootId = expected.review.draft.packetSections?.root.operationId;
+    const scopedHistory: Parameters<typeof readMaterialHistoryPage>[0] = (command, args = {}) => {
+      const input = args.input;
+      if (!active() || command !== 'list_campaign_materials' ||
+          !keys(input, 'goalId', 'before', 'operationId') || input.goalId !== goalId || input.before !== null ||
+          (input.operationId !== operationId && (!rootId || input.operationId !== rootId))) {
+        return Promise.reject(new Error('Saved CV history unavailable'));
+      }
+      return call(command, args);
+    };
+    async function resolve(): Promise<Exclude<PacketHistoryReceipt, { state: 'ready' }> | { review: MaterialReview }> {
+      const before = await read(expected.reference);
+      if (!active()) return superseded;
+      if (before.state !== 'confirmed') return before;
+      if (!exactSavedPacketValue(before, expected)) return failure('review_unconfirmed');
+
+      const navigation = await savedCvInspectionNavigationReady();
+      if (!active()) return superseded;
+      if (!navigation) return unconfirmed;
+      const history = await readMaterialHistoryPage(scopedHistory, goalId, null, operationId);
+      if (!active()) return superseded;
+
+      const after = await read(expected.reference);
+      if (!active()) return superseded;
+      if (after.state !== 'confirmed') return after;
+      if (!exactSavedPacketValue(after, expected)) return failure('review_unconfirmed');
+      if (history.outcome !== 'available' || history.value.nextBefore !== null || history.value.items.length !== 1)
+        return unconfirmed;
+      const item = history.value.items[0];
+      if (!('review' in item)) return unconfirmed;
+      const { membershipRoot, ...material } = item.review;
+      if ((rootId !== undefined) !== (membershipRoot !== undefined) ||
+          !exactSavedPacketValue(packetViewOf(material), expected.review)) return unconfirmed;
+
+      const stillReady = await savedCvInspectionNavigationReady();
+      if (!active()) return superseded;
+      if (!stillReady) return unconfirmed;
+      return { review: item.review };
+    }
+
+    let stop = () => {};
+    const cancelled = new Promise<typeof superseded>(resolve => { stop = () => resolve(superseded); });
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      if (!active()) return superseded;
+      const result = await Promise.race([resolve(), cancelled]);
+      if (!active()) return superseded;
+      if (!('review' in result)) return result;
+      const receipts = new SavedCvReceipts(goalId, call);
+      const selection = receipts.observe(result.review) ? receipts.select(result.review, 'history') : undefined;
+      if (!selection) return unconfirmed;
+      if (active()) return { state: 'ready', selection };
+      selection.retire();
+      return superseded;
+    } catch { return active() ? unconfirmed : superseded; }
+    finally { signal.removeEventListener('abort', stop); }
+  };
+}
+
 function wordCopyLetter(reference: SavedPacketCvReference, index: unknown): index is number | null {
   if (index === null) return true;
   if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index === reference.memberIndex) return false;
@@ -536,5 +619,6 @@ export function createNativeSavedPacketCvService(call: Call): SavedPacketCvServi
     wordCopy: campaignWordCopyEnabled() ? nativeCampaignWordCopy(call) : undefined,
     compareDraft: (original, current, control) => compareDraftWithPacket(original, current, call, control),
     inspectionFor: goalId => savedCvInspectionEnabled() ? packetInspection(goalId, call, readers.read) : undefined,
+    receiptFor: goalId => savedCvInspectionEnabled() && isGoalId(goalId) ? packetHistoryReceipt(goalId, call, readers.read) : undefined,
   };
 }
