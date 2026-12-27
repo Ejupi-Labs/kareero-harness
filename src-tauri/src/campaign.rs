@@ -5,6 +5,7 @@ use crate::{
     vacancy_assessment::matching::MatchingPlan,
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+pub(crate) mod activity;
 pub mod browser;
 pub(crate) mod gmail_candidates;
 mod job_posting;
