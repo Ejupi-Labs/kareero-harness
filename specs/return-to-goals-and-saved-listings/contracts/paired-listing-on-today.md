@@ -30,3 +30,11 @@ Retire processes, fixture, pairing, disposable profile, account and staging on a
 ## Refusals and review
 
 Cover the wrong workflow, attempt, repository, branch, checkout, tree, dirty source, file, overlay, package or XPI. Cover a missing or duplicate opener, lost focus, wrong selection, missing or different record, duplicate capture, changed evidence, wrong goal, ambiguous manual listing, reused process and uncertain cleanup. A failed gate stops further product input. No second Send, automatic resumption or alternate acceptance path. Confirm the current inputs again before publication and after the visit. Require independent source, interaction and receipt review. Other sizes, visual and spoken review, Firefox restart and release approval retain their own evidence.
+
+## Keep the listing evidence in its owning shelf
+
+Require the single visible Today heading and the Saved work heading before opening Browser inbox. A control can expose its help in its native description and through a description relation. Accept the identical help from either channel or both, and refuse any added or contradictory wording. Preserve the separate manual Listings action and actual focus requirement.
+
+In the fourth desktop window verify the earlier goal and the distinct manual and browser shelves. Keep the existing indexed ancestry from the native traversal. Require a single visible browser article with this listing’s title, employer, source, address, original capture time, excerpt and scoped Prepare action. Neither an adjacent manual shelf nor facts elsewhere can supply anything missing. Refuse an incomplete branch, duplicate action, duplicate or unowned evidence, changed focused summary and unproved ancestry. Do not query another listing or create an application to obtain evidence.
+
+Preserve a first refusal even if closing the application group, window manager, browser, fixture or pairing also fails. Report incomplete cleanup separately. A failed cleanup cannot pass, including if the body otherwise completed. Check group retirement on startup failure, body failure and regular close without adding an application input. Verify the supported and crossed help channels, one misplaced fact, a second action, lost ownership and paired failure and retirement conditions offline before an installed run.
