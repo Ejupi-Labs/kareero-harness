@@ -5120,6 +5120,29 @@ it.each(['draft_receipt', 'material_receipt'] as const)('refuses a whole-documen
   expect(document.activeElement).toBe(origin);
 });
 
+it.each(['request', 'evidence', 'text evidence', 'metadata'] as const)('refuses an immediate reader without its original %s', async missing => {
+  let evidence!: ReturnType<typeof controlledPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => {
+    evidence = controlledPageFixture(binding);
+    const supplied = { ...evidence.source, readOnly: { ...evidence.source.readOnly } };
+    if (missing === 'metadata') Reflect.deleteProperty(supplied, 'controlledMetadata');
+    else Reflect.deleteProperty(supplied.readOnly, missing === 'text evidence' ? 'textEvidence' : missing);
+    return supplied;
+  });
+  const { host, receipt } = inspectionReceipt('Campaign', 'draft_receipt', async () => {
+    throw Error('Unexpected native operation');
+  }, { readSavedPages: read });
+  await click(receipt.action);
+  const origin = button(host, viewSavedPages)!;
+  await click(origin);
+  const pages = () => document.querySelector<HTMLElement>('.saved-cv-pages')!;
+  await vi.waitFor(() => expect(pages()?.textContent).toMatch(/saved pages could not be verified/i));
+  expect(evidence.check).not.toHaveBeenCalled();
+  expect(evidence.readPage).not.toHaveBeenCalled();
+  await click(button(pages(), returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+});
+
 it('retires a delayed controlled source when its immediate receipt is closed', async () => {
   const pending = delayed();
   const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
