@@ -5101,6 +5101,25 @@ it.each(['draft_receipt', 'material_receipt'] as const)('opens the exact %s thro
   expect(call.mock.calls).toEqual([[command, { input: reference }]]);
 });
 
+it.each(['draft_receipt', 'material_receipt'] as const)('refuses a whole-document page source for %s before reading', async kind => {
+  let evidence!: ReturnType<typeof savedPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
+  const { host, receipt, file, reference } = inspectionReceipt('Campaign', kind, async () => {
+    throw Error('Unexpected native operation');
+  }, { readSavedPages: read });
+  await click(receipt.action);
+  const origin = button(host, viewSavedPages)!;
+  await click(origin);
+  const pages = () => document.querySelector<HTMLElement>('.saved-cv-pages')!;
+  await vi.waitFor(() => expect(pages()?.textContent).toMatch(/saved pages could not be verified/i));
+  expect(read).toHaveBeenCalledExactlyOnceWith(file.binding, expect.any(AbortSignal), reference);
+  expect(evidence.check).not.toHaveBeenCalled();
+  expect(evidence.readText).not.toHaveBeenCalled();
+  expect(evidence.readPage).not.toHaveBeenCalled();
+  await click(button(pages(), returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+});
+
 it('retires a delayed controlled source when its immediate receipt is closed', async () => {
   const pending = delayed();
   const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
