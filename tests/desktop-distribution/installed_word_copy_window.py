@@ -752,7 +752,8 @@ class ReaderConfirmation:
     def budget(self, detail='read-timeout'):
         self.need(time.monotonic() < self.deadline, detail)
 
-    def current(self, edge):
+    def current(self, boundary):
+        edge = 'after' if boundary == 'event' else 'before'
         self.journey.app.active()
         self.need(self.journey.app.window == self.window and self.journey.app.process.pid == self.owner,
                   f'document-{edge}-owner')
@@ -762,9 +763,12 @@ class ReaderConfirmation:
             self.need(node.getRoleName() == role, f'document-{edge}-role')
             if role in cv.DOCUMENT_ROLES | {'frame', 'window'}:
                 state = node.getState()
-                self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT)
-                          and state.contains(self.at.STATE_VISIBLE) and state.contains(self.at.STATE_SHOWING),
-                          f'document-{edge}-visibility')
+                surface = 'document' if role in cv.DOCUMENT_ROLES else 'frame'
+                reason = f'visibility-{boundary}-{surface}'
+                self.need(state is not None, f'{reason}-absent')
+                self.need(not state.contains(self.at.STATE_DEFUNCT), f'{reason}-defunct')
+                self.need(state.contains(self.at.STATE_VISIBLE), f'{reason}-not-visible')
+                self.need(state.contains(self.at.STATE_SHOWING), f'{reason}-not-showing')
             if forward is not None:
                 count = forward.childCount
                 self.need(type(count) is int and 0 <= position < count <= cv.MAX_NODES
@@ -779,7 +783,7 @@ class ReaderConfirmation:
     def arm_at_dispatch(self):
         self.budget()
         try:
-            self.current('before')
+            self.current('dispatch')
             # Prove the existing slots still lead to this exact focused button.
             # Do not walk siblings, project a new tree, or choose another control.
             for node, role, parent, position in reversed(self.reader_path):
@@ -849,7 +853,7 @@ class ReaderConfirmation:
             name = text.getText(0, count) if count else ''
         if name != CONFIRMED:
             return None
-        self.current('after')
+        self.current('event')
         seen = set()
         for _ in range(56):
             self.budget('event-timeout')
@@ -894,7 +898,7 @@ class ReaderConfirmation:
                 self.event_application = self.document.getApplication()
                 self.need(self.event_application is not None, 'setup')
                 self.event_app_pid = self.event_application.get_process_id()
-                self.current('before')
+                self.current('setup')
                 listener = atspi.EventListener.new(self.receive, None)
                 self.need(listener is not None, 'setup')
                 registered = bool(listener.register_with_app(self.EVENT, None, self.event_application))

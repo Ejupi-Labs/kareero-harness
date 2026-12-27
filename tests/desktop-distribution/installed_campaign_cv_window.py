@@ -103,6 +103,10 @@ WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail i
 ) | frozenset(
     f'word-copy-confirm-{stage}-{guard}'
     for stage in ('read', 'navigation') for guard in CONFIRMATION_TREE_GUARDS
+) | frozenset(
+    f'word-copy-confirm-visibility-{boundary}-{surface}-{state}'
+    for boundary in ('setup', 'dispatch', 'event') for surface in ('frame', 'document')
+    for state in ('absent', 'defunct', 'not-visible', 'not-showing')
 )
 
 
