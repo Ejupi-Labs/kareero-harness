@@ -365,6 +365,7 @@ it('keeps later keyboard focus and refuses a superseded review response', async 
   button('Review changes').click();
   input.focus();
   change('Priority 1', 'Weekday shifts');
+  if (input instanceof HTMLSelectElement) throw new Error('Expected editable priority wording');
   input.setSelectionRange(2, 6, 'backward');
   first.resolve({ requestId, firstSave: true, assessment: assessed, comparison: view(assessed).comparison });
   await vi.waitFor(() => expect(host.textContent).toContain('draft changed'));
