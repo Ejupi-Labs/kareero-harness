@@ -1,9 +1,9 @@
 """The installed comparison has its own complete receipt and account proof."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import installed_applicant_check as applicant
 import installed_company_draft_check as draft
@@ -24,6 +24,14 @@ ALL = (BEGIN + ("companies-and-files-verified", "writing-window") + WRITE_STEPS 
        + ("writer-closed", "save-verified", "reader-window") + READ_STEPS + REOPEN
        + ("reader-closed", "unchanged-after-read"))
 SOURCE = Path(__file__).resolve().parent
+FIRST_PREFIX = "company-priorities-priority-company-verified-"
+FIRST_DETAILS = (
+    "fresh-read", "fresh-arrival", "company-recheck", "saved-reason", "source-status",
+    "source-quote", "source-address", "opener-binding", "opener-focus", "comparison-arrival",
+    "comparison-owner", "comparison-focus", "empty-wording", "empty-assessment",
+    "empty-favorable", "empty-contrary", "empty-conflicting", "empty-unknown",
+)
+
 
 
 def envelope():
@@ -61,6 +69,140 @@ class ComparisonEnvelope(unittest.TestCase):
             for change in ({"observations": before[:-1]}, {"observations": [*before, step]},
                            {"evidence": {}}, {"outcome": "INCOMPLETE"}, {"reason": reason + "-extra"}):
                 self.assertIsNone(applicant.valid_receipt(row | change, ROUTE, PINS, 0))
+
+    def test_first_comparison_diagnostics_require_exact_draft_prefix_and_evidence(self):
+        before = list(ALL[:ALL.index(WRITE[0])])
+        keys = ("enrollment", "genesis", "originals")
+        original = envelope()
+        row = dict(original, observations=before, outcome="FAIL", viewports=[VIEW] * 2,
+                   evidence={key: original["evidence"][key] for key in keys})
+        for detail in (*FIRST_DETAILS, "unknown", "source-address-private"):
+            reason = FIRST_PREFIX + detail
+            with self.subTest(detail=detail):
+                report = row | {"reason": reason}
+                accepted = applicant.valid_receipt(report, ROUTE, PINS, 0)
+                self.assertEqual(accepted, report if detail in FIRST_DETAILS else None)
+                self.assertNotIn(reason, applicant.reasons(draft.ROUTE))
+                for changes in ({"observations": before[:-1]}, {"observations": [*before, WRITE[0]]},
+                                {"evidence": report["evidence"] | {"saved": "e" * 64}},
+                                {"evidence": {"enrollment": "a" * 64, "genesis": "b" * 64}},
+                                {"outcome": "INCOMPLETE"}):
+                    self.assertIsNone(applicant.valid_receipt(report | changes, ROUTE, PINS, 0))
+
+    def test_first_company_comparison_keeps_both_checks_and_stops_at_exact_boundary(self):
+        from installed_company_priorities_window import write_priorities
+        import installed_company_priorities_window as comparison
+
+        def row(path, role, name="", *, focused=False):
+            states = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE"}
+            if focused:
+                states.add("FOCUSED")
+            return {"path": path, "identity": object(), "role": role, "name": name, "text": "", "states": states}
+
+        class FirstComparisonCompleted(Exception):
+            pass
+
+        for fault in (None, *FIRST_DETAILS, "terminal-quote"):
+            with self.subTest(fault=fault):
+                d = comparison.draft
+                company = d.company_heading(d.ORIGINAL)
+                fresh = row((0, 5), "push button", "Read saved company evidence")
+                opener = row((0, 6), "push button", comparison.PRIORITIES, focused=True)
+                source = [
+                    row((0,), "landmark", d.COMPANY_REGION), row((0, 0), "heading", company),
+                    row((0, 1), "paragraph", d.REASON), row((0, 2), "paragraph", d.ORIGINAL_SOURCE_CONFIRMED),
+                    row((0, 3), "blockquote", comparison.OFFICIAL_QUOTE), row((0, 4), "static", comparison.ORIGINAL_URL),
+                    fresh, opener,
+                ]
+                entered = [
+                    row((1,), "landmark", comparison.PRIORITIES),
+                    row((1, 0), "heading", comparison.PRIORITIES, focused=True),
+                    row((1, 1), "paragraph", d.GOAL), row((1, 2), "paragraph", company),
+                    row((1, 3), "static", comparison.ORIGINAL_URL),
+                    row((1, 4), "paragraph", "Saved on this device · 2026-04-20 08:30 UTC"),
+                ]
+                current = [
+                    row((1, 5), "region"), row((1, 5, 0), "heading", comparison.CURRENT),
+                    row((1, 5, 1), "paragraph", "No priorities saved for this goal."),
+                    row((1, 5, 2), "paragraph", "Unassessed"), row((1, 5, 3), "description list"),
+                ]
+                for index, label in enumerate(comparison.COMPONENTS):
+                    current.extend((row((1, 5, 3, 2 * index), "description term", label),
+                                    row((1, 5, 3, 2 * index + 1), "description value",
+                                        "1" if fault == "empty-" + label.lower() else "0")))
+                keys, checks, steps = [], [], []
+                app = Mock()
+                app.key.side_effect = keys.append
+
+                def focus(_app, heading, label):
+                    self.assertEqual(heading, company)
+                    checks.append(label)
+                    if fault == "fresh-read" and label == fresh["name"]:
+                        raise applicant.CheckFailure("company-draft-control")
+                    if label == fresh["name"]:
+                        return fresh, source
+                    return (dict(opener, identity=object()) if fault == "opener-binding" else opener), source
+
+                def wait(_app, confirm, step, **_kwargs):
+                    if len(keys) == 1:
+                        already_checked = "company-inventory" in checks
+                        checks.append("company-inventory")
+                        damage = {"saved-reason": 2, "source-status": 3, "source-quote": 4,
+                                  "source-address": 5, "company-recheck": 1}.get(fault)
+                        frames = [source]
+                        if damage is not None and (fault == "company-recheck" or not already_checked):
+                            frames = [source[:damage] + source[damage + 1:]]
+                        if fault == "terminal-quote":
+                            frames = [[row for index, row in enumerate(source) if index != absent]
+                                      for absent in (5, 4)]
+                    elif "arrived" not in checks:
+                        checks.append("arrived")
+                        frames = ([entered[2:]] if fault == "comparison-arrival" else
+                                  [entered[1:]] if fault == "comparison-owner" else [entered])
+                    else:
+                        frames = [[*entered, *(current[:2] + current[3:] if fault == "empty-wording" else
+                                               current[:4] + current[5:] if fault == "empty-assessment" else current)]]
+                    for frame in frames:
+                        result = confirm(frame)
+                        if result is not None:
+                            return result
+                    raise applicant.CheckFailure("company-draft-" + step)
+
+                def visible(control):
+                    if (fault == "opener-focus" and control is opener
+                            or fault == "comparison-focus" and control is entered[1]):
+                        raise applicant.CheckFailure("control-unavailable")
+
+                def fail_arrival(*_args, **_kwargs):
+                    if fault == "fresh-arrival":
+                        raise applicant.CheckFailure("company-draft-company")
+
+                def observed(step):
+                    steps.append(step)
+                    raise FirstComparisonCompleted
+
+                app.visible.side_effect = visible
+                with (patch.object(d, "exact_inventory", return_value=nullcontext()),
+                      patch.object(d, "validate_documents"),
+                      patch.object(d, "focus", side_effect=focus),
+                      patch.object(d, "wait", side_effect=wait),
+                      patch.object(d, "snapshot", return_value=source),
+                      patch.object(d, "require_note_focus"),
+                      patch.object(d, "keyboard"),
+                      patch.object(d, "await_destination", side_effect=fail_arrival)):
+                    if fault is None:
+                        with self.assertRaises(FirstComparisonCompleted):
+                            write_priorities(app, object(), observed)
+                        self.assertEqual(steps, [WRITE[0]])
+                        self.assertEqual(checks.count("company-inventory"), 2)
+                    else:
+                        detail = "source-quote" if fault == "terminal-quote" else fault
+                        with self.assertRaisesRegex(applicant.CheckFailure, "^" + FIRST_PREFIX + detail + "$"):
+                            write_priorities(app, object(), observed)
+                        self.assertEqual(steps, [])
+                expected = 0 if fault == "fresh-read" else (2 if fault is None or
+                    fault.startswith(("comparison-", "empty-")) else 1)
+                self.assertEqual(keys, ["Return"] * expected)
 
     def test_the_closed_account_is_read_by_the_expected_selector_only(self):
         self.assertIsNone(draft.result(output(READ, CONFIRMED), READ))
