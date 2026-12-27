@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import unittest
 
 import controlled_build as trial
@@ -124,7 +125,8 @@ class ScopeTests(unittest.TestCase):
     def test_rehearsal_is_an_explicit_separate_job_with_no_archive_publication(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/historical-desktop.yml").read_text()
-        header, job = workflow.split("\n  installed-retained-search:\n")
+        header, tail = workflow.split("\n  installed-retained-search:\n")
+        job = re.split(r"(?m)^  [a-zA-Z_][a-zA-Z0-9_-]*:\s*$", tail, maxsplit=1)[0]
         self.assertIn("          - installed-retained-search\n", header)
         self.assertFalse(header.split("options:\n", 1)[1].startswith("          - installed-retained-search\n"))
         for token in ("github.event_name == 'workflow_dispatch'", "github.run_attempt == 1",
