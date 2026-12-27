@@ -69,3 +69,16 @@ Run on a separate temporary comparison revision in the same repository with a ma
 2. In the next installed visit inspect the exact waiting item through Today and choose Review later. Confirm focus after return, close normally and compare the operation, receipt, capture, source and both goals. In the third process read the same pending item and deliberately link the earlier goal. After closing verify only its owner changed.
 3. In the fourth window prove that the newer goal has no saved listing. Return to the earlier one. Require two different summaries and their original owners. Use the existing closed, focused, activated and expanded evidence on each owning disclosure exactly once. Confirm the manual empty text first. Verify all six Browser facts and the single enabled Prepare action in that item's article. Do not activate Prepare. Compare the same original records again after closing. A missing, conflicting, stale or foreign state is a refusal.
 4. Use a distinct receiver-only route with a closed step list and first-failure vocabulary. Verify receipt stage, package and evidence shape, including missing and out-of-order negative cases. Surface any cleanup failure independently of the original failure. Remove the owned pairing and temporary comparison state. No fixture server, account access, permission prompt, real site, mail, submission to an employer, live model or Firefox delivery. Keep Firefox, speech, compact and shipping acceptance separate.
+
+## Identify missing manual guidance under the original goal
+
+The first installed local receiver comparison reached the empty newer goal and opened the manual group. One combined check could not establish the manual guidance and the absence of early Browser content together. Keep the product and reference reader, all earlier observations, and the original single Return path fixed. This is a comparison-only diagnostic.
+
+After the original manual and Browser summaries retain their identity and show open and closed respectively, distinguish these outcomes in order from that same complete snapshot.
+
+1. The exact visible manual guidance is absent or has more than one carrier. Distinguish missing and duplicate carriers. Match the original visible name or text with no substring fallback.
+2. The single carrier is outside the uniquely indexed manual body, is the summary or a child of the summary, or lacks a unique indexed path through its owner. Reject each under the guidance ownership category.
+3. The closed Browser group exposes body content.
+4. A Browser listing or action appears before Browser is explicitly opened.
+
+Only the original complete conjunction can advance to Browser. Keep the same bounded wait, activation count, owner and count bindings, before and after package comparison, final record checks, failure precedence and retirement verification. Report a fixed reason code at the existing boundary, with no free text or native content. A full positive route must still expose the original guidance when the Browser evidence opens. Exercise each first refusal, an exact positive with nested guidance and the closed receipt vocabulary, including illegal prefix or successful observations after a refusal. A later comparison needs an independent review of the exact change. No Firefox, permission, delivery to an employer or speech credit follows.
