@@ -2750,6 +2750,25 @@ fn campaign_order_subprocess() {
             assert_eq!(bytes, fs::read(materials).unwrap());
             assert!(!root.join("goal-vacancies.sqlite3").exists());
         }
+        "complete-word-save-without-reply" => {
+            let input: ExportInput = load_fixture(root, "file-input.json");
+            let reviews = Reviews::default();
+            let presented = present_file(&reviews, root, input.clone()).unwrap();
+            assert_eq!(presented.binding, input.binding());
+            assert_eq!(presented.revision, input.revision);
+            assert!(matches!(
+                presented.review.state,
+                super::super::State::Reviewed
+            ));
+            assert!(presented.review.document.is_none());
+            drop(save_file(&reviews, root, input).unwrap());
+            println!("\n{COMPLETED_WORD_SAVE}");
+        }
+        "check-completed-word-save" => {
+            let input: ExportInput = load_fixture(root, "file-input.json");
+            check_completed_word_save(root, input);
+            println!("\n{CHECKED_COMPLETED_WORD_SAVE}");
+        }
         "read-older-authored-file" => {
             let input: ExportInput = load_fixture(root, "file-input.json");
             let expected: String = load_fixture(root, "file-version.json");
@@ -4792,6 +4811,248 @@ fn append_authored_paragraph(root: &Path, view: &DraftView, text: &str) -> Draft
     let next = reopen(root, view);
     assert_eq!(next.head.operation, review.wording.candidate);
     next
+}
+
+const COMPLETED_WORD_SAVE: &str = "Completed Word save without forwarding its reply";
+const CHECKED_COMPLETED_WORD_SAVE: &str = "Checked the original completed Word save";
+
+fn completed_word_child(root: &Path, action: &str, marker: &str) {
+    let output = subprocess(root, action)
+        .env_remove(CHILD_BARRIER)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Word save test actor failed: {action}"
+    );
+    assert!(output.stdout.len() <= 4096);
+    let status = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(status.lines().filter(|line| *line == marker).count(), 1);
+    assert!(status.contains("1 passed"));
+}
+
+fn check_completed_word_save(root: &Path, input: ExportInput) {
+    use crate::career_documents::{
+        DocumentMember, DocumentOrigin, DocumentStore, ListedDocumentOrigin,
+    };
+    use sha2::{Digest, Sha256};
+
+    let frozen = lookup_in_test(root, &input.revision);
+    let draft = read_draft(
+        root,
+        ReadInput {
+            context: input.scope.context.clone(),
+            draft_id: Some(input.draft_id),
+            review: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let goal = Uuid::parse_str(&input.scope.context.selection.goal_id).unwrap();
+    let recorded = super::super::recorded_review(root, goal, input.revision.operation_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(draft.binding, input.binding());
+    assert_eq!(draft.head.operation, input.revision);
+    assert_eq!(draft.head.order, order_for(&frozen.draft));
+    assert_eq!(draft.review.operation, input.revision);
+    assert_eq!(recorded.operation, input.revision);
+    for review in [&draft.review, &recorded] {
+        assert!(matches!(review.state, super::super::State::Saved));
+        assert_eq!(review.draft, frozen.draft);
+        assert_eq!(review.content_digest, frozen.digest);
+    }
+
+    let checked = check_file(root, input.clone()).unwrap();
+    assert_eq!(checked.binding, input.binding());
+    assert_eq!(checked.revision, input.revision);
+    assert!(
+        matches!(checked.origin, Some(FileOrigin::Generated { review }) if review == input.revision)
+    );
+    let document = checked.document.unwrap();
+    assert_eq!(draft.review.document.as_ref(), Some(&document));
+    assert_eq!(recorded.document.as_ref(), Some(&document));
+    assert_eq!(document.filename, super::super::filename(&Kind::Cv));
+    assert_eq!(document.format, "docx");
+    assert_eq!(document.interpretation, "document");
+    assert_eq!(document.content_digest, frozen.digest);
+    assert_eq!(document.byte_length as usize, frozen.bytes.len());
+    assert!(document.parent_version_id.is_none() && document.duplicate_of.is_none());
+
+    let operation = input.revision.operation_id.to_string();
+    let origin = DocumentOrigin::Generated {
+        review_operation: operation.clone(),
+        review_digest: input.revision.review_digest,
+    };
+    let store = DocumentStore::new(root);
+    let listing = store.list_documents(None).unwrap();
+    assert!(listing.next_before.is_none());
+    let [only] = listing.documents.as_slice() else {
+        panic!("expected exactly one generated document");
+    };
+    assert_eq!(only.document, document);
+    assert!(matches!(only.origin, ListedDocumentOrigin::Generated));
+    assert_eq!(
+        store
+            .document_operation(&document.file_version_id, &document.content_digest)
+            .unwrap(),
+        (operation, origin.clone())
+    );
+    let members = store
+        .read_verified_members(&[DocumentMember {
+            file_version_id: document.file_version_id,
+            filename: document.filename,
+            content_digest: document.content_digest,
+        }])
+        .unwrap();
+    let [member] = members.as_slice() else {
+        panic!("expected exactly one verified Word member");
+    };
+    assert!(member.bytes == frozen.bytes, "verified Word bytes changed");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&member.bytes)),
+        frozen.digest
+    );
+    assert_eq!(member.origin, origin);
+}
+
+fn word_save_snapshot(
+    root: &Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    fn collect(
+        root: &Path,
+        directory: &Path,
+        state: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let name = entry.path();
+            let relative = name.strip_prefix(root).unwrap().to_owned();
+            let data = if kind.is_dir() {
+                collect(root, &name, state);
+                None
+            } else {
+                assert!(kind.is_file(), "unexpected Word fixture entry");
+                Some(fs::read(&name).unwrap())
+            };
+            assert!(state.insert(relative, data).is_none());
+        }
+    }
+
+    let mut state = std::collections::BTreeMap::new();
+    collect(root, root, &mut state);
+    state
+}
+
+#[test]
+fn completed_word_save_survives_discarded_reply_on_all_original_drafts() {
+    const AUTHORED: &str = "Verified the twelve-box total twice.";
+    const PLAIN: &str = "Recorded a twelve-box total.";
+    const SHARED: &str = "Logged the shared count.";
+    const OTHER: &str = "Checked the north shelf.";
+    const FIRST_SOURCE: &str = "Synthetic receiving log";
+    const SECOND_SOURCE: &str = "Synthetic shelf log";
+
+    tauri::async_runtime::block_on(async {
+        for retained_panta in [false, true] {
+            for authored in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                let goal = goal(root);
+                let adoption = if retained_panta {
+                    draft_order_fixture::retained_panta(root, goal).await
+                } else {
+                    draft_order_fixture::current_campaign(root, goal, "42").await
+                };
+                let original = Reviews::default()
+                    .review(
+                        root,
+                        material(
+                            &adoption,
+                            Kind::Cv,
+                            vec![
+                                fact_with_source(root, &format!("{SHARED}\n{PLAIN}"), FIRST_SOURCE),
+                                fact_with_source(
+                                    root,
+                                    &format!("{SHARED}\n{OTHER}"),
+                                    SECOND_SOURCE,
+                                ),
+                            ],
+                        ),
+                    )
+                    .unwrap();
+                let mut view = selected(root, &original);
+                if authored {
+                    view = append_authored_paragraph(root, &view, AUTHORED);
+                }
+                let input = export(&view);
+                save_fixture(root, "file-input.json", &input);
+                let expected = lookup_in_test(root, &input.revision);
+                assert!(!expected.save_attempted);
+                assert_eq!(view.head.order, order_for(&expected.draft));
+                assert_eq!(expected.draft.facts[0].source, FIRST_SOURCE);
+                assert_eq!(expected.draft.facts[1].source, SECOND_SOURCE);
+                assert_eq!(expected.draft.source, original.draft.source);
+                assert_eq!(expected.draft.authored_wording.is_some(), authored);
+                let included = if authored { AUTHORED } else { PLAIN };
+                let excluded = if authored { PLAIN } else { AUTHORED };
+                assert_docx_order(root, &view.review, &[SHARED, included, SHARED, OTHER]);
+                assert!(!authored_docx_body(&expected.bytes).contains(excluded));
+
+                let before_counts = material_counts(root);
+                let expected_revisions = 1 + i64::from(authored);
+                assert_eq!(before_counts, (expected_revisions, expected_revisions, 0));
+                assert!(!root.join(crate::career_documents::FILE).exists());
+                let mut before_save = word_save_snapshot(root);
+                completed_word_child(
+                    root,
+                    "complete-word-save-without-reply",
+                    COMPLETED_WORD_SAVE,
+                );
+
+                let after_save = word_save_snapshot(root);
+                let mut unchanged = after_save.clone();
+                assert!(
+                    unchanged
+                        .remove(Path::new(crate::career_documents::FILE))
+                        .is_some()
+                );
+                let claimed = unchanged.remove(Path::new(super::super::FILE)).unwrap();
+                assert!(
+                    before_save.remove(Path::new(super::super::FILE)).unwrap() != claimed,
+                    "claim was not persisted"
+                );
+                assert!(
+                    unchanged == before_save,
+                    "Save changed an unrelated fixture record"
+                );
+                assert_eq!(material_counts(root), (before_counts.0, before_counts.1, 1));
+                let retained = lookup_in_test(root, &input.revision);
+                assert!(retained.save_attempted);
+                assert!(
+                    retained.bytes == expected.bytes,
+                    "frozen Word bytes changed on Save"
+                );
+                assert_eq!(retained.digest, expected.digest);
+                assert!(
+                    retained.draft == expected.draft,
+                    "Save changed frozen draft or source evidence"
+                );
+
+                completed_word_child(
+                    root,
+                    "check-completed-word-save",
+                    CHECKED_COMPLETED_WORD_SAVE,
+                );
+                assert!(
+                    word_save_snapshot(root) == after_save,
+                    "cold Check changed persisted state"
+                );
+                assert_eq!(material_counts(root), (before_counts.0, before_counts.1, 1));
+            }
+        }
+    });
 }
 
 #[test]

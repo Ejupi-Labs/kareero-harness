@@ -7,11 +7,11 @@ import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contr
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 type DocumentProof = SavedDocument & { duplicateOf: string | null };
-type Original = {
+type Original<Document extends SavedDocument = DocumentProof> = {
   operation: MaterialOperation;
   opportunity: SavedOpportunity;
   publication: MaterialReview['draft']['eligibility']['observationRevision'];
-  document: DocumentProof;
+  document: Document;
   retained: RetainedText;
   source: { root: MaterialOperation; draftId: string } | null;
 };
@@ -58,11 +58,16 @@ function completeDocument(document: SavedDocument | null, review: MaterialReview
 }
 
 function originalOf(review: MaterialReview, goalId: string): Original | null {
-  const { operation, document, draft } = review;
+  if (!completeDocument(review.document, review)) return null;
+  return originalFile(review, goalId, review.document);
+}
+
+function originalFile<Document extends SavedDocument>(review: MaterialReview, goalId: string, document: Document): Original<Document> | null {
+  const { operation, draft } = review;
   const { request, eligibility, sectionMembership, authoredWording } = draft;
   const { selection, campaignId, pantaContextId, assessmentId } = request;
   if (request.kind !== 'cv' || selection.goalId !== goalId || !validOperation(operation) ||
-      review.state !== 'saved' || !completeDocument(document, review) ||
+      review.state !== 'saved' ||
       (selection.postingIndex !== null && selection.postingIndex > 0xffff_ffff)) return null;
   const publication = eligibility.observationRevision;
   const { identity, verificationId, responseSha256, contentSha256, textSha256 } = publication;
@@ -90,7 +95,7 @@ function validPublication(value: unknown) {
     Number.isSafeInteger(value.observedAt) && (!optional.length || value.transport === 'rendered_browser');
 }
 
-function draftLineage({ receipt, view }: Exclude<Entry, string>, original: Original): SavedBinding['lineage'] | null {
+function draftLineage({ receipt, view }: Exclude<Entry, string>, original: Original<SavedDocument>): SavedBinding['lineage'] | null {
   const { binding, revision, document, origin } = receipt;
   const { context, publication } = binding.scope;
   const { opportunity, operation } = original;
@@ -105,7 +110,7 @@ function draftLineage({ receipt, view }: Exclude<Entry, string>, original: Origi
     revisionId: operation.operationId, parentRevisionId: view.head.parent?.operationId ?? null, exportedReview: operation };
 }
 
-function agreesWithSource(lineage: unknown, original: Original): lineage is SavedBinding['lineage'] {
+function agreesWithSource(lineage: unknown, original: Original<SavedDocument>): lineage is SavedBinding['lineage'] {
   if (!object(lineage)) return false;
   if (lineage.kind === 'legacy') {
     return !original.source && keys(lineage, 'kind', 'proof') &&
@@ -196,6 +201,25 @@ export class SavedCvReceipts {
         review.state !== 'saved' || !review.document || !validDocument(review.document, review) ||
         completeDocument(review.document, review) || !distinctGeneratedVersion(review.document, this.records.values())) return;
     return review.document;
+  }
+
+  recordedDraft(review: MaterialReview, immediate: Exclude<Entry, string>): SavedDocument | undefined {
+    const { document } = review;
+    if (this.records.has(review.operation.operationId) ||
+        !keys(document, 'fileVersionId', 'filename', 'format', 'interpretation', 'byteLength', 'contentDigest', 'parentVersionId') ||
+        Reflect.ownKeys(document).length !== 7 || Object.hasOwn(document, 'duplicateOf') ||
+        Reflect.ownKeys(immediate.receipt).length !== 4 ||
+        !validDocument(document, review) || !distinctGeneratedVersion(document, this.records.values())) return;
+    const original = originalFile(review, this.goalId, document);
+    if (!original) return;
+    const { context } = immediate.view.binding.scope;
+    const { request } = review.draft;
+    if (!exact(immediate.view.review.operation, review.operation) ||
+        !exact(immediate.view.review.draft, review.draft) || immediate.view.review.contentDigest !== review.contentDigest ||
+        context.assessmentId !== request.assessmentId || context.campaignId !== request.campaignId ||
+        context.pantaContextId !== request.pantaContextId || !exact(context.selection, request.selection)) return;
+    const lineage = draftLineage(immediate, original);
+    if (lineage && agreesWithSource(lineage, original)) return document;
   }
 
   hold(id: string) {

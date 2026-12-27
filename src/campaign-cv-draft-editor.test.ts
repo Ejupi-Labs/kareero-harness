@@ -517,7 +517,7 @@ describe('shared campaign CV order editor', () => {
   it.each([false, true])('retains the exact file receipt after Save or passive recovery (recover = %s)', async recover => {
     const root = panel(), fixture = nativeFixture(), view = draftFixture();
     const document = { fileVersionId: fixtureId(287), filename: 'CV variant.docx', format: 'docx' as const,
-      interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null };
+      interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null, duplicateOf: null };
     const receipt: ExportReceipt = { binding: view.binding, revision: view.head.operation,
       document, origin: { kind: 'generated', review: view.head.operation } };
     const editor = fixture.mount(root, view);
@@ -556,7 +556,7 @@ describe('shared campaign CV order editor', () => {
     async input => {
       const root = panel(), fixture = nativeFixture(), view = draftFixture();
       const document = { fileVersionId: fixtureId(287), filename: 'CV variant.docx', format: 'docx' as const,
-        interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null };
+        interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null, duplicateOf: null };
       const receipt: ExportReceipt = { binding: view.binding, revision: view.head.operation,
         document, origin: { kind: 'generated', review: view.head.operation } };
       const editor = fixture.mount(root, view);

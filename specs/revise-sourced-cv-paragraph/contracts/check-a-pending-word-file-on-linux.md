@@ -1,0 +1,21 @@
+# Check a pending Word file after returning through the installed editor
+
+Exercise the unresolved path of [SC-009](../spec.md#check-an-unconfirmed-word-file-after-reopening-the-cv). Keep the existing successful Campaign and Panta journeys and the actual installed application unchanged. Use another ordinary, network-isolated, disposable Linux account in the same verification job, with a fresh seed produced by the same pinned fixture program. Verify the same installed archive, desktop, receiver, original seven stores, identity, account, grant and resource boundaries. No new application flag or test endpoint.
+
+## One interrupted export
+
+Enter the retained Panta opportunity through Agent, open the exact synthetic CV, reverse the two sections, edit the second occurrence of the first fact and review the Word file for revision three. Use the existing keyboard, reading, focus and source checks up to the reviewed Save button. Keep the earlier letter in Documents. Do not start a Review or Save from the verifier outside the visible controls.
+
+Only in this synthetic account, once the reviewed button owns focus, reserve the single Documents writer through a separate empty SQLite immediate transaction. Bind it to the existing owner-only, single-link, regular Documents database under the original verified store directory. Recheck the seed identity, contents and ordinary rollback journal mode before admission. Do not create a store, change a row, alter journal settings or block the Materials store. Refuse an occupied writer, sidecar, wrong account, wrong path or replacement. Open in existing-file mode without creating files. Use a short independently enforced deadline, unconditional rollback and positive retirement. Keep the reservation local to the one keyboard action. Any timeout, loss of custody or unexpected data change invalidates the comparison.
+
+Recheck the same reviewed button and activate Save once. Require the exact unconfirmed status and Check this file save action during the reservation. Do not press Save again. Release the writer, ensure it has retired, check the unchanged Documents bytes and identity and exit normally. Never turn a driver timeout or absent response into evidence. A failure before a committed Materials claim is a different result.
+
+## Closed stores and cold return
+
+After retirement, use an independent closed-store read to prove the exact reviewed revision three with the changed occurrence, one order transition, one wording transition, a single matching pending file claim and no new Generated origin, file version or Documents bytes. Check the original letter and other protected stores unchanged. Retain the original head, application, source, grant, publication and file identities. Refuse extra rows, another operation, missing evidence or a substituted file.
+
+In a fresh process on the same home, return through Direct to that exact publication and CV. Verify the revision number, changed occurrence, retained pending status and enabled Check action before activation. Do not invoke Review, Save, inspection, writing, delivery or a new file chooser. Check once with the keyboard. Require the specific no-confirmed-file result, unchanged revision and usable Check. Keep Back available. Exit normally and verify the same seven closed stores, bytes, rows, identities, package and driver inputs. A crossed or unavailable result does not qualify as a missing file.
+
+Use a separate versioned report with a fixed ordered observation sequence, known failure categories, package identities, viewport dimensions and closed store digests only. Never report raw database rows, wording, paths, filenames, screenshots, child diagnostics or application secrets. Verify exact successful and rejected cases offline, including late acquisition, loss of the writer, premature release, wrong and extra claims, changed bytes, a repeated Save, missing or hidden controls, stale results and incomplete retirement. Accept the account report only after the existing outer carrier has positively retired the service and account.
+
+This case proves a pending operation without an imported document. Report a lost successful acknowledgement, later confirmation, other entry and draft combinations, platform coverage, visual acceptance and speech separately.

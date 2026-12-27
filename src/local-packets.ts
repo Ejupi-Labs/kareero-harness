@@ -9,6 +9,7 @@ import {
 } from './local-assessments';
 import { parseFact, type Fact } from './local-profile-facts';
 import { isGoalId } from './local-goals';
+import { validateCapturedContext } from './captured-packet';
 
 export interface FactWording {
   id: string;
@@ -180,7 +181,10 @@ export function packetAdapter(call: Caller = invoke) {
         !v.history.every((h) => obj(h) && version(h.version) && isGoalId(h.operationId) && time(h.savedAt))
       )
         throw mismatch();
-      return v as unknown as PacketContext;
+      const context = v as unknown as PacketContext;
+      if (s.vacancyId.startsWith('browser:') || context.postings.some((posting) => posting.source.provider === 'Browser'))
+        validateCapturedContext(s, context);
+      return context;
     },
     async preview(input: PacketDraft): Promise<Preview> {
       const v = await request('preview_application_packet', input);
@@ -206,8 +210,9 @@ export function packetAdapter(call: Caller = invoke) {
       if (!validSaved(v, op, op.operationId) || v.operation.digest !== op.digest) throw mismatch();
       return v;
     },
-    async get(s: AssessmentScope, id: string): Promise<Saved> {
+    async get(s: AssessmentScope, id: string): Promise<Saved | null> {
       const v = await request('get_application_packet', { ...s, operationId: id });
+      if (v === null) return null;
       if (!validSaved(v, s, id)) throw mismatch();
       return v;
     },

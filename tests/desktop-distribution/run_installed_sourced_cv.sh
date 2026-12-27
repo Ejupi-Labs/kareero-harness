@@ -148,6 +148,8 @@ if sys.argv[2] == "installed_sourced_cv_check.py":
     from installed_sourced_cv_check import FIXTURES, SOURCES, input_digest
 elif sys.argv[2] == "installed_panta_cv_check.py":
     from installed_panta_cv_check import FIXTURES, SOURCES, input_digest
+elif sys.argv[2] == "installed_pending_cv_check.py":
+    from installed_pending_cv_check import FIXTURES, SOURCES, input_digest
 else:
     raise SystemExit(1)
 
@@ -173,3 +175,4 @@ PY
 
 check_application installed_sourced_cv_check.py 11
 check_application installed_panta_cv_check.py 18
+check_application installed_pending_cv_check.py 23
