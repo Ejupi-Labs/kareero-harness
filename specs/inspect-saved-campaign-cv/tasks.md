@@ -129,3 +129,7 @@ Apply the [ordinary inspection sequence](contracts/inspect-the-confirmed-passage
 - [ ] Verify [cold recovery of the original confirmed passages](contracts/recover-the-confirmed-original.md) after real writer contention and the loss of a successful reply. Keep the existing qualification intact on the same revision.
 - [ ] Verify the installed toolchain and containment, claim one conversion and revalidate the original and every result, including after a lost response. Connect the independently verified read-only page source and the deliberate review service to both receipt and History. Preserve an unrelated working draft.
 - [ ] Rehearse the combined installed journey from a real Save through a deliberate decision and cold History. Independently compare both document lengths, every passage, store effects and the person’s return point. Record remaining platform limitations separately.
+
+## Existing verified pages in the inspection workspace
+
+- [ ] Follow [View the original saved Word pages](contracts/view-the-original-saved-word-pages.md) for the read-only part of T009. Separate native verification of existing results from conversion and publication. Verify both original entry points, passive command authority and renderer ownership, default isolation, the cold reader and installed interaction before closing this task.
