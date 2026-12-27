@@ -25,6 +25,20 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_draft_save_details_require_the_writer_at_an_original_save_boundary(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, "fixtureSha256": "f" * 64}
+        expected = check.required_observations(route)
+        for boundary in ("first-draft-saved", "second-draft-saved"):
+            end = expected.index(boundary)
+            receipt = check.new_receipt(route, pins)
+            receipt.update(outcome="FAIL", reason="company-draft-save-binding", observations=list(expected[:end]),
+                           viewports=[{"width": 960, "height": 700}] * 2,
+                           evidence={key: "e" * 64 for key in ("enrollment", "genesis", "originals")})
+            self.assertEqual(check.valid_receipt(receipt, route, pins, 0), receipt)
+            self.assertIsNone(check.valid_receipt({**receipt, "outcome": "INCOMPLETE"}, route, pins, 0))
+            self.assertIsNone(check.valid_receipt({**receipt, "observations": list(expected[:end - 2])}, route, pins, 0))
+
     def test_private_note_refusals_only_belong_to_the_unconfirmed_writer_note(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}

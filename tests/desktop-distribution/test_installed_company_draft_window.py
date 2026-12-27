@@ -3196,7 +3196,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 if fault == "surviving-note":
                     final.append(dict(row((0, 2), "landmark", driver.NOTE_REGION), identity="note"))
                 if fault == "other-loss":
-                    before.append(dict(row((0, 2), "section"), identity="unrelated"))
+                    before = [dict(row((0, 2), "section"), identity="unrelated")
+                              if node["identity"] == "progress" else node for node in before]
                 proof = (driver.anchor_bindings(driver.application_anchors(before, company, "save"), "save"),
                          ("status", (0, previous, 1)))
                 frames = [pending, final] if revision == 2 or fault == "reversal" else [final]
@@ -3208,7 +3209,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
                             driver.save_verified_draft(app, company, review, revision, proof)
                     else:
                         driver.save_verified_draft(app, company, review, revision, proof)
-                app.key.assert_called_once_with("Return")
+                if fault == "other-loss":
+                    app.key.assert_not_called()
+                else:
+                    app.key.assert_called_once_with("Return")
 
     def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
         one, two = document(1), document(2)
