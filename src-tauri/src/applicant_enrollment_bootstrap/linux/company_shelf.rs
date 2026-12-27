@@ -41,6 +41,8 @@ pub(crate) enum CompanyListing {
 }
 mod projection;
 mod schema;
+#[cfg(test)]
+mod test_pair;
 
 #[cfg(test)]
 mod reader_counts {

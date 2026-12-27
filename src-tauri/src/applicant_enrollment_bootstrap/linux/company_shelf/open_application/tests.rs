@@ -1,17 +1,8 @@
 use super::super::schema::{self, StoreVersion};
+use super::super::test_pair::Pair;
 use super::*;
 use crate::saved_goal_entries::CompanyLabel;
-use private_sqlite::{
-    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PrivateStore,
-    read_prepared_pair, write_prepared_pair,
-};
-use std::{
-    fs::{self, File, OpenOptions},
-    os::{
-        fd::AsFd,
-        unix::fs::{OpenOptionsExt, PermissionsExt},
-    },
-};
+use private_sqlite::{PreparedPairResult, read_prepared_pair, write_prepared_pair};
 
 fn document() -> Document {
     Document {
@@ -62,77 +53,6 @@ fn earlier_revision_cursor_is_exclusive_and_cannot_cross_the_head() {
     assert!(page_revisions(0, None).unwrap().next().is_none());
     assert!(page_revisions(7, Some(0)).is_err());
     assert!(page_revisions(7, Some(8)).is_err());
-}
-
-struct Pair {
-    temp: tempfile::TempDir,
-    root: File,
-    shelf: File,
-    main: File,
-    journal: File,
-    read_journal: File,
-}
-
-impl Pair {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let dir = temp.path().join("shelf");
-        fs::create_dir(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        for name in ["draft.sqlite3", "draft.sqlite3-journal"] {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(dir.join(name))
-                .unwrap();
-        }
-        let journal = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dir.join("draft.sqlite3-journal"))
-            .unwrap();
-        Self {
-            root: File::open(temp.path()).unwrap(),
-            shelf: File::open(&dir).unwrap(),
-            main: OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                .open(dir.join("draft.sqlite3"))
-                .unwrap(),
-            journal,
-            read_journal: File::open(dir.join("draft.sqlite3-journal")).unwrap(),
-            temp,
-        }
-    }
-
-    fn passive(&self) -> PreparedPair<'_> {
-        PreparedPair {
-            journal: self.read_journal.as_fd(),
-            ..self.prepared()
-        }
-    }
-
-    fn prepared(&self) -> PreparedPair<'_> {
-        PreparedPair {
-            main: PrivateStore {
-                root_path: self.temp.path(),
-                root: self.root.as_fd(),
-                directory_name: "shelf",
-                directory: self.shelf.as_fd(),
-                leaf_name: "draft.sqlite3",
-                leaf: self.main.as_fd(),
-            },
-            journal: self.journal.as_fd(),
-        }
-    }
-}
-
-impl PreparedPairCustody for Pair {
-    fn originals_current(&self, _: PreparedPairUse) -> bool {
-        true
-    }
 }
 
 #[test]
