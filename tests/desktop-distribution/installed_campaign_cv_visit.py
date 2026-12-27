@@ -32,6 +32,7 @@ WORD_INITIAL_WINDOW_REASONS = {
     (phase, guard): f'word-copy-window-{phase}-{guard}'
     for phase in ('acquisition', 'today', 'inputs')
     for guard in windows.WINDOW_IDENTITY_GUARDS
+    if phase != 'acquisition' or guard in ('principal', 'inventory')
 }
 INITIAL_TREE_REASONS = {'campaign-startup-tree', 'campaign-input-tree'}
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
