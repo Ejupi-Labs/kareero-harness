@@ -13,3 +13,15 @@ Check the actual counts and identity of claims, revisions and documents before a
 ## Verification
 
 Keep this change limited to native tests and this contract. The exact focused native suite, both standard native CI targets and independent review must pass. Preserve the existing mounted route tests for Direct Campaign to Agent and Agent retained Panta to Direct. Keep the installed recovery and physical renderer tasks separate. This proves native durability across processes. It cannot prove a real interrupted desktop reply, visual geometry or speech.
+
+## Separate the existing Linux review refusal from the Word result
+
+At `bfab368e5c7cdf82967692a831934eddb29bc7e2` the new discarded-reply test passed in the hosted Linux workspace. The ordinary run also recorded an unconfirmed positive read in the existing Linux applicant setup test `a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite`. Keep that failure. No cause has been established.
+
+Use a separate temporary, first-attempt comparison on a manual-only branch. Verify the exact product revision and tree, the workflow identity, original Linux test source, unchanged checkout and host type before execution. Use the same hosted Ubuntu image, dependency installation, Rust and Node versions, production build and owner-only test directory as the product. Test commands remain unprivileged. Do not edit the application, expected results, fixtures, clocks, environment of the workspace run or any refusal check. No credentials or extra data collection.
+
+1. With the original owner-only directory, run exactly the unchanged applicant test by full name with one test thread. Require a passing named test and exactly one passing test, not a filtered empty suite. Require the directory to be empty after it finishes.
+2. On success use the ordinary locked workspace command with its usual parallelism in the same environment. Require the same applicant test and the new completed Word save matrix to run and pass, the complete command to succeed, and the original cleanup to succeed.
+3. Preserve a new failure as a separate outcome. Do not retry that comparison. A successful comparison still needs the ordinary required checks on the actual pull request. Never treat a single additional observation as proof of the cause or permanent resolution.
+
+Obtain independent scope and implementation review. This workflow and scope note are comparison material only. No public release or installed evidence follows.
