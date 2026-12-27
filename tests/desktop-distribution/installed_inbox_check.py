@@ -142,6 +142,12 @@ class FirefoxPermissionInterruption(Enum):
     COMPLETE_GEOMETRY = "firefox-permission-request-complete-mismatch-geometry"
     COMPLETE_EVIDENCE = "firefox-permission-request-complete-mismatch-evidence"
     COMPLETE_MIXED = "firefox-permission-request-complete-mismatch-mixed"
+    COMPLETE_FOCUS_GEOMETRY = "firefox-permission-request-complete-mismatch-focus-geometry"
+    COMPLETE_MULTIPLE_OWNERS = "firefox-permission-request-complete-mismatch-multiple-owners"
+    COMPLETE_MULTIPLE_WORDING = "firefox-permission-request-complete-mismatch-multiple-wording"
+    COMPLETE_MULTIPLE_ELIGIBILITY = "firefox-permission-request-complete-mismatch-multiple-eligibility"
+    COMPLETE_MULTIPLE_EVIDENCE = "firefox-permission-request-complete-mismatch-multiple-evidence"
+    COMPLETE_UNCLASSIFIED = "firefox-permission-request-complete-mismatch-unclassified"
     DISAPPEARED = "firefox-permission-request-offer-disappeared"
     CLASSIFIED_CHANGED = "firefox-permission-request-offer-classified-changed"
 

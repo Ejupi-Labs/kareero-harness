@@ -2173,7 +2173,7 @@ def complete_offer_parts(offer):
 
 
 def complete_offer_mismatch(first, second):
-    """Return one closed refusal dimension, never the differing values."""
+    """Report one closed reason for refusing this pair, without any native values."""
     interruption = FirefoxPermissionInterruption
     dimensions = (interruption.COMPLETE_TOPOLOGY, interruption.COMPLETE_WORDING, interruption.COMPLETE_ELIGIBILITY,
                   interruption.COMPLETE_FOCUS, interruption.COMPLETE_GEOMETRY, interruption.COMPLETE_EVIDENCE)
@@ -2183,8 +2183,21 @@ def complete_offer_mismatch(first, second):
         for key in left.keys() & right.keys():
             changes.update(dimension for dimension, a, b in zip(dimensions, left[key], right[key], strict=True) if a != b)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return interruption.COMPLETE_MIXED
-    return next(iter(changes)) if len(changes) == 1 else interruption.COMPLETE_MIXED
+        return interruption.COMPLETE_UNCLASSIFIED
+    if len(changes) == 1:
+        return next(iter(changes))
+    if changes == {interruption.COMPLETE_FOCUS, interruption.COMPLETE_GEOMETRY}:
+        return interruption.COMPLETE_FOCUS_GEOMETRY
+    # Prefer changes to the owner, wording or available actions over presentation.
+    for cause, reason in (
+        (interruption.COMPLETE_TOPOLOGY, interruption.COMPLETE_MULTIPLE_OWNERS),
+        (interruption.COMPLETE_WORDING, interruption.COMPLETE_MULTIPLE_WORDING),
+        (interruption.COMPLETE_ELIGIBILITY, interruption.COMPLETE_MULTIPLE_ELIGIBILITY),
+        (interruption.COMPLETE_EVIDENCE, interruption.COMPLETE_MULTIPLE_EVIDENCE),
+    ):
+        if cause in changes:
+            return reason
+    return interruption.COMPLETE_UNCLASSIFIED
 
 
 class _PermissionOfferInterruption(CheckFailure):
