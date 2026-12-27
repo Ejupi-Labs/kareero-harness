@@ -117,6 +117,9 @@ describe.each(['Direct', 'Agent'] as const)('saved CV receipt from %s', path => 
     const fileChoice = packetControls<HTMLInputElement>(`doc-${file}`);
     const role = packetControls<HTMLInputElement>(`role-${file}-cover_letter`);
     const alternative = packetControls<HTMLInputElement>(`role-${file}-other`);
+    const roleGroup = role.name;
+    expect(roleGroup).not.toBe('');
+    expect(alternative.name).toBe(roleGroup);
     const channel = packetControls<HTMLButtonElement>('review-delivery');
     const goBack = packetControls<HTMLButtonElement>('back');
     const workspace = f.root.querySelector<HTMLButtonElement>('.workspace-nav [data-action="today"]')!;
@@ -139,6 +142,8 @@ describe.each(['Direct', 'Agent'] as const)('saved CV receipt from %s', path => 
     expect.soft(workspace.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
 
     // Invoke retained DOM callbacks even though a real browser cannot target inert controls.
+    fileChoice.click();
+    expect(fileChoice.checked).toBe(true);
     for (const control of [opener, originalReader, prior, fileChoice.labels![0], alternative, channel, goBack]) {
       control.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     }
@@ -153,6 +158,7 @@ describe.each(['Direct', 'Agent'] as const)('saved CV receipt from %s', path => 
     expect(receipt.isConnected).toBe(false);
     expect(packetSurface.closest('[hidden], [inert]')).toBeNull();
     expect(owner.closest('.campaign-document-packet')).toBe(packetSurface);
+    expect([role.name, alternative.name]).toEqual([roleGroup, roleGroup]);
     expect(document.activeElement).toBe(owner);
     expect(f.visible(open)).toBeUndefined();
     expect([originalReader.getAttribute('aria-expanded'), fileChoice.checked, role.checked]).toEqual(['true', true, true]);
