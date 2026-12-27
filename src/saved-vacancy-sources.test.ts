@@ -329,6 +329,39 @@ describe('saved vacancy source library', () => {
     expect(field('vacancy-source-pages').value).toBe(pages);
   });
 
+  it.each(['empty', 'remove last visible'] as const)('avoids a false empty state after saving outside the list · %s', async previous => {
+    const earlier = { ...entry, id: '2734af02-bf5d-4c3e-843a-c33838ba375f', role: 'Zoology' };
+    await check();
+    call.mockResolvedValueOnce({ state: 'listed', entries: previous === 'empty' ? [] : [earlier] });
+    library(); await flush();
+    const list = root.querySelector<HTMLElement>('.saved-source-items')!;
+    const expectStale = () => {
+      expect(list.textContent).not.toMatch(/no definitions saved|no matching definitions/i);
+      const statuses = [...root.querySelectorAll<HTMLElement>('.saved-sources [role="status"]')].filter(el => !el.hidden);
+      expect(statuses.some(el => /saved.*refresh/i.test(el.textContent ?? ''))).toBe(true);
+    };
+    set('saved-source-role', entry.role); action('save-source-definition').click(); await flush();
+    expectStale();
+    set('saved-source-search', entry.role);
+    expectStale();
+    set('saved-source-search', '');
+    if (previous !== 'empty') {
+      call.mockResolvedValueOnce({ state: 'removed', id: earlier.id });
+      action('remove-saved-source').click(); action('confirm-source-removal').click(); await flush();
+      expect(operations('remove')[0][1]).toEqual({ input: { operation: 'remove', entry: earlier } });
+      expectStale();
+    }
+    expect(operations('list')).toHaveLength(1);
+    action('refresh-saved-sources').click(); await flush();
+    expect(operations('list')).toHaveLength(2);
+    expect(list.querySelectorAll('article')).toHaveLength(1);
+    expect(list.textContent).toContain(entry.role);
+    expect(list.textContent).not.toContain(earlier.role);
+    const shown = [...root.querySelectorAll<HTMLElement>('.saved-sources [role="status"]')].filter(el => !el.hidden);
+    expect(shown.map(el => el.textContent)).toEqual(['1 saved definition']);
+    expect(field('vacancy-source-pages').value).toBe(pages);
+  });
+
   it('does not read again or duplicate an already listed identical save', async () => {
     await check(); library(); await flush(); set('saved-source-role', entry.role);
     call.mockResolvedValueOnce({ state: 'saved', entry, created: false });
