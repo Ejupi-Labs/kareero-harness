@@ -873,7 +873,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
     const active = doc.activeElement;
-    const focus = companyPage ? 'open-followed-companies' : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
+    // A pointer can open Settings without focusing its button first.
+    const focus = companyPage ? 'open-followed-companies'
+      : from.kind === 'agent' && kind === 'settings' ? 'nav-settings'
+      : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
     leaveCurrentGoal(() => {
       epoch++;
       refreshAfterToday = false;
