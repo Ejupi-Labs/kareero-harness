@@ -1,7 +1,7 @@
 import type { DraftView, Result } from './campaign-cv-draft';
 import { watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { matchesGraphicalPreview, type GraphicalFileService, type GraphicalReview } from './campaign-cv-graphical-file';
-import type { CvLayoutPreview } from './campaign-cv-layout';
+import { matches, type CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
 import { distinctGeneratedVersion } from './campaign-material-document';
 
@@ -51,6 +51,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   const goal = preview.binding.scope.context.selection.goalId;
   let requestId: string | undefined, digest: string | null = null;
   let presented: GraphicalReview | undefined;
+  let confirmedCopy: SavedDocument | undefined;
   let action: Action | null = null, busy = false, disposed = false;
   let control: HTMLButtonElement | undefined;
   const owns = () => !disposed && host.isConnected && options.active();
@@ -182,9 +183,13 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       const current = options.originalCurrent();
       if (result.ok && result.value && matchesGraphicalPreview(result.value, preview) &&
         result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest) &&
+        (!confirmedCopy || matches(result.value.document, confirmedCopy)) &&
         (result.value.state !== 'saved' || !originalFile ||
           distinctGeneratedVersion(result.value.document, [{ document: originalFile }]))) {
         if (!current) {
+          // A change to the original can postpone the announcement, but a
+          // passive Check cannot substitute another file with identical bytes.
+          if (result.value.state === 'saved') confirmedCopy ??= structuredClone(result.value.document);
           digest = result.value.operation.reviewDigest;
           if (!authorizing && result.value.state === 'saved') {
             publish(result.value, which);

@@ -898,6 +898,7 @@ it.each(['before review', 'during review', 'between review and save', 'held and 
     let releaseReview!: (value: GraphicalReview) => void;
     let releaseSave!: (value: GraphicalReview) => void;
     let review!: GraphicalReview;
+    const checks: GraphicalReview[] = [];
     const graphical = vi.fn(async (input: Record<string, unknown>) => {
       if (input.kind === 'review') {
         review = { composition: input.composition as GraphicalReview['composition'],
@@ -908,7 +909,11 @@ it.each(['before review', 'during review', 'between review and save', 'held and 
         return review;
       }
       if (input.kind === 'save') return new Promise<GraphicalReview>(resolve => { releaseSave = resolve; });
-      if (input.kind === 'check') throw Error('still unconfirmed');
+      if (input.kind === 'check') {
+        const answer = checks.shift();
+        if (answer) return answer;
+        throw Error('still unconfirmed');
+      }
       throw Error('Unexpected graphical command');
     });
     const service = createNativeCvDraftService(async (name, args) => {
@@ -962,9 +967,12 @@ it.each(['before review', 'during review', 'between review and save', 'held and 
           expect(actions('save')).toEqual([{ kind: 'save', goalId: source.binding.scope.context.selection.goalId,
             operation: review.operation }]);
           hold();
-          releaseSave({ ...review, state: 'saved', origin: { kind: 'generated', review: review.operation },
+          const saved = { ...review, state: 'saved', origin: { kind: 'generated', review: review.operation },
             document: { ...f.receipt.document, fileVersionId: fixtureId(990), contentDigest: review.contentDigest,
-              byteLength: review.byteLength } });
+              byteLength: review.byteLength } } satisfies GraphicalReview;
+          const other = { ...saved, document: { ...saved.document, fileVersionId: fixtureId(991) } };
+          checks.push(other, structuredClone(saved));
+          releaseSave(saved);
           await flushRestore();
           expect(panel().textContent).toContain('Check the original Word file');
           expect(panel().textContent).toContain(review.operation.operationId);
@@ -972,10 +980,17 @@ it.each(['before review', 'during review', 'between review and save', 'held and 
           restore(); staleSave.click(); await flushRestore();
           expect(actions('save')).toHaveLength(1);
           await press('Check saved file');
-          expect(actions('check')).toEqual([{ kind: 'check', goalId: source.binding.scope.context.selection.goalId,
-            requestId: review.operation.operationId, reviewDigest: review.operation.reviewDigest }]);
+          const check = { kind: 'check', goalId: source.binding.scope.context.selection.goalId,
+            requestId: review.operation.operationId, reviewDigest: review.operation.reviewDigest };
+          expect(actions('check')).toEqual([check]);
           expect(actions('save')).toHaveLength(1);
           expect(panel().textContent).not.toContain('Two-column CV saved locally');
+          expect(panel().textContent).not.toContain(other.document.fileVersionId);
+          await press('Check saved file');
+          expect(panel().textContent).toContain('Two-column CV saved locally');
+          expect(panel().textContent).toContain(saved.document.fileVersionId);
+          expect(actions('check')).toEqual([check, check]);
+          expect(actions('save')).toHaveLength(1);
         }
       }
       await press('Document review history');
