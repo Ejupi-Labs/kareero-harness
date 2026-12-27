@@ -49,6 +49,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   let revision = 0;
   let reading = 0;
   let queuedList = false;
+  let savedOutsideList = false;
   let held: string | undefined;
 
   function node<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
@@ -246,6 +247,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       return;
     }
     entries = result.entries;
+    savedOutsideList = false;
     needsRefresh = false;
     listWarning = '';
     recovery.hidden = true;
@@ -328,9 +330,9 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
         announce(recovery, listWarning);
       }
       reading++;
-    } else if (!entries && !needsRefresh) {
+    } else if (!needsRefresh) {
       if (pending) queuedList = true;
-      else void load();
+      else if (!entries || savedOutsideList) void load();
     }
   }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
@@ -374,9 +376,10 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       const result = await visit({ operation: 'save', trial: input, expected, role: value }, status, 'Saving definition…');
       if (!result) return;
       if (result.state === 'saved' && entries && !entries.some(row => row.id === result.entry.id)) {
-        entries = [...entries, result.entry];
-        if (!panel.open) renderEntries();
-        else announce(notice, 'A definition was saved. Refresh to see the current list.');
+        // A save confirms the entry, but only a list reply gives its position.
+        // Leave the current rows in place until the reader asks for that list.
+        savedOutsideList = true;
+        if (panel.open) announce(notice, 'A definition was saved. Refresh to see the current list.');
       }
       const current = revision === generation && status.isConnected && role.value.trim() === value;
       const message = result.state === 'saved' ? (result.created ? 'Definition saved on this device.' : 'This definition is already saved.') : explanation(result);
@@ -388,7 +391,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
         if (status.isConnected) status.hidden = true;
         announce(recovery, 'Earlier check · ' + expected.name + ' · ' + message);
       }
-      const showList = queuedList && panel.open && !needsRefresh;
+      const showList = queuedList && panel.open && !needsRefresh && (!entries || savedOutsideList);
       queuedList = false;
       if (showList) void load();
     });
