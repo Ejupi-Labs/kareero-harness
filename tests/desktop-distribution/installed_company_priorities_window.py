@@ -349,10 +349,10 @@ def company_ready(app, domain, *, fresh=False, first=False):
     expected = ((draft.REASON, draft.ORIGINAL_SOURCE_CONFIRMED, OFFICIAL_QUOTE, ORIGINAL_URL)
                 if domain == draft.ORIGINAL else (PEER_REASON, 'Application channel unknown', PEER_URL))
     if fresh:
-        with first_check('fresh-read', first):
-            draft.press(app, company, 'Read saved company evidence')
+        peer = draft.company_heading(draft.PEER if domain == draft.ORIGINAL else draft.ORIGINAL)
         with first_check('fresh-arrival', first):
-            draft.await_destination(app, company, visit='writer', surface='company-detail')
+            draft.refresh_company_after_draft(app, company, arrival_visit='writer', excluded_company=peer,
+                                             before_return=lambda: first_check('fresh-read', first))
     if first:
         def inspect(tree):
             if not _exact(tree, company, ('heading',)):

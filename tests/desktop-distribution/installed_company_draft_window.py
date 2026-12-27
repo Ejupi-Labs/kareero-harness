@@ -1,6 +1,6 @@
 """Drive the ordinary installed company note and open-application panels."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import re
 import time
@@ -1017,7 +1017,7 @@ def shelf_siblings(tree, region):
     return tuple((row.get('identity'), row['path'][-1]) for row in siblings)
 
 
-def await_destination(app, heading, *, visit, surface, deadline=None, opener=None):
+def await_destination(app, heading, *, visit, surface, deadline=None, opener=None, verify_tree=None):
     stage = 'goal' if surface == 'goal-detail' else 'control' if surface == 'private-note' else 'company'
     if deadline is None:
         deadline = time.monotonic() + 15
@@ -1027,6 +1027,8 @@ def await_destination(app, heading, *, visit, surface, deadline=None, opener=Non
     while time.monotonic() < deadline:
         tree = destination_tree(app, visit=visit, surface=surface, deadline=deadline)
         need(time.monotonic() < deadline, stage)
+        if verify_tree is not None:
+            verify_tree(tree)
         pending_goal = stage == 'goal' and any(
             row['role'] in NAMED_REGIONS and row['name'] == OPENING_GOAL and 'VISIBLE' in row['states']
             for row in tree
@@ -2335,7 +2337,7 @@ def inspect_history(app, company, documents):
     press(app, history, 'Back to company')
 
 
-def refresh_company_after_draft(app, company):
+def refresh_company_after_draft(app, company, *, before_return=nullcontext, arrival_visit=None, excluded_company=None):
     stage = 'company'
     label = 'Read saved company evidence'
     prepare_label = 'Prepare an open application'
@@ -2350,21 +2352,28 @@ def refresh_company_after_draft(app, company):
                         and company in values(row) and 'VISIBLE' in row['states']), stage)
         return region, heading
 
-    with exact_inventory(app):
-        action, before = focus(app, company, label)
-    prior = application_anchors(before, company, stage)
-    owner = anchor_bindings(prior[:2], stage)
-    action_identity, _ = native_binding(action, stage)
-    need(ENABLED | {'SHOWING', 'FOCUSED'} <= action['states']
-         and inside(action, prior[0]['path']) and 'FOCUSED' not in prior[1]['states'], stage)
-    closed_history(before)
+    def same_company(tree):
+        current = company_anchors(tree)
+        need(anchor_bindings(current, stage) == owner, stage)
+        if excluded_company is not None:
+            need(not present(tree, excluded_company), stage)
+        return current
 
-    deadline = time.monotonic() + 15
-    app.key('Return')
+    with before_return():
+        with exact_inventory(app):
+            action, before = focus(app, company, label)
+        prior = application_anchors(before, company, stage)
+        owner = anchor_bindings(prior[:2], stage)
+        action_identity, _ = native_binding(action, stage)
+        need(ENABLED | {'SHOWING', 'FOCUSED'} <= action['states']
+             and inside(action, prior[0]['path']) and 'FOCUSED' not in prior[1]['states'], stage)
+        closed_history(before)
+        deadline = time.monotonic() + 15
+        app.key('Return')
     while time.monotonic() < deadline:
         cues = destination_tree(app, visit=None, surface='company-refresh', deadline=deadline)
-        current = company_anchors(cues)
-        need(anchor_bindings(current, stage) == owner and time.monotonic() < deadline, stage)
+        current = same_company(cues)
+        need(time.monotonic() < deadline, stage)
         if 'FOCUSED' in current[1]['states']:
             break
         time.sleep(.10)
@@ -2380,6 +2389,8 @@ def refresh_company_after_draft(app, company):
          and not any(row is not heading and row['role'] in (*BUTTONS, *ENTRIES, 'heading')
                      and 'FOCUSED' in row['states'] for row in tree), stage)
     closed_history(tree)
+    if excluded_company is not None:
+        need(not present(tree, excluded_company), stage)
     need(not any(row.get('identity') == action_identity or
                  row['role'] in BUTTONS and row['name'] == label and 'VISIBLE' in row['states']
                  for row in tree), stage)
@@ -2392,6 +2403,9 @@ def refresh_company_after_draft(app, company):
     )), stage)
     keyboard(app, stage=stage)
     need(time.monotonic() < deadline, stage)
+    if arrival_visit is not None:
+        await_destination(app, company, visit=arrival_visit, surface='company-detail',
+                          deadline=deadline, verify_tree=same_company)
 
 
 def write_drafts(app, documents, observe):
