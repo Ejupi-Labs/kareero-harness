@@ -1,5 +1,5 @@
 import type {
-  ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow,
+  EarlierApplication, ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow,
   ExclusionScope, ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
 } from './excluded-employers-port';
 import { validateGoalField } from './local-goals';
@@ -94,10 +94,12 @@ function row(value: unknown): value is ExclusionRow {
   if (!object(value)) return false;
   const keys = [...factsKeys, 'applicableCoverage'];
   if (Object.hasOwn(value, 'note')) keys.push('note');
+  if (Object.hasOwn(value, 'history')) keys.push('history');
   const active = exact(value, [...keys, 'selector']) && value.state === 'active';
   const closed = exact(value, [...keys, 'closedAt']) && value.state === 'closed';
   if ((!active && !closed) || !facts(value) || !scopes(value.applicableCoverage)
-    || keys.includes('note') && !isSelector(value.note)) return false;
+    || keys.includes('note') && !isSelector(value.note)
+    || keys.includes('history') && !isSelector(value.history)) return false;
   return active
     && isSelector(value.selector) && isScope(value.scope) && value.applicableCoverage.includes(value.scope)
     || closed && isDate(value.closedAt);
@@ -146,6 +148,7 @@ export function shelfSelectors(value: Exclude<EmployerShelf, { status: 'unavaila
     for (const item of value.decisions) {
       if (item.state === 'active') selectors.push(item.selector);
       if (item.note !== undefined) selectors.push(item.note);
+      if (item.history !== undefined) selectors.push(item.history);
     }
   }
   if (value.next !== null) selectors.push(value.next);
@@ -163,6 +166,20 @@ export function isShelf(value: unknown): value is EmployerShelf {
   if (value.status === 'available' && !list(value.decisions, row)) return false;
   const selectors = shelfSelectors(value as Exclude<EmployerShelf, { status: 'unavailable' }>);
   return new Set(selectors).size === selectors.length;
+}
+
+// Compare validated UTC instants at native precision. Date.parse would round a later reply into the same millisecond.
+function instant(value: string) {
+  return value.slice(0, 19) + value.slice(20, -1).padEnd(9, '0');
+}
+
+export function isEarlierAcceptance(value: unknown, history: ExclusionSelector<'application-history'>,
+  committedAt: string): value is Extract<EarlierApplication, { status: 'accepted' }> {
+  return object(value) && exact(value, ['status', 'history', 'title', 'acceptedAt'])
+    && value.status === 'accepted' && value.history === history && isSelector(history)
+    && typeof value.title === 'string' && value.title.length <= 800 && !!value.title.trim()
+    && value.title === value.title.trim() && [...value.title].length <= 400 && !/[\p{Cc}\p{Cs}]/u.test(value.title)
+    && isDate(value.acceptedAt) && isDate(committedAt) && instant(value.acceptedAt) < instant(committedAt);
 }
 
 export function isPrivateNoteText(value: unknown): value is string {

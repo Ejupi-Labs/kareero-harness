@@ -5,6 +5,7 @@ import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { mountPrivateExperience } from './private-experience';
+import { mountEarlierExcludedApplication } from './earlier-excluded-application';
 import type {
   ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow, ExclusionScope,
   ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
@@ -381,6 +382,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
   const panel = host.querySelector<HTMLElement>('[data-exclusion-shelf]')!;
   let shelf: ReturnType<typeof viewIn> | undefined;
   const privateNotes = new Set<ReturnType<typeof mountPrivateExperience>>();
+  const earlierApplications = new Set<ReturnType<typeof mountEarlierExcludedApplication>>();
 
   function mayLeave() {
     for (const note of privateNotes) {
@@ -460,6 +462,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
 
     async function openReinstatement(row: Extract<ExclusionRow, { state: 'active' }>, rowAction: HTMLButtonElement, originalOwner: ExclusionOwner) {
       if (!recordsView.active() || mode !== 'available' || content.hidden || !mayLeave()) return;
+      for (const earlier of earlierApplications) earlier.reset();
       const review = viewIn(reviewPanel, recordsView.active, recordsView.signal);
       let attempted = false;
       content.hidden = true;
@@ -530,6 +533,17 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
         rowAction.setAttribute('aria-label',
           `Review reinstatement · ${employerName(row.employer)} · ${scopeName(row.scope, shelfOwner)}`);
         bind(rowAction, recordsView.signal, () => { void openReinstatement(row, rowAction, shelfOwner); });
+      }
+      if (row.history !== undefined && port.readEarlierApplication) {
+        const source = recordsView;
+        const earlier = mountEarlierExcludedApplication({
+          row: list.lastElementChild as HTMLElement, history: row.history,
+          context: `${employerName(row.employer)} · ${scopeName(row.scope, shelfOwner)} · ${shelfOwner.goal} · ${row.state} · ${row.committedAt}`,
+          signal: source.signal, current: () => source.active() && mode === 'available' && !content.hidden,
+          read: (history, signal) => port.readEarlierApplication!(history, signal),
+        });
+        earlierApplications.add(earlier);
+        source.signal.addEventListener('abort', () => earlierApplications.delete(earlier), { once: true });
       }
       if (row.note !== undefined && port.privateExperience) {
         const source = recordsView;

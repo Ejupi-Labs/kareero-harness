@@ -1,3 +1,4 @@
+import { acceptedMailExplanation } from './campaign-mail-presentation';
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountCampaignHistoryReplies, type HistoryReplyHandoff, type HistoryReplyTransition } from './campaign-history-replies';
@@ -377,7 +378,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
         content.append(make('p', accepted ? 'Accepted by the mail service' : 'Delivery uncertain'));
         fields(content, [['Attempt reference', reference], ['Reviewed vacancy', answer.preview]]);
         content.append(make('p', accepted
-          ? 'The mail service accepted this email for sending. This does not confirm that the employer received or read it.'
+          ? acceptedMailExplanation
           : 'No confirmed delivery receipt'));
         result.replaceChildren(content);
         if (accepted) {
