@@ -550,6 +550,7 @@ class ForegroundTodayTests(unittest.TestCase):
         for frame_has_focus in (True, False):
             with self.subTest(frame_has_focus=frame_has_focus):
                 rows = self.desktop(document=False)
+                rows[0]["states"].add("ACTIVE")
                 if not frame_has_focus:
                     for ancestor in rows[:2]:
                         ancestor["states"].discard("FOCUSED")
@@ -570,9 +571,12 @@ class ForegroundTodayTests(unittest.TestCase):
                 self.assertEqual(driver.keys, ["Tab", "Tab", "Tab", "Return"])
 
     def test_alternative_rechecks_original_snapshot_and_refuses_a_second_document(self):
-        for fault in ("replaced", "hidden-document", "hidden-container", "wrong-owner", "lost-dispatch"):
+        for fault in ("replaced", "hidden-document", "hidden-container", "wrong-owner", "lost-dispatch",
+                      "inactive-frame", "lost-active-frame"):
             with self.subTest(fault=fault):
                 driver = Driver(*self.desktop(document=False), complete=False)
+                if fault != "inactive-frame":
+                    driver.rows[0]["states"].add("ACTIVE")
                 window = self.window(driver)
                 if fault == "hidden-document":
                     driver.rows.append(row((1,), "document web", visible=False))
@@ -582,11 +586,16 @@ class ForegroundTodayTests(unittest.TestCase):
                 def authorize():
                     if fault == "replaced":
                         driver.rows[2]["identity"] = "replacement"
+                    if fault == "lost-active-frame":
+                        driver.rows[0]["states"].discard("ACTIVE")
                     return fault != "wrong-owner"
 
                 driver.keyboard_owner = authorize
 
+                dispatches = []
+
                 def dispatch(before_input):
+                    dispatches.append(True)
                     self.assertEqual(fault, "lost-dispatch")
                     before_input()
                     raise JourneyFailure("native-owner")
@@ -595,6 +604,7 @@ class ForegroundTodayTests(unittest.TestCase):
                 with self.assertRaises(JourneyFailure):
                     window.activate(self.create, first_today=True)
                 self.assertEqual(driver.keys, [])
+                self.assertEqual(dispatches, [True] if fault == "lost-dispatch" else [])
 
     def test_foreground_document_refusals_never_input(self):
         for fault in ("unfocused", "competing", "editable", "foreign", "substituted-owner", "duplicate"):
