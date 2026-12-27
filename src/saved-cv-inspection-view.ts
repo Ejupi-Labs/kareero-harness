@@ -311,8 +311,35 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   return mountDocument(host, options);
 }
 
+function confirmedPageSource(options: PageOptions): boolean {
+  const { request, evidence, textEvidence: text } = options.readOnly;
+  if (!request || !evidence || !text || !same(request.binding, options.binding)
+    || !validId(request.operationId) || !validId(evidence.attemptId)
+    || text.attemptId !== evidence.attemptId || text.inputDigest !== options.binding.contentDigest
+    || text.outputDigest !== evidence.outputDigest || text.comparisonDigest !== evidence.comparisonDigest) return false;
+  if (!('controlledMetadata' in options)) return true;
+  const metadata = options.controlledMetadata;
+  const pages = metadata?.pages;
+  const manifest = pages?.render?.artifactManifestDigest;
+  const fonts = pages?.render?.effectiveFonts;
+  return !!pages && same(request.intent, { action: 'start' }) && validDigest(metadata.reservationDigest)
+    && same(pages.key, evidence) && validDigest(manifest)
+    && 'artifactManifestDigest' in text && text.artifactManifestDigest === manifest
+    && validDigest(text.orderedTextDigest) && validDigest(text.outputDigest) && validDigest(text.comparisonDigest)
+    && validDigest(evidence.coverageDigest) && validDigest(evidence.pageSetDigest)
+    && validDigest(pages.render.configurationDigest) && pages.render.outputFormat === 'pdf'
+    && text.matches === true && pages.textMatches === true && pages.coverageComplete === true
+    && Array.isArray(fonts) && fonts.length <= 64
+    && ['regular', 'bold'].every(role => fonts.some(font => font?.role === role))
+    && Array.isArray(pages.pages) && pages.pages.length > 0 && pages.pages.length <= 128
+    && pages.pages.every((page, index) => page?.key?.ordinal === index + 1
+      && validDigest(page.key.imageDigest) && validDigest(page.key.textDigest)
+      && Number.isSafeInteger(page.width) && page.width > 0 && Number.isSafeInteger(page.height) && page.height > 0);
+}
+
 /** Viewing an earlier export exposes no admission or review handle. */
 export function mountSavedCvPages(host: HTMLElement, options: PageOptions) {
+  if (!options.readOnly || !confirmedPageSource(options)) throw new Error('Unconfirmed saved page source');
   const { dispose } = mountDocument(host, options);
   return { dispose };
 }

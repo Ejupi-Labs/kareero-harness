@@ -5012,7 +5012,9 @@ function savedPageFixture(binding: SavedBinding) {
 function controlledPageFixture(binding: SavedBinding) {
   const { source: legacy, attempt, pages, check, readPage, text } = savedPageFixture(binding);
   const reservationDigest = 'b'.repeat(64), manifest = 'c'.repeat(64);
-  const verifiedPages = { ...pages, render: { ...pages.render, artifactManifestDigest: manifest } };
+  const effectiveFonts = (['regular', 'bold'] as const).map((role, faceIndex) =>
+    ({ role, faceIndex, face: { ...pages.render.renderer, name: 'Synthetic ' + role } }));
+  const verifiedPages = { ...pages, render: { ...pages.render, effectiveFonts, artifactManifestDigest: manifest } };
   const textEvidence = { ...legacy.readOnly.textEvidence, artifactManifestDigest: manifest };
   Object.assign(attempt, { pages: verifiedPages, textEvidence, reservationDigest });
   const source = {
@@ -5120,12 +5122,14 @@ it.each(['draft_receipt', 'material_receipt'] as const)('refuses a whole-documen
   expect(document.activeElement).toBe(origin);
 });
 
-it.each(['request', 'evidence', 'text evidence', 'metadata'] as const)('refuses an immediate reader without its original %s', async missing => {
+it.each(['request', 'evidence', 'text evidence', 'metadata', 'bold face', 'page digest'] as const)('refuses an immediate reader without its original %s', async missing => {
   let evidence!: ReturnType<typeof controlledPageFixture>;
   const read = vi.fn<ReadSavedCvPages>(async binding => {
     evidence = controlledPageFixture(binding);
     const supplied = { ...evidence.source, readOnly: { ...evidence.source.readOnly } };
     if (missing === 'metadata') Reflect.deleteProperty(supplied, 'controlledMetadata');
+    else if (missing === 'bold face') supplied.controlledMetadata.pages.render.effectiveFonts.pop();
+    else if (missing === 'page digest') supplied.controlledMetadata.pages.pages[0].key.textDigest = '';
     else Reflect.deleteProperty(supplied.readOnly, missing === 'text evidence' ? 'textEvidence' : missing);
     return supplied;
   });
