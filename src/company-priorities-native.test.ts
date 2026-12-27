@@ -73,3 +73,63 @@ it('retires the still-current owner only for the closed stale parent rejection',
   await expect(api.read()).rejects.toBe('unavailable');
   expect(retire).toHaveBeenCalledOnce();
 });
+
+const citation = (url: string) => ({
+  description: 'Recorded public account', sourceType: 'Interview', url, quote: 'Shifts start at six.',
+  accessed: '2026-10-05', published: null, team: null,
+});
+const personalChange = (url: string): PriorityChange => ({
+  kind: 'add', criterion: handle('4'), direction: 'supports', source: { kind: 'personal', ...citation(url) },
+});
+
+it('round trips the whole Unicode personal citation through review, save, reopen and history', async () => {
+  const prefix = 'https://example.org/';
+  const boundary = prefix + '路'.repeat(2048 - prefix.length);
+  for (const url of [prefix + '路'.repeat(1500), boundary]) {
+    const statement = {
+      id: handle('5'), criterion: handle('4'), direction: 'supports', passage: citation(url),
+      official: false, at: 1, status: 'active', statusAt: null,
+    };
+    const result = {
+      ...assessment, criteriaRevision: 1, criteriaEffectiveAt: 1, evidenceRevision: 1,
+      attention: 1, components: { ...assessment.components, favorable: 1 },
+      criteria: [{ criterion: { id: handle('4'), text: 'Hours', team: null, importance: 1 }, outcome: 'favorable',
+        judgments: [statement] }],
+    };
+    const saved = { ...view, assessment: result };
+    const preview = { requestId, firstSave: false, assessment: result, comparison: [] };
+    const history = { entries: [{ position: 2, at: 1, kind: 'add', assessment: result, evidence: [statement] }], after: null };
+    const call = vi.fn<Invoke>().mockResolvedValueOnce(preview).mockResolvedValueOnce({ kind: 'saved', view: saved })
+      .mockResolvedValueOnce(saved).mockResolvedValueOnce(history);
+    const api = createCompanyPrioritiesNative(child, call)(evidence, () => true);
+    await expect(api.review(personalChange(url))).resolves.toEqual(preview);
+    expect(call.mock.calls[0]?.[1]).toEqual({
+      request: { operation: 'review', entry, evidence, change: personalChange(url) },
+    });
+    await expect(api.save(requestId)).resolves.toEqual({ kind: 'saved', view: saved });
+    await expect(api.read()).resolves.toEqual(saved);
+    await expect(api.history(null)).resolves.toEqual(history);
+  }
+  const rejected = vi.fn<Invoke>();
+  await expect(createCompanyPrioritiesNative(child, rejected)(evidence, () => true)
+    .review(personalChange(boundary + '路'))).rejects.toBe('unavailable');
+  expect(rejected).not.toHaveBeenCalled();
+});
+
+it('preserves the official byte limit while refusing the full reserved IPv4 range for personal citations', async () => {
+  const overOfficialLimit = 'https://example.org/' + '路'.repeat(1500);
+  const passage = { ...citation(overOfficialLimit), sourceType: 'Official company evidence' };
+  const call = vi.fn<Invoke>().mockResolvedValueOnce({
+    ...view, official: { passage, outcome: 'confirmed', observedAt: 1 },
+  }).mockResolvedValueOnce({ requestId, firstSave: false, assessment, comparison: [] });
+  const api = createCompanyPrioritiesNative(child, call)(evidence, () => true);
+  await expect(api.read()).rejects.toBe('unavailable');
+  for (const url of ['https://192.0.25.4/site', 'https://192.0.255.1/', 'https://192.0.6404/site',
+    'https://@example.org/path', 'https://example.org/with space', 'https://example.org/path?',
+    'https://example.org/path#', 'https://[::1]/path']) {
+    await expect(api.review(personalChange(url))).rejects.toBe('unavailable');
+  }
+  expect(call).toHaveBeenCalledTimes(1);
+  await expect(api.review(personalChange('https://192.1.25.4/site'))).resolves.toMatchObject({ requestId });
+  expect(call).toHaveBeenCalledTimes(2);
+});
