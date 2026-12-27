@@ -173,10 +173,8 @@ class _Frame:
             raise KeyboardFailure("control", heading_failure)
         if len(headings) != 1:
             raise KeyboardFailure("control", "heading-owner")
-        heading_failures = []
-        if self.binding(headings[0], heading_failures.append) != original_heading:
-            detail = heading_failures[0] if heading_failures else "heading-changed"
-            raise KeyboardFailure("control", detail)
+        if self.binding(headings[0]) != original_heading:
+            raise KeyboardFailure("control", "heading-changed")
         if not _descends(headings[0]["path"], document["path"]) or not _descends(action["path"], document["path"]):
             raise KeyboardFailure("control", "owner-ancestry")
         action_failures = []

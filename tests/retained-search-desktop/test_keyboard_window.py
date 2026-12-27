@@ -622,6 +622,8 @@ class ForegroundTodayTests(unittest.TestCase):
                 driver.snapshot = lambda: reads.append(True) or real_snapshot()
                 if fault in ("window", "panel"):
                     driver.rows[0]["role"] = fault
+                if fault == "editable":
+                    driver.rows[2]["states"].add("EDITABLE")
                 window = self.window(driver)
                 if fault == "hidden":
                     driver.rows[1]["states"].discard("VISIBLE")
@@ -631,8 +633,6 @@ class ForegroundTodayTests(unittest.TestCase):
                     driver.rows.append(row((1,), "panel", focused=True))
                 if fault == "multiple":
                     driver.rows.append(row((1,), "document web", visible=False))
-                if fault == "editable":
-                    driver.rows[2]["states"].add("EDITABLE")
                 if fault == "heading":
                     driver.rows[3]["identity"] = "new-heading"
                 if fault == "action":
