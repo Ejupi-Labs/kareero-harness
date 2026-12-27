@@ -82,6 +82,78 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         self.assertFalse(journey.comparison_rows(crossed))
         self.assertFalse(journey.comparison_rows([*all_rows, *company((2, 3), 'Another name', journey.PEER_URL, 'Unassessed')]))
 
+    def test_first_review_keeps_the_assessment_and_two_unassessed_comparison_rows_separate(self):
+        preview = (1,)
+        totals = (1, 4, 1)
+        comparison = (1, 5)
+        namesakes = (*comparison, 3)
+        balance = row((*totals, 0), 'paragraph', 'Unassessed')
+        namesake_balances = [row((*namesakes, index, 2), 'paragraph', 'Unassessed') for index in range(2)]
+        inventory = [
+            row(preview, 'section'), row((*preview, 0), 'heading', journey.REVIEW),
+            row((*preview, 1), 'paragraph', 'Earlier builds cannot open this company shelf after the first save.'),
+            row((*preview, 2), 'paragraph', 'These changes affect all followed companies in this goal.'),
+            row((*preview, 3), 'list'),
+            row((*preview, 3, 0), 'list item', f'{journey.GENERAL} · General · Essential to investigate'),
+            row((*preview, 3, 1), 'list item', f'{journey.TEAM} · {journey.TEAM_LABEL} · Important'),
+            row((*preview, 4), 'section'), row((*preview, 4, 0), 'paragraph', 'Priority revision 1 · Evidence revision 0'),
+            row(totals, 'section'), balance, row((*totals, 1), 'description list'),
+            *facts((*totals, 1), zip(journey.COMPONENTS, ('0', '0', '0', '5'), strict=True)),
+            row((*preview, 4, 2), 'list'),
+            row((*preview, 4, 2, 0), 'list item'),
+            row((*preview, 4, 2, 0, 0), 'heading', journey.GENERAL),
+            row((*preview, 4, 2, 0, 1), 'paragraph', 'General · Essential to investigate · Unknown'),
+            row((*preview, 4, 2, 0, 2), 'paragraph', f'Question: What do we know about {journey.GENERAL}?'),
+            row((*preview, 4, 2, 1), 'list item'),
+            row((*preview, 4, 2, 1, 0), 'heading', journey.TEAM),
+            row((*preview, 4, 2, 1, 1), 'paragraph', f'{journey.TEAM_LABEL} · Important · Unknown'),
+            row((*preview, 4, 2, 1, 2), 'paragraph', f'Question: What do we know about {journey.TEAM}?'),
+            row(comparison, 'section'),
+            row((*comparison, 0), 'paragraph', '2 followed companies · 0 of 2 assessed'),
+            row((*comparison, 1), 'paragraph',
+                'Assessed companies appear by highest attention balance first. Ties keep their saved order.'),
+            row((*comparison, 2), 'heading', 'Unassessed companies'), row(namesakes, 'list'),
+        ]
+        for index, authority in enumerate((journey.ORIGINAL_URL, journey.PEER_URL)):
+            item = (*namesakes, index)
+            inventory.extend((row(item, 'list item'), row((*item, 0), 'text', 'Alder Works · /works'),
+                              row((*item, 1), 'paragraph', authority), namesake_balances[index]))
+        self.assertTrue(journey.criteria_review(inventory))
+        for changed in (
+            [item for item in inventory if item is not balance],
+            [*inventory, row((*totals, 3), 'paragraph', 'Unassessed')],
+            [item for item in inventory if item is not namesake_balances[1]],
+            [dict(item, name=journey.ORIGINAL_URL) if item['name'] == journey.PEER_URL else item for item in inventory],
+            [dict(item, path=(*preview, 6, 2)) if item is namesake_balances[1] else item for item in inventory],
+        ):
+            with self.subTest(changed=changed):
+                self.assertFalse(journey.criteria_review(changed))
+
+    def test_review_requires_the_pending_status_on_its_original_panel_before_save(self):
+        panel = row((0, 0), 'landmark', journey.PRIORITIES)
+        preview = row((0, 0, 3), 'section')
+        title = row((0, 0, 3, 0), 'heading', journey.REVIEW)
+        save = row((0, 0, 3, 1), 'push button', 'Save reviewed change',
+                   states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE', 'FOCUSED'})
+        pending = row((0, 0, 2), 'status', 'The reviewed change is ready.')
+        ready = [panel, pending, preview, title, save]
+        branch = [preview, title, save]
+        self.assertTrue(journey.review_pending(panel, ready, branch))
+        premature = [panel, dict(pending, name='Change saved.'), preview, title, save]
+        echo = [panel, preview, title, save, dict(pending, path=(*preview['path'], 2))]
+        self.assertFalse(journey.review_pending(panel, premature, branch))
+        self.assertFalse(journey.review_pending(panel, echo, echo[1:]))
+        self.assertFalse(journey.review_pending(panel, ready + [row((0, 0, 4), 'status', 'Change saved.')], branch))
+
+        app = Mock()
+        driver = journey.KeyboardJourney(app)
+        with patch.object(driver, 'acquire', return_value=save), \
+                patch.object(driver, 'guard', return_value=(panel, premature)), \
+                patch.object(journey.draft, 'snapshot', return_value=premature), \
+                patch.object(journey.draft, 'keyboard'), self.assertRaises(journey.CheckFailure):
+            driver.press('Save reviewed change', section=journey.REVIEW, prove=lambda _: True)
+        app.key.assert_not_called()
+
     def test_button_activation_checks_the_same_native_target_and_single_focused_control(self):
         root = row((0, 0), 'landmark', journey.PRIORITIES)
         target = row((0, 0, 1), 'push button', 'Save reviewed change',
