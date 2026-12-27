@@ -300,6 +300,8 @@ class RouteReceiptTests(unittest.TestCase):
                 ("window-close-adopted-owner", "first-window-closed"),
                 ("window-close-adopted-unknown", "first-window-closed"),
                 ("window-close-wait", "first-window-closed"),
+                *((f"window-close-wait-{suffix}", "first-window-closed")
+                  for suffix in ("identity", "failed", "status", "present", "pending")),
                 ("window-close-expiry", "first-window-closed"),
             ):
                 with self.subTest(route=route, reason=reason):
