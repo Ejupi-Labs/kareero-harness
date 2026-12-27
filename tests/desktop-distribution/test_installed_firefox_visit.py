@@ -216,13 +216,17 @@ class FirefoxReceiptTests(unittest.TestCase):
         steps = self.result['observations']
         end = steps.index('firefox-native-grant-observed')
         for detail in ('pending-after-complete', 'pending-conflict', 'first-completion-conflict',
-                       'complete-mismatch', 'offer-disappeared', 'offer-classified-changed'):
+                       'complete-mismatch', 'offer-disappeared', 'offer-classified-changed',
+                       *('complete-mismatch-' + dimension for dimension in (
+                           'topology', 'wording', 'eligibility', 'focus', 'geometry', 'evidence', 'mixed'))):
             with self.subTest(detail=detail):
                 reason = 'firefox-permission-request-' + detail
                 failure = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end],
                                permissionReturn=None, viewports=self.result['viewports'][:2], recordsSha256=None)
                 self.assertEqual(self.verify(failure), failure)
                 self.assertFalse(check.accepted(failure))
+                self.assertNotIn(reason, check.contract(False, False)[2])
+                self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
                 for wrong in range(len(steps) + 1):
                     if wrong != end:
                         self.assertIsNone(self.verify(dict(failure, observations=steps[:wrong])))
