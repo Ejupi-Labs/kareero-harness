@@ -371,11 +371,11 @@ def open_version(window, version, versions, times, *, selected_version=None, ind
     if heading not in shown_text(rows):
         name = 'Open saved version ' + str(version)
         window.focus(name, BUTTONS, HISTORY_CONTROLS)
+        verify_restored_owner()
         rows = window.snapshot()
         verify_history(rows, versions, times, selected_version=selected_version)
         action, = controls(rows, name, BUTTONS)
         require('FOCUSED' in action['states'] and in_view(action, window.client()), HISTORY_CONTROLS)
-        verify_restored_owner()
         window.key('Return', HISTORY_CONTROLS)
     else:
         verify_restored_owner()

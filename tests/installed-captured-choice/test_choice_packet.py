@@ -257,6 +257,29 @@ class ChoicePacketControls(unittest.TestCase):
             packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
         window.key.assert_not_called()
 
+    def test_a_focus_change_during_the_indexed_read_cancels_return(self):
+        before = saved_rows(heading=False)
+        moved = saved_rows(heading=False)
+        for version in (2, 1):
+            action, = packet.controls(moved, f'Open saved version {version}', packet.BUTTONS)
+            action['states'] = set(action['states']) - {'FOCUSED'}
+            if version == 1:
+                action['states'].add('FOCUSED')
+        window = Mock()
+        window.client.return_value = VIEWPORT
+        window.wait.return_value = before
+        window.snapshot.return_value = before
+
+        def move_focus(owner, times):
+            owner.focus.assert_called_once_with('Open saved version 2', packet.BUTTONS, packet.HISTORY_CONTROLS)
+            owner.snapshot.return_value = moved
+
+        with patch.object(packet, 'verify_indexed_history', side_effect=move_focus) as indexed:
+            with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_CONTROLS + '$'):
+                packet.open_version(window, 2, (2, 1), TIMES, selected_version=2, indexed_restore=True)
+            indexed.assert_called_once_with(window, TIMES)
+        window.key.assert_not_called()
+
     def test_complete_ordered_documents_allow_no_crossed_or_duplicate_wording(self):
         rows = []
         for name, paragraphs in packet.document_spec(TITLE, packet.CURRENT_MOTIVATION):
