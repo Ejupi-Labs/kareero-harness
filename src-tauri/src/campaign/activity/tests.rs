@@ -290,6 +290,69 @@ fn activity_refuses_undebited_current_attempts_but_retains_earlier_attempts() {
 }
 
 #[test]
+fn activity_requires_every_current_debit_to_have_an_attempt() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let goal = key(101);
+    let campaign = key(1);
+    create_goal(root, goal);
+    approve(root, goal, campaign, 0);
+    approve(root, goal, campaign, 1);
+    let db = open(root, false).unwrap().unwrap();
+    let unavailable = json!({"version":1,"status":"unavailable"});
+    let set_used = |used| {
+        db.execute("UPDATE campaigns SET used=?1 WHERE id=?2",
+                   params![used, campaign.to_string()]).unwrap();
+    };
+    for older in [false, true] {
+        if older {
+            db.execute(
+                "INSERT INTO attempts VALUES(?1,?2,1,?3,?3,'uncertain',?4)",
+                params![key(401).to_string(), campaign.to_string(), CHECKED - 1,
+                    wire(&Evidence::default()).unwrap()],
+            ).unwrap();
+        }
+        let page = first(root);
+        assert_eq!(page["rows"][0]["unresolvedEarlier"], older);
+        assert_eq!(select(root, goal, campaign, 2)["row"], page["rows"][0]);
+        set_used(1);
+        let before = snapshots(root);
+        assert_eq!(first(root), unavailable);
+        assert_eq!(select(root, goal, campaign, 2), unavailable);
+        assert_eq!(snapshots(root), before);
+        set_used(0);
+    }
+}
+
+#[test]
+fn activity_withholds_future_attempt_detail_without_hiding_an_unresolved_charge() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let goal = key(101);
+    let campaign = key(1);
+    create_goal(root, goal);
+    approve(root, goal, campaign, 0);
+    let db = open(root, false).unwrap().unwrap();
+    db.execute("UPDATE campaigns SET used=1 WHERE id=?1", [campaign.to_string()]).unwrap();
+    let attempt = key(401).to_string();
+    db.execute(
+        "INSERT INTO attempts VALUES(?1,?2,1,?3,?4,'claimed',?5)",
+        params![attempt, campaign.to_string(), CHECKED - 1, CHECKED,
+            wire(&Evidence::default()).unwrap()],
+    ).unwrap();
+    assert_eq!(first(root)["rows"][0]["last"],
+               json!({"kind":"attempt","revision":1,"startedAt":CHECKED,"outcome":"uncertain"}));
+    db.execute("UPDATE attempts SET started=?1 WHERE id=?2", params![CHECKED + 1, attempt]).unwrap();
+    let before = snapshots(root);
+    let page = first(root);
+    assert_eq!(page["checkedAt"], CHECKED);
+    assert_eq!(page["rows"][0]["last"], json!({"kind":"unavailable"}));
+    assert_eq!(page["rows"][0]["unresolvedCurrent"], true);
+    assert_eq!(select(root, goal, campaign, 1)["row"], page["rows"][0]);
+    assert_eq!(snapshots(root), before);
+}
+
+#[test]
 fn activity_goal_date_requires_the_shared_utc_calendar_and_epoch() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path();
