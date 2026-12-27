@@ -32,6 +32,10 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     <p class="saved-source-notice" hidden></p>
     <div class="saved-source-items"></div>`;
   section.querySelector('.source-trial-modes')!.before(panel);
+  const recovery = doc.createElement('p');
+  recovery.className = 'saved-source-notice';
+  recovery.hidden = true;
+  panel.after(recovery);
   const search = panel.querySelector<HTMLInputElement>('input')!;
   const refresh = panel.querySelector('button')!;
   const notice = panel.querySelector<HTMLElement>('.saved-source-notice')!;
@@ -41,6 +45,8 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   let pending = false;
   let needsRefresh = false;
   let revision = 0;
+  let reading = 0;
+  let queuedList = false;
   let held: string | undefined;
 
   function node<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
@@ -121,7 +127,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     cancelPrompt();
     const question = node('div', '', 'saved-source-decision');
     const operation = remove ? 'removal' : 'replacement';
-    const name = entry.definition.name + ' · v' + entry.definition.version;
+    const name = entry.definition.name + ' · v' + entry.definition.version + ' · ' + description(entry);
     const message = node('p', remove
       ? 'Remove “' + name + '” from this device? This leaves your current trial unchanged.'
       : 'Use “' + name + '” instead? This will clear your current definition, sample pages and result.');
@@ -214,6 +220,12 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     }
     entries = result.entries;
     needsRefresh = false;
+    recovery.hidden = true;
+    recovery.textContent = '';
+    for (const previous of section.querySelectorAll<HTMLElement>('[data-library-refresh]')) {
+      previous.hidden = true;
+      previous.removeAttribute('data-library-refresh');
+    }
     renderEntries();
     showAvailability();
     announce(notice, entries.length === 1 ? '1 saved definition' : entries.length + ' saved definitions');
@@ -225,10 +237,27 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       announce(notice, 'Your trial changed. Choose a definition again to replace it.');
       return;
     }
+    const original = control.closest('article')?.querySelector<HTMLButtonElement>('[data-action="use-saved-source"]');
+    const intent = new AbortController();
+    const retire = () => { reading++; };
+    const watch = { signal: intent.signal, capture: true, passive: true };
+    const claim = reading;
+    const window = doc.defaultView!;
+    const start = [window.scrollX, window.scrollY];
+    for (const event of ['wheel', 'touchmove', 'pointerdown', 'select', 'scroll']) {
+      doc.addEventListener(event, retire, watch);
+    }
+    doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) retire(); }, watch);
+    doc.addEventListener('visibilitychange', retire, watch);
+    window.addEventListener('blur', retire, watch);
+    signal.addEventListener('abort', () => intent.abort(), { signal: intent.signal, once: true });
     const result = await visit({ operation: 'open', entry }, notice, 'Checking the saved definition…');
+    intent.abort();
     if (!result) return;
-    const owns = control.isConnected && panel.open && doc.activeElement === control;
+    const focused = control.isConnected && panel.open && doc.activeElement === control;
+    const owns = focused && claim === reading && !doc.hidden && start[0] === window.scrollX && start[1] === window.scrollY;
     cancelPrompt();
+    if (focused && !owns && !control.isConnected && original?.isConnected) focusWithoutMovingReadingPosition(original);
     if (result.state !== 'opened') {
       announce(notice, explanation(result));
       if (owns) focusWorkspaceControl(refresh, notice);
@@ -263,8 +292,14 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   }
 
   panel.addEventListener('toggle', () => {
-    if (!panel.open) cancelPrompt();
-    else if (!entries && !needsRefresh) void load();
+    if (!panel.open) {
+      cancelPrompt();
+      queuedList = false;
+      reading++;
+    } else if (!entries && !needsRefresh) {
+      if (pending) queuedList = true;
+      else void load();
+    }
   }, { signal });
   refresh.addEventListener('click', () => void load(), { signal });
   search.addEventListener('input', renderEntries, { signal });
@@ -285,6 +320,12 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     status.hidden = true;
     const before = trial.draft();
     const generation = revision;
+    role.addEventListener('input', () => {
+      reading++;
+      role.removeAttribute('aria-invalid');
+      if (!pending && !needsRefresh) status.hidden = true;
+      if (prompt?.querySelector('[data-action="confirm-source-replacement"]')) cancelPrompt();
+    });
     const save = button('Save definition', 'save-source-definition', async control => {
       if (before !== trial.draft() || generation !== revision) {
         announce(status, 'Your trial changed. Check the sample again before saving.');
@@ -308,24 +349,34 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       const current = revision === generation && status.isConnected && role.value.trim() === value;
       const message = result.state === 'saved' ? (result.created ? 'Definition saved on this device.' : 'This definition is already saved.') : explanation(result);
       if (current) {
+        if (needsRefresh) status.dataset.libraryRefresh = '';
         announce(status, message);
         if (doc.activeElement === control) revealWorkspaceControl(control, status);
       } else {
-        announce(notice, 'Earlier check · ' + expected.name + ' · ' + message);
         if (status.isConnected) status.hidden = true;
+        announce(recovery, 'Earlier check · ' + expected.name + ' · ' + message);
       }
+      const showList = queuedList && panel.open && !needsRefresh;
+      queuedList = false;
+      if (showList) void load();
     });
     const row = node('div', '', 'saved-source-tools');
     row.append(field, save);
     form.append(hint, row, status);
     target.append(form);
     if (pending || needsRefresh) save.setAttribute('aria-disabled', 'true');
-    if (needsRefresh) announce(status, 'Refresh Saved definitions before saving again.');
+    if (needsRefresh) {
+      status.dataset.libraryRefresh = '';
+      announce(status, 'Refresh Saved definitions before saving again.');
+    }
   }
 
   return {
     offerSave,
     changed() {
+      if (needsRefresh && !recovery.textContent) {
+        announce(recovery, 'Refresh Saved definitions to check what is on this device before saving again.');
+      }
       revision++;
       if (prompt && prompt.querySelector('[data-action="confirm-source-replacement"]')) cancelPrompt();
     },
