@@ -3333,7 +3333,8 @@ it.each(['completed', 'refused', 'late'] as const)('reports a %s saved company r
   if (completion === 'refused') {
     await vi.waitFor(() => expect(status?.textContent).toMatch(/could not read the saved company evidence/i));
     expect(document.activeElement).toBe(refresh);
-    expect(refresh.getAttribute('aria-disabled')).toBe('false');
+    expect(refresh.hasAttribute('aria-disabled')).toBe(false);
+    expect(refresh.disabled).toBe(false);
     expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
     clickCompany('Read saved company evidence');
   }
