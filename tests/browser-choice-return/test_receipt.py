@@ -117,3 +117,26 @@ class ReceiptTests(unittest.TestCase):
         for data in (b'', b'\n', b'{missing', b'{"phase":"startup","reason":"pending","reason":"success"}\n'):
             status.write_bytes(data)
             self.assertEqual(stop_label(self.directory), 'unconfirmed')
+
+
+class ViewerStopTests(unittest.TestCase):
+    def test_closed_viewer_status_and_exit_pair(self):
+        from receipt import viewer_stop
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            self.assertIsNone(viewer_stop(directory, 37))
+            self.assertIsNone(viewer_stop(directory, True))
+            self.assertEqual(viewer_stop(directory, 41), 'unconfirmed')
+            self.assertEqual(viewer_stop(directory, 51), 'unconfirmed-viewer-abort')
+            status = directory / 'status'
+            status.write_bytes(json_line({'phase': 'load-entered', 'reason': 'pending'}))
+            self.assertEqual(viewer_stop(directory, 41), 'unconfirmed')
+            self.assertEqual(viewer_stop(directory, 51), 'load-entered-viewer-abort')
+            status.write_bytes(json_line({'phase': 'load-first-asset', 'reason': 'web-process-terminated'}))
+            self.assertEqual(viewer_stop(directory, 41), 'load-first-asset-web-process-terminated')
+            self.assertEqual(viewer_stop(directory, 56), 'load-first-asset-viewer-other-signal')
+            status.write_bytes(json_line({'phase': 'finished', 'reason': 'success'}))
+            self.assertEqual(viewer_stop(directory, 41), 'unconfirmed')
+            self.assertEqual(viewer_stop(directory, 54), 'finished-viewer-killed')
+            status.write_bytes(json_line({'phase': 'private-label', 'reason': 'pending'}))
+            self.assertEqual(viewer_stop(directory, 55), 'unconfirmed-viewer-terminated')

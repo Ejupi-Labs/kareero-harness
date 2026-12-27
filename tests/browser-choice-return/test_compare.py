@@ -15,6 +15,25 @@ def digest(value):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_reads_viewer_failure_only_after_retirement_with_exact_case(self):
+        for mounted, expected in ((False, 'load-first-asset-viewer-trap'), (True, 'retirement')):
+            with self.subTest(mounted=mounted), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+
+                def command(args, folder, timeout):
+                    self.assertEqual(folder, root)
+                    self.assertEqual(timeout, 160)
+                    self.assertEqual(args[-4:], ('changed', 'regular', 'keyboard', 'changed'))
+                    (root / 'result' / 'status').write_bytes(
+                        b'{"phase":"load-first-asset","reason":"pending"}\n')
+                    raise subprocess.CalledProcessError(52, args)
+
+                with (patch.object(compare, 'command', side_effect=command),
+                      patch.object(Path, 'is_mount', return_value=mounted),
+                      self.assertRaises(compare.Stopped) as stopped):
+                    compare.run_private(root, root / 'renderer', ('changed', 'regular', 'keyboard', 'changed'))
+                self.assertEqual(str(stopped.exception), expected)
+
     def test_exact_renderer_inventory_rejects_swapped_extra_and_links(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

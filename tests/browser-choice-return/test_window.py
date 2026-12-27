@@ -107,3 +107,77 @@ for (const fault of ['none', 'focus', 'missed', 'synthetic', 'other']) check(fau
             self.assertFalse(valid_point(point, 600, 480))
         self.assertEqual(json_line({'phase': 'startup', 'reason': 'pending'}),
                          b'{"phase":"startup","reason":"pending"}\n')
+
+
+class RendererEntryTests(unittest.TestCase):
+    def test_records_both_request_and_return_orders_without_regression(self):
+        from window import RendererLoad, START
+        for first in ('asset', 'return'):
+            with self.subTest(first=first):
+                load = RendererLoad()
+                self.assertEqual(load.enter(), 'load-entered')
+                if first == 'asset':
+                    self.assertTrue(load.request(START))
+                    self.assertEqual(load.accepted(), 'load-first-asset')
+                    self.assertEqual(load.returned(), 'load-asset-then-return')
+                else:
+                    self.assertEqual(load.returned(), 'load-returned')
+                    self.assertTrue(load.request(START))
+                    self.assertEqual(load.accepted(), 'load-returned-then-asset')
+                terminal = load.phase
+                self.assertFalse(load.request(START.replace('index.html', 'assets/index.js')))
+                with self.assertRaisesRegex(Refused, '^assets$'):
+                    load.request(START)
+                with self.assertRaisesRegex(Refused, '^load$'):
+                    load.returned()
+                self.assertEqual(load.phase, terminal)
+
+    def test_unexpected_and_duplicate_first_request_cannot_be_credited(self):
+        from window import RendererLoad, START
+        load = RendererLoad()
+        with self.assertRaisesRegex(Refused, '^assets$'):
+            load.request(START)
+        self.assertEqual(load.enter(), 'load-entered')
+        with self.assertRaisesRegex(Refused, '^assets$'):
+            load.request(START.replace('index.html', 'assets/index.js'))
+        self.assertFalse(load.requested)
+        self.assertEqual(load.phase, 'load-entered')
+        self.assertTrue(load.request(START))
+        with self.assertRaisesRegex(Refused, '^assets$'):
+            load.request(START)
+        self.assertEqual(load.phase, 'load-entered')
+
+    def test_web_process_termination_before_load_keeps_exact_stage_and_first_failure(self):
+        from unittest.mock import Mock
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.step, viewer.failure, viewer.output = 'startup', None, Mock()
+        viewer.web_process_terminated()
+        viewer.output.status.assert_called_once_with('startup', 'web-process-terminated')
+        viewer.load_failed()
+        self.assertEqual(viewer.failure, 'web-process-terminated')
+        viewer.output.status.reset_mock()
+        viewer.failure = 'assets'
+        viewer.web_process_terminated()
+        viewer.output.status.assert_not_called()
+        self.assertEqual(viewer.failure, 'assets')
+
+    def test_display_supervisor_keeps_positive_exit_distinct_from_real_signal(self):
+        from pathlib import Path
+        import signal
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        shell = Path(__file__).with_name('display.sh').read_text(encoding='ascii')
+        body = shell.split("<<'PYTHON' || exit $?\n", 1)[1].split('\nPYTHON\n', 1)[0]
+        code = compile(body, 'display-viewer-supervisor', 'exec')
+        for actual, expected in ((0, 0), (1, 41), (134, 57), (-signal.SIGABRT, 51), (-signal.SIGTRAP, 52),
+                                 (-signal.SIGSEGV, 53), (-signal.SIGKILL, 54), (-signal.SIGTERM, 55),
+                                 (-signal.SIGBUS, 56)):
+            with self.subTest(actual=actual), patch.object(sys, 'argv', ('-', 'original')), \
+                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], actual)) as run:
+                with self.assertRaises(SystemExit) as stopped:
+                    exec(code, {})
+                self.assertEqual(stopped.exception.code, expected)
+                self.assertEqual(run.call_args.args[0],
+                                 ('/usr/bin/python3', '-Bs', '/visit/check/window.py', 'original'))

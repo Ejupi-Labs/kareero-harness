@@ -19,9 +19,12 @@ ORIGIN = 'kareero-review://application'
 START = ORIGIN + '/index.html'
 VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
 FOCUS = ('resume-packet', 'cover-letter-heading', 'workspace-settings', 'open-connections', 'check-session')
-PHASES = ('startup', 'load-renderer', *journey.PHASES, 'capture', 'finished')
+LOAD_PHASES = ('load-entered', 'load-returned', 'load-first-asset',
+               'load-returned-then-asset', 'load-asset-then-return')
+PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'capture', 'finished')
 REASONS = (
     'pending', 'success', 'environment', 'assets', 'gtk', 'sandbox', 'settings', 'load', 'ownership',
+    'web-process-terminated',
     'javascript', 'wait-expired', 'input', 'snapshot', 'export', 'unexpected',
     'invalid-visit-case', 'saved-goal-ready', 'open-saved-goal', 'original-goal-heading', 'open-original-agent',
     'selected-original-version', 'reopen-original-packet', 'saved-version-available', 'open-saved-version',
@@ -137,6 +140,8 @@ class Output:
     def __init__(self):
         self.fd = os.open(RESULT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         self.names = set()
+        self.last_phase = None
+        self.last_reason = None
 
     def status(self, phase, reason):
         require(phase in PHASES and reason in REASONS, 'unexpected')
@@ -146,6 +151,8 @@ class Output:
             require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1 and item.st_uid == os.getuid(), 'export')
             file.truncate(0)
             file.write(json_line({'phase': phase, 'reason': reason}))
+        self.last_phase = phase
+        self.last_reason = reason
 
     def put(self, name, data):
         require(name in ('result.json', *(f'{name}.png' for name in journey.FRAMES))
@@ -206,6 +213,35 @@ def gtk_modules():
     return Gdk, GdkX11, Gio, GLib, Gtk, WebKit2
 
 
+class RendererLoad:
+    def __init__(self):
+        self.phase = None
+        self.requested = False
+
+    def enter(self):
+        require(self.phase is None, 'load')
+        self.phase = 'load-entered'
+        return self.phase
+
+    def returned(self):
+        require(self.phase in ('load-entered', 'load-first-asset'), 'load')
+        self.phase = 'load-asset-then-return' if self.phase == 'load-first-asset' else 'load-returned'
+        return self.phase
+
+    def request(self, uri):
+        if not self.requested:
+            require(self.phase in ('load-entered', 'load-returned') and uri == START, 'assets')
+            self.requested = True
+            return True
+        require(uri != START, 'assets')
+        return False
+
+    def accepted(self):
+        require(self.requested and self.phase in ('load-entered', 'load-returned'), 'assets')
+        self.phase = 'load-returned-then-asset' if self.phase == 'load-returned' else 'load-first-asset'
+        return self.phase
+
+
 class Window:
     def __init__(self, modules, output, size, peer):
         self.gdk, self.x11, self.gio, self.glib, self.gtk, self.webkit = modules
@@ -217,6 +253,7 @@ class Window:
         self.frames = []
         self.failure = None
         self.loaded = False
+        self.renderer_load = RendererLoad()
         self.step = 'startup'
         self.deadline = time.monotonic() + 85
         self.root = None
@@ -227,7 +264,10 @@ class Window:
         try:
             self.setup(peer)
         except Exception:
-            self.close()
+            try:
+                self.close()
+            except (OSError, RuntimeError):
+                pass
             raise
 
     def setup(self, peer):
@@ -249,7 +289,7 @@ class Window:
         self.gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', self.dark)
         self.view.connect('load-changed', self.load_changed)
         self.view.connect('load-failed', self.load_failed)
-        self.view.connect('web-process-terminated', lambda *_: self.fail('load'))
+        self.view.connect('web-process-terminated', self.web_process_terminated)
         self.view.connect('decide-policy', self.policy)
         self.view.connect('permission-request', self.deny_permission)
         self.view.connect('run-file-chooser', self.deny_chooser)
@@ -265,15 +305,27 @@ class Window:
         self.surface.show_all()
         self.surface.set_focus(self.view)
         self.surface.present()
-        self.phase('load-renderer')
+        require(self.failure is None, self.failure or 'load')
+        self.phase(self.renderer_load.enter())
         self.view.load_uri(START)
+        require(self.failure is None, self.failure or 'load')
+        self.phase(self.renderer_load.returned())
         self.until(lambda: self.loaded, 'load', 12)
+        require(self.renderer_load.phase in ('load-returned-then-asset', 'load-asset-then-return'), 'assets')
         self.until(self.gtk_owner, 'ownership', 5)
         self.owner()
 
     def fail(self, reason):
         if self.failure is None:
             self.failure = reason
+
+    def web_process_terminated(self, *_):
+        if self.failure is None:
+            self.fail('web-process-terminated')
+            try:
+                self.output.status(self.step, self.failure)
+            except (OSError, Refused):
+                pass
 
     def policy(self, _view, decision, kind):
         if kind == self.webkit.PolicyDecisionType.NAVIGATION_ACTION:
@@ -317,15 +369,24 @@ class Window:
 
     def serve(self, request):
         try:
-            relative = asset_path(request.get_uri())
+            require(self.failure is None, self.failure or 'assets')
+            uri = request.get_uri()
+            relative = asset_path(uri)
+            first = self.renderer_load.request(uri)
             data = asset_bytes(self.root, relative)
-            request.finish(self.gio.MemoryInputStream.new_from_bytes(self.glib.Bytes.new(data)), len(data),
-                           ASSET_TYPES[Path(relative).suffix])
         except (OSError, ValueError, Refused):
             self.fail('assets')
             error = self.glib.Error.new_literal(self.gio.io_error_quark(), 'asset refused',
                                                 self.gio.IOErrorEnum.NOT_FOUND)
             request.finish_error(error)
+            return
+        try:
+            request.finish(self.gio.MemoryInputStream.new_from_bytes(self.glib.Bytes.new(data)), len(data),
+                           ASSET_TYPES[Path(relative).suffix])
+            if first and self.failure is None:
+                self.phase(self.renderer_load.accepted())
+        except (OSError, ValueError, TypeError, Refused, self.glib.Error):
+            self.fail('assets')
 
     def phase(self, label):
         require(label in PHASES, 'unexpected')
@@ -556,16 +617,26 @@ def main(args):
     except (OSError, ValueError, TypeError, RuntimeError):
         pass
     finally:
-        try:
-            if window is not None:
-                stage = window.step
+        if window is not None:
+            try:
                 window.close()
-            if output is not None:
+            except (OSError, RuntimeError):
+                pass
+        if output is not None:
+            try:
                 if not complete:
+                    if output.last_reason == 'web-process-terminated':
+                        stage, reason = output.last_phase, output.last_reason
+                    elif output.last_phase not in (None, 'startup'):
+                        stage = output.last_phase
                     output.status(stage, reason)
-                output.close()
-        except (OSError, Refused):
-            pass
+            except (OSError, Refused):
+                pass
+            finally:
+                try:
+                    output.close()
+                except OSError:
+                    pass
     return 1
 
 

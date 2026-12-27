@@ -27,6 +27,11 @@ OUTCOME = {
 }
 
 
+VIEWER_REFUSAL = 41
+VIEWER_EXIT = {51: 'viewer-abort', 52: 'viewer-trap', 53: 'viewer-segmentation', 54: 'viewer-killed',
+               55: 'viewer-terminated', 56: 'viewer-other-signal', 57: 'viewer-unknown-exit'}
+
+
 class ReceiptError(ValueError):
     """The viewer's bounded proof is incomplete."""
 
@@ -91,17 +96,32 @@ def status(root):
     return phase, reason
 
 
-def stop_label(directory):
-    """Give the viewer's bounded phase and reason without returning read bytes."""
+def read_status(directory):
     try:
         root = open_directory(directory)
         try:
-            phase, reason = status(root)
-            return phase + '-' + reason
+            return status(root)
         finally:
             os.close(root)
     except (OSError, ValueError, RecursionError, RuntimeError):
-        return 'unconfirmed'
+        return None
+
+
+def stop_label(directory):
+    """Give the viewer's bounded phase and reason without returning read bytes."""
+    record = read_status(directory)
+    return '-'.join(record) if record is not None else 'unconfirmed'
+
+
+def viewer_stop(directory, code):
+    """Consume only a supervisor exit in the closed viewer range."""
+    if type(code) is not int or code != VIEWER_REFUSAL and code not in VIEWER_EXIT:
+        return None
+    record = read_status(directory)
+    if code == VIEWER_REFUSAL:
+        return '-'.join(record) if record and record[1] not in ('pending', 'success') else 'unconfirmed'
+    phase = record[0] if record is not None else 'unconfirmed'
+    return phase + '-' + VIEWER_EXIT[code]
 
 
 def checked_report(value, product, size, method, reply):

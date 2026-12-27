@@ -50,7 +50,24 @@ ready() {
 }
 for i in {1..100}; do if ready; then break; fi; sleep 0.05; done
 ready
-stage=41
-/usr/bin/python3 -Bs /visit/check/window.py "$@"
+stage=57
+# Python wait status distinguishes a signal from a positive exit of the same
+# numeric shell form. The viewer itself writes only its fixed status receipt.
+/usr/bin/python3 -ISB - "$@" <<'PYTHON' || exit $?
+import signal
+import subprocess
+import sys
+
+try:
+    code = subprocess.run(
+        ('/usr/bin/python3', '-Bs', '/visit/check/window.py', *sys.argv[1:]),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode
+except OSError:
+    sys.exit(57)
+signals = {signal.SIGABRT: 51, signal.SIGTRAP: 52, signal.SIGSEGV: 53,
+           signal.SIGKILL: 54, signal.SIGTERM: 55}
+sys.exit(signals.get(-code, 56) if code < 0 else {0: 0, 1: 41}.get(code, 57))
+PYTHON
 stage=42
 ready

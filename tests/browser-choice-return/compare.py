@@ -128,13 +128,21 @@ def run_private(root, app, args):
     )
     # The unshare parent waits for namespace PID 1, whose exit retires all its children.
     # An unconfirmed parent exit, deadline or changed mount is never a successful visit.
+    def retired():
+        try:
+            return os.path.samestat(jail.lstat(), original) and not jail.is_mount() and not list(jail.iterdir())
+        except OSError:
+            return False
+
     try:
         command(child, root, 160)
     except subprocess.CalledProcessError as error:
-        if error.returncode == 41:
-            raise Stopped(receipt.stop_label(result)) from None
+        if error.returncode == receipt.VIEWER_REFUSAL or error.returncode in receipt.VIEWER_EXIT:
+            if not retired():
+                raise Stopped('retirement') from None
+            raise Stopped(receipt.viewer_stop(result, error.returncode)) from None
         raise Stopped(LIMITS.get(error.returncode, 'retirement')) from None
-    require(os.path.samestat(jail.lstat(), original) and not jail.is_mount() and not list(jail.iterdir()))
+    require(retired())
     return receipt.read_case(result, *args)
 
 

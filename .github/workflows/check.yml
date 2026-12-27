@@ -26,7 +26,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
       github.sha == inputs.comparison_revision
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
       CHOICE_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
@@ -41,6 +41,10 @@ jobs:
           package-manager-cache: false
       - name: Prepare the bounded frame reader
         run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          echo 'Verified stock Ubuntu 22.04 x86-64'
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends python3-pil
       - name: Check both revisions and synthetic controls
@@ -89,7 +93,7 @@ jobs:
       github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
       github.sha == inputs.comparison_revision
     needs: [choice-controls, choice-analysis]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 21
     strategy:
       fail-fast: false
@@ -110,6 +114,10 @@ jobs:
           package-manager-cache: false
       - name: Prepare an isolated GTK and WebKit display
         run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          echo 'Verified stock Ubuntu 22.04 x86-64'
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends \
             python3-pil python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
