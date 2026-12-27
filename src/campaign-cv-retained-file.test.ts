@@ -2,13 +2,20 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
 import { activateCv, cvControl, flushRestore, openSectionRestoreRoute, renderedSections } from './campaign-cv-restore.test-fixture';
-import type { DraftView, ExportReceipt } from './campaign-cv-draft';
+import type { DraftView, ExportReceipt, OrderRequest, OrderSave } from './campaign-cv-draft';
+import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { validDocument } from './campaign-material-document';
+import { validHistoricalMaterial } from './campaign-reviewed-material';
+import { createNativeCvDraftService } from './native-campaign-reviewed-material';
+import { SavedCvReceipts } from './saved-cv-receipt';
 
 const entries = ['Direct', 'Agent'] as const;
 const kinds = ['plain', 'authored'] as const;
 const reviewCommand = 'present_campaign_cv_draft_export';
 const saveCommand = 'save_campaign_cv_draft_export';
 const checkCommand = 'check_campaign_cv_draft_export';
+const previewCommand = 'preview_campaign_cv_layout';
+const stageOrder = 'stage_campaign_cv_order_save', saveOrder = 'save_campaign_cv_order';
 const closes: Array<() => void> = [];
 
 afterEach(() => {
@@ -52,6 +59,12 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
   const save = vi.fn(async () => receipt);
   const check = vi.fn<() => Promise<unknown>>(async () => receipt);
   const requests: Array<[string, unknown]> = [];
+  const writeOrder = vi.fn<(request: OrderRequest) => Promise<OrderSave>>(async request => {
+    const next = nextHead(request.order);
+    const saved: OrderSave = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: next.head } };
+    next.requests.saves = [saved];
+    return saved;
+  });
   async function mount(route: typeof entries[number]) {
     const app = await openSectionRestoreRoute(route, root.review, () => structuredClone(current), async (name, args) => {
       if (name === 'list_profile_facts') return { facts: root.review.draft.facts };
@@ -59,6 +72,23 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       if (name === reviewCommand) return present();
       if (name === saveCommand) return save();
       if (name === checkCommand) return check();
+      if (name === previewCommand) {
+        return { ...args!.input as object, paragraphs: structuredClone(current.review.draft.paragraphs),
+          contentDigest: '8'.repeat(64), byteLength: 4157 };
+      }
+      if (name === stageOrder) {
+        return { request: args!.input, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      }
+      if (name === saveOrder) {
+        const staged = requests.filter(([command]) => command === stageOrder).at(-1);
+        if (!staged) throw Error('Order was not staged');
+        const request = staged[1] as OrderRequest;
+        expect(args?.input).toStrictEqual({
+          binding: request.binding, requestId: request.requestId, payloadDigest: 'a'.repeat(64),
+        });
+        return writeOrder(request);
+      }
+      if (name === 'campaign_cv_wording' && (args?.input as { action?: string })?.action === 'latest') return null;
       throw Error(name);
     });
     let closed = false;
@@ -67,8 +97,8 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
     return { ...app, dispose };
   }
   function pending() { current = { ...view, review: { ...view.review, state: 'save_pending', document: null } }; }
-  function nextHead() {
-    const next = draftFixture(context, identity, 3, [...view.head.order].reverse(), view.head);
+  function nextHead(order = [...view.head.order].reverse()) {
+    const next = draftFixture(context, identity, 3, order, view.head);
     next.binding.scope.publication = publication;
     next.review.draft.eligibility.observationRevision = publication;
     if (kind === 'authored') {
@@ -78,8 +108,9 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       next.review.draft.paragraphs.filter(p => p.provenance.kind === 'fact' && p.provenance.id === target.anchor.factId)[1].text = target.text;
     }
     current = next;
+    return next;
   }
-  return { mount, pending, nextHead, view, input, reference, receipt, requests, present, save, check,
+  return { mount, pending, nextHead, root, view, input, reference, receipt, requests, present, save, check, writeOrder,
     setCurrent: (next: DraftView) => { current = next; } };
 }
 
@@ -87,6 +118,221 @@ const click = async (host: HTMLElement, key: string) => { activateCv(host, key);
 const opposite = (entry: typeof entries[number]) => entry === 'Direct' ? 'Agent' : 'Direct';
 const file = (host: HTMLElement) => host.querySelector('.campaign-cv-file')!;
 const exactCheck = (input: unknown) => [checkCommand, input];
+
+function mountFileQuestion(f: ReturnType<typeof fixture>, receipts?: SavedCvReceipts) {
+  const host = document.body.appendChild(document.createElement('main'));
+  const announce = vi.fn(), back = vi.fn();
+  const goalId = f.view.binding.scope.context.selection.goalId;
+  const service = createNativeCvDraftService(async (name, args) => {
+    f.requests.push([name, args?.input]);
+    if (name === reviewCommand) return f.present();
+    if (name === saveCommand) return f.save();
+    if (name === checkCommand) return f.check();
+    throw Error(name);
+  });
+  const editor = mountCampaignCvDraft(host, { initial: f.view, service, receipts,
+    documentIsValid: validDocument, reviewIsValid: review => validHistoricalMaterial(review, goalId),
+    makeId: () => fixtureId(945), onBack: back, announce });
+  closes.push(() => { editor.dispose(); host.remove(); });
+  return { host, editor, announce, back };
+}
+
+function originalFileHistory(f: ReturnType<typeof fixture>, view = f.view) {
+  const receipts = new SavedCvReceipts(view.binding.scope.context.selection.goalId, async () => {
+    throw Error('A file question must not start an inspection');
+  });
+  expect(receipts.observe({ ...view.review, state: 'saved', document: f.receipt.document },
+    { receipt: f.receipt, view })).toBe(true);
+  return receipts;
+}
+
+it.each(['Save', 'Check'] as const)('leaves the original file question usable after a conflicting same-visit %s', async action => {
+  const f = fixture('Direct', 'authored');
+  const receipts = originalFileHistory(f);
+  const { host, editor, announce } = mountFileQuestion(f, receipts);
+  const operation = f.input.revision.operationId;
+  const earlierFile = { ...f.receipt.document, fileVersionId: fixtureId(948) };
+  expect(receipts.observe({ ...f.root.review, state: 'saved', document: earlierFile })).toBe(true);
+  const conflicting = { ...f.receipt, document: { ...f.receipt.document, fileVersionId: fixtureId(946) } };
+  let release!: (value: ExportReceipt) => void;
+  const reply = new Promise<ExportReceipt>(resolve => { release = resolve; });
+  if (action === 'Save') f.save.mockReturnValueOnce(reply);
+  else {
+    f.save.mockRejectedValueOnce('write_outcome_unknown');
+    f.check.mockReturnValueOnce(reply);
+  }
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  if (action === 'Check') await click(host, 'file-check');
+  const reader = document.body.appendChild(document.createElement('button'));
+  reader.textContent = 'Other reading control';
+  reader.focus();
+  announce.mockClear();
+  release(conflicting);
+  await flushRestore();
+  expect(document.activeElement).toBe(reader);
+  expect(announce).not.toHaveBeenCalled();
+
+  const expectPending = () => {
+    const check = cvControl(host, 'file-check');
+    expect(check?.textContent).toBe('Check this file save');
+    expect(check?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(document.getElementById(check?.getAttribute('aria-describedby') ?? '')?.textContent).toContain('unconfirmed');
+    expect(file(host).textContent).toContain('unconfirmed');
+    expect(file(host).textContent).not.toContain('CV file saved on this device.');
+    expect(cvControl(host, 'save-file')).toBeNull();
+    expect(cvControl(host, 'file-saved')).toBeNull();
+    expect(cvControl(host, 'inspect-file')).toBeNull();
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    expect(receipts.last(operation)).toEqual(f.receipt.document);
+    expect(receipts.last(f.root.head.operation.operationId)).toEqual(earlierFile);
+  };
+  expectPending();
+  for (const candidate of [
+    conflicting,
+    { ...f.receipt, document: earlierFile },
+    { ...f.receipt, origin: { kind: 'generated', review: f.view.root } },
+    { ...f.receipt, binding: { ...f.receipt.binding, scope: { ...f.receipt.binding.scope,
+      publication: { ...f.receipt.binding.scope.publication, sourceUrl: 'https://example.test/other' } } } },
+    { ...f.receipt, document: { ...f.receipt.document, byteLength: f.receipt.document.byteLength + 1 } },
+  ]) {
+    f.check.mockResolvedValueOnce(candidate);
+    await click(host, 'file-check');
+    expectPending();
+  }
+
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(cvControl(host, 'file-saved')?.textContent).toContain(f.receipt.document.fileVersionId);
+  expect(cvControl(host, 'inspect-file')).toBeTruthy();
+  expect(cvControl(host, 'file-check')).toBeNull();
+  expect(receipts.held(operation)).toBe(false);
+  expect(receipts.last(f.root.head.operation.operationId)).toEqual(earlierFile);
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input],
+    ...Array.from({ length: action === 'Check' ? 7 : 6 }, () => exactCheck(f.input))]);
+});
+
+it('holds a reply for the right file when shared history records another parent revision, then permits Back', async () => {
+  const f = fixture('Direct', 'authored');
+  const previous = structuredClone(f.view);
+  previous.head.parent = { ...f.view.root, operationId: fixtureId(947) };
+  const receipts = originalFileHistory(f, previous);
+  const { host, editor, back } = mountFileQuestion(f, receipts);
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toBeNull();
+  expect(cvControl(host, 'inspect-file')).toBeNull();
+  expect(cvControl(host, 'file-check')).toBeTruthy();
+  expect(cvControl(host, 'file-saved')).toBeNull();
+  await click(host, 'back');
+  expect(back).toHaveBeenCalledOnce();
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input)]);
+});
+
+function partialReply(f: ReturnType<typeof fixture>) {
+  const reported = structuredClone(f.receipt);
+  delete reported.document.duplicateOf;
+  return reported;
+}
+
+it.each(['Save', 'Check'] as const)('reports an older description without confirming a file after %s', async action => {
+  const f = fixture(action === 'Save' ? 'Direct' : 'Agent', 'authored');
+  const receipts = new SavedCvReceipts(f.view.binding.scope.context.selection.goalId, async () => {
+    throw Error('A reported version cannot start an inspection');
+  });
+  const reply = partialReply(f);
+  const { host, editor, announce } = mountFileQuestion(f, receipts);
+  if (action === 'Save') f.save.mockResolvedValueOnce(reply);
+  else {
+    f.save.mockRejectedValueOnce(Error('No response'));
+    f.check.mockResolvedValueOnce(reply);
+  }
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  if (action === 'Check') await click(host, 'file-check');
+  const group = cvControl(host, 'file-saved');
+  expect(group).toBe(document.activeElement);
+  expect(group?.getAttribute('aria-label')).toContain(reply.document.fileVersionId);
+  expect(group?.getAttribute('aria-label')).toContain('Unconfirmed. Recheck this saved file in Document review history.');
+  expect(editor.confirmedFileReceipt()).toBeNull();
+  const compare = cvControl(host, 'compare-layouts');
+  expect(compare.getAttribute('aria-disabled')).toBe('true');
+  expect(compare.getAttribute('aria-describedby')).toBe('cv-layout-comparison-step');
+  expect(host.querySelector('#cv-layout-comparison-step')?.textContent).toContain('Document review history');
+  compare.click();
+  expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
+  expect(document.activeElement).toBe(group);
+  expect(receipts.last(f.input.revision.operationId)).toBeUndefined();
+  expect(cvControl(host, 'inspect-file')).toBeNull();
+  expect(cvControl(host, 'save-file')).toBeNull();
+  expect(announce.mock.calls.flat()).not.toContain('CV file saved on this device.');
+  expect(host.textContent).not.toContain('CV file saved on this device.');
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input],
+    ...(action === 'Check' ? [exactCheck(f.input)] : [])]);
+  expect(receipts.observe({ ...f.view.review, state: 'saved', document: f.receipt.document },
+    { receipt: f.receipt, view: f.view })).toBe(true);
+});
+
+it.each(['extra property', 'explicit undefined', 'crossed publication', 'crossed origin',
+  'known operation', 'known version'] as const)('keeps the original question for an incomplete reply with %s', async fault => {
+  const f = fixture('Direct', 'authored');
+  const receipts = fault === 'known operation' ? originalFileHistory(f)
+    : new SavedCvReceipts(f.view.binding.scope.context.selection.goalId, async () => {
+      throw Error('A conflicting description cannot start an inspection');
+    });
+  const reply = partialReply(f);
+  if (fault === 'extra property') Object.assign(reply.document, { unrelated: true });
+  if (fault === 'explicit undefined') Object.assign(reply.document, { duplicateOf: undefined });
+  if (fault === 'crossed publication') Object.assign(reply.binding.scope.publication, { sourceUrl: 'https://example.test/other' });
+  if (fault === 'crossed origin') reply.origin = { kind: 'generated', review: f.view.root };
+  if (fault === 'known version') {
+    const earlier = { ...f.receipt.document, fileVersionId: fixtureId(949) };
+    expect(receipts.observe({ ...f.root.review, state: 'saved', document: earlier })).toBe(true);
+    reply.document.fileVersionId = earlier.fileVersionId;
+  }
+  const { host, editor, announce } = mountFileQuestion(f, receipts);
+  f.save.mockResolvedValueOnce(reply);
+  f.check.mockResolvedValueOnce(reply);
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  for (const phase of ['Save', 'Check']) {
+    if (phase === 'Check') await click(host, 'file-check');
+    expect(cvControl(host, 'file-check')).toBeTruthy();
+    expect(cvControl(host, 'file-saved')).toBeNull();
+    expect(cvControl(host, 'inspect-file')).toBeNull();
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    expect(announce.mock.calls.flat()).not.toContain('CV file saved on this device.');
+  }
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input), exactCheck(f.input)]);
+});
+
+it('keeps Check when a standalone reader cannot verify a partial description', async () => {
+  const f = fixture('Direct', 'plain');
+  const { host, editor } = mountFileQuestion(f);
+  f.save.mockResolvedValueOnce(partialReply(f));
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  expect(cvControl(host, 'file-check')).toBeTruthy();
+  expect(cvControl(host, 'file-saved')).toBeNull();
+  expect(editor.confirmedFileReceipt()).toBeNull();
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input)]);
+});
+
+it('confirms the original Save in a standalone editor', async () => {
+  const f = fixture('Direct', 'plain');
+  const { host, editor } = mountFileQuestion(f);
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(cvControl(host, 'file-saved')?.textContent).toContain(f.receipt.document.fileVersionId);
+  expect(cvControl(host, 'file-check')).toBeNull();
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input]]);
+});
 
 it.each(entries.flatMap(entry => kinds.map(kind => ({ entry, kind }))))(
   'checks the exact reopened $kind $entry Word save without a new Review or hold', async ({ entry, kind }) => {
@@ -268,3 +514,224 @@ it.each(entries)('keeps already saved or review-only cold file actions on %s', a
   expect(cvControl(app.host, 'file-check')).toBeNull();
   expect(f.requests).toEqual([]);
 });
+
+
+it.each(entries)('compares the saved order and wording after recovering an original Word Save started in %s', async entry => {
+  const f = fixture(entry, 'authored'), { host, dispose } = await f.mount(entry);
+  const [first, second, third] = f.view.head.order;
+  const order = [second, first, third];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let next!: DraftView;
+  f.writeOrder.mockImplementationOnce(async request => {
+    await delayed;
+    next = f.nextHead(request.order);
+    const saved: OrderSave = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: next.head } };
+    next.requests.saves = [saved];
+    return saved;
+  });
+  try {
+    await click(host, 'down-' + first.id);
+    await click(host, 'order-save');
+    const orderButton = cvControl(host, 'order-save');
+    const wording = cvControl(host, 'wording-check');
+    expect(orderButton.getAttribute('aria-disabled')).toBe('true');
+    expect(wording.getAttribute('aria-disabled')).toBe('true');
+    expect(host.querySelector('.campaign-cv-order-cue')?.textContent).toMatch(/saving order/i);
+    orderButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+    wording.focus();
+    wording.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+    wording.click();
+    expect(host.querySelector('.campaign-cv-wording-host')).toBeNull();
+    expect(f.requests.map(([name]) => name)).toEqual([stageOrder, saveOrder]);
+    const staged = f.requests[0][1] as OrderRequest;
+    expect(f.requests[1][1]).toStrictEqual({
+      binding: f.view.binding, requestId: staged.requestId, payloadDigest: 'a'.repeat(64),
+    });
+    release();
+    await flushRestore();
+    expect(f.writeOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      binding: f.view.binding, parent: f.view.head.operation, order, intent: { kind: 'reorder' },
+    }));
+    expect(renderedSections(host)).toEqual(order.map(ref => ref.id));
+    expect(document.activeElement).toBe(cvControl(host, 'wording-check'));
+    const paragraph = f.view.review.draft.authoredWording!.edits[0];
+    const section = cvControl(host, 'section-' + paragraph.anchor.factId).closest('li')!;
+    expect(section.textContent).toContain(paragraph.text);
+    expect(section.querySelector('[data-cv-text^="source-"]')).toBeTruthy();
+
+    const reference = { binding: next.binding, revision: next.head.operation };
+    const input = { ...next.binding, revision: next.head.operation };
+    const receipt: ExportReceipt = { ...reference, origin: { kind: 'generated', review: next.head.operation },
+      document: { ...f.receipt.document, fileVersionId: fixtureId(852), contentDigest: next.review.contentDigest } };
+    f.present.mockResolvedValueOnce({ ...reference, review: next.review });
+    f.save.mockRejectedValueOnce('write_outcome_unknown');
+    await click(host, 'present-file');
+    const submit = cvControl(host, 'save-file');
+    const reviewed = host.querySelector<HTMLElement>('[data-cv-text="reviewed-revision"]')!;
+    expect(submit.getAttribute('aria-labelledby')?.split(' ')).toContain(reviewed.id);
+    expect(reviewed.textContent).toBe('Reviewed revision 3. File not yet saved.');
+    await click(host, 'save-file');
+    expect(cvControl(host, 'file-check')).toBeTruthy();
+    expect(cvControl(host, 'down-' + second.id).getAttribute('aria-disabled')).toBe('true');
+    const obsoleteCompare = cvControl(host, 'compare-layouts');
+    expect(obsoleteCompare.getAttribute('aria-disabled')).toBe('true');
+    obsoleteCompare.click();
+    expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
+    dispose();
+
+    f.setCurrent({ ...next, review: { ...next.review, state: 'save_pending', document: null } });
+    const reopened = await f.mount(opposite(entry));
+    const editor = reopened.host;
+    const comparison = () => editor.querySelector<HTMLElement>('.campaign-cv-comparison');
+    const hold = () => {
+      const current = cvControl(editor, 'compare-layouts');
+      expect(current.getAttribute('aria-disabled')).toBe('true');
+      current.click(); obsoleteCompare.click();
+      expect(comparison()).toBeNull();
+      expect(f.requests.some(([name]) => name === previewCommand)).toBe(false);
+    };
+    const exactHistory = { ...next.review, state: 'saved' as const, document: receipt.document };
+    const crossed = { ...receipt, document: { ...receipt.document, fileVersionId: fixtureId(853) } };
+    const incomplete = structuredClone(receipt);
+    delete incomplete.document.duplicateOf;
+    const observe = SavedCvReceipts.prototype.observe;
+    const refusals: boolean[] = [];
+    let releaseCheck!: (result: ExportReceipt) => void;
+    const delayedCheck = new Promise<ExportReceipt>(resolve => { releaseCheck = resolve; });
+    const shared = vi.spyOn(SavedCvReceipts.prototype, 'observe').mockImplementation(function (this: SavedCvReceipts, item, entry) {
+      if (item.document?.fileVersionId === crossed.document.fileVersionId) {
+        // Seed the independently recorded history into this actual goal's
+        // shared registry, then pass the conflicting Check through unchanged.
+        expect(observe.call(this, exactHistory)).toBe(true);
+        const accepted = observe.call(this, item, entry);
+        refusals.push(accepted);
+        return accepted;
+      }
+      return observe.call(this, item, entry);
+    });
+    try {
+      expect(renderedSections(editor)).toEqual(order.map(ref => ref.id));
+      expect(file(editor).textContent).toContain('Revision 3');
+      hold();
+      f.check.mockReturnValueOnce(delayedCheck);
+      await click(editor, 'file-check');
+      hold();
+      releaseCheck(f.receipt);
+      await flushRestore();
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
+      f.check.mockResolvedValueOnce(incomplete);
+      await click(editor, 'file-check');
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
+      f.check.mockResolvedValueOnce(crossed);
+      await click(editor, 'file-check');
+      expect(refusals).toEqual([false]);
+      expect(cvControl(editor, 'file-check')).toBeTruthy();
+      expect(cvControl(editor, 'file-saved')).toBeNull();
+      hold();
+
+      f.check.mockResolvedValueOnce(receipt);
+      await click(editor, 'file-check');
+      expect(cvControl(editor, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+      expect(cvControl(editor, 'file-check')).toBeNull();
+      const afterRecovery = [[reviewCommand, input], [saveCommand, input],
+        [checkCommand, input], [checkCommand, input], [checkCommand, input], [checkCommand, input]];
+      expect(f.requests.slice(2)).toEqual(afterRecovery);
+
+      const opener = cvControl(editor, 'compare-layouts');
+      const words = next.review.draft.paragraphs.map(p => p.text);
+      expect(words).toContain(paragraph.text);
+      const readWords = () => [...comparison()!.querySelectorAll('.cv-layout-sheet [data-layout-paragraph]')]
+        .map(row => row.textContent);
+      const open = () => {
+        opener.focus();
+        enter(); enter(false, 'Enter', 'keyup');
+        expect(comparison()).toBeTruthy();
+        expect(comparison()!.contains(document.activeElement)).toBe(true);
+        expect(comparison()!.textContent).toContain('Saved revision 3');
+        expect(readWords()).toEqual(words);
+      };
+      const named = (label: string) => [...comparison()!.querySelectorAll<HTMLButtonElement>('button')]
+        .find(action => action.textContent === label)!;
+      const back = () => {
+        const action = named('Back to CV');
+        action.focus(); action.click();
+        expect(comparison()).toBeNull();
+        expect(document.activeElement).toBe(opener);
+        expect(cvControl(editor, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+        expect(renderedSections(editor)).toEqual(order.map(ref => ref.id));
+      };
+      open();
+      const graphical = [...comparison()!.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+        .find(radio => radio.labels?.[0]?.textContent?.trim() === 'Graphical')!;
+      graphical.click();
+      expect(f.requests.slice(2)).toEqual(afterRecovery);
+      named('Preview layout').click();
+      await flushRestore();
+      expect(readWords()).toEqual(words);
+      expect(comparison()!.querySelector('.cv-layout-columns')).toBeTruthy();
+      expect(f.requests.slice(2)).toEqual([...afterRecovery, [previewCommand, {
+        binding: next.binding, root: next.root, revision: next.head.operation,
+        layout: { profile: 'two_columns_v1', widths: 'equal', startNext: null },
+      }]]);
+      back();
+      const calls = [...f.requests];
+      open(); back();
+      expect(f.requests).toEqual(calls);
+      expect(f.save).toHaveBeenCalledTimes(1);
+      expect(f.writeOrder).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseCheck(f.receipt);
+      shared.mockRestore();
+      reopened.dispose();
+    }
+  } finally { release(); dispose(); }
+});
+
+it.each(['order redraw', 'wording', 'exit'] as const)(
+  'retires an older retained file Check across %s before it can change the next reader', async destination => {
+    const f = fixture('Direct', 'authored'); f.pending();
+    const app = await f.mount('Direct');
+    const move = 'down-' + f.view.head.order[0].id;
+    const originalOrder = renderedSections(app.host);
+    let release!: (receipt: ExportReceipt) => void;
+    f.check.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await click(app.host, 'file-check');
+    const check = cvControl(app.host, 'file-check');
+    let final = app;
+    if (destination === 'order redraw') await click(app.host, move);
+    else if (destination === 'wording') {
+      await click(app.host, 'wording-check');
+      const orderFlow = app.host.querySelector<HTMLElement>('.campaign-cv-order-flow')!;
+      expect(orderFlow.hidden).toBe(true);
+      expect(orderFlow.inert).toBe(true);
+      cvControl(app.host, move).click();
+      check.click();
+      expect(renderedSections(app.host)).toEqual(originalOrder);
+    } else {
+      app.dispose();
+      final = await f.mount('Agent');
+      cvControl(final.host, 'back').focus();
+    }
+    const reader = document.activeElement;
+    release(f.receipt);
+    await flushRestore();
+    expect(document.activeElement).toBe(reader);
+    expect(cvControl(final.host, 'file-saved')).toBeNull();
+    expect(f.requests.filter(([name]) => name === checkCommand)).toEqual([[checkCommand, f.input]]);
+    if (destination === 'order redraw') {
+      expect(cvControl(final.host, 'file-check')).not.toBe(check);
+      expect(renderedSections(final.host)).not.toEqual(originalOrder);
+      await click(final.host, 'file-check');
+      expect(cvControl(final.host, 'file-saved').textContent).toContain(f.receipt.document.fileVersionId);
+      expect(renderedSections(final.host)).toEqual([originalOrder[1], originalOrder[0], originalOrder[2]]);
+      await click(final.host, 'order-save');
+      expect(cvControl(final.host, 'file-saved')).toBeNull();
+      expect(cvControl(final.host, 'present-file')).toBeTruthy();
+    }
+    expect(f.save).not.toHaveBeenCalled();
+  });
