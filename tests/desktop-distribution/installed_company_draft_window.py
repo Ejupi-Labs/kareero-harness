@@ -46,6 +46,8 @@ EDIT_REFUSALS |= frozenset(f'company-draft-private-edit-leave-{stage}-{fault}'
 NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 NOTE_SAVING = 'Saving private note…'
 NOTE_SAVED = 'Private note saved.'
+NOTE_CONTENT = 'Note content'
+NOTE_GROUP_ROLES = ('group', 'grouping')
 NOTE_STATUSES = ('status', 'status bar')
 NOTE_OUTCOMES = frozenset((
     NOTE_SAVED, 'Private note removed.',
@@ -90,7 +92,12 @@ NOTE_REFUSALS = (
     | frozenset(f'company-draft-private-note-save-slot-{reason}' for reason in (
         'owner', 'state', 'state-before-return', 'state-after-return', 'read', 'missing', 'deadline',
         'form-inventory', 'membership', 'proof',
-        'depth', 'ancestry', 'wrapper-role', 'wrapper-name', 'visibility', 'wrapper-state', 'identity', 'context'))
+        'depth', 'ancestry', 'wrapper-role', 'wrapper-name', 'visibility', 'wrapper-state', 'identity', 'context',
+        'group-inventory'))
+    | frozenset(f'company-draft-private-note-save-slot-state-{phase}-return-{kind}'
+                for phase, kinds in (('before', ('ancestor', 'company', 'note', 'group', 'action')),
+                                     ('after', ('ancestor', 'company', 'note', 'group', 'successor')))
+                for kind in kinds)
     | frozenset(f'company-draft-private-note-save-activity-{reason}' for reason in (
         'arm', 'owner', 'state', 'read', 'missing', 'incomplete', 'sequence', 'limit', 'deadline', 'cleanup'))
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
@@ -107,7 +114,7 @@ TREE_REFUSALS = {
     for surface in TREE_SURFACES
     for invariant in TREE_INVARIANTS
 }
-GOAL_READ_OPERATIONS = ('desktop', 'identity', 'cache-owner', 'role-state', 'label',
+GOAL_READ_OPERATIONS = ('desktop', 'identity', 'cache-owner', 'role-state', 'role', 'state', 'label',
                         'content', 'geometry', 'children', 'inventory', 'unattributed')
 TREE_REFUSALS.update({
     f'company-draft-tree-{visit}-goal-detail-{phase}-read-{operation}': launch
@@ -535,7 +542,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if goal_detail:
             observe_read({
                 'count': 'children', 'identity': 'identity', 'cache': 'cache-owner', 'owner': 'cache-owner',
-                'role': 'role-state', 'state': 'role-state', 'name': 'label', 'heading-text': 'content',
+                'role': 'role', 'state': 'state', 'name': 'label', 'heading-text': 'content',
             }.get(operation, 'unattributed'))
         if not save_observation or read_phase != 'retained-route':
             return read()
@@ -685,6 +692,10 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 row['states'].add('FOCUSED')
             if busy:
                 row['states'].add('BUSY')
+            if save_observation and role in NOTE_GROUP_ROLES and name == NOTE_CONTENT:
+                row['states'].update(flag for flag in ('SHOWING', 'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED')
+                                     if (native := getattr(desktop.pyatspi, 'STATE_' + flag, None)) is not None
+                                     and retained_read('state', lambda: state.contains(native)))
             if save_observation and role in BUTTONS:
                 row['states'].update(flag for flag in ('ENABLED', 'SENSITIVE')
                                      if retained_read('state', lambda: state.contains(
@@ -699,7 +710,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             else:
                 row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
             if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
-                observe_read('role-state')
+                observe_read('state')
                 if node.getState().contains(desktop.pyatspi.STATE_BUSY):
                     row['states'].add('BUSY')
         observe_read('unattributed')
@@ -765,7 +776,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if not readiness and row['role'] in OPTIONS:
             if not row['name']:
                 row['name'] = row['text']
-            observe_read('role-state')
+            observe_read('state')
             if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
                 row['states'].add('SELECTED')
         records.append(row)
@@ -1188,6 +1199,8 @@ class NoteSaveRoute(NamedTuple):
     text: str
     form_route: tuple = ()
     replacement: tuple | None = None
+    content: tuple | None = None
+    inputs: tuple = ()
 
 
 def note_save_route(tree, panel, current, text):
@@ -1222,14 +1235,19 @@ def note_save_route(tree, panel, current, text):
     need(VISIBLE <= form['states'], 'slot-visibility')
     owners = tuple(only((row for row in tree if row['path'] == form_path[:length]), 'slot-ancestry')
                    for length in range(1, len(form_path)))
-    if depth == 2:
-        parent = owners[-1]
-        need(parent['role'] in ('panel', 'section', 'group', 'grouping', 'filler'), 'slot-wrapper-role')
-        # Text can contain descendant evidence or an object marker, even
-        # on a native wrapper with an observed empty accessible Name.
-        need(parent.get('observed_name') == '', 'slot-wrapper-name')
-        need(VISIBLE <= parent['states'], 'slot-visibility')
-        need(not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], 'slot-wrapper-state')
+    named_groups = [row for row in branch if row.get('observed_name') == NOTE_CONTENT
+                    or row['name'] == NOTE_CONTENT]
+    need(len(named_groups) <= 1, 'slot-group-inventory')
+    if depth != 2:
+        need(not named_groups, 'slot-membership')
+        need(False, 'slot-group-inventory')
+    parent = owners[-1]
+    need(parent['role'] in NOTE_GROUP_ROLES, 'slot-wrapper-role')
+    # The group's name is evidence from the native name channel, not aggregate text.
+    need(parent.get('observed_name') == NOTE_CONTENT and parent['name'] == NOTE_CONTENT, 'slot-wrapper-name')
+    need(named_groups == [parent], 'slot-group-inventory')
+    need(VISIBLE <= parent['states'], 'slot-visibility')
+    need(not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], 'slot-wrapper-state')
     form_route = tuple(native_binding(row, 'slot-identity') for row in (*owners, form))
     need(len({identity for identity, _ in form_route}) == len(form_route), 'slot-identity')
     pinned.update({path: identity for identity, path in form_route[:-1]})
@@ -1243,8 +1261,16 @@ def note_save_route(tree, panel, current, text):
     for path in description_paths:
         description = only((row for row in branch if row['path'] == path), context)
         pinned[path] = native_binding(description, 'slot-identity')[0]
+    inputs = []
+    for path in (*description_paths, *(row['path'] for row in (current, *actions))):
+        for length in range(len(note['path']) + 1, len(path) + 1):
+            bound = only((row for row in branch if row['path'] == path[:length]), 'slot-ancestry')
+            item = native_binding(bound, 'slot-identity')
+            if item not in inputs:
+                inputs.append(item)
     return NoteSaveRoute(native_binding(company, 'slot-identity'), native_binding(note, 'slot-identity'),
-                         native_binding(current, 'slot-identity'), pinned, progress, description_paths, text, form_route)
+                         native_binding(current, 'slot-identity'), pinned, progress, description_paths, text,
+                         form_route, content=native_binding(parent, 'slot-identity'), inputs=tuple(inputs))
 
 
 def activate_note_save(app, binding, save, deadline):
@@ -1255,62 +1281,93 @@ def activate_note_save(app, binding, save, deadline):
     pid = app.process.pid
     need(len(binding.form_route) >= 2, 'slot-missing')
     owners, form = binding.form_route[:-1], binding.form_route[-1]
-    state_fault = 'slot-state-before-return'
+    phase = 'before'
 
     def check_time():
         need(time.monotonic() < deadline, 'slot-deadline')
 
-    def state_of(node):
+    def state_reason(kind):
+        return f'slot-state-{phase}-return-{kind}'
+
+    def state_of(node, kind):
         check_time()
         node.clear_cache()
         need(desktop.belongs(node.get_process_id(), pid), 'slot-owner')
-        value = node.getState()
-        need(not any(value.contains(flag) for name in ('STATE_DEFUNCT', 'STATE_COLLAPSED')
-                     if (flag := getattr(api, name, None)) is not None), state_fault)
-        return value
+        try:
+            state = node.getState()
+            need(state is not None and not any(state.contains(flag) for name in ('STATE_DEFUNCT', 'STATE_COLLAPSED')
+                     if (flag := getattr(api, name, None)) is not None), state_reason(kind))
+        except desktop.ACCESS_ERRORS:
+            raise CheckFailure('company-draft-' + state_reason(kind)) from None
+        return state
+
+    def has_state(state, flag, kind):
+        try:
+            return state.contains(flag)
+        except desktop.ACCESS_ERRORS:
+            raise CheckFailure('company-draft-' + state_reason(kind)) from None
 
     def inspect_slot():
         check_time()
         keyboard(app)
         note_state = None
         for (parent, parent_path), (expected, path) in zip(owners, binding.form_route[1:]):
-            state = state_of(parent)
+            kind = ('company' if parent_path == binding.company[1] else
+                    'note' if parent_path == binding.note[1] else
+                    'group' if (parent, parent_path) == binding.content else 'ancestor')
+            state = state_of(parent, kind)
             if parent_path[:len(binding.company[1])] == binding.company[1]:
-                need(state.contains(api.STATE_VISIBLE), state_fault)
-            if parent_path == binding.note[1]:
+                need(has_state(state, api.STATE_VISIBLE, kind), state_reason(kind))
+            if kind == 'note':
                 note_state = state
+            if kind == 'group':
+                need(parent.getRoleName() in NOTE_GROUP_ROLES
+                     and desktop.normalize(parent.name or '') == NOTE_CONTENT, 'slot-owner')
+                need(has_state(state, api.STATE_SHOWING, kind) and not any(
+                    has_state(state, flag, kind) for name in ('STATE_EDITABLE', 'STATE_FOCUSABLE', 'STATE_FOCUSED')
+                    if (flag := getattr(api, name, None)) is not None), state_reason(kind))
             child = parent.getChildAtIndex(path[-1])
             need(child is not None, 'slot-missing')
             if path != form[1]:
                 need(child == expected, 'slot-owner')
         need(note_state is not None, 'slot-owner')
         check_time()
-        return child, note_state.contains(api.STATE_BUSY)
+        return child, has_state(note_state, api.STATE_BUSY, 'note')
 
     try:
         app.visible(save)
         child, busy = inspect_slot()
         need(child == form[0], 'slot-owner')
-        need(not busy, state_fault)
-        action = state_of(save['identity'])
-        need(all(action.contains(flag) for flag in (
+        need(not busy, state_reason('note'))
+        nodes = {path: identity for identity, path in binding.form_route}
+        for expected, path in binding.inputs:
+            if path in nodes:
+                need(nodes[path] == expected, 'slot-owner')
+                continue
+            check_time()
+            parent = nodes.get(path[:-1])
+            need(parent is not None and parent.getChildAtIndex(path[-1]) == expected
+                 and desktop.belongs(expected.get_process_id(), pid), 'slot-owner')
+            nodes[path] = expected
+        action = state_of(save['identity'], 'action')
+        need(all(has_state(action, flag, 'action') for flag in (
             api.STATE_VISIBLE, api.STATE_SHOWING, api.STATE_ENABLED, api.STATE_SENSITIVE,
             api.STATE_FOCUSED)), 'focus')
         keyboard(app)
         check_time()
         app.key('Return')
-        state_fault = 'slot-state-after-return'
+        phase = 'after'
         successor = None
         for _ in range(151):
             child, busy = inspect_slot()
             if successor is not None:
-                need(not busy, state_fault)
+                need(not busy, state_reason('note'))
                 need(child == successor, 'slot-owner')
             if child != form[0] and not busy:
-                state = state_of(child)
+                state = state_of(child, 'successor')
                 if successor is None:
                     successor = child
-                if state.contains(api.STATE_VISIBLE):
+                if has_state(state, api.STATE_VISIBLE, 'successor'):
                     keyboard(app)
                     check_time()
                     return successor, form[1]
@@ -1363,6 +1420,11 @@ def note_save_observation(tree, panel, binding, text):
     observed = {row['path']: row.get('identity') for row in tree}
     need(all(path in observed and observed[path] == identity for path, identity in binding.pinned.items()), stage)
     local = [row for row in tree if inside(row, note['path'])]
+    content = None
+    if binding.content is not None:
+        content = only((row for row in local if row['role'] in NOTE_GROUP_ROLES and row['name'] == NOTE_CONTENT), stage)
+        need(native_binding(content, stage) == binding.content and VISIBLE <= content['states']
+             and not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & content['states'], stage)
     if binding.replacement is not None:
         identity, path = binding.replacement
         successor = only((row for row in local if row['path'] == path), stage)
@@ -1397,6 +1459,9 @@ def note_save_observation(tree, panel, binding, text):
                     and not any(inside(row, item['path']) for item in statuses)), stage)
     edit = only(edits, stage)
     need(ENABLED <= edit['states'], stage)
+    if content is not None:
+        need(all(inside(row, content['path']) and row['path'] != content['path']
+                 for row in (reading, edit)) and not inside(status, content['path']), stage)
     return tuple(native_binding(row, stage) for row in (status, reading, edit))
 
 

@@ -416,8 +416,9 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None, obs
             observe_read(operation)
 
     strict_read = writing or strict
-    reading("role-state")
+    reading("state")
     state = node.getState()
+    reading("role")
     role = node.getRoleName()
     if role == "section":
         reading("children")
@@ -428,7 +429,7 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None, obs
     name = normalize(native_name or "")
     reading("content")
     text = get_text(node, writing=strict_read)
-    reading("role-state")
+    reading("state")
     result = {"name": name, "role": role, "text": text,
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
     if defer_relations_for is not None and isinstance(native_name, str):
