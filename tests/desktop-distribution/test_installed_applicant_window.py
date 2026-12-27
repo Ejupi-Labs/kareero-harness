@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
+from threading import Thread
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -465,6 +466,31 @@ class AdoptedWindowChildTests(unittest.TestCase):
                         driver.retirement_children(pid)
                 self.assertEqual(driver.retirement_children(202), set())
 
+    def test_only_reachable_processes_require_uid_and_parent_generation(self):
+        scope = self.scope()
+        leader = scope.leader
+        child = driver.ProcessRecord(102, "19", leader.uid, 101, 102, 102, "S")
+        other = driver.ProcessRecord(103, "21", None, 1, 103, 103, "S")
+        for fault in (None, "uid", "generation"):
+            verified = child._replace(uid=leader.uid + 1) if fault == "uid" else child
+            root_reads = iter([leader, leader._replace(generation="50") if fault == "generation" else leader, leader])
+
+            def read(pid):
+                if pid == 101:
+                    return next(root_reads)
+                self.assertEqual(pid, 102)
+                return verified
+
+            with patch.object(driver, "ancestry_snapshot", return_value={101: leader, 102: child, 103: other}), \
+                    patch.object(driver, "process_record", side_effect=read), \
+                    patch.object(driver, "retirement_children", side_effect=AssertionError):
+                if fault:
+                    with self.assertRaisesRegex(CheckFailure, "^window-close-preclose$"):
+                        scope.observe()
+                else:
+                    scope.observe()
+                    self.assertEqual(scope.tracked, {102: "19"})
+
     def test_only_exact_exited_adopted_originals_are_reaped(self):
         own_pid = os.getpid()
         uid = os.geteuid()
@@ -564,10 +590,15 @@ class AdoptedWindowChildTests(unittest.TestCase):
                     os.close(child_read)
                     os.close(release_write)
                     os.setsid()
-                    adopted = os.fork()
-                    if adopted == 0:
-                        os._exit(21)
-                    os.write(child_write, str(adopted).encode() + b"\n")
+                    def fork_from_worker():
+                        adopted = os.fork()
+                        if adopted == 0:
+                            os._exit(21)
+                        os.write(child_write, str(adopted).encode() + b"\n")
+
+                    worker = Thread(target=fork_from_worker)
+                    worker.start()
+                    worker.join()
                     os.close(child_write)
                     os.read(release_read, 1)
                     os._exit(0)
@@ -577,6 +608,7 @@ class AdoptedWindowChildTests(unittest.TestCase):
                     adopted = int(announced.readline(32))
                 scope = driver.WindowRetirement(driver.process_record(app), keep)
                 scope.observe()
+                assert scope.tracked.get(adopted) == driver.process_record(adopted).generation
                 os.close(release_write)
                 assert os.waitpid(app, 0) == (app, 0)
                 deadline = time.monotonic() + 2
