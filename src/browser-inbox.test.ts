@@ -750,6 +750,74 @@ describe('saved listings from the browser', () => {
     expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
   });
 
+  it.each([
+    ['the complete first listing', 330, 438, 541, 751, 61],
+    ['only the leading decision', 500, 568, 735, 1460, 45],
+    ['the original button when the decision is taller than the window', 400, 490, 1330, 1710, 0],
+    ['the full pair that is already visible', 115, 177, 307, 690, 0],
+    ['a listing that fits exactly beside the focus outline', 230, 294, 485, 910, 220],
+    ['a listing just too tall for the original button', 230, 294, 485, 911, 0],
+  ] as const)('shows %s on a deliberate opening without acting on it', async (_label, start, top, actionsEnd, end, delta) => {
+    const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
+    const { call, group, toggle } = mount(async () => [listing, sibling]);
+    await settle();
+    const [article, other] = group.querySelectorAll('article');
+    const actions = article.querySelector(':scope > [data-focus-context]')!;
+    const size = vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(700);
+    const y = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(80);
+    const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === toggle) return new DOMRect(40, start, 840, 46);
+      if (this === actions) return new DOMRect(40, top, 840, actionsEnd - top);
+      if (this === article) return new DOMRect(40, top, 840, end - top);
+      if (this === other) return new DOMRect(40, end + 18, 840, 250);
+      return new DOMRect();
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      toggle.focus(); toggle.click();
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      if (delta) expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 80 + delta, behavior: 'instant' });
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+      scroll.mockClear();
+      toggle.click(); await settle();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    } finally { scroll.mockRestore(); measure.mockRestore(); y.mockRestore(); size.mockRestore(); }
+  });
+
+  it.each(['pending', 'failed', 'moved focus', 'hidden', 'disposed'] as const)(
+    'leaves the reading position alone when opening a group that is %s', async state => {
+      let release!: () => void;
+      const reply = new Promise<void>(resolve => { release = resolve; });
+      const { group, host, toggle, call, dispose } = mount(async () => {
+        if (state === 'pending') await reply;
+        if (state === 'failed') throw new Error('unavailable');
+        return [listing];
+      });
+      await settle();
+      const other = document.body.appendChild(document.createElement('button'));
+      const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return this === toggle ? new DOMRect(30, 440, 700, 46) : new DOMRect(30, 508, 700, window.innerHeight - 419);
+      });
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        toggle.focus();
+        if (state === 'moved focus' || state === 'pending') other.focus();
+        if (state === 'hidden') host.hidden = true;
+        if (state === 'disposed') dispose();
+        toggle.click();
+        if (state === 'pending') release();
+        await settle();
+        expect(group.contains(toggle)).toBe(true);
+        if (state === 'moved focus' || state === 'pending') expect(document.activeElement).toBe(other);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(call).toHaveBeenCalledTimes(1);
+      } finally { scroll.mockRestore(); measure.mockRestore(); }
+    },
+  );
+
   it('shows the title and distinguishing caption with Assess when the second action will not fit', async () => {
     const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
     const { call, group, toggle } = mount(async () => [listing, sibling]);
