@@ -127,6 +127,28 @@ class NativeKeyboardTests(unittest.TestCase):
             self.window(driver).activate(target, scope_guard=lambda: driver.rows.remove(document))
         self.assertEqual(driver.keys, [])
 
+    def test_another_frame_cannot_take_over_between_traversal_keys(self):
+        target = Target("button", "Create a goal")
+        for destination in ("Settings", target.name):
+            with self.subTest(destination=destination):
+                root = row((), "frame")
+                document = row((0,), "document web", focused=True)
+                first = row((0, 0), "heading", "Today", focused=True)
+                settings = row((0, 1), "button", "Settings")
+                action = row((0, 2), "button", target.name)
+                driver = Driver(root, document, first, settings, action, complete=False)
+
+                def replace_frame():
+                    first["states"].discard("FOCUSED")
+                    root["identity"] = "replacement"
+                    next_row = action if destination == target.name else settings
+                    next_row["states"].add("FOCUSED")
+
+                driver.after_tab = replace_frame
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).activate(target)
+                self.assertEqual(driver.keys, ["Tab"])
+
     def test_final_read_cannot_rebind_the_focused_leaf_to_a_replacement_ancestor(self):
         target = Target("button", "Create a goal")
         for ancestor in ("frame", "document"):
