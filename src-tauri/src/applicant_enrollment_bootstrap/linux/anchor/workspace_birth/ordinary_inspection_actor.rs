@@ -421,11 +421,12 @@ fn verify_saved_page_entries(
     goal: &str,
     reservation: &crate::saved_cv_inspection::contract::AdmissionReservation,
 ) {
-    use super::ordinary::inspection::passages::SavedPages;
+    use super::ordinary::inspection::passages::{SavedPages, read_selected_page};
     use crate::{
         campaign_materials::draft_order::saved_binding::Lookup,
         saved_cv_inspection::{controlled_render::Artifacts, native_custody::LaunchConfiguration},
     };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     let selected = Lookup::parse(
         "main",
@@ -437,7 +438,14 @@ fn verify_saved_page_entries(
     let verify = || artifacts.configuration().is_ok_and(|hash| hash == expected);
     let configuration = LaunchConfiguration::for_controlled_configuration(&expected, &verify);
     let mut from_receipt = None;
-    for entry in [&selected, history] {
+    let direct = json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt});
+    let earlier = json!({"kind":"history","goalId":goal,
+        "operation":receipt["revision"],"document":receipt["document"]});
+    let binding = &reservation.request.binding;
+    let digest = sha256(&serde_json::to_vec(reservation).unwrap());
+    for (entry, reference, crossed) in
+        [(&selected, &direct, &earlier), (history, &earlier, &direct)]
+    {
         let pages = SavedPages::open(
             root,
             entry,
@@ -466,11 +474,59 @@ fn verify_saved_page_entries(
                 .page(&verified.pages[0].key, &configuration, &|| false)
                 .is_err()
         );
+        let query = |message: &Value, current: &dyn Fn() -> bool| {
+            read_selected_page(root, entry, message, &configuration, current)
+        };
+        let request = json!({"kind":"metadata","reference":reference,"binding":binding});
+        let metadata = query(&request, &|| true).expect("cold receipt metadata");
+        assert_eq!(
+            metadata,
+            json!({"reference":reference,"binding":binding,
+                "request":reservation.request,"attemptId":reservation.attempt_id,
+                "requestedConfiguration":reservation.requested_configuration,
+                "reservationDigest":digest,"textEvidence":text,"pages":verified})
+        );
+        let mut unexpected = request.clone();
+        unexpected["path"] = json!("not-an-input");
+        assert!(query(&unexpected, &|| true).is_none());
+        let mut replacement = request.clone();
+        replacement["reference"] = crossed.clone();
+        assert!(query(&replacement, &|| true).is_none());
+        let mut different = request.clone();
+        different["binding"]["contentDigest"] = json!(sha256(b"another document"));
+        assert!(query(&different, &|| true).is_none());
+        assert!(query(&request, &|| false).is_none());
         for page in &verified.pages {
-            let (image, ordered) = pages
-                .page(&page.key, &configuration, &|| true)
-                .expect("verified selected page");
+            let read = json!({"kind":"page","reference":reference,"binding":binding,
+                "reservationDigest":digest,"evidence":verified.key,"page":page.key});
+            let mut changed = read.clone();
+            changed["page"]["ordinal"] = json!(0);
+            assert!(query(&changed, &|| true).is_none());
+            let mut foreign = read.clone();
+            foreign["reference"] = crossed.clone();
+            assert!(query(&foreign, &|| true).is_none());
+            let mut stale = read.clone();
+            stale["reservationDigest"] = json!(sha256(b"another claim"));
+            assert!(query(&stale, &|| true).is_none());
+            let mut other_result = read.clone();
+            other_result["evidence"]["pageSetDigest"] = json!(sha256(b"another set"));
+            assert!(query(&other_result, &|| true).is_none());
+            let visible = query(&read, &|| true).expect("verified selected page");
+            let display = &visible["page"];
+            let data = display["imageData"].as_str().unwrap();
+            let image = STANDARD
+                .decode(data.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+            let ordered = display["text"].as_str().unwrap();
             assert!(!image.is_empty() && !ordered.trim().is_empty());
+            assert_eq!(sha256(&image), page.key.image_digest);
+            assert_eq!(sha256(ordered.as_bytes()), page.key.text_digest);
+            assert_eq!(
+                visible,
+                json!({"reference":reference,"binding":binding,
+                "reservationDigest":digest, "page":{"key":page.key,"width":page.width,
+                "height":page.height,"evidence":verified.key,"imageData":data,"text":ordered}})
+            );
         }
     }
 }
