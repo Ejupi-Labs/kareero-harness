@@ -35,7 +35,7 @@ ORIGINAL = {
 }
 REVISED = {
     "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
-    "installed_inbox_check.py": "3700871c4b1e1e1dccea9326d86dd1e8a14d150d8aed60b07dbc1ce90e3a1e24",
+    "installed_inbox_check.py": "5b989b2b3ae8aa2e7264b2243288a96e1963cf30369511feaf9c08101d603549",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
     "run_installed_inbox.sh": "d9290e9531c5e5e5a1ce980d573010014d9821d12f611a8aa0ebfc2935abe453"
 }
