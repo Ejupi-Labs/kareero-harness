@@ -77,7 +77,11 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       if (name === saveOrder) {
         const staged = requests.filter(([command]) => command === stageOrder).at(-1);
         if (!staged) throw Error('Order was not staged');
-        return writeOrder(staged[1] as OrderRequest);
+        const request = staged[1] as OrderRequest;
+        expect(args?.input).toStrictEqual({
+          binding: request.binding, requestId: request.requestId, payloadDigest: 'a'.repeat(64),
+        });
+        return writeOrder(request);
       }
       if (name === 'campaign_cv_wording' && (args?.input as { action?: string })?.action === 'latest') return null;
       throw Error(name);
@@ -528,6 +532,10 @@ it.each(entries)('saves the reordered authored revision once and checks that exa
     wording.click();
     expect(host.querySelector('.campaign-cv-wording-host')).toBeNull();
     expect(f.requests.map(([name]) => name)).toEqual([stageOrder, saveOrder]);
+    const staged = f.requests[0][1] as OrderRequest;
+    expect(f.requests[1][1]).toStrictEqual({
+      binding: f.view.binding, requestId: staged.requestId, payloadDigest: 'a'.repeat(64),
+    });
     release();
     await flushRestore();
     expect(f.writeOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
