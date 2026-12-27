@@ -263,7 +263,8 @@ class PacketWindow(unittest.TestCase):
                 else:
                     tree.extend([row('unrelated', 'card', 'list'), row('other', 'unrelated', 'list item')])
                     caption.update(parent='other', actual_parent='other')
-                with self.assertRaises(actor.CopyFailure):
+                expected = 'campaign-control' if fault == 'second-action' else 'word-copy-packet'
+                with self.assertRaisesRegex(actor.cv.WindowFailure, '^' + expected + '$'):
                     actor.packet_card(tree, FILE, IDENTITY, True, PACKET)
 
     def test_native_review_card_can_project_the_member_in_its_own_text_child(self):
