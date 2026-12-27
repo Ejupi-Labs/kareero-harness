@@ -13,6 +13,14 @@ export type ActivityRow = {
   last: { kind: 'none' | 'unavailable' } | { kind: 'attempt'; revision: number; startedAt: number; outcome: keyof typeof attemptStates };
 };
 export type ActivityPage = { status: 'page'; checkedAt: number; hasPrevious: boolean; hasNext: boolean; rows: ActivityRow[] };
+export type ActivityRun = { operationId: string; revision: number; due: number; startedAt: number;
+  outcome: keyof typeof attemptStates; candidateCount: number | null; recordKey: string | null };
+export type RunGroup = 'unconfirmed' | 'all';
+export type RunCursor = null | { direction: 'previous' | 'next'; operationId: string };
+export type RunPage = { status: 'runs'; checkedAt: number; row: ActivityRow; group: RunGroup;
+  hasPrevious: boolean; hasNext: boolean; runs: ActivityRun[] };
+export type RunResults = { status: 'run_results'; checkedAt: number; row: ActivityRow; run: ActivityRun;
+  candidates: { title: string; domain: string }[] };
 type ActivitySelection = { status: 'selection'; checkedAt: number; row: ActivityRow };
 type Failure = { status: 'stale' | 'unavailable' };
 const unavailable: Failure = { status: 'unavailable' };
@@ -62,6 +70,44 @@ export function sameActivityPlan(current: ActivityRow, original: ActivityRow) {
     current.maxRuns === original.maxRuns;
 }
 
+function bounded(value: unknown): boolean {
+  try { return new TextEncoder().encode(JSON.stringify(value)).length <= 64 * 1024; }
+  catch { return false; }
+}
+function dense(value: unknown): value is unknown[] {
+  return Array.isArray(value) && Reflect.ownKeys(value).length === value.length + 1 &&
+    Array.from({ length: value.length }, (_, index) => Object.hasOwn(value, index)).every(Boolean);
+}
+function validRun(value: unknown, checkedAt: number, revision: number): value is ActivityRun {
+  if (!fields(value, 'operationId', 'revision', 'due', 'startedAt', 'outcome', 'candidateCount', 'recordKey') ||
+    !uuid(value.operationId) || !integer(value.revision, 1, revision) || !time(value.due) ||
+    !time(value.startedAt) || value.startedAt > checkedAt || typeof value.outcome !== 'string' ||
+    !Object.hasOwn(attemptStates, value.outcome)) return false;
+  if (value.candidateCount === null && value.recordKey === null) return true;
+  return (value.outcome === 'completed' || value.outcome === 'partial') &&
+    integer(value.candidateCount, 0, 20) && typeof value.recordKey === 'string' && /^[a-f0-9]{64}$/u.test(value.recordKey);
+}
+function validCursor(value: unknown): value is RunCursor {
+  return value === null || fields(value, 'direction', 'operationId') &&
+    (value.direction === 'previous' || value.direction === 'next') && uuid(value.operationId);
+}
+function publicDomain(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 253 || value !== value.toLowerCase() ||
+    !/^[a-z0-9.-]+$/u.test(value) || !value.includes('.') || /^[0-9.]+$/u.test(value) ||
+    value === 'home.arpa' || /\.(?:localhost|local|internal|home\.arpa)$/u.test(value)) return false;
+  return value.split('.').every(part => part.length > 0 && part.length <= 63 &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(part));
+}
+function candidate(value: unknown): value is RunResults['candidates'][number] {
+  return fields(value, 'title', 'domain') && typeof value.title === 'string' &&
+    !!trimUnicodeWhitespace(value.title) && new TextEncoder().encode(value.title).length <= 512 &&
+    !/[\p{Cc}\p{Cs}]/u.test(value.title) && publicDomain(value.domain);
+}
+function sameRun(a: ActivityRun, b: ActivityRun): boolean {
+  return a.operationId === b.operationId && a.revision === b.revision && a.due === b.due &&
+    a.startedAt === b.startedAt && a.outcome === b.outcome && a.candidateCount === b.candidateCount && a.recordKey === b.recordKey;
+}
+
 export function createLocalCampaignActivity(call: Invoke = invoke) {
   const request = async (input: object): Promise<unknown> => {
     try { return await waitForNativeResponse(call('read_campaign_activity', { input: { version: 1, ...input } }), 10_000); }
@@ -89,6 +135,48 @@ export function createLocalCampaignActivity(call: Invoke = invoke) {
         rows.push(candidate);
       }
       return structuredClone({ status: 'page' as const, checkedAt, hasPrevious: value.hasPrevious, hasNext: value.hasNext, rows });
+    },
+    async runs(original: ActivityRow, group: RunGroup, cursor: RunCursor): Promise<RunPage | Failure> {
+      if (!row(original, 253402300799) || (group !== 'unconfirmed' && group !== 'all') || !validCursor(cursor)) return unavailable;
+      const selected = structuredClone(original), anchor = structuredClone(cursor);
+      const value = await request({ action: 'runs', goalId: selected.goal.id, campaignId: selected.campaignId,
+        revision: selected.revision, group, cursor: anchor });
+      if (stale(value)) return { status: 'stale' };
+      if (!bounded(value) || !fields(value, 'version', 'status', 'checkedAt', 'row', 'group', 'hasPrevious', 'hasNext', 'runs') ||
+        value.version !== 1 || value.status !== 'runs' || !time(value.checkedAt) || !row(value.row, value.checkedAt) ||
+        !sameActivityPlan(value.row, selected) || value.group !== group || typeof value.hasPrevious !== 'boolean' ||
+        typeof value.hasNext !== 'boolean' || !dense(value.runs) ||
+        value.runs.length > 5 || (anchor === null && value.hasPrevious) || (!value.runs.length && (value.hasNext || anchor !== null)) ||
+        (anchor?.direction === 'next' && !value.hasPrevious) || (anchor?.direction === 'previous' && !value.hasNext)) return unavailable;
+      const checkedAt = value.checkedAt, current = value.row;
+      const entries: ActivityRun[] = [];
+      for (const item of value.runs) {
+        if (!validRun(item, checkedAt, current.revision) || entries.some(prior => prior.operationId === item.operationId) ||
+          (anchor !== null && item.operationId === anchor.operationId) || (group === 'unconfirmed' && item.outcome !== 'uncertain')) return unavailable;
+        const previous = entries.at(-1);
+        if (group === 'all' && previous && (item.revision > previous.revision ||
+          (item.revision === previous.revision && item.due >= previous.due))) return unavailable;
+        entries.push(item);
+      }
+      if (group === 'unconfirmed' && anchor === null &&
+        (entries.length > 0) !== (current.unresolvedCurrent || current.unresolvedEarlier)) return unavailable;
+      return structuredClone({ status: 'runs' as const, checkedAt, row: current, group,
+        hasPrevious: value.hasPrevious, hasNext: value.hasNext, runs: entries });
+    },
+    async runResults(original: ActivityRow, selected: ActivityRun): Promise<RunResults | Failure> {
+      if (!row(original, 253402300799) || !validRun(selected, 253402300799, original.revision) ||
+        selected.recordKey === null || selected.candidateCount === null) return unavailable;
+      const owner = structuredClone(original), chosen = structuredClone(selected);
+      const value = await request({ action: 'run_results', goalId: owner.goal.id, campaignId: owner.campaignId,
+        revision: owner.revision, operationId: chosen.operationId, recordKey: chosen.recordKey });
+      if (stale(value)) return { status: 'stale' };
+      if (!bounded(value) || !fields(value, 'version', 'status', 'checkedAt', 'row', 'run', 'candidates') ||
+        value.version !== 1 || value.status !== 'run_results' || !time(value.checkedAt) || !row(value.row, value.checkedAt) ||
+        !sameActivityPlan(value.row, owner) || !validRun(value.run, value.checkedAt, value.row.revision) ||
+        !sameRun(value.run, chosen) || !dense(value.candidates) || value.candidates.length !== chosen.candidateCount ||
+        !value.candidates.every(candidate)) return unavailable;
+      return structuredClone({ status: 'run_results' as const, checkedAt: value.checkedAt, row: value.row,
+        run: value.run, candidates: value.candidates });
     },
     async select(original: ActivityRow): Promise<ActivitySelection | Failure> {
       const { goal: selected, campaignId, revision } = original;
