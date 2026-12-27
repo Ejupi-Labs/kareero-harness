@@ -1299,10 +1299,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
             ):
                 with self.subTest(visit=visit, stage=stage, operation=operation):
                     app, desktop, display, root, leaf, _ = self.native_tree()
-                    desktop.pyatspi.STATE_VISIBLE = 1
-                    desktop.pyatspi.STATE_BUSY = 2
+                    desktop = stock_applicant_window(desktop.pyatspi)
+                    hints = ('BUSY', *desktop.STATES)
+                    for index, name in enumerate(hints):
+                        setattr(desktop.pyatspi, 'STATE_' + name, index + 1)
+                    desktop.pyatspi.DESKTOP_COORDS = 0
                     root.getRoleName.return_value = 'application'
                     leaf.getRoleName.return_value = 'heading'
+                    root.name = ''
+                    leaf.name = driver.GOAL
+                    leaf.description = ''
+                    leaf.getRelationSet.return_value = []
+                    desktop.pyatspi.RELATION_DESCRIBED_BY = 90
+                    for item in (root, leaf):
+                        item.getState.return_value.contains.side_effect = lambda state: state == desktop.pyatspi.STATE_VISIBLE
+                        item.queryText.return_value.characterCount = 0
+                        item.queryText.return_value.getText.return_value = ''
+                    leaf.queryComponent.return_value.getExtents.return_value = SimpleNamespace(x=1, y=2, width=3, height=4)
                     error = RuntimeError('private native diagnostic')
                     if operation == 'desktop':
                         desktop.pyatspi.Registry.getDesktop.side_effect = error
@@ -1314,16 +1327,14 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         leaf.clear_cache.side_effect = error
                     elif operation == 'inventory':
                         display.getChildAtIndex.side_effect = [root, error]
-                    elif operation != 'unattributed':
-                        def describe(item, *, strict=False, observe_read=None):
-                            if item is leaf:
-                                if observe_read is not None:
-                                    observe_read(operation)
-                                raise error
-                            return row((), 'section')
-                        desktop.describe.side_effect = describe
-                    else:
-                        desktop.describe.side_effect = error
+                    elif operation == 'label':
+                        type(leaf).name = PropertyMock(side_effect=error)
+                    elif operation == 'content':
+                        leaf.queryText.side_effect = error
+                    elif operation == 'geometry':
+                        leaf.queryComponent.side_effect = error
+                    elif operation == 'unattributed':
+                        desktop.describe = Mock(side_effect=error)
                     reason = f'^company-draft-tree-{visit}-goal-detail-{stage}-read-{operation}$'
                     with patch.dict(sys.modules, {'installed_applicant_window': desktop}), \
                             self.assertRaisesRegex(CheckFailure, reason):
@@ -1335,6 +1346,18 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     app.key.assert_not_called()
                     if operation == 'inventory':
                         self.assertEqual(display.getChildAtIndex.call_count, 2)
+
+    def test_goal_detail_keeps_exact_owner_and_repeat_inventory_reads(self):
+        app, desktop, display, root, leaf, _ = self.native_tree()
+        desktop.describe.side_effect = lambda item, *, strict, observe_read: row((), 'section')
+        with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+            tree = driver.snapshot(app, visit='reader', surface='goal-detail')
+        self.assertEqual([item['identity'] for item in tree], [root, leaf])
+        self.assertEqual(root.get_process_id.call_count, 3)
+        self.assertEqual(leaf.get_process_id.call_count, 2)
+        self.assertEqual(root.getChildAtIndex.call_count, 2)
+        self.assertEqual(display.getChildAtIndex.call_count, 2)
+        app.key.assert_not_called()
 
     def test_initial_note_reports_only_the_first_tree_failure_and_stops(self):
         for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):

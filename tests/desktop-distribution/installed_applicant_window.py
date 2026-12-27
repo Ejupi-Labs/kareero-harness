@@ -410,15 +410,26 @@ def _writing_value(node):
     return text.getText(0, count) if 0 <= count <= 14000 else None
 
 
-def describe(node, *, writing=False, strict=False, defer_relations_for=None):
+def describe(node, *, writing=False, strict=False, defer_relations_for=None, observe_read=None):
+    def reading(operation):
+        if observe_read is not None:
+            observe_read(operation)
+
     strict_read = writing or strict
+    reading("role-state")
     state = node.getState()
     role = node.getRoleName()
-    if role == "section" and node.childCount == 0:
-        role = "section-text"
+    if role == "section":
+        reading("children")
+        if node.childCount == 0:
+            role = "section-text"
+    reading("label")
     native_name = node.name
-    result = {"name": normalize(native_name or ""), "role": role,
-              "text": get_text(node, writing=strict_read),
+    name = normalize(native_name or "")
+    reading("content")
+    text = get_text(node, writing=strict_read)
+    reading("role-state")
+    result = {"name": name, "role": role, "text": text,
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
     if defer_relations_for is not None and isinstance(native_name, str):
         result["observed_name"] = result["name"]
@@ -432,8 +443,10 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None):
         if role in ENTRIES and "EDITABLE" in result["states"]:
             result["value"] = _writing_value(node)
     elif read_relations and not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
+        reading("label")
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=strict_read)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
+        reading("geometry")
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
             result["rect"] = (rect.x, rect.y, rect.width, rect.height)
@@ -445,6 +458,7 @@ def describe(node, *, writing=False, strict=False, defer_relations_for=None):
             if strict_read:
                 raise
             result["rect"] = None
+        reading("label")
         try:
             description = node.description or ""
             if read_relations:

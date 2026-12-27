@@ -102,6 +102,14 @@ TREE_REFUSALS = {
     for surface in TREE_SURFACES
     for invariant in TREE_INVARIANTS
 }
+GOAL_READ_OPERATIONS = ('desktop', 'identity', 'cache-owner', 'role-state', 'label',
+                        'content', 'geometry', 'children', 'inventory', 'unattributed')
+TREE_REFUSALS.update({
+    f'company-draft-tree-{visit}-goal-detail-{phase}-read-{operation}': launch
+    for visit, launch in (('writer', 'writing-window'), ('reader', 'reader-window'))
+    for phase in ('settle', 'traverse')
+    for operation in GOAL_READ_OPERATIONS
+})
 NAMED_REGIONS = ('landmark', 'region', 'section')
 TEXT_CUES = ('paragraph', 'text', 'static', 'status', 'status bar', 'section-text')
 OPENING_GOAL = 'Opening goal'
@@ -498,8 +506,32 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         raise _UnscopedTreeFailure(invariant) from None
 
     read_phase = 'desktop-root'
+    goal_detail = scoped_tree and surface == 'goal-detail' and not save_observation
+    goal_operation = 'unattributed'
+
+    def observe_read(operation):
+        nonlocal goal_operation
+        goal_operation = operation
+
+    def goal_tree_failure():
+        phase = 'settle' if readiness else 'traverse'
+        check_tree(False, f'{phase}-read-{goal_operation}')
+
+    def check_window(read):
+        if not goal_detail:
+            return read()
+        observe_read('desktop')
+        try:
+            return read()
+        except desktop.ACCESS_ERRORS:
+            goal_tree_failure()
 
     def retained_read(operation, read):
+        if goal_detail:
+            observe_read({
+                'count': 'children', 'identity': 'identity', 'cache': 'cache-owner', 'owner': 'cache-owner',
+                'role': 'role-state', 'state': 'role-state', 'name': 'label', 'heading-text': 'content',
+            }.get(operation, 'unattributed'))
         if not save_observation or read_phase != 'retained-route':
             return read()
         try:
@@ -516,24 +548,27 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 family = 'other'
             check_tree(False, f'read-retained-route-{operation}-{family}')
 
-    app.active()
-    need(app.client()[2:] == (960, 700), 'window')
+    check_window(app.active)
+    need(check_window(app.client)[2:] == (960, 700), 'window')
     records = []
     pid = app.process.pid
 
     visited = set()
 
-    def inventory(node, count):
+    def inventory(node, count, operation='children'):
+        observe_read(operation)
         children = [node.getChildAtIndex(index) for index in range(count)]
         if strict_inventory:
             check_tree(all(child is not None for child in children), 'node')
+            observe_read('identity' if operation == 'children' else operation)
             check_tree(len(set(children)) == count, 'inventory')
         return children
 
     def inventory_unchanged(node, children):
+        observe_read('inventory')
         check_tree(node.childCount == len(children), 'inventory')
         if strict_inventory:
-            check_tree(inventory(node, len(children)) == children, 'inventory')
+            check_tree(inventory(node, len(children), 'inventory') == children, 'inventory')
 
     def required_child_count(node, remaining):
         count = retained_read('count', lambda: node.childCount)
@@ -605,6 +640,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             elif in_note and path not in note_route.pinned:
                 local_phase = 'local-note-body'
         read_phase = local_phase
+        observe_read('identity')
         check_tree(node is not None, 'node')
         refuse_retired(node)
         remaining = 1600 - len(records)
@@ -637,7 +673,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             if role == 'heading':
                 text = retained_read('heading-text', lambda: desktop.get_text(node, writing=True))
             elif reading_region and role in TEXT_CUES:
-                text = desktop.get_text(node, writing=True)
+                text = retained_read('heading-text', lambda: desktop.get_text(node, writing=True)) if goal_detail else desktop.get_text(node, writing=True)
             visible = retained_read('state', lambda: state.contains(desktop.pyatspi.STATE_VISIBLE))
             row = {'role': role, 'name': name, 'text': text, 'states': {'VISIBLE'} if visible else set()}
             if busy:
@@ -647,14 +683,19 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                                      if retained_read('state', lambda: state.contains(
                                          getattr(desktop.pyatspi, 'STATE_' + flag))))
         else:
-            if in_note:
+            if goal_detail:
+                observe_read('unattributed')
+                row = desktop.describe(node, strict=True, observe_read=observe_read)
+            elif in_note:
                 row = desktop.describe(node, strict=strict_inventory or save_inventory,
                                        defer_relations_for=private_note_owns_relations)
             else:
                 row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
             if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
+                observe_read('role-state')
                 if node.getState().contains(desktop.pyatspi.STATE_BUSY):
                     row['states'].add('BUSY')
+        observe_read('unattributed')
         row.update(path=path, identity=node)
         if save_observation:
             in_note = inside(row, note_route.note[1])
@@ -717,6 +758,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if not readiness and row['role'] in OPTIONS:
             if not row['name']:
                 row['name'] = row['text']
+            observe_read('role-state')
             if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
                 row['states'].add('SELECTED')
         records.append(row)
@@ -769,29 +811,36 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             row['selected'].update(option['name'] for option in records[start:]
                                    if option['role'] in OPTIONS and 'SELECTED' in option['states'])
         if not readiness:
+            observe_read('inventory')
             if strict_inventory:
                 node.clear_cache()
                 check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
             inventory_unchanged(node, children)
 
     try:
+        observe_read('desktop')
         display = desktop.pyatspi.Registry.getDesktop(0)
         check_tree(display is not None, 'desktop')
         count = display.childCount
         check_tree(type(count) is int and 0 <= count <= 64, 'desktop')
         children = inventory(display, count)
+        observe_read('cache-owner')
         roots = [child for child in children if child is not None and desktop.belongs(child.get_process_id(), pid)]
         check_tree(len(roots) == 1, 'roots')
         walk(roots[0], (0,))
         if not readiness and not save_inventory:
+            observe_read('unattributed')
             read_note_forms()
         if not save_observation:
+            observe_read('inventory')
             if readiness:
                 display.clear_cache()
             inventory_unchanged(display, children)
     except desktop.ACCESS_ERRORS:
+        if goal_detail:
+            goal_tree_failure()
         check_tree(False, f'read-{read_phase}' if save_observation else 'read')
-    app.active()
+    check_window(app.active)
     bound = getattr(app, '_word_draft_company', None)
     if not readiness and not save_inventory and bound is not None:
         scope(records, bound, 'company')
