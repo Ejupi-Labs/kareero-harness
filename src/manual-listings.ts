@@ -570,7 +570,8 @@ export function mountGoalManualListings(
         controls.replaceChildren();
         if (next) pageAction('Load more linked listings', next);
         report(next ? `${seen.size} loaded` : seen.size ? `${seen.size} linked` : 'No manually entered listings linked to this goal.');
-        if (!seen.size) list.append('Add a listing manually, then choose this goal to link it.');
+        // A nested empty list would expose the same instruction twice to WebKit readers.
+        if (!seen.size && !next) body.replaceChildren('Add a listing manually, then choose this goal to link it.');
         const title = records[0]?.querySelector('h3');
         if (title) { title.tabIndex = -1; target = title; }
       });
