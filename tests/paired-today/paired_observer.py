@@ -36,10 +36,10 @@ ORIGINAL = {
 REVISED = {
     "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
     "installed_inbox_check.py": "3700871c4b1e1e1dccea9326d86dd1e8a14d150d8aed60b07dbc1ce90e3a1e24",
-    "installed_desktop_window.py": "c7d7d3cbf7fa9263ad81d8f743d356189f5a62eae8a5b855400d002ede418ee9",
-    "run_installed_inbox.sh": "f5780c7a679088a178d15a959d6d3a266e298ec4e5c6af3f11df9f968ae8945f"
+    "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
+    "run_installed_inbox.sh": "d9290e9531c5e5e5a1ce980d573010014d9821d12f611a8aa0ebfc2935abe453"
 }
-JOURNEY = "81de9683cf79c4a2b84c25203471485d4488afde5ba2d1f3c057baa1dc9de6eb"
+JOURNEY = "08e9b2963596f16e773d934b0779055302eccb7b73dd41d9c91696b07b1c91bb"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
 
 # These are the only edits to the private copy of the frozen test sources.
@@ -76,6 +76,12 @@ TODAY_FAILURE_AT = {
     'today-manual-shelf-guidance': {'newer-goal-empty'},
     'today-manual-shelf-owner': {'newer-goal-empty'},
     'today-manual-shelf-state': {'newer-goal-empty'},
+    'today-saved-shelves-browser-open': {'newer-goal-empty'},
+    'today-saved-shelves-browser-conflict': {'newer-goal-empty'},
+    'today-saved-shelves-browser-missing': {'newer-goal-empty'},
+    'today-saved-shelves-manual-open': {'newer-goal-empty'},
+    'today-saved-shelves-manual-conflict': {'newer-goal-empty'},
+    'today-saved-shelves-manual-missing': {'newer-goal-empty'},
     'today-saved-shelves-browser-state': {'newer-goal-empty'},
     'today-saved-shelves-browser-summary': {'newer-goal-empty'},
     'today-saved-shelves-early-content': {'newer-goal-empty'},
@@ -146,13 +152,27 @@ TODAY_FAILURE_AT = {
          r'''                    "From your browser, No browser listings linked to this goal.",
                     "Entered manually, No manually entered listings linked to this goal."):'''),
         ("def describe(node):",
-         r'''def exact_article(node, role):
+         r'''NEUTRAL_CONTAINERS = ("panel", "group", "grouping", "section", "unknown")
+
+
+def exact_details(role, attributes):
+    roles = [v for v in attributes if v.startswith("xml-roles:")]
+    tags = [v for v in attributes if v.startswith("tag:")]
+    if roles not in ([], ["xml-roles:group"]):
+        return False
+    if role == "details":
+        return tags in ([], ["tag:details"])
+    return role in NEUTRAL_CONTAINERS and tags == ["tag:details"]
+
+
+def exact_article(node, role, attributes=None):
     if role == "article":
         return True
-    if role not in ("panel", "group", "grouping", "section", "unknown"):
+    if role not in NEUTRAL_CONTAINERS:
         return False
     # Some GTK builds project a neutral container with explicit web semantics.
-    attributes = node.getAttributes()
+    if attributes is None:
+        attributes = node.getAttributes()
     roles = [v for v in attributes if v.startswith("xml-roles:")]
     tags = [v for v in attributes if v.startswith("tag:")]
     return bool(roles or tags) and roles in ([], ["xml-roles:article"]) and tags in ([], ["tag:article"])
@@ -194,7 +214,13 @@ def describe(node):'''),
         require(len(records) < 2200 and len(path) <= 56, "accessibility-unavailable")
         row = describe(node)
         row["path"] = path
-        row["article"] = exact_article(node, row["role"])
+        role = row["role"]
+        attributes = node.getAttributes() if role in NEUTRAL_CONTAINERS + DISCLOSURES else ()
+        row["native_owner"] = node
+        row["details"] = exact_details(role, attributes)
+        row["conflicting_details"] = (role == "details" or "tag:details" in attributes) and not row["details"]
+        row["summary"] = role == "summary" or "tag:summary" in attributes
+        row["article"] = exact_article(node, role, attributes)
         if row["article"]:
             row["native_article"] = node
         records.append(row)
@@ -252,7 +278,7 @@ def describe(node):'''),
                 self.retire_owned(process, failure, "desktop")
             raise'''),
         ("\"CHECKED\", \"EDITABLE\", \"SELECTED\", \"EXPANDED\", \"COLLAPSED\")",
-         "\"CHECKED\", \"EDITABLE\", \"SELECTED\", \"EXPANDED\", \"COLLAPSED\", \"EXPANDABLE\")"),
+         "\"CHECKED\", \"EDITABLE\", \"SELECTED\", \"EXPANDED\", \"COLLAPSED\", \"EXPANDABLE\", \"DEFUNCT\")"),
         (r'''        try:
             process.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -284,7 +310,7 @@ def describe(node):'''),
     test "$(git -C "$driver" rev-parse 'HEAD^{tree}')" = "$tree"
     harness_status=$(git -C "$driver" status --porcelain --untracked-files=all)
     test -z "$harness_status"''',
-         r'''    test "${GITHUB_REF:-}" = refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery
+         r'''    test "${GITHUB_REF:-}" = refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal
     test "${GITHUB_RUN_ATTEMPT:-}" = 1
     test "${GITHUB_WORKFLOW_SHA:-}" = "${GITHUB_SHA:?}"
     test "$revision" = 68b67a1b28b5b8fd290140325d3bf48920d6f43e

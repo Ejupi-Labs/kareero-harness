@@ -35,6 +35,12 @@ EXTRA_FAILURES = {
     "today-saved-shelves-goal", "today-saved-shelves-owner",
     "today-saved-shelves-browser-summary", "today-saved-shelves-manual-summary",
     "today-saved-shelves-browser-state", "today-saved-shelves-manual-state",
+    "today-saved-shelves-browser-open",
+    "today-saved-shelves-browser-conflict",
+    "today-saved-shelves-browser-missing",
+    "today-saved-shelves-manual-open",
+    "today-saved-shelves-manual-conflict",
+    "today-saved-shelves-manual-missing",
     "today-saved-shelves-early-content", "today-manual-shelf-owner",
     "today-manual-shelf-state", "today-manual-shelf-guidance",
     "today-linked-evidence-owner", "today-linked-evidence-state",
@@ -207,14 +213,54 @@ def later_goal_empty(window):
     window.wait(today_inbox, "today-inbox")
 
 
-def closed_summary(summary):
-    states = summary["states"]
-    return "EXPANDED" not in states and bool(states & {"COLLAPSED", "EXPANDABLE"})
+def disclosure_owner(rows, summary):
+    path = indexed_path(summary)
+    if path is None or sum(indexed_path(row) == path for row in rows) != 1:
+        return None
+    parents = [row for row in rows if indexed_path(row) == path[:-1]]
+    if len(parents) != 1:
+        return None
+    owner = parents[0]
+    if (owner.get("native_owner") is None or owner.get("conflicting_details")
+            or "VISIBLE" not in owner["states"] or owner["states"] & {"EDITABLE", "DEFUNCT"}):
+        return None
+    if any(row is not summary and row.get("summary") and (child := indexed_path(row)) is not None
+           and child[:-1] == path[:-1] for row in rows):
+        return None
+    return owner
 
 
-def expanded_summary(summary):
+def shelf_bindings(rows, browser, manual):
+    if owning_paths(rows, browser, manual) is None:
+        return None
+    pair = browser, manual
+    owners = tuple(disclosure_owner(rows, summary) for summary in pair)
+    if any(owner is None for owner in owners):
+        return None
+    handles = [summary.get("native_button") for summary in pair] + [owner["native_owner"] for owner in owners]
+    if any(handle is None or handle in handles[:index] for index, handle in enumerate(handles)):
+        return None
+    return tuple((binding(summary), owner["native_owner"], owner["role"], owner.get("details", False))
+                 for summary, owner in zip(pair, owners))
+
+
+def disclosure_state(rows, summary):
+    owner = disclosure_owner(rows, summary)
+    if owner is None:
+        return "missing"
     states = summary["states"]
-    return "EXPANDED" in states and "COLLAPSED" not in states
+    observed = states | owner["states"]
+    if {"EXPANDED", "COLLAPSED"} <= observed:
+        return "conflict"
+    if owner.get("details"):
+        states = observed
+    if "EXPANDED" in states:
+        return "open"
+    if "EXPANDED" in observed:
+        return "conflict"
+    if states & {"COLLAPSED", "EXPANDABLE"}:
+        return "closed"
+    return "missing"
 
 
 def exposed_body(rows, summary):
@@ -252,32 +298,26 @@ def reopen_original_listing(window, stamp):
             if len(matches) != 1 or "FOCUSABLE" not in matches[0]["states"]:
                 return reason
         browser, manual = goal_shelves(rows, earlier=True)
-        if not valid_owners(rows, browser, manual):
+        if shelf_bindings(rows, browser, manual) is None:
             return "today-saved-shelves-owner"
-        if not closed_summary(browser):
-            return "today-saved-shelves-browser-state"
-        if not closed_summary(manual):
-            return "today-saved-shelves-manual-state"
+        for name, summary in (("browser", browser), ("manual", manual)):
+            state = disclosure_state(rows, summary)
+            if state != "closed":
+                return f"today-saved-shelves-{name}-{state}"
         if early_listing(rows) or exposed_body(rows, browser) or exposed_body(rows, manual):
             return "today-saved-shelves-early-content"
         return None
-
-    def valid_owners(rows, browser, manual):
-        return (owning_paths(rows, browser, manual) is not None
-                and browser.get("native_button") is not None and manual.get("native_button") is not None
-                and browser["native_button"] != manual["native_button"])
 
     def early_listing(rows):
         return bool(scoped_actions(rows) or visible(rows, TITLE, "heading"))
 
     original_rows = wait_for_check(window, initial_check, "today-saved-shelves")
     original_browser, original_manual = goal_shelves(original_rows, earlier=True)
-    original_bindings = binding(original_browser), binding(original_manual)
+    original_bindings = shelf_bindings(original_rows, original_browser, original_manual)
 
     def same_shelves(rows):
         pair = goal_shelves(rows, earlier=True)
-        if (pair and valid_owners(rows, *pair)
-                and tuple(map(binding, pair)) == original_bindings
+        if (pair and shelf_bindings(rows, *pair) == original_bindings
                 and all("FOCUSABLE" in summary["states"] for summary in pair)):
             return pair
         return None
@@ -293,7 +333,7 @@ def reopen_original_listing(window, stamp):
         if not pair:
             return "today-manual-shelf-owner"
         browser, manual = pair
-        if not expanded_summary(manual) or not closed_summary(browser):
+        if disclosure_state(rows, manual) != "open" or disclosure_state(rows, browser) != "closed":
             return "today-manual-shelf-state"
         if (not manual_guidance(rows, manual)
                 or exposed_body(rows, browser) or early_listing(rows)):
@@ -312,7 +352,7 @@ def reopen_original_listing(window, stamp):
         if not pair:
             return "today-linked-evidence-owner"
         browser, manual = pair
-        if not expanded_summary(browser) or not expanded_summary(manual):
+        if disclosure_state(rows, browser) != "open" or disclosure_state(rows, manual) != "open":
             return "today-linked-evidence-state"
         if not odoo_listing_ready(rows, stamp) or evidence_binding(rows, browser, manual, stamp) is None:
             return "today-linked-evidence"
