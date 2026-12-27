@@ -523,3 +523,112 @@ it('leaves the ordinary Run settings entry scroll behavior unchanged', async () 
   expect(geometry.scroll).not.toHaveBeenCalled();
   expect(geometry.position()).toBe(2005);
 });
+
+const earlierBlocker = {
+  operationId: id(401), revision: 2, due: checkedAt - 3700, startedAt: checkedAt - 3600,
+  outcome: 'uncertain', candidateCount: null, recordKey: null,
+};
+const earlierPartial = {
+  operationId: id(402), revision: 1, due: checkedAt - 7900, startedAt: checkedAt - 7800,
+  outcome: 'partial', candidateCount: 1, recordKey: 'b'.repeat(64),
+};
+const unconfirmedRuns = {
+  version: 1, status: 'runs', checkedAt, row: first, group: 'unconfirmed',
+  hasPrevious: false, hasNext: false, runs: [earlierBlocker],
+};
+const allRuns = { ...unconfirmedRuns, group: 'all', runs: [earlierBlocker, earlierPartial] };
+const runSelection = { goalId: first.goal.id, campaignId: first.campaignId, revision: first.revision };
+const recordedCandidates = {
+  version: 1, status: 'run_results', checkedAt, row: first, run: earlierPartial,
+  candidates: [{ title: 'Engineer <b>on site</b>', domain: 'work.example.org' }],
+};
+
+it('finds an earlier unconfirmed run and reads saved results without starting another search', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce(unconfirmedRuns).mockResolvedValueOnce(allRuns)
+    .mockResolvedValueOnce(recordedCandidates).mockResolvedValueOnce(page());
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const [trigger, other] = view.buttons('Review recorded runs');
+  expect(trigger.getAttribute('aria-label')).not.toBe(other.getAttribute('aria-label'));
+  expect(view.native).toHaveBeenCalledTimes(1);
+  await view.key(trigger);
+  const active = () => view.host.querySelector<HTMLElement>('.campaign-run-history')!;
+  expect(document.activeElement?.textContent).toBe('Recorded runs');
+  expect(active().textContent).toContain(first.query);
+  expect(active().textContent).toContain('Earlier plan');
+  expect(active().textContent).toContain('Search outcome unconfirmed');
+  expect(view.button('Unconfirmed').getAttribute('aria-pressed')).toBe('true');
+  expect(view.buttons('Show saved results')).toHaveLength(0);
+  await view.key(view.button('All runs'));
+  expect(active().textContent).toContain('Search incomplete');
+  expect(active().textContent).not.toContain('work.example.org');
+  const results = view.button('Show saved results');
+  await view.key(results);
+  expect(active().textContent).toContain('Engineer <b>on site</b>');
+  expect(active().textContent).toContain('work.example.org');
+  expect(active().querySelector('a, b, iframe, img, form')).toBeNull();
+  expect(active().textContent).not.toContain(earlierPartial.recordKey);
+  await view.key(view.button('Hide saved results'));
+  expect(document.activeElement).toBe(results);
+  expect(active().textContent).not.toContain('work.example.org');
+  await view.key(view.button('Back to activity'));
+  expect(document.activeElement).toBe(trigger);
+  expect(view.native.mock.calls).toEqual([
+    [command, envelope('first')],
+    [command, envelope('runs', { ...runSelection, group: 'unconfirmed', cursor: null })],
+    [command, envelope('runs', { ...runSelection, group: 'all', cursor: null })],
+    [command, envelope('run_results', { ...runSelection, operationId: earlierPartial.operationId, recordKey: earlierPartial.recordKey })],
+    [command, envelope('first')],
+  ]);
+});
+
+it('keeps a dismissed run read out of a second same-title goal and explains an empty history', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let finish!: (value: unknown) => void;
+  const late = new Promise<unknown>(resolve => { finish = resolve; });
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page()).mockReturnValueOnce(late)
+    .mockResolvedValueOnce(page()).mockResolvedValueOnce({ ...allRuns, runs: [], row: second });
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const [firstTrigger, secondTrigger] = view.buttons('Review recorded runs');
+  await view.key(firstTrigger);
+  view.button('All runs').click();
+  expect(view.native).toHaveBeenCalledTimes(2);
+  await view.key(view.button('Back to activity'));
+  await view.key(secondTrigger);
+  const section = view.host.querySelector<HTMLElement>('.campaign-run-history')!;
+  expect(section.textContent).toContain('No recorded runs');
+  const back = view.button('Back to activity');
+  back.focus();
+  finish(unconfirmedRuns);
+  await flush();
+  expect(document.activeElement).toBe(back);
+  expect(section.textContent).not.toContain('Search outcome unconfirmed');
+  expect(view.native).toHaveBeenLastCalledWith(command, envelope('runs', {
+    goalId: second.goal.id, campaignId: second.campaignId, revision: second.revision, group: 'all', cursor: null,
+  }));
+});
+
+it('withholds old results when a run changed and rechecks the exact parent page on return', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page()).mockResolvedValueOnce(unconfirmedRuns)
+    .mockResolvedValueOnce(allRuns).mockResolvedValueOnce({ version: 1, status: 'stale' })
+    .mockResolvedValueOnce(page([{ ...first, revision: 4 }, second]));
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Review recorded runs'));
+  await view.key(view.button('All runs'));
+  await view.key(view.button('Show saved results'));
+  const section = view.host.querySelector<HTMLElement>('.campaign-run-history')!;
+  expect(section.textContent).toMatch(/changed/i);
+  expect(section.textContent).not.toContain('work.example.org');
+  await view.key(view.button('Back to activity'));
+  expect(document.activeElement?.textContent).toBe('Campaign activity');
+  expect(view.host.textContent).toContain('The selected campaign changed');
+  expect(view.native).toHaveBeenCalledTimes(5);
+});
