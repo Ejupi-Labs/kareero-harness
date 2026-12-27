@@ -8,7 +8,7 @@ import { savedTime } from './saved-opportunities';
 import type { Goal } from './local-goals';
 import type { PacketDraft, Saved } from './local-packets';
 import {
-  capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
+  browserVacancy, capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
 } from './captured-application.test-fixture';
 
@@ -853,5 +853,100 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.unexpected).toEqual([]);
     expect(external.openedWindow).not.toHaveBeenCalled();
     expect(external.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Settings', 'missing', false],
+    ['Open Connections', 'replacement', false],
+    ['Settings', 'changed summary', true],
+    ['Open Connections', 'unchanged', true],
+    ['Settings', 'unchanged', false],
+  ] as const)('settles a %s return with a %s Browser selection and moved focus %s', async (route, selection, moveFocus) => {
+    const peer = capturedApplicationPeer(true);
+    const external = installPeer(peer);
+    const original = peer.session();
+    const selected = selection === 'missing' ? null : selection === 'replacement'
+      ? original.vacancies.find(item => item.id === browserAssessmentId(namesake))!
+      : selection === 'changed summary' ? { ...browserVacancy, employer: 'Corrected synthetic employer' }
+        : browserVacancy;
+    const same = selection === 'unchanged';
+    const current = same ? original : {
+      ...original, revision: original.revision + 1, packet: null,
+      context: { ...original.context, selectedVacancy: selected, selectedVacancyId: selected?.id ?? null },
+      vacancies: original.vacancies.map(item => selected && item.id === selected.id ? selected : item),
+    };
+    let releaseOriginal!: () => void;
+    let releaseCurrent!: () => void;
+    const abandonedRead = new Promise<void>(resolve => { releaseOriginal = resolve; });
+    const currentRead = new Promise<void>(resolve => { releaseCurrent = resolve; });
+    let returning = false;
+    let reads = 0;
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (command, args) => {
+      if (command === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (command === 'list_provider_connections') return [];
+      if (command === 'read_provider_connection_action') return { state: 'none', requestId: null, result: null };
+      if (returning && command === 'get_goal_agent_session') {
+        expect(args).toEqual({ input: { goalId: goal.id } });
+        if (++reads === 1) {
+          await abandonedRead;
+          return structuredClone(original);
+        }
+        if (reads === 2) await currentRead;
+        if (!same) return structuredClone(current);
+      }
+      return native(command, args);
+    });
+    const view = mount(peer);
+    const elsewhere = document.body.appendChild(document.createElement('button'));
+    const opener = () => button(view.root, route);
+    const visitSettings = async () => {
+      await press(opener());
+      const back = route === 'Settings'
+        ? action(view.root, '[data-action="back-settings"]')
+        : button(view.root, 'Back to Settings');
+      await press(back);
+    };
+    const update = { input: { goalId: goal.id, requestId, expectedRevision: original.revision,
+      action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: version2.operation.operationId } } };
+    const warning = /Browser listing.*(?:no longer|changed|different)|(?:no longer|changed|different).*Browser listing/i;
+    const status = () => [...view.root.querySelectorAll('[role="status"], [role="alert"]')]
+      .filter(node => warning.test(node.textContent ?? ''));
+    try {
+      await view.openGoal();
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.materials(), resume));
+      await press(historyRow(view.panel(), version2));
+      assertSaved(view, version2);
+      returning = true;
+      await press(button(view.panel(), useVersion));
+      expect(reads).toBe(1);
+      await visitSettings();
+      expect(reads).toBe(2);
+      expect(document.activeElement).toBe(opener());
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+      if (moveFocus) elsewhere.focus();
+      const retainedFocus = document.activeElement;
+      releaseCurrent(); await settle();
+      expect(document.activeElement).toBe(retainedFocus);
+      expect(status()).toHaveLength(same ? 0 : 1);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      releaseOriginal(); await settle();
+      expect(document.activeElement).toBe(retainedFocus);
+      expect(status()).toHaveLength(same ? 0 : 1);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      expect(view.root.querySelector(panelSelector)).toBeNull();
+
+      await visitSettings();
+      expect(reads).toBe(3);
+      expect(document.activeElement).toBe(opener());
+      expect(status()).toHaveLength(0);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
+      expect(peer.saved()).toEqual([version1, version2]);
+      expect(peer.unexpected).toEqual([]);
+      expect(external.openedWindow).not.toHaveBeenCalled();
+      expect(external.fetch).not.toHaveBeenCalled();
+    } finally { releaseCurrent(); releaseOriginal(); view.close(); }
   });
 });
