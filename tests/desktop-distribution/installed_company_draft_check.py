@@ -1,4 +1,4 @@
-"""Bind two real installed windows to a single disposable employer fixture."""
+"""Bind the real installed windows to one disposable employer fixture."""
 
 import hashlib
 import json
@@ -177,6 +177,24 @@ def actor(home, pins, role, original=b""):
         raise CheckFailure("fixture-timeout") from None
 
 
+def only_company_changed(before, after):
+    """Allow a write to the original company store and its journal, keeping every owner."""
+    if before.keys() != after.keys():
+        return False
+    mains = [key for key in before if re.fullmatch(
+        r"registry/applicant-writing-[0-9a-f]{32}/followed-companies-[0-9a-f]{32}/followed-companies\.sqlite3", key
+    )]
+    if len(mains) != 1:
+        return False
+    main = mains[0]
+    pair = {main, main + "-journal"}
+    return (pair <= before.keys()
+            and all(len(before[key]) == len(after[key]) == 5 and before[key][:4] == after[key][:4]
+                    for key in pair)
+            and before[main][4] != after[main][4]
+            and all(before[key] == after[key] for key in before.keys() - pair))
+
+
 def visit(desktop, home, pins, receipt, owner, control, registry):
     from installed_company_draft_window import read_drafts, write_drafts
 
@@ -196,10 +214,11 @@ def visit(desktop, home, pins, receipt, owner, control, registry):
         from installed_application_history_window import read_history, write_history
 
     def closed_read(role, message):
-        before = snapshot_digest(protected(control, registry))
+        records = protected(control, registry)
+        before = snapshot_digest(records)
         answer = actor(home, pins, role, message)
         require(snapshot_digest(protected(control, registry)) == before, "originals-changed")
-        return before, answer
+        return records, before, answer
 
     if history:
         windows = (("writing", write_drafts, "drafts"), ("history", write_history, "saved"),
@@ -207,6 +226,7 @@ def visit(desktop, home, pins, receipt, owner, control, registry):
     else:
         windows = (("writing", write_drafts, "saved"), ("reader", read_drafts, "afterRead"))
     message = raw
+    original_records = None
     for role, journey, label in windows:
         with desktop.launch() as app:
             require(app.viewport == {"width": 960, "height": 700}, "window-identity")
@@ -222,15 +242,16 @@ def visit(desktop, home, pins, receipt, owner, control, registry):
             app.close()
             observe("writer-closed" if role == "writing" else role + "-closed")
         if label == "drafts":
-            before, binding = closed_read(BIND, raw)
+            original_records, before, binding = closed_read(BIND, raw)
             require(type(binding) is bytes and re.fullmatch(rb"[0-9a-f]{64}", binding), "fixture-verify")
             message = raw + b"\n" + binding
             evidence[label] = before
             observe("original-drafts-bound")
             continue
-        before, _ = closed_read(HISTORY_READ if history else readback, message)
+        records, before, _ = closed_read(HISTORY_READ if history else readback, message)
         if history and label == "saved":
-            require(evidence["drafts"] != before, "originals-changed")
+            require(original_records is not None and only_company_changed(original_records, records)
+                    and evidence["drafts"] != before, "originals-changed")
         if history and label == "afterRead":
             require(evidence["saved"] == before, "originals-changed")
         evidence[label] = before
