@@ -1,4 +1,4 @@
-use super::*;
+use super::{priorities::priority_visits_match, *};
 
 fn evidence() -> Evidence {
     Evidence {
@@ -169,4 +169,107 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
         Uuid::parse_str(&frame.applicant).unwrap()
     );
     println!("KAREERO_COMPANY_SHELF_CHECK draft original=1 peer=1");
+}
+
+#[test]
+fn installed_priority_readback_requires_the_two_exact_cold_projections() {
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let requests = [Uuid::new_v4(), Uuid::new_v4()];
+    let times = [DATE + 300, DATE + 301];
+    let commits = std::array::from_fn(|index| (requests[index], times[index]));
+    let criteria = [
+        json!({"id":ids[0],"text":"Publishes company information","team":null,"importance":3}),
+        json!({"id":ids[1],"text":"Predictable shifts","team":"Platform","importance":2}),
+    ];
+    let passage = |url| {
+        json!({"description":"Alder Works","sourceType":"Official company evidence",
+        "url":url,"quote":"Alder Works company information","accessed":"2023-11-14","published":null,"team":null})
+    };
+    let official = |url| json!({"passage":passage(url),"outcome":"confirmed","observedAt":DATE});
+    let judgment = json!({"id":requests[1],"criterion":ids[0],"direction":"supports","passage":passage(URL),
+        "official":true,"at":times[1],"status":"active","statusAt":null});
+    let unknown = json!({"favorable":0,"contrary":0,"conflicting":0,"unknown":5});
+    let supported = json!({"favorable":3,"contrary":0,"conflicting":0,"unknown":2});
+    let initial = json!({"criteriaRevision":1,"criteriaEffectiveAt":times[0],"evidenceRevision":0,
+    "components":unknown,"attention":null,"criteria":[
+      {"criterion":criteria[0],"outcome":"unknown","judgments":[]},
+      {"criterion":criteria[1],"outcome":"unknown","judgments":[]}
+    ]});
+    let mut assessed = initial.clone();
+    assessed["evidenceRevision"] = json!(1);
+    assessed["components"] = supported.clone();
+    assessed["attention"] = json!(3);
+    assessed["criteria"][0]["outcome"] = json!("favorable");
+    assessed["criteria"][0]["judgments"] = json!([judgment]);
+    let comparison = json!([
+        {"label":"Alder Works · /works","authorityUrl":URL,"attention":3,"components":supported},
+        {"label":"Alder Works · /works","authorityUrl":PEER_PAGE,"attention":null,"components":unknown}
+    ]);
+    let current = [
+        json!({"assessment":assessed,"comparison":comparison,"official":official(URL)}),
+        json!({"assessment":initial,"comparison":comparison,"official":official(PEER_PAGE)}),
+    ];
+    let first =
+        json!({"position":1,"at":times[0],"kind":"criteria","assessment":initial,"evidence":[]});
+    let second = json!({"position":2,"at":times[1],"kind":"add","assessment":assessed,"evidence":[judgment]});
+    let history = [
+        json!({"entries":[first,second],"after":null}),
+        json!({"entries":[first],"after":null}),
+    ];
+    assert!(priority_visits_match(&current, &history, commits));
+    for (index, field, wrong) in [
+        (0, "attention", json!(5)),
+        (1, "attention", json!(0)),
+        (0, "criteriaEffectiveAt", json!(times[1])),
+    ] {
+        let mut changed = current.clone();
+        changed[index]["assessment"][field] = wrong;
+        assert!(!priority_visits_match(&changed, &history, commits));
+    }
+    for (name, wrong) in [
+        ("accessed", json!("2023-11-15")),
+        ("url", json!(PEER_PAGE)),
+        ("quote", json!("We welcome unsolicited applications.")),
+        ("team", json!("Platform")),
+    ] {
+        let mut changed = current.clone();
+        changed[0]["assessment"]["criteria"][0]["judgments"][0]["passage"][name] = wrong;
+        assert!(!priority_visits_match(&changed, &history, commits));
+    }
+    let mut changed = history.clone();
+    changed[1]["entries"] = changed[0]["entries"].clone();
+    assert!(!priority_visits_match(&current, &changed, commits));
+    assert!(!priority_visits_match(
+        &current,
+        &history,
+        [commits[1], commits[0]]
+    ));
+}
+
+#[test]
+fn installed_priorities_is_a_separate_exact_read_only_role() {
+    let good = [
+        PRIORITIES_READ,
+        "--exact",
+        "--ignored",
+        "--show-output",
+        "--test-threads=1",
+    ];
+    assert!(exact_role(good.iter().map(OsStr::new), PRIORITIES_READ));
+    assert!(!exact_role(good.iter().map(OsStr::new), READ));
+    assert!(!exact_role(good.iter().map(OsStr::new), SEED));
+}
+
+#[test]
+fn the_ordinary_draft_reader_rejects_even_a_partial_priority_extension() {
+    for name in [
+        "followed_company_priority_events",
+        "followed_company_priority_head",
+    ] {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(draft_only(&db));
+        db.execute(&format!("CREATE TABLE {name} (slot INTEGER)"), [])
+            .unwrap();
+        assert!(!draft_only(&db));
+    }
 }
