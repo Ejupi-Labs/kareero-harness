@@ -222,3 +222,99 @@ impl<'a> SavedPages<'a> {
         Ok(bytes)
     }
 }
+
+/// Passive exchange for a disposable display. The owner chooses the entry
+/// before accepting a request, so even the other valid entry for this file
+/// cannot be substituted during a visit.
+pub(crate) fn read_selected_page(
+    root: &Path,
+    owner: &Lookup,
+    query: &serde_json::Value,
+    configuration: &LaunchConfiguration<'_>,
+    current: &dyn Fn() -> bool,
+) -> Option<serde_json::Value> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+
+    if !current() {
+        return None;
+    }
+    // A reference can hold a full draft scope plus a receipt. The other
+    // fields contain identities, never a document or encoded display.
+    let mut limit = vec![0_u8; 256 * 1024];
+    serde_json::to_writer(limit.as_mut_slice(), query).ok()?;
+    let reference = query.get("reference")?;
+    if !matches!(
+        reference.get("kind")?.as_str()?,
+        "draft_receipt" | "history"
+    ) {
+        return None;
+    }
+    let lookup = Lookup::parse("main", reference).ok()?;
+    if owner.reference_identity().ok()? != lookup.reference_identity().ok()? {
+        return None;
+    }
+    let binding: SavedBinding = serde_json::from_value(query.get("binding")?.clone()).ok()?;
+    let kind = query.get("kind")?.as_str()?;
+    let key: Option<PageKey> = match kind {
+        "metadata" if *query == json!({"kind":kind,"reference":reference,"binding":binding}) => {
+            None
+        }
+        "page" => Some(serde_json::from_value(query.get("page")?.clone()).ok()?),
+        _ => return None,
+    };
+    let reader = SavedPages::open(root, &lookup, &binding, configuration, current).ok()?;
+    let (reservation, text, pages) = reader.metadata(current).ok()?;
+    let receipt = reservation.continuation().ok()?;
+    if receipt.request.binding != binding
+        || pages.key.attempt_id != receipt.attempt_id
+        || pages.render.configuration_digest != receipt.requested_configuration
+        || !pages.valid()
+        || !pages.text_matches
+        || !pages.coverage_complete
+        || !text.matches
+        || !text.valid_for(&receipt.attempt_id, &binding.content_digest)
+        || text.output_digest != pages.key.output_digest
+        || text.comparison_digest != pages.key.comparison_digest
+        || text.artifact_manifest_digest.is_none()
+        || text.artifact_manifest_digest != pages.render.artifact_manifest_digest
+    {
+        return None;
+    }
+    let digest = &receipt.reservation_digest;
+    let answer = if let Some(key) = key {
+        let descriptor = pages.pages.iter().find(|item| item.key == key)?;
+        if *query
+            != json!({"kind":kind,"reference":reference,"binding":binding,
+            "reservationDigest":digest,"evidence":pages.key,"page":key})
+        {
+            return None;
+        }
+        let (png, selectable) = reader.page(&key, configuration, current).ok()?;
+        // The worker decoded the whole PNG before committing this exact
+        // image digest. Bind its pixel dimensions again before disclosure.
+        if !(45..=32 * 1024 * 1024).contains(&png.len())
+            || selectable.len() > 512 * 1024
+            || !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+            || !png.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
+            || png[16..20] != descriptor.width.to_be_bytes()
+            || png[20..24] != descriptor.height.to_be_bytes()
+            || !current()
+        {
+            return None;
+        }
+        let mut data = String::from("data:image/png;base64,");
+        STANDARD.encode_string(&png, &mut data);
+        json!({"reference":reference,"binding":binding,"reservationDigest":digest,
+            "page":{"evidence":pages.key,"key":key,
+                "width":descriptor.width,"height":descriptor.height,
+                "imageData":data,"text":selectable}})
+    } else {
+        json!({"reference":reference,"binding":binding,
+            "request":receipt.request,"attemptId":receipt.attempt_id,
+            "requestedConfiguration":receipt.requested_configuration,
+            "reservationDigest":digest,"textEvidence":text,"pages":pages})
+    };
+    reader.metadata(current).ok()?;
+    (configuration.confirms(reservation) && current()).then_some(answer)
+}

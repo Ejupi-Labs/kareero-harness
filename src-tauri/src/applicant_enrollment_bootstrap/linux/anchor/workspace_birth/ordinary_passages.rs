@@ -20,7 +20,7 @@ use crate::{
 #[path = "ordinary_saved_pages.rs"]
 mod saved_pages;
 #[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use saved_pages::SavedPages;
+pub(crate) use saved_pages::{SavedPages, read_selected_page};
 
 pub(crate) struct Reading {
     pub record: Record,
