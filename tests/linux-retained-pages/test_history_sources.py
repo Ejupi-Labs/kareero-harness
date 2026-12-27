@@ -9,6 +9,13 @@ import history_sources as sources
 
 
 class HistorySourcesTests(unittest.TestCase):
+    def test_removal_fence_uses_the_exact_native_function_in_the_test_copy(self):
+        signature = sources.MARKER_FUNCTION
+        for incorrect in (b"", signature, signature + signature):
+            with self.assertRaises(sources.SourceFailure):
+                sources._expose_marker(incorrect)
+        self.assertIn(b"fn removal_marker(", signature)
+
     def test_patch_requires_exactly_one_original_anchor(self):
         for invalid in (b"nothing", b"before before"):
             with self.assertRaises(sources.SourceFailure):
