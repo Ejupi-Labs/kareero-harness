@@ -1,4 +1,5 @@
 import type { OpenApplicationDraft, OpenApplicationNative } from './open-application-native';
+import { focusBeforeReveal, revealWorkspaceControl } from './workspace-focus';
 import { validHistoryDate, type ApplicationEvent, type HistoryIntent, type PersonalHistory } from './my-application-history-native';
 
 type Kind = ApplicationEvent['kind'];
@@ -151,13 +152,24 @@ export function openMyApplicationHistory(options: Options) {
   const back = button('Back to saved drafts', () => { if (mayLeave()) goBack(); }, false, true);
   host.append(actionsRow(back));
 
-  function failure(message: string, move: boolean) {
+  function reveal(heading: HTMLElement) {
+    focusBeforeReveal(heading);
+    if (canAct() && doc.activeElement === heading) revealWorkspaceControl(heading, revision);
+  }
+
+  function resultFocus(heading: HTMLElement, move: boolean, entering: boolean) {
+    if (!move || !canAct()) return;
+    if (!entering) heading.focus();
+    else if (doc.activeElement === title && doc.getSelection()?.isCollapsed !== false) reveal(heading);
+  }
+
+  function failure(message: string, move: boolean, entering = false) {
     const heading = begin('History unavailable');
     area.append(element('p', message), actionsRow(button('Read history again', trigger => {
       void read(trigger);
     }, true)));
     options.announce('History could not be confirmed.');
-    if (move && canAct()) heading.focus();
+    resultFocus(heading, move, entering);
   }
 
   function eventList(items: ApplicationEvent[]) {
@@ -172,7 +184,7 @@ export function openMyApplicationHistory(options: Options) {
     return list;
   }
 
-  function display(history: PersonalHistory, move: boolean, justSaved: boolean) {
+  function display(history: PersonalHistory, move: boolean, justSaved: boolean, entering = false) {
     const { events } = history;
     const last = events.at(-1);
     const current = last && last.kind !== 'withdrawn' ? events.filter(event => event.report === last.report) : [];
@@ -209,7 +221,7 @@ export function openMyApplicationHistory(options: Options) {
     }
     area.append(element('p', 'Private on this device. Recording an outcome sends nothing to the company.', 'supporting'));
     options.announce(justSaved ? 'Record saved on this device.' : 'History ready.');
-    if (move && canAct()) heading.focus();
+    resultFocus(heading, move, entering);
   }
 
   function edit(history: PersonalHistory, kind: Kind, applied?: ApplicationEvent, previous?: HistoryIntent) {
@@ -304,12 +316,18 @@ export function openMyApplicationHistory(options: Options) {
     if (move && canAct()) heading.focus();
   }
 
-  function observe(source: HTMLElement, follow = true) {
-    if (follow) source.focus({ preventScroll: true });
+  function observe(source: HTMLElement, follow = true, entering = false) {
+    const openingVisit = options.visit(), openingPage = page;
+    if (entering) {
+      // The pending UI and its announcement can change the layout above the heading.
+      lock(true);
+      if (follow && canAct() && options.visit() === openingVisit && page === openingPage &&
+          doc.getSelection()?.isCollapsed !== false) reveal(source);
+    } else if (follow) source.focus({ preventScroll: true });
     const lease = follow ? options.focusLease(source) : undefined;
-    const visit = options.visit(), rendering = page;
+    const visit = entering ? openingVisit : options.visit(), rendering = entering ? openingPage : page;
     const accepts = () => canAct() && options.visit() === visit && page === rendering;
-    lock(true);
+    if (!entering) lock(true);
     return {
       accepts,
       finish() {
@@ -322,16 +340,18 @@ export function openMyApplicationHistory(options: Options) {
     };
   }
 
-  async function read(source: HTMLElement, saved?: ApplicationEvent, follow = true) {
+  async function read(source: HTMLElement, saved?: ApplicationEvent, follow = true, entering = false) {
     if (!available()) return;
-    const attempt = observe(source, follow);
-    options.announce('Reading your application history…');
+    const message = 'Reading your application history…';
+    if (entering) options.announce(message);
+    const attempt = observe(source, follow, entering);
+    if (!entering) options.announce(message);
     const result = await port.read(evidence, draft, attempt.accepts).catch(() => undefined);
     const end = attempt.finish();
     if (!end) return;
     if (!end.current || result?.status !== 'history') {
       failure(saved ? 'Your record was saved. Read this draft again to see the updated history.'
-        : 'Read the original draft again before recording an outcome.', end.move);
+        : 'Read the original draft again before recording an outcome.', end.move, entering);
       return;
     }
     if (saved) {
@@ -342,7 +362,7 @@ export function openMyApplicationHistory(options: Options) {
         return;
       }
     }
-    display(result, end.move, !!saved);
+    display(result, end.move, !!saved, entering);
   }
 
   async function settle(source: HTMLButtonElement, intent: HistoryIntent, operation: 'save' | 'check') {
@@ -374,5 +394,5 @@ export function openMyApplicationHistory(options: Options) {
     submitted = undefined;
   }
   signal.addEventListener('abort', retire, { once: true });
-  return { mayLeave, start: () => { void read(title); } };
+  return { mayLeave, start: (follow: boolean) => { void read(title, undefined, follow, true); } };
 }

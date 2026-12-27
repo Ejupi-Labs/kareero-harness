@@ -40,7 +40,8 @@ async function waitForHistory() {
     expect(panel && visible(panel) && panel.querySelector('h5')).toBeTruthy();
   });
 }
-function setup(handler?: (request: Record<string, unknown>) => unknown, listed = drafts) {
+function setup(handler?: (request: Record<string, unknown>) => unknown, listed = drafts,
+  focusLease?: Parameters<typeof mountOpenApplication>[0]['focusLease']) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   abort = new AbortController(); root = document.createElement('main'); document.body.append(root);
   const invoke = vi.fn<Invoke>(async (_command, args) => {
@@ -51,7 +52,7 @@ function setup(handler?: (request: Record<string, unknown>) => unknown, listed =
   const port = createOpenApplicationNative(child, invoke);
   mountOpenApplication({ root, goal: 'Rail engineer', identity: 'Alder', evidence: id(2), source, port,
     signal: abort.signal, current: () => true, canPrepare: () => true, onPrepare: () => true, onSave: () => true,
-    focusLease: trigger => ({ owns: () => document.activeElement === trigger, release() {} }),
+    focusLease: focusLease ?? (trigger => ({ owns: () => document.activeElement === trigger, release() {} })),
     protect: () => undefined, showSource: original => `<details open><summary>View application instructions</summary>
       <p>${escapeHtml(original.channel?.instructions ?? '')}</p></details>` });
   return invoke;
@@ -71,7 +72,7 @@ function requests(invoke: ReturnType<typeof setup>, operation: string) {
   return invoke.mock.calls.map(([, args]) => args?.request as Record<string, unknown>)
     .filter(request => request.operation === operation);
 }
-afterEach(() => { abort?.abort(); root?.remove(); vi.restoreAllMocks(); });
+afterEach(() => { abort?.abort(); root?.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('requires explicit revision selection, preserves the original and returns focus to its exact trigger', async () => {
   const invoke = setup();
@@ -267,4 +268,166 @@ it('keeps each revision action beside its heading and switches from the newer re
     expect(panel.textContent).toContain('No current report');
     expect(requests(invoke, 'save')).toHaveLength(0);
   } finally { later.remove(); }
+});
+
+
+function reportLayout(height: number, title: number, revision: number, result: number) {
+  vi.stubGlobal('innerHeight', height);
+  vi.stubGlobal('scrollY', 1300);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+    if (typeof options === 'object' && options.top !== undefined) vi.stubGlobal('scrollY', options.top);
+  });
+  const absolute = (node: Element) => node.id === 'personal-application-heading' ? title
+    : node.classList.contains('personal-application-revision') ? revision
+    : node.matches('.personal-application-work > h5') ? result : undefined;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const top = absolute(this);
+    return top === undefined ? new DOMRect() : new DOMRect(30, top - window.scrollY, 260, 40);
+  });
+  return scroll;
+}
+
+function reportPanel() { return root.querySelector<HTMLElement>('[data-open-stage="personal"]')!; }
+
+it.each([
+  { height: 700, title: 630, revision: 735, result: 1340, entryScroll: 620, resultScroll: 690 },
+  { height: 480, title: 600, revision: 1130, result: 1350, entryScroll: 590, resultScroll: 920 },
+])('reveals the owned earlier report before and after the read at viewport height $height', async layout => {
+  const long = drafts.map(row => ({ ...row, introduction: 'Complete original introduction. '.repeat(60) }));
+  const deferred: ((value: unknown) => void)[] = [];
+  const captured: unknown[] = [];
+  const invoke = setup(request => request.operation === 'read' && (request.draft as { revision: number }).revision === 1
+    ? new Promise(done => deferred.push(done)) : history(), long, target => {
+    const top = window.scrollY;
+    if (target.id === 'personal-application-heading') {
+      captured.push([top, reportPanel().getAttribute('aria-busy'), root.querySelector('[data-open-status]')?.textContent]);
+    }
+    return { owns: () => window.scrollY === top && document.activeElement === target, release() {} };
+  });
+  const newer = await openDraft(2);
+  click('Back to saved drafts');
+  expect(document.activeElement).toBe(newer);
+  const scroll = reportLayout(layout.height, layout.title, layout.revision, layout.result);
+  const earlier = click('My application history for revision 1');
+  expect(document.activeElement).toBe(reportPanel().querySelector('h4'));
+  expect(captured.at(-1)).toEqual([layout.entryScroll, 'true', 'Reading your application history…']);
+  expect(scroll).toHaveBeenLastCalledWith({ top: layout.entryScroll, behavior: 'instant' });
+  expect(reportPanel().querySelector('.personal-application-revision')?.textContent).toBe('Revision 1 · CV1.docx');
+  expect(reportPanel().textContent).toContain(long[1].introduction);
+  deferred[0](history());
+  await waitForHistory();
+  expect(document.activeElement).toBe(reportPanel().querySelector('h5'));
+  expect(document.activeElement?.textContent).toBe('No current report');
+  expect(scroll).toHaveBeenLastCalledWith({ top: layout.resultScroll, behavior: 'instant' });
+  click('Back to saved drafts');
+  expect(document.activeElement).toBe(earlier);
+
+  vi.stubGlobal('scrollY', 1300);
+  click('My application history for revision 1');
+  expect(captured.at(-1)).toEqual([layout.entryScroll, 'true', 'Reading your application history…']);
+  deferred[1](history([applied]));
+  await waitForHistory();
+  expect(document.activeElement?.textContent).toBe('Report 1 · Reported by you');
+  expect(requests(invoke, 'read').map(request => request.draft)).toEqual([long[0], long[1], long[1]]);
+  expect(requests(invoke, 'history')).toHaveLength(1);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it.each([{ status: 'unavailable' }, history()])('keeps deliberate scrolling during the earlier read', async result => {
+  let complete!: (value: unknown) => void;
+  const invoke = setup(() => new Promise(done => { complete = done; }), drafts, target => {
+    const top = window.scrollY;
+    return { owns: () => window.scrollY === top && document.activeElement === target, release() {} };
+  });
+  await openSavedDrafts();
+  const scroll = reportLayout(480, 600, 660, 1350);
+  click('My application history for revision 1');
+  const pending = document.activeElement;
+  expect(pending).toBe(reportPanel().querySelector('h4'));
+  vi.stubGlobal('scrollY', 800);
+  scroll.mockClear();
+  complete(result);
+  await waitForHistory();
+  expect(document.activeElement).toBe(pending);
+  expect(scroll).not.toHaveBeenCalled();
+  expect(window.scrollY).toBe(800);
+  expect(requests(invoke, 'read')).toHaveLength(1);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('reveals the requested earlier revision when a pointer opens it without moving keyboard focus', async () => {
+  let complete!: (value: unknown) => void;
+  const invoke = setup(() => new Promise(done => { complete = done; }));
+  await openSavedDrafts();
+  reportLayout(480, 600, 660, 1350);
+  const recent = button('My application history for revision 2');
+  const earlier = button('My application history for revision 1');
+  recent.focus();
+  earlier.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, button: 0 }));
+  expect(document.activeElement).toBe(reportPanel().querySelector('h4'));
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  complete(history());
+  await waitForHistory();
+  expect(document.activeElement).toBe(reportPanel().querySelector('h5'));
+  expect(requests(invoke, 'read').map(item => item.draft)).toEqual([drafts[1]]);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('ignores a changed reply after the original selected history retires', async () => {
+  let complete!: (value: unknown) => void;
+  const invoke = setup(() => new Promise(done => { complete = done; }));
+  await openSavedDrafts();
+  const scroll = reportLayout(480, 600, 660, 1350);
+  click('My application history for revision 1');
+  const retiredPanel = reportPanel();
+  abort.abort();
+  const replacement = document.createElement('button');
+  replacement.textContent = 'New workspace';
+  root.replaceChildren(replacement);
+  replacement.focus();
+  scroll.mockClear();
+  complete(history([applied]));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(replacement);
+  expect(retiredPanel.textContent).toBe('');
+  expect(scroll).not.toHaveBeenCalled();
+  expect(requests(invoke, 'read')).toHaveLength(1);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('reveals an owned unavailable result without opening another draft', async () => {
+  let complete!: (value: unknown) => void;
+  const invoke = setup(() => new Promise(done => { complete = done; }));
+  await openSavedDrafts();
+  const scroll = reportLayout(480, 600, 660, 1070);
+  click('My application history for revision 1');
+  expect(scroll).toHaveBeenLastCalledWith({ top: 590, behavior: 'instant' });
+  complete({ status: 'unavailable' });
+  await waitForHistory();
+  expect(document.activeElement?.textContent).toBe('History unavailable');
+  expect(scroll).toHaveBeenLastCalledWith({ top: 640, behavior: 'instant' });
+  expect(requests(invoke, 'read').map(request => request.draft)).toEqual([drafts[1]]);
+  expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('preserves a selection made in the pending earlier report', async () => {
+  let complete!: (value: unknown) => void;
+  const invoke = setup(() => new Promise(done => { complete = done; }));
+  await openSavedDrafts();
+  const scroll = reportLayout(480, 600, 660, 1350);
+  click('My application history for revision 1');
+  const pending = document.activeElement;
+  const revision = reportPanel().querySelector('.personal-application-revision')!;
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(revision);
+  try {
+    scroll.mockClear();
+    complete(history());
+    await waitForHistory();
+    expect(document.activeElement).toBe(pending);
+    expect(selection.toString()).toBe('Revision 1 · CV1.docx');
+    expect(scroll).not.toHaveBeenCalled();
+    expect(requests(invoke, 'read')).toHaveLength(1);
+  } finally { selection.removeAllRanges(); }
 });

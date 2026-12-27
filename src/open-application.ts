@@ -370,6 +370,10 @@ export function mountOpenApplication(options: Options) {
       if (busy || personal || stage !== 'history' || !canAct() || event.detail > 1 ||
           !trigger.isConnected || trigger.closest('[hidden], [inert], [aria-disabled="true"]')) return;
       const selected = structuredClone(draft);
+      // A single primary click may leave keyboard focus on the previous card in WebKit.
+      const activated = doc.activeElement === trigger ||
+        (event.detail === 1 && event.button === 0 && !event.defaultPrevented);
+      const follow = activated && doc.getSelection()?.isCollapsed !== false;
       say('');
       show('personal');
       const opened: ReturnType<typeof openMyApplicationHistory> = openMyApplicationHistory({
@@ -389,7 +393,7 @@ export function mountOpenApplication(options: Options) {
         },
       });
       personal = opened;
-      opened.start();
+      opened.start(follow);
     });
     return trigger;
   }

@@ -188,3 +188,74 @@ class ApplicationHistoryWindow(unittest.TestCase):
             history.read_history(app, 'company', [], observed.append)
         self.assertEqual(calls, [('open', 1, 2), ('back', 1, 2), ('open', 2, 0), ('back', 2, 0)])
         self.assertEqual(observed, list(history.READ_STEPS))
+
+
+class OriginalEmptyReadDiagnostics(unittest.TestCase):
+    def test_existing_panel_revision_and_report_guards_keep_first_failure(self):
+        panel = [row((0,), 'region', history.TITLE), row((0, 0), 'heading', history.TITLE),
+                 row((0, 1), 'heading', history.EMPTY)]
+        fault = history.CheckFailure('private details')
+        for boundary in ('panel', 'revision', 'report', None):
+            with self.subTest(boundary=boundary):
+                report = history.Report(Mock(), 'company', [{'filename': 'one'}, {'filename': 'two'}], 1)
+                report.original_read_diagnostic = True
+                def prove(_):
+                    if boundary == 'report':
+                        raise fault
+                with (patch.object(history.draft, 'scope', side_effect=fault if boundary == 'panel' else None,
+                                   return_value=panel),
+                      patch.object(history.draft, 'named_region', return_value=panel[0]),
+                      patch.object(history, 'check_screen', side_effect=fault if boundary == 'revision' else None)):
+                    if boundary is None:
+                        self.assertIs(report.verify([], history.EMPTY, prove), panel[2])
+                    else:
+                        with self.assertRaises(history.CheckFailure) as error:
+                            report.verify([], history.EMPTY, prove)
+                        self.assertEqual(error.exception.reason, 'application-history-original-draft-empty-read-' + boundary)
+
+    def test_acquisition_focus_visibility_and_stability_do_not_retry(self):
+        target = row((0, 1), 'heading', history.EMPTY,
+                     states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE', 'FOCUSED'})
+        next_target = dict(target, identity=object())
+        tree = [target]
+        for boundary in ('acquisition', 'focus', 'visibility', 'stability', 'keyboard', None):
+            with self.subTest(boundary=boundary):
+                app = Mock()
+                if boundary == 'visibility':
+                    app.visible.side_effect = history.CheckFailure('private detail')
+                report = history.Report(app, 'company', [{'filename': 'one'}, {'filename': 'two'}], 1)
+                report.original_read_diagnostic = True
+                fault = history.CheckFailure('private detail')
+                wait = Mock(side_effect=(fault if boundary == 'acquisition'
+                                         else lambda _app, ready, _stage: ready(tree)))
+                verify = Mock(side_effect=[target, next_target] if boundary == 'stability' else None,
+                              return_value=target)
+                focus = Mock(side_effect=fault if boundary == 'focus' else None)
+                keyboard = Mock(side_effect=fault if boundary == 'keyboard' else None)
+                snapshot = Mock(return_value=tree)
+                with (patch.object(history.draft, 'wait', wait), patch.object(report, 'verify', verify),
+                      patch.object(history.draft, 'require_note_focus', focus),
+                      patch.object(history.draft, 'keyboard', keyboard), patch.object(history.draft, 'snapshot', snapshot)):
+                    if boundary is None:
+                        report.see(history.EMPTY, lambda _: None)
+                    else:
+                        with self.assertRaises(history.CheckFailure) as error:
+                            report.see(history.EMPTY, lambda _: None)
+                        expected = 'read' if boundary == 'keyboard' else 'read-' + boundary
+                        self.assertEqual(error.exception.reason, 'application-history-original-draft-empty-' + expected)
+                wait.assert_called_once()
+                self.assertEqual(snapshot.call_count, int(boundary in ('stability', None)))
+                app.key.assert_not_called()
+
+    def test_newer_revision_or_later_read_never_receives_detail(self):
+        fault = history.CheckFailure('private detail')
+        for revision, step, count in ((2, 'newer-draft-empty', 0), (1, 'original-report-reopened', 2)):
+            with self.subTest(revision=revision, count=count):
+                report = history.Report(Mock(), 'company', [{'filename': 'one'}, {'filename': 'two'}], revision)
+                observed = Mock()
+                with (patch.object(history.draft, 'wait', side_effect=fault),
+                      self.assertRaises(history.CheckFailure) as error,
+                      history.stage(step, observed)):
+                    report.see(history.EMPTY, lambda _: None)
+                self.assertEqual(error.exception.reason, 'application-history-' + step)
+                observed.assert_not_called()

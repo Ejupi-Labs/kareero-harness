@@ -88,12 +88,14 @@ class ApplicationHistoryCheck(TestCase):
     def test_original_empty_substages_require_exact_write_prefix_and_closed_evidence(self):
         step = 'original-draft-empty'
         prefix = list(ALL[:ALL.index(step)])
-        for suffix in ('bind', 'focus', 'activate', 'read', 'retry', 'read-private'):
+        accepted_suffixes = ('bind', 'focus', 'activate', 'read', 'read-acquisition', 'read-panel',
+                             'read-revision', 'read-report', 'read-focus', 'read-visibility', 'read-stability')
+        for suffix in (*accepted_suffixes, 'retry', 'read-private', 'read-revision private'):
             with self.subTest(suffix=suffix):
                 reason = 'application-history-' + step + '-' + suffix
                 failure = dict(envelope(), observations=prefix, outcome='FAIL', reason=reason,
                                evidence=ORIGINALS, viewports=[VIEW] * 3)
-                accepted = suffix in ('bind', 'focus', 'activate', 'read')
+                accepted = suffix in accepted_suffixes
                 self.assertEqual(applicant.valid_receipt(failure, ROUTE, PINS, 0), failure if accepted else None)
                 for changed in (
                     dict(observations=prefix[:-1]),

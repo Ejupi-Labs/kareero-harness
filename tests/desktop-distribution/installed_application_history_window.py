@@ -22,7 +22,9 @@ WRITE_STEPS = ('report-company-opened', 'newer-draft-empty', ORIGINAL_EMPTY,
                'reported-draft-restored')
 READ_STEPS = ('original-report-reopened', 'newer-draft-still-empty')
 ORIGINAL_OPEN_REFUSALS = frozenset('application-history-' + ORIGINAL_EMPTY + '-' + edge
-                                   for edge in ('bind', 'focus', 'activate', 'read'))
+                                   for edge in ('bind', 'focus', 'activate', 'read', 'read-acquisition',
+                                                'read-panel', 'read-revision', 'read-report', 'read-focus',
+                                                'read-visibility', 'read-stability'))
 REASONS = {'application-history-' + step for step in WRITE_STEPS + READ_STEPS} | ORIGINAL_OPEN_REFUSALS
 
 
@@ -41,8 +43,10 @@ def stage(step, observe):
 def original_open_boundary(enabled, edge):
     try:
         yield
-    except CheckFailure:
+    except CheckFailure as failed:
         if enabled:
+            if failed.reason in ORIGINAL_OPEN_REFUSALS:
+                raise
             raise CheckFailure('application-history-' + ORIGINAL_EMPTY + '-' + edge) from None
         raise
 
@@ -154,6 +158,7 @@ class Report:
         self.saved = (company, 'Saved drafts')
         self.panel = (company, TITLE)
         self.owner = None
+        self.original_read_diagnostic = False
 
     def open(self, count, *, diagnose_original=False):
         diagnostic = diagnose_original and self.revision == 1 and count == 0
@@ -172,18 +177,25 @@ class Report:
             focus_guard(self.app, self.saved, opener(self.revision), draft.BUTTONS, bound)
         with original_open_boundary(diagnostic, 'activate'):
             self.app.key('Return')
-        with original_open_boundary(diagnostic, 'read'):
-            self.confirm(count)
+        self.original_read_diagnostic = diagnostic
+        try:
+            with original_open_boundary(diagnostic, 'read'):
+                self.confirm(count)
+        finally:
+            self.original_read_diagnostic = False
 
     def verify(self, tree, title, prove):
-        panel = draft.scope(tree, self.panel, 'history')
-        region = draft.named_region(panel, TITLE, 'history')
-        anchor = one(row for row in visible(panel, ('heading',)) if TITLE in draft.values(row))
-        owner = binding(region), binding(anchor)
-        check(self.owner is None or self.owner == owner)
-        check_screen(panel, self.company, self.documents[self.revision - 1], self.revision)
-        active = one(row for row in visible(panel, ('heading',)) if title in draft.values(row))
-        prove(panel)
+        with original_open_boundary(self.original_read_diagnostic, 'read-panel'):
+            panel = draft.scope(tree, self.panel, 'history')
+            region = draft.named_region(panel, TITLE, 'history')
+            anchor = one(row for row in visible(panel, ('heading',)) if TITLE in draft.values(row))
+            owner = binding(region), binding(anchor)
+            check(self.owner is None or self.owner == owner)
+        with original_open_boundary(self.original_read_diagnostic, 'read-revision'):
+            check_screen(panel, self.company, self.documents[self.revision - 1], self.revision)
+        with original_open_boundary(self.original_read_diagnostic, 'read-report'):
+            active = one(row for row in visible(panel, ('heading',)) if title in draft.values(row))
+            prove(panel)
         self.owner = owner
         return active
 
@@ -192,13 +204,18 @@ class Report:
             if not any(title in draft.values(row) for row in visible(tree, ('heading',))):
                 return None
             active = self.verify(tree, title, prove)
-            draft.require_note_focus(tree, active)
-            self.app.visible(active)
-            draft.keyboard(self.app)
+            with original_open_boundary(self.original_read_diagnostic, 'read-focus'):
+                draft.require_note_focus(tree, active)
+            with original_open_boundary(self.original_read_diagnostic, 'read-visibility'):
+                self.app.visible(active)
+            with original_open_boundary(self.original_read_diagnostic, 'read'):
+                draft.keyboard(self.app)
             return binding(active)
 
-        first = draft.wait(self.app, ready, 'history')
-        check(ready(draft.snapshot(self.app)) == first)
+        with original_open_boundary(self.original_read_diagnostic, 'read-acquisition'):
+            first = draft.wait(self.app, ready, 'history')
+        with original_open_boundary(self.original_read_diagnostic, 'read-stability'):
+            check(ready(draft.snapshot(self.app)) == first)
 
     def confirm(self, count):
         self.see(REPORTED if count else EMPTY, lambda branch: event_rows(branch, count))
