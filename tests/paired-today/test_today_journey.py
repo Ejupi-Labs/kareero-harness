@@ -107,6 +107,17 @@ class TodayControls(unittest.TestCase):
 
 
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
+        local_faults = {
+            "local-missing": "today-manual-shelf-guidance-missing",
+            "local-duplicate": "today-manual-shelf-guidance-duplicate",
+            "local-crossed": "today-manual-shelf-guidance-owner",
+            "local-under-summary": "today-manual-shelf-guidance-owner",
+            "local-summary-carrier": "today-manual-shelf-guidance-owner",
+            "local-ambiguous-path": "today-manual-shelf-guidance-owner",
+            "local-browser-body": "today-manual-shelf-browser-exposed",
+            "local-early-listing": "today-manual-shelf-browser-early",
+            "local-early-action": "today-manual-shelf-browser-early",
+        }
         for fault in (None, "wrapped", "expandable", "mixed-closed-states",
                       "container-flags", "container-and-summary", "container-expansion", "unproved-container",
                       "hidden-container", "editable-container", "owner-swapped", "owner-aliased", "parent-conflict",
@@ -118,7 +129,8 @@ class TodayControls(unittest.TestCase):
                       "capture", "duplicate-action", "manual-fact", "manual-action",
                       "duplicate-fact", "extra-article", "missing-article", "changed-branch", "replaced-while-reading",
                       "changed-focused-summary", "unproved-ancestry", "deep-wrapper",
-                      "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
+                      "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary",
+                      *local_faults, "local-nested", "local-guidance-lost-after-browser"):
             with self.subTest(fault=fault):
                 name = (f"{journey.PREPARE} for {journey.TITLE}, from your browser, "
                         f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
@@ -217,8 +229,30 @@ class TodayControls(unittest.TestCase):
                         if fault == "browser-replaced-during-manual":
                             browser["native_button"] = object()
                         path = (0, 1, 1) if fault == "manual-crossed-guidance" else (0, 2, 1)
-                        rows.append(row(journey.MANUAL_BODY, "paragraph", path=path))
+                        if fault == "local-summary-carrier":
+                            manual["text"] = journey.MANUAL_BODY
+                        elif fault == "local-missing":
+                            rows.append(row(journey.MANUAL_BODY + " Additional text.", "paragraph", path=path))
+                        elif fault in ("local-nested", "local-ambiguous-path", "local-guidance-lost-after-browser"):
+                            rows.append(row("", "section", path=(0, 2, 1)))
+                            if fault == "local-ambiguous-path":
+                                rows.append(row("", "panel", path=(0, 2, 1)))
+                            rows.append(row("", "paragraph", path=(0, 2, 1, 0), text=journey.MANUAL_BODY))
+                            rows.append(row(journey.MANUAL_BODY, "paragraph", states=set(), path=(0, 2, 1, 1)))
+                        else:
+                            path = {"local-crossed": (0, 1, 1), "local-under-summary": (0, 2, 0, 1)}.get(fault, path)
+                            rows.append(row(journey.MANUAL_BODY, "paragraph", path=path))
+                            if fault == "local-duplicate":
+                                rows.append(row("", "text", path=(0, 2, 2), text=journey.MANUAL_BODY))
+                        if fault in ("local-missing", "local-duplicate", "local-browser-body"):
+                            rows.append(row("Premature saved rows", "section", path=(0, 1, 2)))
+                        if fault in ("local-browser-body", "local-early-listing"):
+                            rows.append(row(journey.TITLE, "heading", path=(0, 3)))
+                        if fault == "local-early-action":
+                            rows.append(row(name, "push button", ACTION, path=(0, 3)))
                     else:
+                        if fault == "local-guidance-lost-after-browser":
+                            rows[:] = [item for item in rows if item["text"] != journey.MANUAL_BODY]
                         if fault == "manual-replaced-during-browser":
                             manual["native_button"] = object()
                         article = (0, 1, 1)
@@ -267,14 +301,16 @@ class TodayControls(unittest.TestCase):
 
                     window.observe.side_effect = replace_article
                 expected = (2, None)
+                options = {"local_diagnostics": True} if (fault or "").startswith("local-") else {}
                 if fault in (None, "wrapped", "expandable", "mixed-closed-states",
-                             "container-flags", "container-and-summary", "container-expansion"):
-                    journey.reopen_original_listing(window, STAMP)
+                             "container-flags", "container-and-summary", "container-expansion", "local-nested"):
+                    journey.reopen_original_listing(window, STAMP, **options)
                     window.observe.assert_called_once()
                 else:
                     with self.assertRaises(CheckFailure) as raised:
-                        journey.reopen_original_listing(window, STAMP)
+                        journey.reopen_original_listing(window, STAMP, **options)
                     expected = {
+                        **{name: (1, reason) for name, reason in local_faults.items()},
                         "missing-state": (0, "today-saved-shelves-browser-missing"),
                         "manual-missing": (0, "today-saved-shelves-manual-missing"),
                         "unproved-container": (0, "today-saved-shelves-browser-missing"),

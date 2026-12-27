@@ -70,6 +70,28 @@ class ReceiverVisit(unittest.TestCase):
         result["observations"].pop()
         self.assertIsNone(local.validate(result, PINS, 0))
 
+    def test_manual_diagnostic_receipts_match_only_the_original_failure_prefix(self):
+        completed = self.completed()
+        boundary = local.STEPS.index("newer-goal-empty") + 1
+        for reason in (
+            "today-manual-shelf-guidance-missing", "today-manual-shelf-guidance-duplicate",
+            "today-manual-shelf-guidance-owner", "today-manual-shelf-browser-exposed",
+            "today-manual-shelf-browser-early",
+        ):
+            with self.subTest(reason=reason):
+                result = dict(completed, observations=list(local.STEPS[:boundary]), outcome="FAIL", reason=reason)
+                self.assertEqual(local.validate(result, PINS, 0), result)
+                fewer = dict(result, observations=list(local.STEPS[:boundary - 1]))
+                later = dict(result, observations=list(local.STEPS[:boundary + 1]))
+                crossed = dict(result, observations=[*local.STEPS[:boundary - 1], "original-listing-reopened"])
+                self.assertIsNone(local.validate(fewer, PINS, 0))
+                self.assertIsNone(local.validate(later, PINS, 0))
+                self.assertIsNone(local.validate(crossed, PINS, 0))
+                self.assertIsNone(local.validate(dict(completed, reason=reason), PINS, 0))
+        unknown = dict(completed, observations=list(local.STEPS[:boundary]), outcome="FAIL",
+                       reason="today-manual-shelf-guidance-arbitrary")
+        self.assertIsNone(local.validate(unknown, PINS, 0))
+
     def test_original_delivery_and_distinct_goals_survive_four_processes(self):
         desktop = Mock(past_processes={1, 2, 3, 4})
         windows = [Mock(viewport={"width": 960, "height": 700}) for _ in range(4)]
@@ -115,7 +137,7 @@ class ReceiverVisit(unittest.TestCase):
         controls["confirm_earlier_goal"].assert_called_once_with(windows[2])
         for name in ("later_goal_empty", "earlier_goal"):
             controls[name].assert_called_once_with(windows[3])
-        controls["reopen_original_listing"].assert_called_once_with(windows[3], delivery.stamp)
+        controls["reopen_original_listing"].assert_called_once_with(windows[3], delivery.stamp, local_diagnostics=True)
         for window in windows:
             window.close.assert_called_once_with()
         windows[3].click.assert_not_called()
