@@ -16,6 +16,12 @@ use crate::{
     },
 };
 
+#[cfg(all(test, target_arch = "aarch64"))]
+#[path = "ordinary_saved_pages.rs"]
+mod saved_pages;
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) use saved_pages::SavedPages;
+
 pub(crate) struct Reading {
     pub record: Record,
     pub matched: MatchedPassages,

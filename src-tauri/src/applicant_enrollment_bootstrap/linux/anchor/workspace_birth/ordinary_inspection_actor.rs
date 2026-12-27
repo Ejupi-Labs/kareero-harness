@@ -414,6 +414,68 @@ fn controlled_recorded_case() -> bool {
 }
 
 #[cfg(target_arch = "aarch64")]
+fn verify_saved_page_entries(
+    root: &Path,
+    history: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    receipt: &Value,
+    goal: &str,
+    reservation: &crate::saved_cv_inspection::contract::AdmissionReservation,
+) {
+    use super::ordinary::inspection::passages::SavedPages;
+    use crate::{
+        campaign_materials::draft_order::saved_binding::Lookup,
+        saved_cv_inspection::{controlled_render::Artifacts, native_custody::LaunchConfiguration},
+    };
+
+    let selected = Lookup::parse(
+        "main",
+        &json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt}),
+    )
+    .unwrap();
+    let expected = recorded_word_configuration();
+    let artifacts = Artifacts { root };
+    let verify = || artifacts.configuration().is_ok_and(|hash| hash == expected);
+    let configuration = LaunchConfiguration::for_controlled_configuration(&expected, &verify);
+    let mut from_receipt = None;
+    for entry in [&selected, history] {
+        let pages = SavedPages::open(
+            root,
+            entry,
+            &reservation.request.binding,
+            &configuration,
+            &|| true,
+        )
+        .expect("exact recorded pages");
+        let (original, text, verified) = pages.metadata(&|| true).unwrap();
+        assert_eq!(original, reservation);
+        assert!(text.matches && verified.coverage_complete && verified.text_matches);
+        assert_eq!(text.attempt_id, original.attempt_id);
+        assert_eq!(verified.key.attempt_id, original.attempt_id);
+        assert_eq!(verified.pages.len() > 1, controlled_recorded_case());
+        let exact = (text.clone(), verified.clone());
+        if let Some(first) = &from_receipt {
+            assert_eq!(first, &exact);
+        } else {
+            from_receipt = Some(exact);
+        }
+        let mut other = verified.pages[0].key.clone();
+        other.text_digest = sha256(b"crossed selected page");
+        assert!(pages.page(&other, &configuration, &|| true).is_err());
+        assert!(
+            pages
+                .page(&verified.pages[0].key, &configuration, &|| false)
+                .is_err()
+        );
+        for page in &verified.pages {
+            let (image, ordered) = pages
+                .page(&page.key, &configuration, &|| true)
+                .expect("verified selected page");
+            assert!(!image.is_empty() && !ordered.trim().is_empty());
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
 fn exercise_recorded_render(
     permit: super::ordinary::inspection::passages::LaunchPermit,
     root: &Path,
@@ -429,7 +491,28 @@ fn exercise_recorded_render(
     };
 
     let multipage = controlled_recorded_case();
-    let isolated = tempfile::tempdir().unwrap();
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    };
+    let private = || {
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("private disposable Word staging")
+    };
+    let isolated = private();
+    let storage = private();
+    let staging = fs::File::open(storage.path()).unwrap();
+    assert_eq!(
+        staging.metadata().unwrap().dev(),
+        fs::metadata(root).unwrap().dev()
+    );
+    let name = storage.path().join("attempt");
+    fs::DirBuilder::new().mode(0o700).create(&name).unwrap();
+    let attempt = fs::File::open(&name).unwrap();
+    attempt.sync_all().unwrap();
+    staging.sync_all().unwrap();
     let artifacts = Artifacts {
         root: isolated.path(),
     };
@@ -491,6 +574,8 @@ fn exercise_recorded_render(
         }
     };
     let renderer = RecordedRendering {
+        staging_directory: &staging,
+        attempt_directory: &attempt,
         artifacts: &artifacts,
         root,
         lookup: original,
@@ -505,7 +590,7 @@ fn exercise_recorded_render(
         &expected,
         input,
         &passages,
-        Box::new(|text, pages, fence| {
+        Box::new(|text, pages, retained, fence| {
             handoffs.set(handoffs.get() + 1);
             fence()?;
             assert_eq!(launches.get(), 1);
@@ -516,8 +601,8 @@ fn exercise_recorded_render(
                 pages.pages.len() == 1
             });
             for ordinal in 1..=pages.pages.len().try_into().unwrap() {
-                let (image, ordered_text) = artifacts
-                    .page(binding, pages, ordinal)
+                let (image, ordered_text) = retained
+                    .page(&attempt, binding, pages, ordinal)
                     .expect("verified page");
                 assert!(!image.is_empty() && !ordered_text.trim().is_empty());
             }
@@ -548,6 +633,12 @@ fn exercise_recorded_render(
         return;
     }
     assert!(result.unwrap().coverage_complete);
+    assert!(!name.try_exists().unwrap());
+    assert_eq!(fs::read_dir(storage.path()).unwrap().count(), 0);
+    drop(attempt);
+    drop(staging);
+    storage.close().unwrap();
+    isolated.close().unwrap();
     assert_eq!(launches.get(), 1);
     assert_eq!(handoffs.get(), 1);
     assert_eq!(publications.get(), 1);
@@ -743,8 +834,17 @@ fn exercise_recorded_launch(
     let configuration =
         LaunchConfiguration::for_controlled_configuration(&expected_configuration, &|| true);
     trace_bound_reservation("launch-current", reservation);
-    if mode == "launch-cold" {
+    if matches!(mode, "launch-cold" | "launch-controlled-pages") {
         assert!(record.is_launch_claimed());
+        if mode == "launch-controlled-pages" {
+            #[cfg(target_arch = "aarch64")]
+            {
+                controlled_recorded_case();
+                verify_saved_page_entries(root, original, receipt, goal, reservation);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            panic!("controlled saved pages need the original ARM64 verifier");
+        }
         assert_eq!(
             bound_ordinary_check(root, goal, receipt, "recorded"),
             json!({"state": "recorded", "binding": &reservation.request.binding})
@@ -811,6 +911,11 @@ fn exercise_recorded_launch(
         .ok()
         .unwrap();
         exercise_recorded_render(permit, root, original, mode);
+        if mode == "launch-controlled-render" {
+            let released = bytes();
+            verify_saved_page_entries(root, original, receipt, goal, reservation);
+            assert_eq!(bytes(), released);
+        }
         let after = bytes();
         assert_ne!(before[0], after[0]);
         assert_eq!(before[1..3], after[1..3]);
@@ -1552,6 +1657,7 @@ fn first_reservation_actor() {
                 | "launch-controlled-revoke"
                 | "launch-controlled-font"
                 | "launch-controlled-font-config"
+                | "launch-controlled-pages"
                 | "launch-cold"
         ));
     }
@@ -1576,6 +1682,7 @@ fn first_reservation_actor() {
             | "launch-contender"
             | "launch-cold"
             | "launch-cold-unresolved"
+            | "launch-controlled-pages"
             | "launch-controlled-render"
             | "launch-controlled-replace"
             | "launch-controlled-revoke"

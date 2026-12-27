@@ -1,6 +1,8 @@
 //! Durable recorded evidence uses the original sealed files, never a reconstructed copy.
 use super::{Failure, Limits, Manifest, Work, page_manifest_digest, process, safe_leaf};
-use crate::contract::{PageSet, SavedBinding, sha256};
+use crate::contract::{
+    AdmissionReservation, PageSet, SavedBinding, TextEvidence, coverage_commitment, sha256,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,6 +22,7 @@ const MAX_FILES: usize = 512;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Evidence {
+    page_commitment: String,
     parent: Object,
     directory: Object,
     inventory: Inventory,
@@ -239,7 +242,12 @@ impl Sealed {
         })
     }
 
-    pub(super) fn retain(&self, work: &Work, parent: &File) -> Result<Evidence, Failure> {
+    pub(super) fn retain(
+        &self,
+        work: &Work,
+        parent: &File,
+        page_commitment: String,
+    ) -> Result<Evidence, Failure> {
         let root_identity = Object::from(&self.root, true)?;
         let staging_path = work.path.parent().ok_or_else(Failure::custody)?;
         let staging_identity = Object::from(&self.staging_parent, true)?;
@@ -283,6 +291,7 @@ impl Sealed {
             return Err(Failure::custody());
         }
         let evidence = Evidence {
+            page_commitment,
             parent: parent_identity,
             directory,
             inventory: retained.inventory,
@@ -350,13 +359,39 @@ impl Evidence {
         self.validated_root(parent, binding, pages).map(|_| ())
     }
 
+    pub(crate) fn validate_result(
+        &self,
+        parent: &File,
+        reservation: &AdmissionReservation,
+        text: &TextEvidence,
+        pages: &PageSet,
+    ) -> Result<(), Failure> {
+        let binding = &reservation.request.binding;
+        if !text.valid_for(&reservation.attempt_id, &binding.content_digest)
+            || !text.matches
+            || pages.key.attempt_id != reservation.attempt_id
+            || reservation.requested_configuration != pages.render.configuration_digest
+            || text.output_digest != pages.key.output_digest
+            || text.comparison_digest != pages.key.comparison_digest
+            || text.artifact_manifest_digest != pages.render.artifact_manifest_digest
+        {
+            return Err(Failure::evidence());
+        }
+        let (_, manifest) = self.validated_root(parent, binding, pages)?;
+        if manifest.request != reservation.request || manifest.text != text.ordered_text_digest {
+            return Err(Failure::evidence());
+        }
+        Ok(())
+    }
+
     fn validated_root(
         &self,
         parent: &File,
         binding: &SavedBinding,
         pages: &PageSet,
-    ) -> Result<File, Failure> {
+    ) -> Result<(File, Manifest), Failure> {
         if !pages.valid()
+            || self.page_commitment != coverage_commitment(binding, pages)
             || !pages.text_matches
             || !pages.coverage_complete
             || page_manifest_digest(pages) != pages.key.page_set_digest
@@ -393,7 +428,7 @@ impl Evidence {
             held.confirms_bytes(&format!("decode/{leaf}"), digest)?;
         }
         self.open(parent)?;
-        Ok(root)
+        Ok((root, manifest))
     }
 
     pub(crate) fn page(
@@ -403,7 +438,7 @@ impl Evidence {
         pages: &PageSet,
         ordinal: u32,
     ) -> Option<(Vec<u8>, String)> {
-        let root = self.validated_root(parent, binding, pages).ok()?;
+        let (root, _) = self.validated_root(parent, binding, pages).ok()?;
         let page = pages
             .pages
             .get(usize::try_from(ordinal.checked_sub(1)?).ok()?)?;

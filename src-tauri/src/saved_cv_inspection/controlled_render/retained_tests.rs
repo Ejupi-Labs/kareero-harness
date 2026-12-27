@@ -2,6 +2,14 @@ use super::Work;
 use super::retained::{Evidence, Sealed};
 use std::{fs, path::Path};
 
+fn isolated() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 fn attempt(root: &Path) -> Work<'static> {
     let work = Work::create(root, "d19043aa-f860-4f66-95ff-8d15b3c074c2").unwrap();
     work.write(
@@ -19,12 +27,14 @@ fn attempt(root: &Path) -> Work<'static> {
 
 #[test]
 fn retained_evidence_moves_original_objects_and_reopens_without_staging() {
-    let staging = tempfile::tempdir().unwrap();
-    let destination = tempfile::tempdir().unwrap();
+    let staging = isolated();
+    let destination = isolated();
     let parent = Evidence::open_directory(destination.path()).unwrap();
     let work = attempt(staging.path());
     let objects = Sealed::capture(&work).unwrap();
-    let retained = objects.retain(&work, &parent).unwrap();
+    let retained = objects
+        .retain(&work, &parent, crate::contract::sha256(b"inventory test"))
+        .unwrap();
     assert_eq!(
         retained.members(&parent).unwrap().get("render/saved.pdf"),
         objects.members().get("render/saved.pdf"),
@@ -41,21 +51,29 @@ fn retained_evidence_moves_original_objects_and_reopens_without_staging() {
     let encoded = serde_json::to_vec(&retained).unwrap();
     let reopened: Evidence = serde_json::from_slice(&encoded).unwrap();
     assert!(reopened.members(&parent).is_ok());
-    assert!(objects.retain(&work, &parent).is_err());
+    assert!(
+        objects
+            .retain(&work, &parent, crate::contract::sha256(b"inventory test"))
+            .is_err()
+    );
 }
 
 #[test]
 fn retention_and_reopening_refuse_equal_bytes_with_a_different_identity() {
     for replace_before_move in [true, false] {
-        let staging = tempfile::tempdir().unwrap();
-        let destination = tempfile::tempdir().unwrap();
+        let staging = isolated();
+        let destination = isolated();
         let parent = Evidence::open_directory(destination.path()).unwrap();
         let work = attempt(staging.path());
         let sealed = Sealed::capture(&work).unwrap();
         let retained = if replace_before_move {
             None
         } else {
-            Some(sealed.retain(&work, &parent).unwrap())
+            Some(
+                sealed
+                    .retain(&work, &parent, crate::contract::sha256(b"inventory test"))
+                    .unwrap(),
+            )
         };
         let path = if replace_before_move {
             work.path.join("decode/text-1.txt")
@@ -77,7 +95,11 @@ fn retention_and_reopening_refuse_equal_bytes_with_a_different_identity() {
             fs::rename(work.path.join("replacement"), path).unwrap();
             assert!(retained.members(&parent).is_err());
         } else {
-            assert!(sealed.retain(&work, &parent).is_err());
+            assert!(
+                sealed
+                    .retain(&work, &parent, crate::contract::sha256(b"inventory test"))
+                    .is_err()
+            );
             assert!(!destination.path().join("pages").exists());
         }
     }
@@ -85,14 +107,14 @@ fn retention_and_reopening_refuse_equal_bytes_with_a_different_identity() {
 
 #[test]
 fn retained_inventory_rejects_an_extra_alias_or_crossed_parent() {
-    let staging = tempfile::tempdir().unwrap();
-    let destination = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
+    let staging = isolated();
+    let destination = isolated();
+    let other = isolated();
     let parent = Evidence::open_directory(destination.path()).unwrap();
     let work = attempt(staging.path());
     let retained = Sealed::capture(&work)
         .unwrap()
-        .retain(&work, &parent)
+        .retain(&work, &parent, crate::contract::sha256(b"inventory test"))
         .unwrap();
     let pages = destination.path().join("pages");
     assert!(
@@ -114,10 +136,14 @@ fn passive_page_read_revalidates_the_complete_original_set() {
         AdmissionIntent, AdmissionRequest, EffectiveFont, EvidenceKey, FontRole, OutputFormat,
         PageEvidence, PageKey, PageSet, RenderIdentity, sha256,
     };
+    use crate::contract::{
+        AdmissionLockWitness, AdmissionReservation, TextEvidence, coverage_commitment,
+    };
+    use uuid::Uuid;
 
     let attempt = "d19043aa-f860-4f66-95ff-8d15b3c074c2";
-    let staging = tempfile::tempdir().unwrap();
-    let destination = tempfile::tempdir().unwrap();
+    let staging = isolated();
+    let destination = isolated();
     let parent = Evidence::open_directory(destination.path()).unwrap();
     let work = Work::create(staging.path(), attempt).unwrap();
     let binding = crate::fault_controls::binding();
@@ -215,12 +241,66 @@ fn passive_page_read_revalidates_the_complete_original_set() {
     };
     pages.key.page_set_digest = page_manifest_digest(&pages);
     let sealed = Sealed::capture(&work).unwrap();
-    let encoded = serde_json::to_vec(&sealed.retain(&work, &parent).unwrap()).unwrap();
+    let commitment = coverage_commitment(&binding, &pages);
+    let encoded = serde_json::to_vec(&sealed.retain(&work, &parent, commitment).unwrap()).unwrap();
     drop(sealed);
     drop(work);
     staging.close().unwrap();
     let cold: Evidence = serde_json::from_slice(&encoded).unwrap();
     assert!(cold.validate(&parent, &binding, &pages).is_ok());
+    let reservation = AdmissionReservation {
+        request: AdmissionRequest {
+            operation_id: "original-request".into(),
+            binding: binding.clone(),
+            intent: AdmissionIntent::Start {},
+        },
+        requested_configuration: pages.render.configuration_digest.clone(),
+        attempt_id: attempt.into(),
+        first_snapshot: true,
+        store_witness: Uuid::new_v4(),
+        passage_commitment: None,
+        lock: AdmissionLockWitness {
+            file: ((1, 2), (1, 3)),
+            nonce: Uuid::new_v4(),
+        },
+    };
+    let confirmed = TextEvidence {
+        attempt_id: attempt.into(),
+        input_digest: binding.content_digest.clone(),
+        output_digest: pages.key.output_digest.clone(),
+        ordered_text_digest: sha256(&serde_json::to_vec(&[text]).unwrap()),
+        artifact_manifest_digest: pages.render.artifact_manifest_digest.clone(),
+        comparison_digest: pages.key.comparison_digest.clone(),
+        matches: true,
+    };
+    assert!(
+        cold.validate_result(&parent, &reservation, &confirmed, &pages)
+            .is_ok()
+    );
+    let mut crossed = reservation.clone();
+    crossed.request.operation_id = "another-request".into();
+    assert!(
+        cold.validate_result(&parent, &crossed, &confirmed, &pages)
+            .is_err()
+    );
+    let mut substituted = confirmed.clone();
+    substituted.ordered_text_digest = sha256(b"different order");
+    assert!(
+        cold.validate_result(&parent, &reservation, &substituted, &pages)
+            .is_err()
+    );
+    let mut other_coverage = pages.clone();
+    other_coverage.key.coverage_digest = sha256(b"coverage from another comparison");
+    assert!(other_coverage.valid());
+    assert_eq!(
+        page_manifest_digest(&other_coverage),
+        pages.key.page_set_digest
+    );
+    assert!(
+        cold.validate_result(&parent, &reservation, &confirmed, &other_coverage)
+            .is_err()
+    );
+    assert!(cold.page(&parent, &binding, &other_coverage, 1).is_none());
     assert_eq!(
         cold.page(&parent, &binding, &pages, 1),
         Some((image.to_vec(), text.into()))

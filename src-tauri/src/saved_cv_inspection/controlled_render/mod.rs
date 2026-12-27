@@ -769,7 +769,7 @@ struct Completed<'a> {
 }
 
 impl Worker<'_> {
-    fn execute(
+    fn execute<T>(
         &self,
         source: &Input<'_>,
         ordered: crate::ordered_content::OrderedDocument,
@@ -779,8 +779,8 @@ impl Worker<'_> {
             impl Fn() -> Result<(), Failure>,
             impl FnOnce() -> Option<VerifiedSavedVersion>,
         ),
-        deliver: impl FnOnce(Completed<'_>, &Publication<'_>) -> Result<PageSet, Failure>,
-    ) -> Result<PageSet, Failure> {
+        deliver: impl FnOnce(Completed<'_>, &Publication<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let WorkerSettings {
             configuration,
             stage_limits,
@@ -1047,6 +1047,17 @@ use crate::{
     campaign_materials::draft_order::saved_binding::{Lookup, required_passages::InspectionPassageEvidence},
 };
 
+use crate::saved_cv_inspection::native_custody::{LaunchConfiguration, PagePublication};
+
+// Created only after the ordered comparison, coverage proof, sealed move and
+// final ownership checks. It is consumed after the worker releases its handles.
+struct VerifiedHandoff {
+    text: TextEvidence,
+    pages: PageSet,
+    retained: RetainedEvidence,
+    deadline: Instant,
+}
+
 /// The admitted original's private publication owner. A call receives no
 /// persistent authority and must check the supplied fence at its write.
 type RecordedPublication<'a> = dyn FnOnce(
@@ -1064,6 +1075,7 @@ pub(crate) struct RecordedRendering<'a> {
     pub(crate) interrupted: &'a AtomicBool,
     pub(crate) current: &'a dyn Fn() -> bool,
     pub(crate) observer: Option<Observer<'a>>,
+    pub(crate) staging_directory: &'a File,
     pub(crate) attempt_directory: &'a File,
 }
 
@@ -1112,7 +1124,7 @@ impl RecordedRendering<'_> {
             interrupted: self.interrupted,
         };
         let reopened = RefCell::new(None);
-        worker.execute(
+        let ready = worker.execute(
             &source,
             ordered,
             Some(&passages.roles),
@@ -1133,7 +1145,10 @@ impl RecordedRendering<'_> {
             }),
             |Completed { text, pages, .. }, artifacts| {
                 let rendered = pages?;
-                if rendered.proof.is_none()
+                if !rendered
+                    .proof
+                    .as_ref()
+                    .is_some_and(|proof| proof.confirms(source.original.binding(), &rendered.pages))
                     || !text.matches
                     || !rendered.pages.text_matches
                     || !rendered.pages.coverage_complete
@@ -1158,7 +1173,17 @@ impl RecordedRendering<'_> {
                     .sealed
                     .as_ref()
                     .ok_or_else(Failure::custody)?
-                    .retain(artifacts.work, self.attempt_directory)?;
+                    .retain(
+                        artifacts.work,
+                        self.attempt_directory,
+                        coverage_commitment(source.original.binding(), &rendered.pages),
+                    )?;
+                retained.validate_result(
+                    self.attempt_directory,
+                    reservation,
+                    &text,
+                    &rendered.pages,
+                )?;
                 check_active(artifacts.deadline, self.interrupted)?;
                 artifacts
                     .pdf
@@ -1184,9 +1209,51 @@ impl RecordedRendering<'_> {
                 publish_once(&check, |current| {
                     publish(&text, &rendered.pages, &retained, current)
                 })?;
-                Ok(rendered.pages)
+                Ok(VerifiedHandoff {
+                    text,
+                    pages: rendered.pages,
+                    retained,
+                    deadline: artifacts.deadline,
+                })
             },
-        )
+        )?;
+        let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
+        let same_configuration = || {
+            current()
+                && self
+                    .artifacts
+                    .configuration()
+                    .is_ok_and(|value| value == configuration)
+                && current()
+        };
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() || !permit.current() || !same_configuration() {
+            return Err(Failure::custody());
+        }
+        let launch =
+            LaunchConfiguration::for_controlled_configuration(&configuration, &same_configuration);
+        let publication = PagePublication {
+            staging: self.staging_directory,
+            attempt: self.attempt_directory,
+            text: &ready.text,
+            pages: &ready.pages,
+            retained: &ready.retained,
+        };
+        permit
+            .commit_pages(
+                self.root,
+                self.lookup,
+                &launch,
+                publication,
+                &current,
+                &|_| {},
+            )
+            .map_err(|_| Failure::custody())?;
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() {
+            return Err(Failure::custody());
+        }
+        Ok(ready.pages)
     }
 }
 
