@@ -2417,10 +2417,10 @@ mod tests {
     use crate::fault_controls::*;
     use std::{
         io::{BufRead, BufReader},
-        process::{self, Command, Stdio},
+        process::{self, Child, Command, Stdio},
         sync::{Barrier, Condvar, Mutex, mpsc},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     const ARTIFACTS: Artifacts = Artifacts::AVAILABLE;
@@ -5798,28 +5798,319 @@ mod tests {
         }
     }
 
+    const POSITION_CAPTURED: &str = "position-check-captured";
+    const POSITION_READBACK: &str = "position-check-readback";
+    const POSITION_REPLAY: &str = "position-replay";
+    const POSITION_BRIDGE_READ: &str = "position-read";
+    const POSITION_OUTCOMES: [(&str, u32, u32); 3] = [
+        ("saved", 2, 2),
+        ("refused before publication", 1, 1),
+        ("unconfirmed after publication", 2, 2),
+    ];
+
+    fn write_position_record(marker: &str, payload: &impl Serialize) {
+        // Serial libtest can print the case name without a terminating newline.
+        println!("\n{marker} {}", serde_json::to_string(payload).unwrap());
+    }
+
+    fn position_record(line: &str) -> Option<(&str, &str)> {
+        let marker = line.split_whitespace().next()?;
+        if !matches!(
+            marker,
+            POSITION_CAPTURED | POSITION_READBACK | POSITION_REPLAY | POSITION_BRIDGE_READ
+        ) {
+            return None;
+        }
+        let rest = line.strip_prefix(marker)?;
+        Some((marker, rest.strip_prefix(' ').unwrap_or("")))
+    }
+
+    fn position_case_records<'a>(
+        output: &'a str,
+        expected: &[&str],
+    ) -> std::result::Result<Vec<&'a str>, String> {
+        let runs: Vec<_> = output
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("running "))
+            .collect();
+        let results: Vec<_> = output
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("test result:"))
+            .collect();
+        if runs.len() != 1
+            || runs[0].1 != "running 1 test"
+            || results.len() != 1
+            || !results[0]
+                .1
+                .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")
+            || runs[0].0 >= results[0].0
+        {
+            return Err(format!(
+                "expected one successful position test case: {output}"
+            ));
+        }
+        let records: Vec<_> = output
+            .lines()
+            .enumerate()
+            .filter_map(|(index, line)| position_record(line).map(|record| (index, record)))
+            .collect();
+        if records
+            .iter()
+            .any(|(index, _)| *index <= runs[0].0 || *index >= results[0].0)
+            || !records
+                .iter()
+                .map(|(_, (marker, _))| *marker)
+                .eq(expected.iter().copied())
+        {
+            return Err(format!(
+                "expected position records {expected:?} in order: {output}"
+            ));
+        }
+        Ok(records
+            .into_iter()
+            .map(|(_, (_, payload))| payload)
+            .collect())
+    }
+
+    fn position_payload<T: serde::de::DeserializeOwned>(
+        payload: &str,
+    ) -> std::result::Result<T, String> {
+        serde_json::from_str(payload)
+            .map_err(|error| format!("invalid position record: {error}: {payload}"))
+    }
+
+    struct HeldPositionReply {
+        child: Child,
+        lines: mpsc::Receiver<std::io::Result<String>>,
+        reader: Option<thread::JoinHandle<()>>,
+        output: String,
+    }
+
+    impl HeldPositionReply {
+        fn new(mut child: Child) -> Self {
+            let stdout = child.stdout.take().unwrap();
+            let (send, lines) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    if send.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                lines,
+                reader: Some(reader),
+                output: String::new(),
+            }
+        }
+
+        fn stop_and_reap(&mut self) -> std::io::Result<process::ExitStatus> {
+            drop(self.child.stdin.take());
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+            }
+            let status = self.child.wait();
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+            status
+        }
+
+        fn captured(&mut self, timeout: Duration) -> std::result::Result<(), String> {
+            let deadline = Instant::now() + timeout;
+            let result = loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Err("timed out waiting for the position snapshot".into());
+                }
+                let line = match self.lines.recv_timeout(remaining) {
+                    Ok(Ok(line)) => line,
+                    Ok(Err(error)) => break Err(format!("position child output failed: {error}")),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        break Err("timed out waiting for the position snapshot".into());
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break Err("position child exited without capturing a snapshot".into());
+                    }
+                };
+                self.output.push_str(&line);
+                self.output.push('\n');
+                if let Some((marker, payload)) = position_record(&line) {
+                    if marker != POSITION_CAPTURED {
+                        break Err(format!("unexpected position record before capture: {line}"));
+                    }
+                    break match position_payload::<u32>(payload) {
+                        Ok(pid) if pid == self.child.id() => Ok(()),
+                        _ => Err(format!(
+                            "invalid position capture from child {}: {line}",
+                            self.child.id()
+                        )),
+                    };
+                }
+            };
+            if let Err(reason) = result {
+                let status = self.stop_and_reap();
+                for line in self.lines.try_iter().flatten() {
+                    self.output.push_str(&line);
+                    self.output.push('\n');
+                }
+                return Err(format!(
+                    "{reason}; position child {} cleanup: {status:?}\n{}",
+                    self.child.id(),
+                    self.output
+                ));
+            }
+            Ok(())
+        }
+
+        fn release(mut self) -> AttemptReadback {
+            self.child.stdin.take().unwrap().write_all(&[1]).unwrap();
+            for line in &self.lines {
+                self.output.push_str(&line.unwrap());
+                self.output.push('\n');
+            }
+            assert!(self.child.wait().unwrap().success(), "{}", self.output);
+            let records =
+                position_case_records(&self.output, &[POSITION_CAPTURED, POSITION_READBACK])
+                    .unwrap();
+            let (pid, read): (u32, AttemptReadback) = position_payload(records[1]).unwrap();
+            assert_eq!(pid, self.child.id());
+            assert_ne!(pid, process::id());
+            read
+        }
+    }
+
+    impl Drop for HeldPositionReply {
+        fn drop(&mut self) {
+            let _ = self.stop_and_reap();
+        }
+    }
+
+    #[test]
+    fn position_child_records_require_one_executed_case_and_ordered_evidence() {
+        let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s";
+        let output = |records: &str| {
+            format!(
+                "running 1 test\ntest state::tests::reading_position ... {records}\nok\n{summary}\n"
+            )
+        };
+        let capture = format!("\n{POSITION_CAPTURED} 41");
+        let read = format!("\n{POSITION_READBACK} [41,{{}}]");
+        let expected = [POSITION_CAPTURED, POSITION_READBACK];
+        let valid_order = output(&format!("{capture}{read}"));
+        let records = position_case_records(&valid_order, &expected).unwrap();
+        assert_eq!(position_payload::<u32>(records[0]).unwrap(), 41);
+        assert!(position_payload::<(u32, AttemptReadback)>(records[1]).is_err());
+
+        for invalid in [
+            output(&read),
+            output(&capture),
+            output(&format!("{capture}{capture}{read}")),
+            output(&format!("{capture}{read}{read}")),
+            output(&format!("{read}{capture}")),
+            output(&format!("unrelated {POSITION_CAPTURED} 41{read}")),
+            output(&format!("{capture}\n{POSITION_REPLAY} []{read}")),
+            format!("{valid_order}{capture}\n"),
+        ] {
+            assert!(
+                position_case_records(&invalid, &expected).is_err(),
+                "{invalid}"
+            );
+        }
+        for malformed in ["", "41 trailing", "[41]"] {
+            let line = format!("{POSITION_CAPTURED} {malformed}");
+            let (_, payload) = position_record(&line).unwrap();
+            assert!(position_payload::<u32>(payload).is_err(), "{line}");
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::tests::no_position_case_selected",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let output = String::from_utf8(child.stdout).unwrap();
+        assert!(
+            output.lines().any(|line| line == "running 0 tests"),
+            "{output}"
+        );
+        assert!(position_case_records(&output, &[]).is_err());
+    }
+
+    #[test]
+    fn position_capture_without_readiness_reaps_the_waiting_child() {
+        const WAIT: &str = "KAREERO_TEST_POSITION_WAIT_WITHOUT_CAPTURE";
+        const TEST: &str =
+            "state::tests::position_capture_without_readiness_reaps_the_waiting_child";
+        if std::env::var_os(WAIT).is_some() {
+            println!("\nwaiting for position release without a snapshot");
+            std::io::stdout().flush().unwrap();
+            let _ = std::io::stdin().read_exact(&mut [0]);
+            return;
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(WAIT, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut held = HeldPositionReply::new(child);
+        let started = Instant::now();
+        let diagnostic = held.captured(Duration::from_secs(5)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(15));
+        assert!(
+            diagnostic.contains("timed out waiting for the position snapshot"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("waiting for position release without a snapshot"),
+            "{diagnostic}"
+        );
+        assert!(held.child.stdin.is_none());
+        assert!(held.child.try_wait().unwrap().is_some());
+        assert!(held.reader.is_none());
+    }
+
     #[test]
     fn deliberate_position_survives_cold_process_reopen_while_the_original_check_reply_is_held() {
         const DRIVER: &str = "KAREERO_TEST_POSITION_REPLAY";
         const PROFILE: &str = "KAREERO_TEST_POSITION_PROFILE";
         const CUSTODY: &str = "KAREERO_TEST_POSITION_CUSTODY";
         const HELD_REPLY: &str = "KAREERO_TEST_HOLD_POSITION_CHECK_REPLY";
-        const CAPTURED: &str = "position-check-captured";
-        const READBACK: &str = "position-check-readback ";
         const TEST: &str = "state::tests::deliberate_position_survives_cold_process_reopen_while_the_original_check_reply_is_held";
 
         // Run the replay and its child spawns away from the rest of the parallel store tests.
         if std::env::var_os(DRIVER).is_none() {
-            let result = Command::new(std::env::current_exe().unwrap())
+            let child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(DRIVER, "1")
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .unwrap();
+            let pid = child.id();
+            let result = child.wait_with_output().unwrap();
             assert!(result.status.success(), "{result:?}");
-            for line in String::from_utf8(result.stdout).unwrap().lines() {
-                if let Some(observation) = line.strip_prefix("position-replay ") {
-                    println!("{observation}");
-                }
+            let output = String::from_utf8(result.stdout).unwrap();
+            let records = position_case_records(&output, &[POSITION_REPLAY; 3]).unwrap();
+            for (record, (expected, page, revision)) in records.into_iter().zip(POSITION_OUTCOMES) {
+                let (actual, outcome, cold_page, cold_revision): (u32, String, u32, u32) =
+                    position_payload(record).unwrap();
+                assert_eq!(actual, pid);
+                assert_ne!(actual, process::id());
+                assert_eq!(
+                    (outcome.as_str(), cold_page, cold_revision),
+                    (expected, page, revision)
+                );
+                println!(
+                    "{outcome}: original reply page 1 revision 1; cold page {cold_page} revision {cold_revision} before and after the late reply"
+                );
             }
             return;
         }
@@ -5867,22 +6158,15 @@ mod tests {
             assert_eq!(snapshot(root), before);
             if hold_reply {
                 // Withhold delivery after Check has captured its snapshot and released the store.
-                println!("{CAPTURED}");
+                write_position_record(POSITION_CAPTURED, &process::id());
                 std::io::stdout().flush().unwrap();
                 std::io::stdin().read_exact(&mut [0]).unwrap();
             }
-            println!(
-                "{READBACK}{}",
-                serde_json::to_string(&(process::id(), read)).unwrap()
-            );
+            write_position_record(POSITION_READBACK, &(process::id(), read));
             return;
         }
 
-        for outcome in [
-            "saved",
-            "refused before publication",
-            "unconfirmed after publication",
-        ] {
+        for (outcome, _, _) in POSITION_OUTCOMES {
             let profile = Profile::new();
             let store = profile.store();
             let attempt = admitted(store.admit(&saved, &original, CONFIGURATION, &ARTIFACTS));
@@ -5898,6 +6182,7 @@ mod tests {
             let first = position(0);
             let next = position(1);
             let order = reserved_position(&store, &saved, &first, &original.operation_id, 0);
+            let first_visit_id = order.visit_id.clone();
             assert_eq!(
                 store.view_page(&saved, first.clone(), order.clone(), &artifacts),
                 PositionWrite::Saved {
@@ -5932,33 +6217,25 @@ mod tests {
                 }
                 command.spawn().unwrap()
             };
-            let decode = |output: &str| -> (u32, AttemptReadback) {
-                let line = output
-                    .lines()
-                    .find_map(|line| line.strip_prefix(READBACK))
-                    .unwrap_or_else(|| panic!("missing native position readback: {output}"));
-                serde_json::from_str(line).unwrap()
-            };
             let cold_read = || {
                 let child = spawn_read(false);
                 let pid = child.id();
                 let output = child.wait_with_output().unwrap();
                 assert!(output.status.success(), "{output:?}");
-                let (actual, read) = decode(std::str::from_utf8(&output.stdout).unwrap());
+                let records = position_case_records(
+                    std::str::from_utf8(&output.stdout).unwrap(),
+                    &[POSITION_READBACK],
+                )
+                .unwrap();
+                let (actual, read): (u32, AttemptReadback) = position_payload(records[0]).unwrap();
                 assert_eq!(actual, pid);
                 assert_ne!(actual, process::id());
                 read
             };
 
             let before = snapshot(profile.path());
-            let mut late = spawn_read(true);
-            let mut stdout = BufReader::new(late.stdout.take().unwrap());
-            assert!(
-                stdout
-                    .by_ref()
-                    .lines()
-                    .any(|line| line.unwrap() == CAPTURED)
-            );
+            let mut late = HeldPositionReply::new(spawn_read(true));
+            late.captured(Duration::from_secs(30)).unwrap();
             assert_eq!(snapshot(profile.path()), before);
             let order = reserved_position(&store, &saved, &next, &original.operation_id, 1);
             assert_eq!(order.revision, 2);
@@ -5989,18 +6266,14 @@ mod tests {
             let did_publish = outcome != "refused before publication";
             assert_eq!(published != reserved, did_publish);
             let first_cold = cold_read();
-            assert_eq!(late.try_wait().unwrap(), None);
+            assert_eq!(late.child.try_wait().unwrap(), None);
 
-            late.stdin.take().unwrap().write_all(&[1]).unwrap();
-            let mut output = String::new();
-            stdout.read_to_string(&mut output).unwrap();
-            assert!(late.wait().unwrap().success(), "{output}");
-            let (late_pid, old) = decode(&output);
-            assert_eq!(late_pid, late.id());
-            assert_ne!(late_pid, process::id());
+            let old = late.release();
             assert_eq!(old.position.as_ref(), Some(&first));
             assert_eq!(old.position_revision, 1);
+            assert_eq!(old.position_visit_id, first_visit_id);
             assert_eq!(old.request, original);
+            assert_eq!(old.attempt_id, attempt.attempt_id);
             assert_eq!(old.pages.as_ref(), Some(&pages));
             assert_eq!(old.settlement_revision, 0);
             assert!(old.checks.is_empty() && old.findings.is_empty() && old.decision.is_none());
@@ -6018,10 +6291,14 @@ mod tests {
             assert_eq!(counts(&store, &binding, &execution), (1, 1, 1, 1));
             assert_eq!(profile.reserved_entry(&binding), provider_entry);
             assert_eq!(profile.reservation_counts(), (1, 1));
-            println!(
-                "position-replay {outcome}: original reply page 1 revision 1; cold page {} revision {} before and after the late reply",
-                expected.position.unwrap().page.ordinal,
-                expected.position_revision
+            write_position_record(
+                POSITION_REPLAY,
+                &(
+                    process::id(),
+                    outcome,
+                    expected.position.unwrap().page.ordinal,
+                    expected.position_revision,
+                ),
             );
         }
     }
@@ -6156,7 +6433,16 @@ mod tests {
     #[test]
     fn reading_position_process_bridge() {
         use serde_json::{Value, json};
-        use std::{process::Child, time::Instant};
+
+        #[derive(Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct PositionBridgeRead {
+            pid: u32,
+            check: AdmissionReadback,
+            attempts: usize,
+            pending: Vec<PendingPosition>,
+            snapshot: Hash,
+        }
 
         fn send(path: &Path, value: &Value) {
             let temporary = path.with_extension("pending");
@@ -6224,13 +6510,13 @@ mod tests {
                 let record = durable.record(&binding).unwrap().unwrap();
                 let attempt = record.attempts.last().unwrap();
                 let result = store.check(&saved, &saved_check(&binding), &ARTIFACTS);
-                println!(
-                    "position-read {}",
-                    json!({
+                write_position_record(
+                    POSITION_BRIDGE_READ,
+                    &json!({
                         "pid": process::id(), "check": result, "attempts": record.attempts.len(),
                         "pending": attempt.pending_positions,
                         "snapshot": sha256(&fs::read(root.join(RECORD_FILE)).unwrap()),
-                    })
+                    }),
                 );
                 return;
             }
@@ -6384,12 +6670,11 @@ mod tests {
                     let output = child.wait_with_output().unwrap();
                     assert!(output.status.success(), "{output:?}");
                     let text = std::str::from_utf8(&output.stdout).unwrap();
-                    let line = text
-                        .lines()
-                        .find_map(|line| line.strip_prefix("position-read "))
-                        .unwrap();
-                    let mut result: Value = serde_json::from_str(line).unwrap();
-                    assert_eq!(result["pid"], pid);
+                    let records = position_case_records(text, &[POSITION_BRIDGE_READ]).unwrap();
+                    let result: PositionBridgeRead = position_payload(records[0]).unwrap();
+                    assert_eq!(result.pid, pid);
+                    assert_ne!(result.pid, process::id());
+                    let mut result = serde_json::to_value(result).unwrap();
                     result["exitCode"] = json!(output.status.code());
                     result
                 }

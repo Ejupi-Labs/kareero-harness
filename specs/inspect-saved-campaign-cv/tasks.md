@@ -81,3 +81,9 @@ T002–T005 can be authored in parallel from the written contract after T001, us
 - [ ] Cover actual decoded occurrences, retained groups, closed comparison responses, native command exposure and revalidation. Introduce only the portable content projection and its explicit passive command.
 - [ ] Cover receipt ownership and speech, presentation of selectable document text, failure, cancellation, focus, selection, stale response and return. Integrate the shared control without a second file-state authority.
 - [ ] Run the native, mounted, installed and cold comparisons on the exact combined candidate and review independent findings. Keep recorded inspection and wider platform acceptance open.
+
+## Check held page replies during T013
+
+- [ ] Review the [test-only scope](plan.md#keep-page-position-observations-separate-from-test-progress) and the [comparison](acceptance.md#hold-an-old-check-while-saving-a-page) against the original serial wait and successful parallel control before changing the test.
+- [ ] Make the child records unambiguous and bound the readiness wait. Cover failure and cleanup as well as both targets and the real Linux bridge.
+- [ ] Record the serial and parallel observations for all three outcomes, run the workspace and obtain independent review. This does not complete the installed checks.
