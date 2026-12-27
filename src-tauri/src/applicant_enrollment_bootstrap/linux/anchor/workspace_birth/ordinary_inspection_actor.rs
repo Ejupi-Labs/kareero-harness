@@ -437,6 +437,7 @@ fn exercise_recorded_render(
     let passages = permit.controlled_passages().ok().unwrap();
     let source = permit.controlled_source(root, original).ok().unwrap();
     let launches = Cell::new(0);
+    let handoffs = Cell::new(0);
     let publications = Cell::new(0);
     let cut = Cell::new(false);
     let active = Cell::new(true);
@@ -505,6 +506,7 @@ fn exercise_recorded_render(
         input,
         &passages,
         Box::new(|text, pages, fence| {
+            handoffs.set(handoffs.get() + 1);
             fence()?;
             assert_eq!(launches.get(), 1);
             assert!(text.matches && pages.text_matches && pages.coverage_complete);
@@ -537,6 +539,7 @@ fn exercise_recorded_render(
                 crate::contract::EndReason::CustodyUnconfirmed
             }
         );
+        assert_eq!(handoffs.get(), 0);
         assert_eq!(publications.get(), 0);
         assert_eq!(
             launches.get(),
@@ -546,6 +549,7 @@ fn exercise_recorded_render(
     }
     assert!(result.unwrap().coverage_complete);
     assert_eq!(launches.get(), 1);
+    assert_eq!(handoffs.get(), 1);
     assert_eq!(publications.get(), 1);
     println!("CONTROLLED RECORDED WORD COMPLETE");
 }
