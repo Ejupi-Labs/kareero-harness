@@ -46,6 +46,14 @@ EXTRA_FAILURES = {
     "today-linked-evidence-owner", "today-linked-evidence-state",
 }
 
+LOCAL_MANUAL_FAILURES = frozenset({
+    "today-manual-shelf-guidance-missing",
+    "today-manual-shelf-guidance-duplicate",
+    "today-manual-shelf-guidance-owner",
+    "today-manual-shelf-browser-exposed",
+    "today-manual-shelf-browser-early",
+})
+
 
 def visible(rows, phrase, role=None):
     return [row for row in rows if "VISIBLE" in row["states"]
@@ -144,17 +152,26 @@ def owning_paths(rows, browser, manual):
 
 
 
-def manual_guidance(rows, manual):
+def manual_guidance_issue(rows, manual):
     help_rows = visible(rows, MANUAL_BODY)
+    if not help_rows:
+        return "today-manual-shelf-guidance-missing"
     if len(help_rows) != 1:
-        return False
+        return "today-manual-shelf-guidance-duplicate"
     summary_path = indexed_path(manual)
     owner = summary_path[:-1]
     path = indexed_path(help_rows[0])
-    return (path is not None and len(path) > len(owner) and path[:len(owner)] == owner
+    if (path is not None and len(path) > len(owner) and path[:len(owner)] == owner
             and path[:len(summary_path)] != summary_path
             and all(sum(indexed_path(row) == path[:depth] for row in rows) == 1
-                    for depth in range(len(owner), len(path) + 1)))
+                    for depth in range(len(owner), len(path) + 1))):
+        return None
+    return "today-manual-shelf-guidance-owner"
+
+
+def manual_guidance(rows, manual):
+    return manual_guidance_issue(rows, manual) is None
+
 
 def evidence_binding(rows, browser, manual, stamp):
     owners = owning_paths(rows, browser, manual)
@@ -288,7 +305,7 @@ def wait_for_check(window, check, fallback):
         raise CheckFailure(issue or fallback) from None
 
 
-def reopen_original_listing(window, stamp):
+def reopen_original_listing(window, stamp, *, local_diagnostics=False):
     def initial_check(rows):
         if len(visible(rows, GOAL, "heading")) != 1 or visible(rows, OTHER_GOAL, "heading"):
             return "today-saved-shelves-goal"
@@ -335,10 +352,14 @@ def reopen_original_listing(window, stamp):
         browser, manual = pair
         if disclosure_state(rows, manual) != "open" or disclosure_state(rows, browser) != "closed":
             return "today-manual-shelf-state"
-        if (not manual_guidance(rows, manual)
-                or exposed_body(rows, browser) or early_listing(rows)):
+        issue = manual_guidance_issue(rows, manual)
+        if issue is None and exposed_body(rows, browser):
+            issue = "today-manual-shelf-browser-exposed"
+        if issue is None and early_listing(rows):
+            issue = "today-manual-shelf-browser-early"
+        if issue is not None and not local_diagnostics:
             return "today-manual-shelf-guidance"
-        return None
+        return issue
 
     wait_for_check(window, manual_check, "today-manual-shelf")
 

@@ -49,9 +49,17 @@ SHELF_FAILURES = {
     'today-saved-shelves-manual-summary': {'newer-goal-empty'},
     'today-saved-shelves-owner': {'newer-goal-empty'},
 }
+LOCAL_MANUAL_FAILURE_AT = {
+    'today-manual-shelf-guidance-missing': {'newer-goal-empty'},
+    'today-manual-shelf-guidance-duplicate': {'newer-goal-empty'},
+    'today-manual-shelf-guidance-owner': {'newer-goal-empty'},
+    'today-manual-shelf-browser-exposed': {'newer-goal-empty'},
+    'today-manual-shelf-browser-early': {'newer-goal-empty'},
+}
 COLD = {"first-window-closed", "second-window-closed", "third-window-closed", "fourth-window-closed"}
 FAILURE_AT = {
     **SHELF_FAILURES,
+    **LOCAL_MANUAL_FAILURE_AT,
     "account-preflight": {None}, "package-verification": {"ordinary-account"},
     "occupied-workspace": {"installed-package"},
     "local-listing-scope": {"fresh-goals-verified"},
@@ -160,7 +168,7 @@ def prove_return(desktop, home, workspace, receipt, journey):
             journey.later_goal_empty(window)
             steps.append("newer-goal-empty")
             journey.earlier_goal(window)
-            journey.reopen_original_listing(window, delivery.stamp)
+            journey.reopen_original_listing(window, delivery.stamp, local_diagnostics=True)
             steps.append("original-listing-reopened")
         require(len(set(desktop.past_processes)) == len(desktop.past_processes) == 4, "window-identity")
         verify_local_closed(workspace, goals, delivery, linked=True, expected=original)
@@ -172,7 +180,9 @@ def run_visit(args, pins, receipt):
     from installed_desktop_window import Desktop
     import today_journey as journey
 
-    require(set(SHELF_FAILURES) == journey.EXTRA_FAILURES and LOCAL_FAILURES <= FAILURE_AT.keys())
+    require(set(SHELF_FAILURES) == journey.EXTRA_FAILURES
+            and set(LOCAL_MANUAL_FAILURE_AT) == journey.LOCAL_MANUAL_FAILURES
+            and LOCAL_FAILURES <= FAILURE_AT.keys())
     steps = receipt["observations"]
     home = installed.account_preflight()
     steps.append("ordinary-account")
