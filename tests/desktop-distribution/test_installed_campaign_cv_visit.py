@@ -471,6 +471,10 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             'state-unavailable', 'defunct', 'unfocused', 'invisible', 'not-showing',
             'text-unavailable', 'wording', 'ancestry',
         ))
+        reasons.extend('event-timeout-' + terminal for terminal in (
+            'opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
+            'reader-confirmed-unfocused', 'reader-confirmed-focused',
+        ))
         guards = ('acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
                   'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
                   'extra-window-hidden', 'extra-window-showing')

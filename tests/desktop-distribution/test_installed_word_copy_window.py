@@ -1222,7 +1222,8 @@ class FirstWordCopyTreeControls(unittest.TestCase):
 
 
 class FirstReaderConfirmation(unittest.TestCase):
-    def visit(self, fault=None, *, structural=None, gains=(), timeout=None):
+    def visit(self, fault=None, *, structural=None, gains=(), timeout=None,
+              terminal=None, expected_terminal=None, terminal_reads=0):
         from contextlib import nullcontext
 
         packet = saved_cv_packet()
@@ -1272,6 +1273,12 @@ class FirstReaderConfirmation(unittest.TestCase):
 
         packet_tree = card(saved=True)
         packet_tree[-1]['states'].add('FOCUSED')
+        if terminal == 'stale-reader':
+            stale = reader(packet)
+            stale[0]['parent'] = stale[0]['actual_parent'] = 'member'
+            for item in stale:
+                item['states'].discard('FOCUSED')
+            packet_tree.extend(stale)
         first = project(packet_tree)
         journey.starting_document_path = actor.cv.campaign_document_path(first)
         original_path = journey.starting_document_path
@@ -1407,9 +1414,73 @@ class FirstReaderConfirmation(unittest.TestCase):
 
         def sleep(seconds):
             clock[0] += max(seconds, .001)
+            if fault == 'native-event-pending-at-timeout' and clock[0] >= 15:
+                def late_event():
+                    self.fail('The terminal timeout must not dispatch another event')
+                queued.append(late_event)
+
+        def terminal_snapshot():
+            self.assertEqual(registered, [], 'The original listener must have retired')
+            self.assertEqual(queued, [], 'An unexamined event is not a pure no-gain timeout')
+            log.append('read-terminal')
+            self.assertEqual(log.count('read-terminal'), 1)
+            if terminal == 'snapshot-error':
+                raise actor.WindowFailure('campaign-draft-tree-recheck')
+            content = card(saved=True)
+            content[-1]['states'].add('FOCUSED')
+            if terminal == 'crossed-packet':
+                content[2]['name'] = 'Packet version ' + 'c' * 64
+            if terminal in ('opener-only', 'crossed-packet'):
+                return project(content), viewport
+
+            # Readers in the packet retain the original document identity and
+            # their own heading and status, separately from the packet opener.
+            body = reader(packet)
+            body[0]['parent'] = body[0]['actual_parent'] = 'member'
+            heading = next(item for item in body if item['id'] == 'heading')
+            member = next(item for item in body if item['id'] == 'member')
+            status = next(item for item in body if item['id'] == 'confirmed')
+            for item in body:
+                item['states'].discard('FOCUSED')
+            content[-1]['states'].discard('FOCUSED')
+            if terminal == 'reader-confirmed-focused':
+                status['states'].add('FOCUSED')
+            else:
+                heading['states'].add('FOCUSED')
+            if terminal in ('reader-pending', 'reader-retry', 'reader-unavailable',
+                            'malformed-status', 'contradictory-status'):
+                body = [item for item in body if item['id'] != 'button']
+                status['name'] = {
+                    'reader-pending': 'Checking the original saved CV…',
+                    'reader-retry': 'To retry, choose Read saved CV.',
+                    'reader-unavailable': ('The workspace could not be checked. '
+                                           'Choose Read saved CV again or Back to packet.'),
+                    'malformed-status': 'Checking another saved CV…',
+                    'contradictory-status': 'Checking the original saved CV…',
+                }[terminal]
+                if terminal == 'reader-unavailable':
+                    body.append(row('retry', 'reader', 'push button', 'Read saved CV again'))
+                if terminal == 'contradictory-status':
+                    body.append(row('another-status', 'reader', 'paragraph', actor.CONFIRMED))
+            if terminal == 'crossed-file':
+                member['name'] = f'Another.docx · Version {FILE.version}'
+            if terminal == 'competing-reader':
+                body.extend([row('peer', 'card', 'section'),
+                             row('peer-heading', 'peer', 'heading', 'Original saved CV')])
+            if terminal == 'wrong-reader-slot':
+                body[0]['parent'] = body[0]['actual_parent'] = 'card'
+            if terminal == 'foreign-owner':
+                for item in body:
+                    item['pid'] = 999
+            if terminal == 'unavailable-status':
+                status['states'].discard('SHOWING')
+            return project(content + body, 'replacement-document'
+                           if terminal == 'changed-document' else 'document'), viewport
 
         def snapshot(**_):
             step = phase[0]
+            if step == 'confirmation' and terminal is not None:
+                return terminal_snapshot()
             log.append('read-' + step)
             if step == 'packet':
                 return first, viewport
@@ -1431,7 +1502,7 @@ class FirstReaderConfirmation(unittest.TestCase):
             if (value, phase[0]) == ('Return', 'packet'):
                 log.append('reader-return')
                 phase[0] = 'confirmation'
-                if fault in ('absent', 'stale', 'timeout-and-teardown'):
+                if fault in ('absent', 'stale', 'timeout-and-teardown', 'native-event-pending-at-timeout'):
                     return
                 project(reader(packet))
                 if timeout == 'dispatch':
@@ -1565,6 +1636,8 @@ class FirstReaderConfirmation(unittest.TestCase):
         }.get(fault)
         if timeout:
             detail = 'evidence' if timeout == 'malformed' else 'event-timeout-' + timeout
+        if expected_terminal is not None:
+            detail = 'event-timeout-' + expected_terminal
         if fault and fault.startswith('document-'):
             detail = fault
         if visibility:
@@ -1588,6 +1661,10 @@ class FirstReaderConfirmation(unittest.TestCase):
               refusal):
             actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
         self.assertEqual(registered, [])
+        if terminal is not None:
+            self.assertEqual(log.count('read-terminal'), terminal_reads)
+            if terminal_reads:
+                self.assertLess(log.index('deregister'), log.index('read-terminal'))
         if timeout:
             self.assertEqual(log.count('reader-return'), 1)
             self.assertEqual(log.count('register'), 1)
@@ -1684,6 +1761,28 @@ class FirstReaderConfirmation(unittest.TestCase):
         ):
             with self.subTest(timeout=timeout, gains=gains):
                 self.visit(gains=gains, timeout=timeout)
+
+    def test_pure_no_gain_samples_one_terminal_surface_after_retirement(self):
+        for terminal in ('opener-only', 'reader-pending', 'reader-retry', 'reader-unavailable',
+                         'reader-confirmed-unfocused', 'reader-confirmed-focused'):
+            with self.subTest(terminal=terminal):
+                self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
+                           expected_terminal=terminal, terminal_reads=1)
+
+    def test_terminal_snapshot_must_qualify_the_original_packet_document_and_unique_status(self):
+        for terminal in ('changed-document', 'foreign-owner', 'crossed-packet', 'crossed-file',
+                         'competing-reader', 'stale-reader', 'wrong-reader-slot', 'malformed-status',
+                         'contradictory-status', 'unavailable-status', 'snapshot-error'):
+            with self.subTest(terminal=terminal):
+                self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
+                           terminal_reads=1)
+
+    def test_queue_and_failed_teardown_never_authorize_a_terminal_snapshot(self):
+        self.visit(timeout='queued', gains=('queued',), terminal='reader-confirmed-focused')
+        self.visit(fault='timeout-and-teardown', timeout='no-gain',
+                   terminal='reader-confirmed-focused')
+        self.visit(fault='native-event-pending-at-timeout', timeout='no-gain',
+                   terminal='reader-confirmed-focused')
 
     def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
         self.visit()
