@@ -1,12 +1,14 @@
 """Physical input and read-only accessibility observation of an installed Linux window."""
 
 from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import time
+from typing import NamedTuple
 
 import pyatspi
 from gi.repository import GLib
@@ -73,6 +75,196 @@ def descendants_gone(observed):
         except FileNotFoundError:
             pass
     return True
+
+
+class ProcessRecord(NamedTuple):
+    pid: int
+    generation: str
+    uid: int
+    parent: int
+    group: int
+    session: int
+    state: str
+
+
+def arm_child_subreaper():
+    libc = ctypes.CDLL(None, use_errno=True)
+    enabled = ctypes.c_int()
+    require(libc.prctl(36, 1, 0, 0, 0) == 0
+            and libc.prctl(37, ctypes.byref(enabled), 0, 0, 0) == 0
+            and enabled.value == 1, "session-start")
+
+
+def process_record(pid):
+    path = Path("/proc") / str(pid)
+    try:
+        directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            def read(name, limit):
+                fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=directory)
+                with os.fdopen(fd, "rb") as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("process record")
+                return data
+
+            stat = read("stat", 8192)
+            fields = stat.rsplit(b")", 1)[1].split()
+            owner = re.findall(rb"^Uid:[ 	]+([0-9]+)[ 	]+([0-9]+)[ 	]+([0-9]+)[ 	]+([0-9]+)$",
+                               read("status", 65_536), flags=re.MULTILINE)
+            if (not stat.startswith(str(pid).encode("ascii") + b" (")
+                    or len(fields) < 20 or not fields[19].isdigit() or len(owner) != 1):
+                raise ValueError("process record")
+            # Refuse mixed or changed credentials rather than inferring them
+            # from an executable name or the ownership of a proc directory.
+            uid = int(owner[0][1])
+            if any(int(value) != uid for value in owner[0]):
+                raise ValueError("process owner")
+            opened = os.fstat(directory)
+            named = path.stat()
+            if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+                raise ValueError("process generation")
+            return ProcessRecord(pid, fields[19].decode("ascii"), uid, int(fields[1]),
+                                 int(fields[2]), int(fields[3]), fields[0].decode("ascii"))
+        finally:
+            os.close(directory)
+    except FileNotFoundError:
+        # A nondirect process may finish during a read. A missing proc field
+        # while its original PID is still named cannot count as absence.
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return None
+        raise ValueError("process record") from None
+
+
+def retirement_children(pid):
+    process = Path("/proc") / str(pid)
+    children = set()
+    try:
+        for thread in (process / "task").iterdir():
+            if not thread.name.isdecimal():
+                continue
+            try:
+                with (thread / "children").open("rb") as stream:
+                    data = stream.read(32_769)
+            except FileNotFoundError:
+                # A retired thread can race its directory entry. A named
+                # thread with unreadable child evidence remains unqualified.
+                try:
+                    thread.stat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("process children") from None
+            if len(data) > 32_768 or any(not item.isdigit() or int(item) <= 1 for item in data.split()):
+                raise ValueError("process children")
+            children.update(map(int, data.split()))
+            if len(children) > 2048:
+                raise ValueError("process children")
+    except FileNotFoundError:
+        if pid != os.getpid():
+            try:
+                process.stat()
+            except FileNotFoundError:
+                return children
+        raise ValueError("process children") from None
+    return children
+
+
+def retirement_exclusions():
+    try:
+        own_pid = os.getpid()
+        result = {}
+        for pid in retirement_children(own_pid):
+            row = process_record(pid)
+            if row:
+                require(row.parent == own_pid, "window-identity")
+                result[pid] = row.generation
+        return result
+    except (OSError, ValueError, IndexError):
+        raise CheckFailure("window-identity") from None
+
+
+class WindowRetirement:
+    reason = "window-close-descendants"
+
+    def __init__(self, leader, exclusions):
+        require(leader is not None and leader.group == leader.session == leader.pid
+                and leader.uid == os.geteuid() and leader.parent == os.getpid(), "window-identity")
+        self.leader = leader
+        self.exclusions = dict(exclusions)
+        self.tracked = {}
+
+    def observe(self):
+        """Keep exact generations reached through still-live app ancestry."""
+        try:
+            root = process_record(self.leader.pid)
+            require(root is not None and root[:6] == self.leader[:6] and root.state != "Z", self.reason)
+            frontier = [root]
+            seen = {root.pid}
+            while frontier:
+                parent = frontier.pop()
+                for pid in sorted(retirement_children(parent.pid)):
+                    child = process_record(pid)
+                    if child is None or child.parent != parent.pid:
+                        continue
+                    require(pid not in seen and len(seen) < 2048 and pid not in self.exclusions
+                            and child.uid == root.uid, self.reason)
+                    prior = self.tracked.setdefault(pid, child.generation)
+                    require(prior == child.generation, self.reason)
+                    seen.add(pid)
+                    frontier.append(child)
+                survivor = process_record(parent.pid)
+                require(survivor is None or survivor.generation == parent.generation, self.reason)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(self.reason) from None
+
+    def sweep(self, deadline):
+        """Reap only known exited children already adopted by this reader."""
+        try:
+            return self._sweep(deadline)
+        except (OSError, ValueError, IndexError):
+            raise CheckFailure(self.reason) from None
+
+    def _sweep(self, deadline):
+        own_pid = os.getpid()
+        require(self.leader.parent == own_pid and self.leader.uid == os.geteuid()
+                and process_record(self.leader.pid) is None, self.reason)
+        adopted = retirement_children(own_pid)
+        pending = []
+        for pid in sorted(adopted | self.tracked.keys()):
+            row = process_record(pid)
+            if row is None:
+                continue
+            if pid in self.exclusions:
+                require(pid not in self.tracked and row.generation == self.exclusions[pid]
+                        and row.parent == own_pid, self.reason)
+                continue
+            require(row.uid == self.leader.uid, self.reason)
+            if pid in adopted:
+                require(row.parent == own_pid and
+                        (pid in self.tracked or (row.group, row.session) == (self.leader.group, self.leader.session)),
+                        self.reason)
+                self.tracked.setdefault(pid, row.generation)
+            require(self.tracked.get(pid) == row.generation, self.reason)
+            pending.append((row, pid in adopted))
+
+        remaining = False
+        for row, is_adopted in pending:
+            if not is_adopted or row.state != "Z" or time.monotonic() >= deadline:
+                remaining = True
+                continue
+            # The direct child's zombie cannot recycle its PID while it is
+            # still ours to wait for. Recheck that exact record immediately
+            # before using it, and reject an unconfirmed wait or successor.
+            require(process_record(row.pid) == row, self.reason)
+            if time.monotonic() >= deadline:
+                remaining = True
+                continue
+            waited, status = os.waitpid(row.pid, os.WNOHANG)
+            require(waited == row.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status))
+                    and process_record(row.pid) is None, self.reason)
+        return not remaining
 
 
 def get_text(node, *, writing=False):
@@ -350,6 +542,8 @@ class Desktop:
     @contextmanager
     def launch(self):
         require(self.launcher.resolve(strict=True) == self.image and sha(self.image.read_bytes()) == self.digest, "window-identity")
+        arm_child_subreaper()
+        exclusions = retirement_exclusions()
         process = subprocess.Popen([self.launcher], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         app = None
         try:
@@ -357,6 +551,12 @@ class Desktop:
             require((process.pid, generation) not in self.past_processes, "window-identity")
             self.past_processes.add((process.pid, generation))
             app = Window(process, generation, self.image, self.digest)
+            try:
+                leader = process_record(process.pid)
+            except (OSError, ValueError, IndexError):
+                raise CheckFailure("window-identity") from None
+            require(leader is not None and leader.generation == generation, "window-identity")
+            app.retirement = WindowRetirement(leader, exclusions)
             app.ready()
             yield app
             require(app.closed, "window-close-unclosed")
@@ -371,6 +571,7 @@ class Window:
         self.window = None
         self.viewport = None
         self.descendants = set()
+        self.retirement = None
         self.closed = False
         self._reviewed_direction = None
 
@@ -401,7 +602,7 @@ class Window:
                     else:
                         raise CheckFailure("window-identity")
                     self.wait(lambda tree: bool(controls(tree, "Today", BUTTONS)), "accessibility-unavailable", seconds=25)
-                    self.descendants.update(owned_descendants(self.process.pid))
+                    self.observe_retirement()
                     rect = self.client()
                     require(rect[2] >= 600 and rect[3] >= 480, "window-identity")
                     self.viewport = {"width": rect[2], "height": rect[3]}
@@ -668,9 +869,15 @@ class Window:
         self.texts("The original change was saved.", "Current", direction, "Italian")
         self.read_direction(direction, expected_time)
 
+    def observe_retirement(self):
+        if self.retirement is None:
+            self.descendants.update(owned_descendants(self.process.pid))
+        else:
+            self.retirement.observe()
+
     def close(self):
         require(not self.closed, "window-close-already-closed")
-        self.descendants.update(owned_descendants(self.process.pid))
+        self.observe_retirement()
         self.key("Alt+F4")
         try:
             status = self.process.wait(timeout=18)
@@ -687,14 +894,29 @@ class Window:
                 raise CheckFailure("window-close-group") from None
 
         def original_descendants_gone():
+            if self.retirement is not None:
+                return self.retirement.sweep(deadline)
             try:
                 return descendants_gone(self.descendants)
             except (OSError, IndexError, ValueError):
                 raise CheckFailure("window-close-descendants") from None
 
         deadline = time.monotonic() + 8
-        while (not original_group_gone() or not original_descendants_gone()) and time.monotonic() < deadline:
-            time.sleep(0.1)
+        if self.retirement is None:
+            while (not original_group_gone() or not original_descendants_gone()) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        else:
+            # Always allow the adopted-child sweep even while that child
+            # still keeps the original process group present.
+            while True:
+                descendants_retired = original_descendants_gone()
+                group_retired = original_group_gone()
+                if group_retired and descendants_retired:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CheckFailure("window-close-descendants" if group_retired else "window-close-group")
+                time.sleep(min(0.1, remaining))
         require(original_group_gone(), "window-close-group")
         require(original_descendants_gone(), "window-close-descendants")
         try:
