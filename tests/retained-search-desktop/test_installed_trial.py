@@ -92,6 +92,27 @@ class TrialControls(unittest.TestCase):
                         "reason": reason if accepted else "driver",
                     })
 
+    def test_kept_result_reasons_remain_scoped_in_inner_and_outer_receipts(self):
+        from controlled_build import TrialFailure, read_result
+
+        known = ("kept-first-heading-no-match", "kept-open-reach", "kept-opened-source-ambiguous",
+                 "kept-save-reference-unavailable", "kept-keep-recheck", "kept-references-repeated")
+        for origin in ("opportunities", "agent"):
+            for phase in ("preview", "kept", "forgotten", "acknowledged"):
+                for reason in (*known, "kept-opened-source-content", "kept-invented-unavailable"):
+                    with self.subTest(origin=origin, phase=phase, reason=reason):
+                        accepted = phase == "kept" and reason in known
+                        self.assertEqual(trial.accepts_failure(phase, reason, origin=origin), accepted)
+                        self.assertFalse(trial.accepts_failure(phase, reason, origin="unknown"))
+                        raw = json.dumps({"outcome": "INCOMPLETE", "origin": origin, "phase": phase,
+                                          "reason": reason}).encode() + b"\n"
+                        with self.assertRaises(TrialFailure) as failure:
+                            read_result(raw, origin, 1)
+                        self.assertEqual(failure.exception.args, (phase, reason) if accepted else ("unconfirmed",))
+                        with self.assertRaises(TrialFailure) as crossed:
+                            read_result(raw, "agent" if origin == "opportunities" else "opportunities", 1)
+                        self.assertEqual(crossed.exception.args, ("unconfirmed",))
+
     def test_origin_diagnostics_require_the_entry_that_can_run_the_checkpoint(self):
         from controlled_build import TrialFailure, read_result
         from installed_session import _step

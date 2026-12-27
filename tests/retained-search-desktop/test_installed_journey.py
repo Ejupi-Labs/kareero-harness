@@ -235,5 +235,66 @@ class InstalledJourneyTests(unittest.TestCase):
             self.assertEqual(window.events, [])
 
 
+
+class KeptResultRefusals(unittest.TestCase):
+    checkpoints = (
+        "kept-first-heading", "kept-first-match", "kept-first-source", "kept-first-continuation",
+        "kept-open", "kept-opened-heading", "kept-opened-match", "kept-opened-source", "kept-opened-continuation",
+        "kept-save", "kept-save-reference", "kept-keep", "kept-keep-reference",
+    )
+
+    def test_exact_input_prefix_stops_at_each_kept_result_checkpoint(self):
+        for origin in ("opportunities", "agent"):
+            previous = cut("preview", origin)
+            baseline = KeyboardWindow()
+            self.assertEqual(run_visit(baseline, "kept", origin, previous), (SAVED, SOURCE))
+            start = next(index for index, event in enumerate(baseline.events)
+                         if event[0] == "return" and event[1].name == "Search with Panta") + 1
+            targets = [(index, event) for index, event in enumerate(baseline.events[start:], start)
+                       if event[0] in ("read", "focused")]
+            self.assertEqual(len(targets), len(self.checkpoints))
+            for task, (index, event) in zip(self.checkpoints, targets, strict=True):
+                details = ("no-match", "ambiguous", "unavailable") if event[0] == "read" else ("reach", "recheck")
+                for detail in details:
+                    with self.subTest(origin=origin, task=task, detail=detail):
+                        failure = journey_protocol.KeyboardFailure(
+                            "observation" if event[0] == "read" else "control", detail)
+                        window = KeyboardWindow()
+
+                        def stop(target, focused):
+                            if len(window.events) == index + 1:
+                                self.assertEqual(target, event[1])
+                                raise failure
+                            return False
+
+                        window.reject = stop
+                        with self.assertRaises(JourneyFailure) as seen:
+                            run_visit(window, "kept", origin, previous)
+                        self.assertEqual(seen.exception.reason, f"{task}-{detail}")
+                        self.assertEqual(window.events, baseline.events[:index + 1])
+                        self.assertEqual(window.events.count(("start-confirmation",)), 1)
+
+    def test_each_local_reference_requires_its_own_exact_distinct_result(self):
+        class References(KeyboardWindow):
+            def observe(self, target, *, require_focus=False):
+                value = super().observe(target, require_focus=require_focus)
+                if value.startswith("Saved with this goal.") and damage == "missing":
+                    return "Saved with this goal."
+                if value.startswith("Kept in Sources") and damage == "repeated":
+                    return value.replace(SOURCE, SAVED)
+                return value
+
+        for origin in ("opportunities", "agent"):
+            for damage, reason in (("missing", "kept-save-reference-unavailable"),
+                                   ("repeated", "kept-references-repeated")):
+                with self.subTest(origin=origin, damage=damage):
+                    window = References()
+                    with self.assertRaises(JourneyFailure) as seen:
+                        run_visit(window, "kept", origin, cut("preview", origin))
+                    self.assertEqual(seen.exception.reason, reason)
+                    self.assertEqual(window.events.count(("start-confirmation",)), 1)
+                    self.assertEqual(any("Keep source to verify" in name for name in window.returns()),
+                                     damage == "repeated")
+
 if __name__ == "__main__":
     unittest.main()
