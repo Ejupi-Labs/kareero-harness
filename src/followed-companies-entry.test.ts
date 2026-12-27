@@ -4359,3 +4359,53 @@ it('does not request priorities while an unsaved private note still needs a deci
   pressPrivateNote('Keep editing');
   expect(field.value).toBe('Local unsaved words');
 });
+
+it('opens comparison after Agent returns through a fresh Direct child and guards external departure', async () => {
+  let goalOpens = 0;
+  const priorities = vi.fn<Invoke>().mockResolvedValue(emptyPriorityView);
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: ++goalOpens === 1 ? id(2) : id(4) };
+    if (command === 'enter_person_agent') return { entry: id(3), session: agent };
+    if (command === 'leave_saved_goal_entry') return null;
+    if (command === 'enter_followed_companies') return id(5);
+    if (command === 'return_from_followed_companies') return id(6);
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    throw new Error('Unexpected navigation command');
+  });
+  await openSavedGoal(call, false, false, undefined, priorities);
+  action('open-agent').click();
+  const backToGoal = await vi.waitFor(() => companyButton('Back to goal'));
+  expect(root.querySelector('[data-company-action="open-priorities"]')).toBeNull();
+  expect(priorities).not.toHaveBeenCalled();
+  backToGoal.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(action('open-agent')));
+  action('open-followed-companies').click();
+  const row = await vi.waitFor(() => {
+    const button = root.querySelector<HTMLButtonElement>('[data-company-row]');
+    expect(button).toBeTruthy();
+    return button!;
+  });
+  row.click();
+  const opener = await vi.waitFor(() => companyButton('Priorities for this goal'));
+  const scroll = document.scrollingElement ?? document.documentElement;
+  scroll.scrollTop = 42;
+  opener.click();
+  await vi.waitFor(() => expect(priorities).toHaveBeenCalledWith('visit_company_priorities', {
+    request: { operation: 'read', entry: id(5), evidence: beforeOfficialCheck.evidence },
+  }));
+  const set = await vi.waitFor(() => companyButton('Set priorities'));
+  set.click();
+  const draft = companyField<HTMLInputElement>('Priority 1 wording', 'Stable hours');
+  action('back-from-followed-companies').click();
+  expect(call.mock.calls.some(([command]) => command === 'return_from_followed_companies')).toBe(false);
+  companyButton('Keep editing').click();
+  expect(draft.isConnected && draft.value === 'Stable hours').toBe(true);
+  companyButton('Back to company').click();
+  companyButton('Discard changes').click();
+  expect(document.activeElement).toBe(opener);
+  expect(scroll.scrollTop).toBe(42);
+  expect(priorities).toHaveBeenCalledTimes(1);
+  action('back-from-followed-companies').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('return_from_followed_companies', entryInput(id(5))));
+});
