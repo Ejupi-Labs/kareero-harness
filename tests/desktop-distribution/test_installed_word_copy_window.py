@@ -1235,6 +1235,13 @@ class FirstReaderConfirmation(unittest.TestCase):
         phase = ['packet']
         native = {}
         focus_event = 'object:state-changed:focused'
+        registration_changes = ('register-focus', 'register-name', 'register-role',
+                                'register-identity', 'register-disabled')
+        ownership_cutoffs = {
+            'return-ownership-timeout': 'packet',
+            'tab-ownership-timeout': 'confirmation',
+            'details-ownership-timeout': 'navigation',
+        }
 
         def project(content):
             tree = [row('application', None, 'application'),
@@ -1286,6 +1293,26 @@ class FirstReaderConfirmation(unittest.TestCase):
                 if fault == 'stale':
                     project(reader(packet))
                     queued.append(lambda: emit(native['confirmed']))
+                if fault in registration_changes:
+                    def replace_during_drain():
+                        log.append('changed-during-registration')
+                        changed = card(saved=True)
+                        action = changed[-1]
+                        action['states'].add('FOCUSED')
+                        if fault == 'register-focus':
+                            action['states'].discard('FOCUSED')
+                            changed[1]['states'].add('FOCUSED')
+                        elif fault == 'register-name':
+                            action['name'] += ' changed'
+                        elif fault == 'register-role':
+                            action['role'] = action['native_role'] = 'heading'
+                        elif fault == 'register-identity':
+                            action['id'] = 'another-native-button'
+                        elif fault == 'register-disabled':
+                            action['states'].discard('ENABLED')
+                        project(changed)
+
+                    queued.append(replace_during_drain)
                 return True
 
             def deregister(kind):
@@ -1358,8 +1385,18 @@ class FirstReaderConfirmation(unittest.TestCase):
                 self.assertEqual((value, phase[0]), ('Return', 'expanded'))
                 log.append('copy-return')
 
+        def keyboard_command(*args, reason):
+            if args == ('xdotool', 'getwindowfocus'):
+                log.append('ownership-' + phase[0])
+                if ownership_cutoffs.get(fault) == phase[0]:
+                    clock[0] = 15.0
+                return '2\n'
+            self.assertEqual(args[:3], ('xdotool', 'key', '--clearmodifiers'))
+            self.assertEqual(reason, 'campaign-input')
+            key(args[3])
+            return ''
+
         app.snapshot.side_effect = snapshot
-        journey.key = Mock(side_effect=key)
         detail = {
             'setup': 'setup', 'absent': 'event-timeout', 'stale': 'event-timeout',
             'timeout-and-teardown': 'event-timeout', 'unrelated': 'event-timeout',
@@ -1367,14 +1404,34 @@ class FirstReaderConfirmation(unittest.TestCase):
             'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
             'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
         }.get(fault)
+        if fault in registration_changes:
+            detail = 'evidence'
+        if fault in ownership_cutoffs:
+            detail = 'read-timeout'
         refusal = self.assertRaisesRegex(actor.WindowFailure, '^word-copy-confirm-' + detail + '$') if detail else nullcontext()
         with (patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
               patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
+              patch.object(actor.cv, 'command', side_effect=keyboard_command),
               patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]),
               patch.object(actor.time, 'sleep', side_effect=sleep),
               refusal):
             actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
         self.assertEqual(registered, [])
+        if fault in registration_changes:
+            self.assertIn('changed-during-registration', log)
+            self.assertIn('deregister', log)
+            self.assertNotIn('reader-return', log)
+            self.assertNotIn('read-confirmation', log)
+            return
+        if fault in ownership_cutoffs:
+            boundary = ownership_cutoffs[fault]
+            self.assertIn('ownership-' + boundary, log)
+            dispatched = [step for step in log if step in ('reader-return', 'details-tab', 'details-return', 'copy-return')]
+            required_prefix = {
+                'packet': [], 'confirmation': ['reader-return'], 'navigation': ['reader-return', 'details-tab'],
+            }
+            self.assertEqual(dispatched, required_prefix[boundary])
+            return
         self.assertEqual(log.count('reader-return'), 0 if fault == 'setup' else 1)
         if fault:
             self.assertNotIn('details-return', log)
@@ -1399,5 +1456,16 @@ class FirstReaderConfirmation(unittest.TestCase):
         for fault in ('setup', 'absent', 'stale', 'timeout-and-teardown', 'unrelated', 'owner', 'document',
                       'hidden', 'defunct', 'wrong-status', 'read-timeout', 'teardown',
                       'relations', 'recheck', 'navigation'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+
+    def test_listener_setup_cannot_leave_a_changed_reader_button_authorized(self):
+        for fault in ('register-focus', 'register-name', 'register-role', 'register-identity', 'register-disabled'):
+            with self.subTest(fault=fault):
+                self.visit(fault)
+
+    def test_original_deadline_applies_after_keyboard_ownership_before_each_guarded_key(self):
+        for fault in ('return-ownership-timeout', 'tab-ownership-timeout', 'details-ownership-timeout'):
             with self.subTest(fault=fault):
                 self.visit(fault)
