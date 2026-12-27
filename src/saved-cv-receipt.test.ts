@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto';
+import { createRecordedSavedPages, type RecordedSavedPagesQuery } from '../tests/retained-cv/recorded-saved-pages';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
 import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
@@ -5075,6 +5077,60 @@ it.each(contexts)('views saved pages from the confirmed %s Word receipt and retu
   expect(call.mock.calls.slice(before)).toEqual([]);
   await click(draft);
   await vi.waitFor(() => expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy());
+});
+
+it.each(['draft_receipt', 'history'] as const)('opens real selected-page transport from the exact %s', async entry => {
+  settleSyntheticPageImage();
+  const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  const text = ['Synthetic original — inventory', 'Earlier exact words e\u0301'];
+  const manifest = 'c'.repeat(64), reservationDigest = 'b'.repeat(64);
+  const transport = vi.fn(async (query: RecordedSavedPagesQuery, _signal: AbortSignal) => {
+    const { reference, binding } = query;
+    const { attempt, pages } = savedPageFixture(binding);
+    const effectiveFonts = (['regular', 'bold'] as const).map((role, faceIndex) =>
+      ({ role, faceIndex, face: { ...pages.render.renderer, name: 'Synthetic ' + role } }));
+    const proof = { ...pages, pages: pages.pages.map(({ width, height, key }) => ({
+      width, height, key: { ...key, imageDigest: sha256(Buffer.from(png.split(',')[1], 'base64')),
+        textDigest: sha256(text[key.ordinal - 1]) },
+    })), render: { ...pages.render, effectiveFonts, artifactManifestDigest: manifest } };
+    const textEvidence = { ...attempt.textEvidence, artifactManifestDigest: manifest, orderedTextDigest: sha256(JSON.stringify(text)) };
+    if (query.kind === 'metadata') return { reference, binding, request: attempt.request, attemptId: attempt.attemptId,
+      requestedConfiguration: attempt.requestedConfiguration, reservationDigest, textEvidence, pages: proof };
+    const page = proof.pages[query.page.ordinal - 1];
+    return { reference, binding, reservationDigest, page: { ...page, evidence: proof.key, imageData: png, text: text[page.key.ordinal - 1] } };
+  });
+  const reader = createRecordedSavedPages(transport);
+  let host: HTMLElement;
+  let call: ReturnType<typeof inspectionReceipt>['call'];
+  let reference: unknown;
+  if (entry === 'history') {
+    const view = historyDraftJourney('Panta', false, false, reader);
+    await view.inspectEarlier();
+    ({ host, call } = view);
+    reference = { kind: 'history', goalId, operation: view.earlier.operation, document: view.earlier.document };
+  } else {
+    const view = inspectionReceipt('Campaign', 'draft_receipt', async () => { throw Error('Unexpected native operation'); }, { readSavedPages: reader });
+    ({ host, call, reference } = view);
+    await click(view.receipt.action);
+  }
+  expect(transport).not.toHaveBeenCalled();
+  const original = button(host, viewSavedPages)!;
+  const before = call.mock.calls.length;
+  await click(original);
+  const pages = () => document.querySelector<HTMLElement>('.saved-cv-pages')!;
+  await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(text[0]));
+  await click(button(pages(), 'Zoom in'));
+  expect(pages().querySelector('img')?.style.width).toBe('125%');
+  await click(button(pages(), 'Next page'));
+  await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(text[1]));
+  expect(transport.mock.calls.map(([query]) => query.kind === 'metadata' ? query.kind : query.page.ordinal))
+    .toEqual(['metadata', 'metadata', 1, 'metadata', 2, 'metadata']);
+  expect(transport.mock.calls.every(([query]) => JSON.stringify(query.reference) === JSON.stringify(reference))).toBe(true);
+  expect(pages().textContent).not.toMatch(/Start inspection|Save position|Record.*review/);
+  await click(button(pages(), returnToSavedFile));
+  expect(document.activeElement).toBe(original);
+  expect(transport.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+  expect(call.mock.calls.slice(before)).toEqual([]);
 });
 
 it.each(['draft_receipt', 'material_receipt'] as const)('opens the exact %s through the passive page reader', async kind => {
