@@ -1219,3 +1219,181 @@ class FirstWordCopyTreeControls(unittest.TestCase):
         self.journey.key.assert_called_once_with('Return')
         self.assertEqual(self.app.snapshot.call_count, 4)
         self.cancel.assert_not_called()
+
+
+class FirstReaderConfirmation(unittest.TestCase):
+    def visit(self, fault=None):
+        from contextlib import nullcontext
+
+        packet = saved_cv_packet()
+        viewport = (0, 0, 800, 600)
+        app = Mock(process=SimpleNamespace(pid=43), window='0x2',
+                   campaign_ancestry=None, campaign_document_ancestry=None)
+        journey = actor.cv.Journey(app, Mock())
+        log, queued, registered = [], [], []
+        clock = [0.0]
+        phase = ['packet']
+        native = {}
+        focus_event = 'object:state-changed:focused'
+
+        def project(content):
+            tree = [row('application', None, 'application'),
+                    row('window', 'application', 'frame', 'Kareero'),
+                    row('document', 'window', 'document web')]
+            tree[1]['states'].add('ACTIVE')
+            for item in content:
+                tree.append(dict(item, parent=item['parent'] or 'document',
+                                 actual_parent=item['actual_parent'] or 'document'))
+            caption_counts(tree)
+            for item in tree:
+                node = native.setdefault(item['id'], Mock())
+                node.getRoleName.return_value = item['native_role']
+                node.get_process_id.return_value = item['pid']
+                node.name, node.childCount = item['name'], item['child_count']
+                node.getState.return_value.contains.side_effect = item['states'].__contains__
+                node.queryText.return_value.characterCount = len(item['name'])
+                node.queryText.return_value.getText.return_value = item['name']
+            for item in tree:
+                node = native[item['id']]
+                node.getApplication.return_value = native['application']
+                node.get_parent.return_value = native.get(item['parent'])
+                node.get_index_in_parent.return_value = item['position']
+                children = tuple(native[child['id']] for child in tree if child['parent'] == item['id'])
+                node.getChildAtIndex.side_effect = children.__getitem__
+            return [dict(item, id=native[item['id']], parent=native.get(item['parent']),
+                         actual_parent=native.get(item['actual_parent'])) for item in tree]
+
+        packet_tree = card(saved=True)
+        packet_tree[-1]['states'].add('FOCUSED')
+        first = project(packet_tree)
+        journey.starting_document_path = actor.cv.campaign_document_path(first)
+        constants = SimpleNamespace(**{'STATE_' + flag: flag for flag in (
+            'FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'DEFUNCT', 'ACTIVE', 'EDITABLE',
+        )})
+
+        def factory(receive, _):
+            def emit(source):
+                before = len(source.mock_calls)
+                receive(SimpleNamespace(type=focus_event, detail1=1, source=source), None)
+                self.assertEqual(len(source.mock_calls), before, 'Callback must remain passive')
+
+            def register(kind, _, application):
+                self.assertEqual((kind, application), (focus_event, native['application']))
+                log.append('register')
+                if fault == 'setup':
+                    return False
+                registered.append(kind)
+                if fault == 'stale':
+                    project(reader(packet))
+                    queued.append(lambda: emit(native['confirmed']))
+                return True
+
+            def deregister(kind):
+                log.append('deregister')
+                self.assertEqual(registered.pop(), kind)
+                return fault not in ('timeout-and-teardown', 'teardown')
+
+            deliver.side_effect = emit
+            return SimpleNamespace(register_with_app=register, deregister=deregister)
+
+        deliver = Mock()
+        api = SimpleNamespace(EventListener=SimpleNamespace(new=factory), Accessible=Mock)
+        pump = SimpleNamespace(pending=lambda: bool(queued), iteration=lambda _: queued.pop(0)())
+
+        def sleep(seconds):
+            clock[0] += max(seconds, .001)
+
+        def snapshot(**_):
+            step = phase[0]
+            log.append('read-' + step)
+            if step == 'packet':
+                return first, viewport
+            if step == 'confirmation':
+                self.assertIn('focus-delivery', log, 'No full read may precede the native event')
+                if fault == 'read-timeout':
+                    clock[0] = 15.0
+                if fault in ('relations', 'recheck'):
+                    detail = 'relations' if fault == 'relations' else 'recheck-structure'
+                    raise actor.WindowFailure('campaign-draft-tree-' + detail)
+                return project(reader(packet, focused='button' if fault == 'wrong-status' else 'confirmed')), viewport
+            if step == 'navigation' and fault == 'navigation':
+                raise actor.WindowFailure('campaign-draft-tree-relations')
+            return project(reader(packet, expanded=step == 'expanded',
+                                  focused='button' if step == 'expanded' else 'summary')), viewport
+
+        def key(value):
+            if (value, phase[0]) == ('Return', 'packet'):
+                log.append('reader-return')
+                phase[0] = 'confirmation'
+                if fault in ('absent', 'stale', 'timeout-and-teardown'):
+                    return
+                project(reader(packet))
+                source = native['button' if fault == 'unrelated' else 'confirmed']
+                if fault == 'owner':
+                    source.get_process_id.return_value = 57
+                    source.getApplication.return_value = Mock()
+                if fault == 'document':
+                    source.get_parent.return_value = Mock()
+                    source.get_parent.return_value.get_parent.return_value = None
+                if fault in ('hidden', 'defunct'):
+                    states = {'FOCUSED'} if fault == 'hidden' else {'FOCUSED', 'VISIBLE', 'SHOWING', 'DEFUNCT'}
+                    source.getState.return_value.contains.side_effect = states.__contains__
+
+                def deliver_after_return():
+                    log.append('focus-delivery')
+                    deliver(source)
+
+                queued.append(deliver_after_return)
+            elif (value, phase[0]) == ('shift+Tab', 'confirmation'):
+                log.append('details-tab')
+                phase[0] = 'navigation'
+            elif (value, phase[0]) == ('Return', 'navigation'):
+                log.append('details-return')
+                phase[0] = 'expanded'
+            else:
+                self.assertEqual((value, phase[0]), ('Return', 'expanded'))
+                log.append('copy-return')
+
+        app.snapshot.side_effect = snapshot
+        journey.key = Mock(side_effect=key)
+        detail = {
+            'setup': 'setup', 'absent': 'event-timeout', 'stale': 'event-timeout',
+            'timeout-and-teardown': 'event-timeout', 'unrelated': 'event-timeout',
+            'owner': 'owner', 'document': 'document', 'hidden': 'event-timeout', 'defunct': 'event-timeout',
+            'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
+            'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
+        }.get(fault)
+        refusal = self.assertRaisesRegex(actor.WindowFailure, '^word-copy-confirm-' + detail + '$') if detail else nullcontext()
+        with (patch.object(actor.cv, 'native_arrival_api', return_value=(api, pump, constants, type(None))),
+              patch.object(actor.cv, 'belongs', side_effect=lambda pid, owner: pid == owner),
+              patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(actor.time, 'sleep', side_effect=sleep),
+              refusal):
+            actor.open_copy_panel(journey, packet, IDENTITY, first_cancel=True)
+        self.assertEqual(registered, [])
+        self.assertEqual(log.count('reader-return'), 0 if fault == 'setup' else 1)
+        if fault:
+            self.assertNotIn('details-return', log)
+            self.assertNotIn('copy-return', log)
+            if fault not in ('wrong-status', 'read-timeout', 'relations', 'recheck', 'navigation'):
+                self.assertNotIn('read-confirmation', log)
+            if fault in ('wrong-status', 'read-timeout', 'relations', 'recheck'):
+                self.assertEqual(log.count('read-confirmation'), 1)
+            return
+        positions = [log.index(item) for item in (
+            'register', 'reader-return', 'focus-delivery', 'deregister', 'read-confirmation',
+            'details-tab', 'details-return', 'copy-return',
+        )]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(log.count('details-return'), 1)
+        self.assertEqual(log.count('copy-return'), 1)
+
+    def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
+        self.visit()
+
+    def test_first_confirmation_refuses_without_replay_resampling_or_weakening(self):
+        for fault in ('setup', 'absent', 'stale', 'timeout-and-teardown', 'unrelated', 'owner', 'document',
+                      'hidden', 'defunct', 'wrong-status', 'read-timeout', 'teardown',
+                      'relations', 'recheck', 'navigation'):
+            with self.subTest(fault=fault):
+                self.visit(fault)

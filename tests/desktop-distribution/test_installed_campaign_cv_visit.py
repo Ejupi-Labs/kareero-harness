@@ -438,6 +438,31 @@ class FirstWordCopyTreeReceiptControls(unittest.TestCase):
             progress.reason = 'campaign-tree'
             visit.validate_result(visit.result(pins, progress, passed=False), pins, 1)
 
+    def test_confirmation_reasons_require_exact_first_word_copy_prefix(self):
+        reasons = ['setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown']
+        guards = ('acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
+                  'relations', 'selection', 'child-count', 'recheck', 'projection', 'ancestry', 'document',
+                  'extra-window-hidden', 'extra-window-showing')
+        reasons.extend(stage + '-' + guard for stage in ('read', 'navigation') for guard in guards)
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            progress = visit.Progress(mode)
+            bound = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+            for length in (bound - 1, bound, bound + 1):
+                progress.phases = list(progress.expected[:length])
+                for suffix in [*reasons, 'unknown', 'save-relations']:
+                    reason = 'word-copy-confirm-' + suffix
+                    progress.reason = reason
+                    with self.subTest(mode=mode, length=length, reason=reason):
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == bound and suffix in reasons
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
     def test_first_copy_tree_failure_survives_later_window_retirement_failure(self):
         from installed_campaign_cv_window import FirstCopyTreeFailure
 
