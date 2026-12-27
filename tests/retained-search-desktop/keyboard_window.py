@@ -41,6 +41,12 @@ _ROLES = {
     "definition": {"description value", "definition"},
 }
 _SEMANTIC_ROLES = {"article", "listitem", "list", "term", "definition", "region", "status"}
+# AT-SPI can mark a web document and its enclosing native containers in
+# addition to the actual focused control. Only native roles count here.
+_FOCUS_CONTAINERS = frozenset({
+    "frame", "scroll pane", "document web", "web document", "document frame",
+    "panel", "section", "filler",
+})
 _OBJECT = "\ufffc"
 _POLL_INTERVAL = 0.025
 
@@ -85,6 +91,30 @@ class _Frame:
             self.children.setdefault(path[:-1], []).append(row)
         for group in self.children.values():
             group.sort(key=lambda row: row["path"])
+
+    def focused_leaf(self) -> AccessibleRow | None:
+        focused = [row for row in self.rows.values() if "FOCUSED" in row["states"]]
+        leaves = [row for row in focused if row["role"] not in _FOCUS_CONTAINERS]
+        if len(leaves) != 1:
+            return None
+        leaf = leaves[0]
+        path = leaf["path"]
+        root = self.rows.get(())
+        if not path or root is None or root["role"] != "frame":
+            return None
+        chain = [self.rows.get(path[:depth]) for depth in range(len(path) + 1)]
+        for node in chain:
+            if node is None or node["identity"] is None or (
+                node is not leaf and ("EDITABLE" in node["states"] or (node is not root and node["role"] == "frame"))
+            ):
+                return None
+            if sum(other["identity"] == node["identity"] for other in self.rows.values()) != 1:
+                return None
+        if any(row is not leaf and (
+            row["role"] not in _FOCUS_CONTAINERS or not _descends(path, row["path"])
+        ) for row in focused):
+            return None
+        return leaf
 
     def visible(self, row: AccessibleRow) -> bool:
         if "VISIBLE" not in row["states"]:
@@ -258,18 +288,16 @@ class KeyboardWindow:
             and left + width <= x + window_width and top + height <= y + window_height
         )
 
-    def _ready(self, frame: _Frame, row: AccessibleRow) -> bool:
-        focused = [node for node in frame.rows.values() if "FOCUSED" in node["states"]]
+    def _ready(self, focused: AccessibleRow | None, row: AccessibleRow) -> bool:
         return (
-            len(focused) == 1 and focused[0]["path"] == row["path"]
-            and row["identity"] is not None
+            focused is row
             and {"VISIBLE", "SHOWING", "FOCUSED", "ENABLED", "SENSITIVE"} <= row["states"]
             and self._inside(row)
         )
 
     def observe(self, target: Target, *, require_focus: bool = False) -> str:
         frame, row = self._observed(target)
-        if require_focus and not self._ready(frame, row):
+        if require_focus and not self._ready(frame.focused_leaf(), row):
             raise KeyboardFailure("control", "recheck")
         return frame.value(row, target)
 
@@ -281,16 +309,14 @@ class KeyboardWindow:
         frame, row = self._observed(target)
         seen = []
         for step in range(self._tab_limit + 1):
-            if self._ready(frame, row):
-                return row
-            focused = [node for node in frame.rows.values() if "FOCUSED" in node["states"]]
-            if len(focused) > 1 or step == self._tab_limit:
+            focused = frame.focused_leaf()
+            if focused is None or focused["identity"] in seen:
                 break
-            if focused:
-                identity = focused[0]["identity"]
-                if identity in seen:
-                    break
-                seen.append(identity)
+            if self._ready(focused, row):
+                return row
+            if step == self._tab_limit:
+                break
+            seen.append(focused["identity"])
             self._driver.key("Tab")
             sleep(_POLL_INTERVAL)
             frame = self._frame()
@@ -298,7 +324,7 @@ class KeyboardWindow:
                 matches = frame.find(target)
             except KeyboardFailure as error:
                 raise KeyboardFailure(error.reason, "reach") from None
-            if len(matches) != 1 or matches[0]["identity"] != row["identity"]:
+            if len(matches) != 1 or matches[0]["identity"] != row["identity"] or matches[0]["path"] != row["path"]:
                 break
             row = matches[0]
         raise KeyboardFailure("control", "reach")
@@ -312,7 +338,7 @@ class KeyboardWindow:
         if len(matches) != 1:
             raise KeyboardFailure("control", "recheck")
         row = matches[0]
-        if row["path"] != original["path"] or row["identity"] != original["identity"] or not self._ready(frame, row):
+        if row["path"] != original["path"] or row["identity"] != original["identity"] or not self._ready(frame.focused_leaf(), row):
             raise KeyboardFailure("control", "recheck")
         return row
 
