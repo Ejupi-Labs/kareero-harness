@@ -88,6 +88,23 @@ class FirstCopyTreeFailure(WindowFailure):
         Exception.__init__(self, self.reason)
 
 
+CONFIRMATION_TREE_GUARDS = frozenset(FIRST_COPY_TREE_GUARDS) | {
+    'roots', 'traversal', 'forward-parent', 'embedding', 'attributes', 'relations', 'selection', 'child-count',
+}
+WORD_CONFIRMATION_REASONS = frozenset('word-copy-confirm-' + detail for detail in (
+    'setup', 'event-timeout', 'owner', 'document', 'evidence', 'read-timeout', 'teardown',
+)) | frozenset(f'word-copy-confirm-{stage}-{guard}'
+              for stage in ('read', 'navigation') for guard in CONFIRMATION_TREE_GUARDS)
+
+
+class WordConfirmationFailure(FirstCopyTreeFailure):
+    def __init__(self, detail):
+        reason = 'word-copy-confirm-' + detail
+        self.reason = reason if reason in WORD_CONFIRMATION_REASONS else 'campaign-tree'
+        self.identity_guard = None
+        Exception.__init__(self, self.reason)
+
+
 def first_copy_projection_guard(rows, owner, ancestry):
     windows = [row for row in rows if row['role'] in WINDOW_ROLES]
     if len(windows) > 1:
@@ -1513,9 +1530,12 @@ class Journey:
         self.after_draft = False
         self.word_choice_inverse_labels = False
         self.first_copy_tree_stage = None
+        self.word_confirmation_stage = None
 
     def snapshot(self):
         def reason(stage):
+            if self.word_confirmation_stage:
+                return WordConfirmationFailure(self.word_confirmation_stage + '-' + stage)
             if self.first_copy_tree_stage:
                 return FirstCopyTreeFailure(self.first_copy_tree_stage, stage)
             return WindowFailure('campaign-draft-tree-' + stage if self.after_draft else 'campaign-tree')
@@ -1537,6 +1557,8 @@ class Journey:
                 guard = error.reason.removeprefix('campaign-draft-tree-')
                 if guard.startswith('recheck-') or guard in ('root-change', 'embedding-recheck'):
                     stage = 'recheck'
+                elif self.word_confirmation_stage and guard in CONFIRMATION_TREE_GUARDS:
+                    stage = guard
             raise reason(stage) from None
         try:
             projected = campaign_window_rows(rows, self.app.process.pid)
@@ -1613,13 +1635,17 @@ class Journey:
         self.owned_keyboard()
         command('xdotool', 'key', '--clearmodifiers', key, reason='campaign-input')
 
-    def focus(self, selector, reason, reverse=False, *, verified=False):
+    def focus(self, selector, reason, reverse=False, *, verified=False, input_budget=None):
         deadline = time.monotonic() + 40
         if not verified:
             self.wait(lambda tree, view: bool(selector(tree)), reason)
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
+            if input_budget is not None:
+                input_budget()
             tree, view = self.snapshot()
+            if input_budget is not None:
+                input_budget()
             node = focus_leaf(tree)
             choices = selector(tree)
             if choices and node is not None and node['id'] == unique(choices, reason)['id']:
@@ -1627,6 +1653,8 @@ class Journey:
                     return node
                 time.sleep(.08)
                 continue
+            if input_budget is not None:
+                input_budget()
             self.key('shift+Tab' if reverse else 'Tab')
             time.sleep(.06)
         raise campaign_failure(reason)
@@ -1658,10 +1686,12 @@ class Journey:
         raise campaign_failure(reason)
 
     def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
-                 retain=False, focus_reason=None, preserve=(), arrival=None):
+                 retain=False, focus_reason=None, preserve=(), arrival=None, guarded_return=None,
+                 input_budget=None):
         initial = getattr(self.app, 'campaign_initial_today', None)
         if name == 'Create a goal' and initial is not None:
-            require(selector is None and witness is None and not retain and arrival is None, 'campaign-input')
+            require(selector is None and witness is None and not retain and arrival is None
+                    and guarded_return is None and input_budget is None, 'campaign-input')
             self.activate_initial_goal(initial, reason, reverse)
             return
         selector = selector or (lambda tree: named_buttons(tree, name))
@@ -1680,14 +1710,26 @@ class Journey:
 
             verified = True
         with draft_refusal(reason, preserve=preserve) if retain else nullcontext():
-            expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
+            if input_budget is None:
+                expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
+            else:
+                require(verified, 'campaign-input')
+                expected = self.focus(selector, reason, reverse, verified=True, input_budget=input_budget)
+                input_budget()
             tree, view = self.snapshot()
+            if input_budget is not None:
+                input_budget()
             chosen = unique(selector(tree), reason)
             focused = focus_leaf(tree)
             require(focused is not None and chosen['id'] == expected['id'] == focused['id'] and in_view(chosen, view)
                     and AVAILABLE <= chosen['states'], reason)
             if witness is not None:
                 require(witness(tree, chosen, view), reason)
+            if input_budget is not None:
+                input_budget()
+            if guarded_return is not None:
+                require(verified and not retain and arrival is None, 'campaign-input')
+                return guarded_return(tree, view, chosen)
             if arrival is None:
                 self.key('Return')
             else:

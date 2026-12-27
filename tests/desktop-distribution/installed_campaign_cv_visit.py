@@ -70,7 +70,8 @@ WORD_CHOOSER_ACTOR = frozenset(('word-copy-packet', 'word-copy-reader', 'word-co
 WORD_REASONS = {
     'campaign-file-bound': frozenset(('word-copy-packet-records', 'word-copy-original', 'word-copy-library',
                                      'word-copy-review', 'word-copy-review-unconfirmed', 'word-copy-save', 'word-copy-packet')),
-    'word-copy-packet-bound': WORD_CHOOSER_ACTOR | actor.FIRST_COPY_TREE_REASONS | {'word-copy-cancel-records'},
+    'word-copy-packet-bound': (WORD_CHOOSER_ACTOR | actor.FIRST_COPY_TREE_REASONS |
+                               actor.WORD_CONFIRMATION_REASONS | {'word-copy-cancel-records'}),
     'word-copy-cancelled': WORD_CHOOSER_ACTOR | {'word-copy-save-records'},
     'word-copy-saved-verified': {'word-copy-first-exit', 'word-copy-cold-source'},
     'word-copy-writer-retired': {'word-copy-cold-source'},

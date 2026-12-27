@@ -1,5 +1,6 @@
 """Drive the original saved Campaign packet and its local Word copy controls."""
 
+from collections import deque
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import re
@@ -7,7 +8,7 @@ import time
 
 import installed_campaign_cv_window as cv
 import installed_word_folder as gtk
-from installed_workspace_window import WindowFailure, in_view
+from installed_workspace_window import MAX_TEXT, WindowFailure, in_view
 
 
 PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
@@ -113,7 +114,7 @@ def wait(journey, projection, phase):
     raise CopyFailure(phase)
 
 
-def activate(journey, label, selector, phase, *, before_input=None):
+def activate(journey, label, selector, phase, *, before_input=None, guarded_return=None):
     def ready(tree):
         action = selector(tree)
         return action if action is not None and READY <= action['states'] else None
@@ -130,7 +131,9 @@ def activate(journey, label, selector, phase, *, before_input=None):
             before_input()
         return True
 
-    journey.activate(label, selector=pinned, verified=True, witness=witness)
+    if guarded_return is None:
+        return journey.activate(label, selector=pinned, verified=True, witness=witness)
+    return journey.activate(label, selector=pinned, verified=True, witness=witness, guarded_return=guarded_return)
 
 
 def activate_pre_packet(journey, stage, selector, *, reverse=False):
@@ -707,12 +710,218 @@ def original_reader(tree, packet, binding=None):
     return button(scope, COPY, 'reader')
 
 
-def expand_reader_details(journey, packet):
-    tree, _, (scope, status) = wait(journey, lambda tree: confirmed_reader(tree, packet), 'reader')
+class ReaderConfirmation:
+    """Wait for one owned focus transition without reading the whole native tree in its callback."""
+
+    EVENT = 'object:state-changed:focused'
+
+    def __init__(self, journey, tree, chosen):
+        self.journey = journey
+        self.deadline = time.monotonic() + 15
+        self.path = cv.campaign_document_path(tree)
+        self.need(self.path is not None and self.path == journey.starting_document_path, 'document')
+        self.document, self.document_pid, *_ = self.path[0]
+        self.application, self.app_pid, *_ = self.path[-1]
+        self.window = journey.app.window
+        self.owner = journey.app.process.pid
+        self.prior_confirmations = {row['id'] for row in tree if CONFIRMED in cv.values(row)}
+        self.prior_confirmations.add(chosen['id'])
+        self.queue = deque()
+        self.armed = False
+        self.failed = False
+
+    @staticmethod
+    def need(condition, detail):
+        if not condition:
+            raise cv.WordConfirmationFailure(detail)
+
+    def budget(self, detail='read-timeout'):
+        self.need(time.monotonic() < self.deadline, detail)
+
+    def current(self):
+        self.journey.app.active()
+        self.need(self.journey.app.window == self.window and self.journey.app.process.pid == self.owner,
+                  'owner')
+        for node, pid, role, forward, parent, position in reversed(self.path):
+            node.clear_cache()
+            self.need(node.get_process_id() == pid and cv.belongs(pid, self.owner), 'owner')
+            self.need(node.getRoleName() == role, 'document')
+            if role in cv.DOCUMENT_ROLES | {'frame', 'window'}:
+                state = node.getState()
+                self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT)
+                          and state.contains(self.at.STATE_VISIBLE) and state.contains(self.at.STATE_SHOWING),
+                          'document')
+            if forward is not None:
+                count = forward.childCount
+                self.need(type(count) is int and 0 <= position < count <= cv.MAX_NODES
+                          and node.get_parent() == parent and node.get_index_in_parent() == position
+                          and forward.getChildAtIndex(position) == node, 'document')
+        self.need(self.application.get_process_id() == self.app_pid, 'owner')
+        self.need(self.event_application.getRoleName() == 'application'
+                  and self.event_application.get_process_id() == self.event_app_pid
+                  and cv.belongs(self.event_app_pid, self.owner), 'owner')
+        self.need(self.document.getApplication() == self.event_application, 'document')
+
+    def receive(self, event, _):
+        if not self.armed:
+            return
+        try:
+            raw = getattr(event, 'rawType', None)
+            kind = ':'.join(str(event.type if raw is None else raw).split(':')[:3])
+            if kind != self.EVENT or event.detail1 != 1:
+                return
+            if len(self.queue) >= cv.MAX_ARRIVAL_EVENTS:
+                self.failed = True
+                return
+            self.queue.append(event.source)
+        except Exception:
+            self.failed = True
+
+    def dispatch(self, detail):
+        for _ in range(cv.MAX_ARRIVAL_EVENTS):
+            self.budget(detail)
+            if not self.context.pending():
+                return
+            self.context.iteration(False)
+        self.need(not self.context.pending(), detail if not self.armed else 'evidence')
+
+    def target(self, node):
+        if node is None or node in self.prior_confirmations:
+            return None
+        self.need(cv.belongs(node.get_process_id(), self.owner)
+                  and node.getApplication() == self.event_application, 'owner')
+        node.clear_cache()
+        state = node.getState()
+        if state is None or state.contains(self.at.STATE_DEFUNCT) or not all(
+                state.contains(getattr(self.at, 'STATE_' + flag)) for flag in ('FOCUSED', 'VISIBLE', 'SHOWING')):
+            return None
+        name = node.name or ''
+        if not name:
+            try:
+                text = node.queryText()
+            except NotImplementedError:
+                return None
+            count = text.characterCount
+            self.need(type(count) is int and 0 <= count <= MAX_TEXT, 'evidence')
+            name = text.getText(0, count) if count else ''
+        if name != CONFIRMED:
+            return None
+        self.current()
+        seen = set()
+        for _ in range(56):
+            self.budget('event-timeout')
+            if node == self.document:
+                return True
+            self.need(node is not None and node not in seen, 'document')
+            self.need(node.get_process_id() == self.document_pid
+                      and node.getApplication() == self.event_application, 'owner')
+            self.need(node.getRoleName() not in cv.DOCUMENT_ROLES, 'document')
+            seen.add(node)
+            node = node.get_parent()
+        self.need(False, 'document')
+
+    def wait(self):
+        processed = 0
+        while True:
+            self.dispatch('event-timeout')
+            self.need(not self.failed, 'evidence')
+            matched = None
+            while self.queue:
+                self.budget('event-timeout')
+                source = self.queue.popleft()
+                processed += 1
+                self.need(processed <= cv.MAX_ARRIVAL_EVENTS, 'evidence')
+                if self.target(source):
+                    self.need(matched is None or matched == source, 'evidence')
+                    matched = source
+            if matched is not None:
+                return matched
+            time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
+
+    def after_return(self):
+        registered = False
+        retired = True
+        first = None
+        try:
+            try:
+                atspi, self.context, self.at, _ = cv.native_arrival_api()
+                # WebKit's event application can be the qualified worker. The
+                # main process, native frame and original document stay pinned.
+                self.event_application = self.document.getApplication()
+                self.need(self.event_application is not None, 'setup')
+                self.event_app_pid = self.event_application.get_process_id()
+                self.current()
+                listener = atspi.EventListener.new(self.receive, None)
+                self.need(listener is not None, 'setup')
+                registered = bool(listener.register_with_app(self.EVENT, None, self.event_application))
+                self.need(registered, 'setup')
+                self.dispatch('setup')  # Empty the event loop while receipt is disarmed.
+                self.current()
+                self.budget('setup')
+            except WindowFailure:
+                raise
+            except Exception:
+                raise cv.WordConfirmationFailure('setup') from None
+            self.armed = True
+            self.journey.key('Return')
+            try:
+                source = self.wait()
+            except WindowFailure:
+                raise
+            except Exception:
+                raise cv.WordConfirmationFailure('evidence') from None
+        except BaseException as error:
+            first = error
+            raise
+        finally:
+            self.armed = False
+            self.queue.clear()
+            if registered:
+                try:
+                    retired = bool(listener.deregister(self.EVENT))
+                except Exception:
+                    retired = False
+            if first is None:
+                self.need(retired, 'teardown')
+                self.budget()
+        return source
+
+
+@contextmanager
+def observe_confirmation(journey, stage):
+    previous = journey.word_confirmation_stage
+    journey.word_confirmation_stage = stage
+    try:
+        yield
+    finally:
+        journey.word_confirmation_stage = previous
+
+
+def expand_reader_details(journey, packet, receipt=None):
+    if receipt is None:
+        tree, _, (scope, status) = wait(journey, lambda tree: confirmed_reader(tree, packet), 'reader')
+    else:
+        observation, source = receipt
+        observation.budget()
+        with observe_confirmation(journey, 'read'):
+            tree, view = journey.snapshot()
+        observation.budget()
+        observation.need(cv.campaign_document_path(tree) == observation.path, 'document')
+        try:
+            confirmed = confirmed_reader(tree, packet)
+        except CopyFailure:
+            raise cv.WordConfirmationFailure('evidence') from None
+        observation.need(confirmed is not None, 'evidence')
+        scope, status = confirmed
     focused = cv.focus_leaf(tree)
     index = cv.index_nodes(tree)
-    require(focused in scope and cv.values(focused) == {CONFIRMED}
-            and (focused == status or focused['id'] in cv.ancestors(index, status)), 'reader')
+    focus = focused in scope and cv.values(focused) == {CONFIRMED} and (
+        focused == status or focused['id'] in cv.ancestors(index, status))
+    if receipt is None:
+        require(focus, 'reader')
+    else:
+        observation.need(focus and focused['id'] == source and in_view(focused, view) and
+                         {'VISIBLE', 'SHOWING'} <= status['states'], 'evidence')
     summary, _ = details_control(tree, scope)
     binding = cv.control_binding(tree, summary)
 
@@ -725,7 +934,24 @@ def expand_reader_details(journey, packet):
         return [current]
 
     closed_summary(tree)
-    journey.activate(DETAILS, selector=closed_summary, reverse=True, verified=True)
+    if receipt is None:
+        journey.activate(DETAILS, selector=closed_summary, reverse=True, verified=True)
+    else:
+        first_navigation = True
+
+        def from_confirmation(tree):
+            nonlocal first_navigation
+            actions = closed_summary(tree)
+            if first_navigation:
+                current = cv.focus_leaf(tree)
+                observation.need(current is not None and current['id'] == source
+                                 and cv.values(current) == {CONFIRMED}, 'evidence')
+                first_navigation = False
+            return actions
+
+        with observe_confirmation(journey, 'navigation'):
+            journey.activate(DETAILS, selector=from_confirmation, reverse=True, verified=True,
+                             input_budget=observation.budget)
     return binding
 
 
@@ -757,9 +983,18 @@ def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42'),
         card = packet_card(tree, packet.document, identity, True, packet.packet_id)
         return card.action if card else None
 
-    with observe_first_copy_tree(journey, 'reader') if first_cancel else nullcontext():
-        activate(journey, cv.action_label('Read saved CV', packet.document.version), reader_entry, 'reader')
-    with observe_first_copy_tree(journey, 'details') if first_cancel else nullcontext():
+    def read_at_the_final_edge(tree, _view, chosen):
+        observation = ReaderConfirmation(journey, tree, chosen)
+        return observation, observation.after_return()
+
+    label = cv.action_label('Read saved CV', packet.document.version)
+    if first_cancel:
+        with observe_first_copy_tree(journey, 'reader'):
+            receipt = activate(journey, label, reader_entry, 'reader', guarded_return=read_at_the_final_edge)
+        with observe_first_copy_tree(journey, 'details'):
+            binding = expand_reader_details(journey, packet, receipt)
+    else:
+        activate(journey, label, reader_entry, 'reader')
         binding = expand_reader_details(journey, packet)
     with observe_first_copy_tree(journey, 'panel') if first_cancel else nullcontext():
         activate(journey, COPY, lambda tree: original_reader(tree, packet, binding), 'reader')
