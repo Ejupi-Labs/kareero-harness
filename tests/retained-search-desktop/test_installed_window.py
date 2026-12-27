@@ -124,6 +124,81 @@ class InstalledIdentityTests(unittest.TestCase):
         self.assertIs(rows[3]["identity"], field)
         self.assertEqual(rows[3]["rect"], (35, 50, 100, 20))
 
+    def test_reads_both_wrapped_options_without_taking_text_from_the_checkbox(self):
+        for available in (False, True):
+            with self.subTest(available=available):
+                frame, heading, internships, keep, _, _, _ = self.search_form(available)
+                rows = _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                by_identity = {row["identity"]: row for row in rows}
+                self.assertEqual(by_identity[heading]["text"], "Find Swiss vacancies")
+                self.assertIsNone(by_identity[heading]["labelled_by"])
+                self.assertEqual(by_identity[internships]["labelled_by"], "Internships only")
+                self.assertEqual(by_identity[keep]["labelled_by"], "Keep this search on this device")
+                self.assertEqual("SHOWING" in by_identity[keep]["states"], available)
+                self.assertEqual("SENSITIVE" in by_identity[keep]["states"], available)
+
+    @staticmethod
+    def search_form(available=True):
+        visible = ("VISIBLE", "SHOWING")
+        heading = NativeNode("heading", text="Find Swiss vacancies", states=visible)
+        internships = NativeNode("check box", "Internships only", states=visible,
+                                 children=(NativeNode("static", text="Control content", states=visible),))
+        literal = NativeNode("static", text="Internships only", states=visible)
+        wrapper = NativeNode("label", children=(internships, literal), states=visible)
+        internships.labels = (wrapper,)
+        keep_name = "Keep this search on this device"
+        keep_states = (*visible, "SENSITIVE") if available else ()
+        keep = NativeNode("check box", keep_name, states=keep_states)
+        keep_label = NativeNode("label", keep_name, children=(keep,), states=keep_states)
+        keep.labels = (keep_label,)
+        form = NativeNode("form", children=(heading, wrapper, keep_label), states=visible)
+        frame = NativeNode("frame", _TITLE, children=(form,), states=visible)
+        return frame, heading, internships, keep, wrapper, literal, keep_label
+
+    def test_refuses_bad_label_bindings_without_using_control_name(self):
+        for problem, expected in (
+            ("foreign", "native-owner"), ("off-frame", "conflict"), ("defunct", "native-change"),
+            ("duplicate", "duplicate"), ("multiple-targets", "cardinality"), ("no-literal", "literal"),
+            ("placeholder", "literal"), ("changed", "conflict"), ("extra", "conflict"),
+            ("other-control", "conflict"), ("source-name", "conflict"), ("bridge", "bridge"),
+        ):
+            with self.subTest(problem=problem):
+                frame, _, control, keep, wrapper, literal, keep_label = self.search_form()
+                if problem == "foreign":
+                    control.labels = (NativeNode("label", "Internships only", pid=712),)
+                elif problem == "off-frame":
+                    control.labels = (NativeNode("label", "Internships only"),)
+                elif problem == "defunct":
+                    wrapper.states = ("DEFUNCT",)
+                elif problem == "duplicate":
+                    control.getRelationSet = Mock(return_value=control.getRelationSet() * 2)
+                elif problem == "multiple-targets":
+                    control.labels = (wrapper, keep_label)
+                elif problem == "no-literal":
+                    wrapper.children = (control,)
+                elif problem == "placeholder":
+                    literal.text = "\ufffc"
+                elif problem == "changed":
+                    literal.name = "Different label"
+                elif problem == "extra":
+                    wrapper.children += (NativeNode("static", "Extra", states=("VISIBLE", "SHOWING")),)
+                elif problem == "other-control":
+                    wrapper.children = (control, keep, literal)
+                elif problem == "source-name":
+                    control.name = "Different option"
+                elif problem == "bridge":
+                    control.getRelationSet = Mock(side_effect=RuntimeError("private"))
+                library = native_library()
+                library.STATE_DEFUNCT = "DEFUNCT"
+                with self.assertRaises(NativeReadFailure) as failure:
+                    _native_rows(frame, library, lambda pid: pid == _PID)
+                if expected.startswith("native-"):
+                    self.assertEqual(failure.exception.reason, expected)
+                else:
+                    self.assertEqual(failure.exception.reason, "native-label")
+                    self.assertEqual(failure.exception.label_detail, expected)
+                self.assertNotIn("private", str(failure.exception))
+
     def test_native_tree_distinguishes_valid_changing_count_from_malformed_count_and_defunct(self):
         class Counted(NativeNode):
             @property

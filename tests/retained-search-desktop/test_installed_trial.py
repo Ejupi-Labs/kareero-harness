@@ -109,6 +109,12 @@ class TrialControls(unittest.TestCase):
             ("agent", "preview", "goal-other-aim-no-match", False),
             ("agent", "kept", "review-no-canton-ambiguous", False),
             ("opportunities", "preview", "edit-no-confirm-present", True),
+            ("opportunities", "preview", "search-heading-native-label-literal", True),
+            ("agent", "kept", "search-keep-native-label-conflict", True),
+            ("opportunities", "forgotten", "search-heading-native-label-literal", False),
+            ("agent", "preview", "goal-heading-native-label-literal", False),
+            ("agent", "preview", "ready-native-label-literal", False),
+            ("agent", "preview", "search-heading-native-label", True),
         ):
             with self.subTest(origin=origin, phase=phase, reason=reason):
                 raw = (json.dumps({"origin": origin, "outcome": "INCOMPLETE", "phase": phase,
