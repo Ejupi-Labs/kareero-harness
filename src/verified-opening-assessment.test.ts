@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { createBrowserInbox } from './browser-listings';
+import { browserVacancy, capturedApplicationPeer, goal as packetGoal, version2 } from './captured-application.test-fixture';
 import { mountApp } from './main';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { RetainedSearchEntry } from './retained-search-entry';
-import { createAgentAdapter } from './local-agent-session';
+import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { mountVerifiedOpeningAssessment, mountVerifiedOpeningHistory, type OriginalAssessment, type VerifiedAssessmentEntry, type VerifiedAssessmentReceipt } from './verified-opening-assessment';
 import type { MatchingPlan } from './campaign-matching';
 import { VerifiedOpeningEntryUnavailable, type VerifiedOpeningReader } from './verified-openings';
@@ -1125,9 +1128,9 @@ function personalResultWithUnresolved(request: OriginalAssessment['request'], pl
   return saved;
 }
 
-function confirmedReturn(host: HTMLElement, back: HTMLButtonElement, label: string) {
+function confirmedReturn(host: HTMLElement, back: HTMLButtonElement, label: string, goalTitle = goal.title) {
   const heading = document.activeElement as HTMLElement;
-  expect(heading.textContent).toBe('Requirements and evidence for Electrical engineering');
+  expect(heading.textContent).toBe(`Requirements and evidence for ${goalTitle}`);
   expect(heading.tagName).toBe('H3');
   expect([...host.querySelectorAll('button')].filter(button => button.textContent === label)).toEqual([back]);
   const result = heading.parentElement!;
@@ -1588,4 +1591,134 @@ it('keeps the focused sibling pending Check and the third prepared draft while a
     expect(service.check).toHaveBeenLastCalledWith(originalB);
     expect(service.assess).toHaveBeenCalledTimes(2);
   } finally { view.app.dispose(); }
+});
+
+it.each([
+  ['direct', 'missing selection'], ['agent', 'replacement'], ['agent', 'changed summary'],
+] as const)('returns to %s History after a Browser packet encounters a %s in the same workspace', async (surface, change) => {
+  const peer = capturedApplicationPeer(true);
+  const original = peer.session();
+  const replacement = change === 'missing selection' ? null : change === 'replacement'
+    ? original.vacancies.find(item => item.provider === 'Browser' && item.id !== browserVacancy.id)!
+    : { ...browserVacancy, employer: 'Corrected synthetic employer' };
+  const current: AgentSnapshot = {
+    ...original, revision: original.revision + 1, packet: null,
+    context: { ...original.context, selectedVacancy: replacement, selectedVacancyId: replacement?.id ?? null },
+    vacancies: original.vacancies.map(item => replacement && item.id === replacement.id ? replacement : item),
+  };
+  const { reader, personalAssessment: service } = personalFixture();
+  const historyPage = vi.fn(async () => ({
+    rows: service.assess.mock.calls.map(([request]) => ({ goalId: packetGoal.id, request, source,
+      title: source.title, posting: source.identity.postingId, observedAt: source.observedAt })),
+    next: null,
+  }));
+  function savedAssessment(request: OriginalAssessment['request']) {
+    const saved = personalResultWithUnresolved(request, service.review.mock.calls[0][1]);
+    saved.decision.goalId = packetGoal.id;
+    saved.decision.assessment.binding.goalId = packetGoal.id;
+    return saved;
+  }
+  service.assess.mockImplementation(async request => savedAssessment(request));
+  service.check.mockImplementation(async request => savedAssessment(request));
+
+  let readAfterPacket = false;
+  let continuedReads = 0;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const native = async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'get_goal_agent_session' && readAfterPacket) {
+      expect(args).toEqual({ input: { goalId: packetGoal.id } });
+      if (++continuedReads === 1) await held;
+      return structuredClone(current);
+    }
+    return peer.native(command, args);
+  };
+  mockIPC((command, args) => native(command, args as Record<string, unknown> | undefined), { shouldMockEvents: true });
+  const host = document.body.appendChild(document.createElement('main'));
+  const elsewhere = document.body.appendChild(document.createElement('button'));
+  const app = mountApp(host, {
+    entrance: false, adapter: peer.goals, verifiedOpenings: () => ({ ...reader, history: { ...service, historyPage } }),
+    inboxAdapter: createBrowserInbox(native), agentAdapter: createAgentAdapter(native),
+    readAgentChoices: async () => ({ models: [], accounts: [] }),
+    readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
+  });
+  const ready = () => new Promise(resolve => setTimeout(resolve, 0));
+  async function press(label: string, scope = host) {
+    const control = find(scope, label);
+    expect(control, label).toBeDefined();
+    control.focus(); control.click(); await ready();
+  }
+  async function agent() { await press('Open agent session'); }
+  const historyLabel = 'Requirements and evidence for previously verified openings';
+  const parentLabel = surface === 'agent' ? 'Back to agent session' : 'Back to goal';
+  const prepareLabel = 'Prepare or reopen CV and letter';
+  try {
+    await ready();
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click(); await ready();
+    if (surface === 'agent') { await agent(); await press('Choose a source'); }
+    await press('Previously verified openings'); await press('Review opening');
+    expect(host.textContent).toContain(source.text);
+    await press('Review for this goal');
+    enterLocalCriterion(host);
+    await press('Use Career profile');
+    [...host.querySelectorAll('label')].find(row => row.textContent?.includes(fact.contribution))!.querySelector('input')!.click();
+    await press('Review assessment');
+    await press('Assess for ' + packetGoal.title);
+    readSavedEvidence(confirmedReturn(host, find(host, parentLabel), parentLabel, packetGoal.title));
+    const request = service.assess.mock.calls[0][0];
+    await press(parentLabel);
+
+    if (surface === 'direct') await agent();
+    await press(prepareLabel);
+    const panel = host.querySelector<HTMLElement>('.packet-editor')!;
+    const version = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.startsWith('Open saved version ' + version2.version))!;
+    expect(version).toBeDefined();
+    version.focus(); version.click(); await ready();
+    const use = find(panel, 'Use this version in agent session');
+    expect(use).toBeDefined();
+    readAfterPacket = true;
+    use.focus(); use.click();
+    await ready();
+    expect(continuedReads).toBe(1);
+    elsewhere.focus();
+    release(); await ready();
+
+    expect(document.activeElement).toBe(elsewhere);
+    expect(host.querySelector('.packet-editor')).toBeNull();
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    const notices = [...host.querySelectorAll('[role="alert"], [role="status"]')];
+    const notice = notices.find(item => /(?:vacancy|selection|listing).*(?:changed|no longer|missing)|(?:changed|no longer|missing).*(?:vacancy|selection|listing)/i.test(item.textContent ?? ''));
+    expect(notice).toBeDefined();
+    const warning = notice!.textContent!;
+    const packetReads = peer.requestsBy('get_application_packet').length;
+    expect(packetReads).toBe(1);
+
+    if (surface === 'direct') await press('Back to goal');
+    await press(historyLabel);
+    const back = find(host, parentLabel);
+    const row = [...host.querySelectorAll('button')].find(button => button.textContent?.startsWith('Read assessment ·'))!;
+    expect(row).toBeDefined();
+    row.focus(); row.click(); await ready();
+    readSavedEvidence(confirmedReturn(host, back, parentLabel, packetGoal.title));
+    if (surface === 'agent') {
+      back.focus();
+      back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      back.click(); await ready();
+      const restored = find(host, historyLabel);
+      expect(document.activeElement).toBe(restored);
+      const repeat = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      expect(restored.dispatchEvent(repeat)).toBe(false);
+      restored.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+    } else await press(parentLabel);
+    expect(document.activeElement?.textContent).toBe(historyLabel);
+    expect(host.textContent).toContain(packetGoal.title);
+    expect(host.textContent).not.toContain(warning);
+    expect(host.querySelector('.packet-editor')).toBeNull();
+    expect(service.assess).toHaveBeenCalledExactlyOnceWith(request);
+    expect(service.check).toHaveBeenCalledExactlyOnceWith(request);
+    expect(peer.requestsBy('get_application_packet')).toHaveLength(packetReads);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+  } finally { release(); app.dispose(); clearMocks(); }
 });
