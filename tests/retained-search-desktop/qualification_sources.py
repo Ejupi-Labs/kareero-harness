@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 
 BASE = {
-    "src/main.ts": "0d17c0943083f9b826aa9a193066e6ea00c54dbe71d42ee6d4ef03323cc9c877",
+    "src/main.ts": "51607db66ed1e13f0e63e0a78ac21e17d0d59b88020274060788a320afb14e71",
     "src-tauri/src/lib.rs": "328807282c2be3a93d3c07d4fc6e99a74bbd88c03473a5d8f1c88443840ac97f",
     "src-tauri/src/retained_entries/command_bridge.rs": "c964d7d556bb038e27f9825b67fc563ccca27c4c59ced702ec541d967de6e949",
     "src-tauri/src/saved_goal_entries/retained.rs": "2dfdb8a4fc35df1d4584add1aaf9e6a0c196564b5aa115104a5754c39a3f66db",
