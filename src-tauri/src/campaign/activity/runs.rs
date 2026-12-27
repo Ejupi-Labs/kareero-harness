@@ -179,6 +179,8 @@ fn candidates(evidence: Evidence, status: &str) -> ActivityResult<Option<Vec<Can
                 || url.password().is_some()
                 || url.port().is_some()
                 || !domain(host)
+                || host == "home.arpa"
+                || host.ends_with(".home.arpa")
                 || !sources.insert(url.as_str().to_owned())
             {
                 return Err(Failure::Unavailable);

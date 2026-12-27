@@ -81,7 +81,8 @@ function dense(value: unknown): value is unknown[] {
 function validRun(value: unknown, checkedAt: number, revision: number): value is ActivityRun {
   if (!fields(value, 'operationId', 'revision', 'due', 'startedAt', 'outcome', 'candidateCount', 'recordKey') ||
     !uuid(value.operationId) || !integer(value.revision, 1, revision) || !time(value.due) ||
-    !time(value.startedAt) || value.startedAt > checkedAt || typeof value.outcome !== 'string' ||
+    !time(value.startedAt) || value.startedAt < value.due || value.startedAt > checkedAt ||
+    typeof value.outcome !== 'string' ||
     !Object.hasOwn(attemptStates, value.outcome)) return false;
   if (value.candidateCount === null && value.recordKey === null) return true;
   return (value.outcome === 'completed' || value.outcome === 'partial') &&
@@ -93,8 +94,8 @@ function validCursor(value: unknown): value is RunCursor {
 }
 function publicDomain(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 253 || value !== value.toLowerCase() ||
-    !/^[a-z0-9.-]+$/u.test(value) || !value.includes('.') || /^[0-9.]+$/u.test(value) ||
-    value === 'home.arpa' || /\.(?:localhost|local|internal|home\.arpa)$/u.test(value)) return false;
+    !/^[a-z0-9.-]+$/u.test(value) || !value.includes('.') || /\.(?:[0-9]+|0x[0-9a-f]*)$/u.test(value) ||
+    value === 'home.arpa' || /\.(?:localhost|local|internal|invalid|onion|home\.arpa)$/u.test(value)) return false;
   return value.split('.').every(part => part.length > 0 && part.length <= 63 &&
     /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(part));
 }
@@ -153,6 +154,8 @@ export function createLocalCampaignActivity(call: Invoke = invoke) {
       for (const item of value.runs) {
         if (!validRun(item, checkedAt, current.revision) || entries.some(prior => prior.operationId === item.operationId) ||
           (anchor !== null && item.operationId === anchor.operationId) || (group === 'unconfirmed' && item.outcome !== 'uncertain')) return unavailable;
+        if (item.outcome === 'uncertain' &&
+          !(item.revision === current.revision ? current.unresolvedCurrent : current.unresolvedEarlier)) return unavailable;
         const previous = entries.at(-1);
         if (group === 'all' && previous && (item.revision > previous.revision ||
           (item.revision === previous.revision && item.due >= previous.due))) return unavailable;

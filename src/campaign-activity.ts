@@ -53,6 +53,21 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; runs: HTMLButtonElement; values: HTMLDListElement; row: ActivityRow }>();
   const active = () => live && root.isConnected && !root.hidden;
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
+  let pendingDraw: (() => void) | undefined;
+  function selectingCards() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let index = 0; index < selection.rangeCount; index++) {
+      if (selection.getRangeAt(index).intersectsNode(collection)) return true;
+    }
+    return false;
+  }
+  doc.addEventListener('selectionchange', () => {
+    if (!pendingDraw || selectingCards()) return;
+    const apply = pendingDraw;
+    pendingDraw = undefined;
+    apply();
+  }, { signal: lifetime.signal });
   const button = (label: string, handler: (target: HTMLButtonElement) => void) => {
     const control = el('button', label); control.type = 'button'; control.className = 'button button-secondary';
     control.onkeydown = event => {
@@ -181,6 +196,7 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
 
   async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow, destination: 'settings' | 'runs' = 'settings') {
     if (!active()) return;
+    pendingDraw = undefined;
     const token = ++read, stillFocused = trigger ? ownsFocus(trigger) : () => false;
     const samePosition = destination === 'runs' ? reading.capture() : () => true;
     busy = true;
@@ -188,7 +204,6 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     updateControls();
     const result = await options.activity.page(requested);
     if (!active() || token !== read) return;
-    const move = stillFocused() && samePosition();
     busy = false;
     if (result.status !== 'page') {
       confirmed = false;
@@ -199,21 +214,35 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       updateControls();
       return;
     }
-    const focusedCard = [...cards.values()].find(card => card.section.contains(doc.activeElement));
-    cursor = requested; page = result; confirmed = true;
-    draw(result);
-    checked.textContent = 'Checked ' + seconds(result.checkedAt);
-    const removed = focusedCard && !focusedCard.section.isConnected;
-    const returned = returning && cards.get(returning.campaignId);
-    const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
-    announce.textContent = returning && !matchingReturn
-      ? returned
-        ? destination === 'runs' ? 'The selected campaign changed while its history was open.' : 'The selected campaign changed while settings were open.'
-        : 'The selected campaign is no longer on this page.'
-      : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
-    updateControls();
-    if (move && matchingReturn) focusWorkspaceControl(matchingReturn[destination]);
-    else if (removed || (move && trigger?.hidden)) focusWorkspaceControl(heading);
+    const apply = (mayMove: boolean) => {
+      if (!active() || token !== read) return;
+      const move = mayMove && stillFocused() && samePosition();
+      const focusedCard = [...cards.values()].find(card => card.section.contains(doc.activeElement));
+      cursor = requested; page = result; confirmed = true;
+      draw(result);
+      checked.textContent = 'Checked ' + seconds(result.checkedAt);
+      const removed = focusedCard && !focusedCard.section.isConnected;
+      const returned = returning && cards.get(returning.campaignId);
+      const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
+      announce.textContent = returning && !matchingReturn
+        ? returned
+          ? destination === 'runs' ? 'The selected campaign changed while its history was open.' : 'The selected campaign changed while settings were open.'
+          : 'The selected campaign is no longer on this page.'
+        : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
+      updateControls();
+      if (move && matchingReturn) focusWorkspaceControl(matchingReturn[destination]);
+      else if ((removed && mayMove && samePosition()) || (move && trigger?.hidden)) focusWorkspaceControl(heading);
+    };
+    if (selectingCards()) {
+      // Keep the original text nodes while the reader is copying a search.
+      confirmed = false;
+      pendingDraw = () => apply(false);
+      checked.textContent = page ? 'Earlier check · ' + seconds(page.checkedAt) : '';
+      announce.textContent = 'Campaign activity checked. Clear the selection to see the update.';
+      updateControls();
+      return;
+    }
+    apply(true);
   }
 
   function openRuns(row: ActivityRow) {
@@ -278,5 +307,5 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   }
 
   void load(first);
-  return { dispose() { live = false; read++; lifetime.abort(); reading.dispose(); closeDetail?.(); root.remove(); } };
+  return { dispose() { live = false; read++; pendingDraw = undefined; lifetime.abort(); reading.dispose(); closeDetail?.(); root.remove(); } };
 }
