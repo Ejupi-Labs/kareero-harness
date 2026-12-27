@@ -4036,6 +4036,144 @@ it.each([
   }
 });
 
+
+it.each([
+  { visit: 'immediate', result: 'recorded' },
+  { visit: 'held', result: 'recorded' },
+  { visit: 'after leaving focus', result: 'recorded' },
+  { visit: 'unconfirmed', result: 'not-confirmed' },
+  { visit: 'conflicting', result: 'conflict' },
+] as const)('keeps one Note content group through an $visit private note save', async ({ visit, result }) => {
+  enableCompanyNotes();
+  const response = deferred<unknown>();
+  const text = '  Private rail note.\n<literal>  ';
+  const editor = id(481);
+  const updated = result === 'recorded' ? { status: result, editor: id(482) } : { status: result };
+  const entry = id(3);
+  const openRequest = { entry, action: 'open-company', evidence: beforeOfficialCheck.evidence };
+  const saveRequest = { entry, action: 'save', location: 'company', editor, text };
+  let opens = 0;
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') {
+      expect((args?.input as { company: string }).company).toBe(railCompany.company);
+      return beforeOfficialCheck;
+    }
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return ++opens === 1
+        ? { status: 'ready', editor, text: null }
+        : { status: 'ready', editor: id(484), text: 'Different words saved in this same company.' };
+      if (input.action === 'save') return visit === 'immediate' ? updated : response.promise;
+      if (input.action === 'check') return { status: 'ready', editor: id(483), text };
+    }
+    return nativeCompanyRoute(command);
+  });
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  const nativeCall = (input: object) => ['visit_company_note', { input }];
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  const field = companyField<HTMLTextAreaElement>('Your private note', text);
+  const form = field.closest('form')!;
+  const region = field.closest<HTMLElement>('.private-experience')!;
+  const heading = region.querySelector(':scope > h3')!;
+  const employer = heading.nextElementSibling!;
+  const privacy = employer.nextElementSibling!;
+  const status = region.querySelector('[role="status"]')!;
+  const progress = root.querySelector('.private-experience-progress')!;
+
+  function noteGroup() {
+    const groups = [...region.querySelectorAll<HTMLElement>('[role="group"], fieldset')].filter(node => {
+      const references = node.getAttribute('aria-labelledby');
+      const name = references ? references.split(/\s+/).map(key => document.getElementById(key)?.textContent).join(' ')
+        : node.getAttribute('aria-label') ?? node.querySelector(':scope > legend')?.textContent;
+      return name?.trim() === 'Note content';
+    });
+    expect(groups).toHaveLength(1);
+    const group = groups[0]!;
+    expect(group.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
+    expect(group.tabIndex).toBe(-1);
+    expect(region.querySelector(':scope > h3')).toBe(heading);
+    expect(heading.nextElementSibling).toBe(employer);
+    expect(employer.nextElementSibling).toBe(privacy);
+    expect(employer.textContent).toBe('Alder Works · alder.example · Rail');
+    expect(privacy.textContent).toBe('Only you see this note. Saving it has no effect on searches.');
+    expect(region.querySelector('[role="status"]')).toBe(status);
+    expect(group.contains(status)).toBe(false);
+    expect(group.contains(progress)).toBe(false);
+    return group;
+  }
+
+  const original = noteGroup();
+  expect(original.contains(form)).toBe(true);
+  expect(original.querySelector('form')).toBe(form);
+  const save = companyButton('Save note');
+  expect(save.form).toBe(form);
+  activateCompanyControlWithReturn(save);
+  companyReturn(save, {}, 'keyup');
+  const later = visit === 'after leaving focus' ? companyButton('Go back to the list') : null;
+  if (visit !== 'immediate') {
+    await vi.waitFor(() => expect(requests()).toEqual([nativeCall(openRequest), nativeCall(saveRequest)]));
+    expect(noteGroup()).toBe(original);
+    expect(original.querySelector('form')).toBe(form);
+    expect(form.querySelector('textarea')).toBe(field);
+    expect(field.value).toBe(text);
+    expect(field.readOnly).toBe(true);
+    expect(document.activeElement).toBe(save);
+    expect(progress.textContent).toBe('Saving private note…');
+    expect(progress.closest('[aria-busy="true"]')).toBeNull();
+    expect(status.textContent).toBe('');
+    save.click();
+    expect(requests()).toHaveLength(2);
+    if (later) {
+      save.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      later.focus(); // jsdom requires an explicit focus move for the browser's Tab action.
+      expect(document.activeElement).toBe(later);
+    }
+    response.resolve(updated);
+  }
+
+  const next = result === 'recorded' ? 'Edit note' : result === 'conflict' ? 'Read current note' : 'Check';
+  await vi.waitFor(() => expect(companyButton(next)).toBeTruthy());
+  const action = companyButton(next);
+  expect(noteGroup()).toBe(original);
+  expect(form.isConnected).toBe(false);
+  expect(original.querySelector('form')).toBeNull();
+  expect(original.contains(action)).toBe(true);
+  expect(action.disabled).toBe(false);
+  expect(action.getAttribute('aria-disabled')).not.toBe('true');
+  expect(progress.textContent).toBe('');
+  expect(document.activeElement).toBe(later ?? action);
+  expect(requests()).toEqual([nativeCall(openRequest), nativeCall(saveRequest)]);
+
+  const confirmations = () => [...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .filter(node => node.textContent === 'Private note saved.');
+  if (result === 'recorded') {
+    expect(original.querySelector('.private-experience-text')?.textContent).toBe(text);
+    expect(confirmations()).toEqual([status]);
+  } else {
+    expect(original.querySelector('.private-experience-text')).toBeNull();
+    expect(confirmations()).toEqual([]);
+    pressPrivateNote(next);
+    if (result === 'conflict') {
+      await vi.waitFor(() => expect(original.querySelector('textarea')?.value).toBe(text));
+      expect(original.querySelector('.private-experience-latest')?.textContent).toContain('Different words saved in this same company.');
+      expect(confirmations()).toEqual([]);
+      expect(requests()).toEqual([nativeCall(openRequest), nativeCall(saveRequest), nativeCall(openRequest)]);
+    } else {
+      await vi.waitFor(() => expect(original.querySelector('.private-experience-text')?.textContent).toBe(text));
+      expect(confirmations()).toEqual([status]);
+      expect(requests()).toEqual([
+        nativeCall(openRequest), nativeCall(saveRequest), nativeCall({ entry, action: 'check', location: 'company', editor }),
+      ]);
+    }
+    expect(noteGroup()).toBe(original);
+  }
+});
+
 it.each([railCompany, hotelCompany])('keeps the selected employer and $officialDomain caption through Add note', async company => {
   enableCompanyNotes();
   const hotelSource = {
