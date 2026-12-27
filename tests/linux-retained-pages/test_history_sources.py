@@ -16,6 +16,15 @@ class HistorySourcesTests(unittest.TestCase):
                 sources._expose_marker(incorrect)
         self.assertIn(b"fn removal_marker(", signature)
 
+    def test_only_the_known_worker_can_lend_its_original_proof(self):
+        for transform, signature in (
+            (sources._expose_verified, b"    pub(super) fn verified("),
+            (sources._expose_admission, b"pub(super) use worker::{CompletedRead, IssuedRead};"),
+        ):
+            for incorrect in (b"", signature, signature + signature):
+                with self.assertRaises(sources.SourceFailure):
+                    transform(incorrect)
+
     def test_patch_requires_exactly_one_original_anchor(self):
         for invalid in (b"nothing", b"before before"):
             with self.assertRaises(sources.SourceFailure):
