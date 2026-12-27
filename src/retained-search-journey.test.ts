@@ -279,7 +279,7 @@ function choiceViewport(choice: Awaited<ReturnType<typeof openAgentChoices>>['ch
   const viewport = { offsetTop: 37, height: 480, width: 600 };
   Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
   Object.defineProperty(window, 'scrollY', { configurable: true, get: () => top });
-  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(request => {
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((request?: number | ScrollToOptions) => {
     if (typeof request === 'object' && typeof request.top === 'number') top = request.top;
   });
   const geometry = (bounds: [number, number], x: number, width: number) => () =>
