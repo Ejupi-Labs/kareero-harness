@@ -39,3 +39,11 @@ Open a distinct **Saved CV receipt** view labelled **Document review history**, 
 ### Evidence
 
 Start with failing adapter and mounted controls for both entries. Exercise the exact operation, section projections, duplicate and changed versions, missing or conflicting rows, a changed packet on either side of the lookup, disabled navigation, held input, supersession, timeout, disposal, return and repeat visits. Count the reads and prove that navigation has no side effects. Include the existing receipt and packet suites, type checking and production build. Check the installed compact and ordinary keyboard and pointer journeys, focus and speech separately. Preserve the earlier export and installed inspection gates.
+
+### Keep the entire packet out of the receipt
+
+The receipt takes the place of the packet in the same workspace. Use its own page heading, filename, version, standard file control and return. While open, exclude the whole previous packet surface from display, accessibility navigation and keyboard and pointer interaction. This includes the original reader opener, saved-file and role choices, prior review links, navigation and application channel actions. Preserve their existing selection and availability for return. Do not disable independent workspace navigation.
+
+Check the same live goal, exact review, member and opener association while the packet is suspended. Reject stale or detached callbacks and reject packet actions even if invoked through retained controls. Back retires the receipt, removes its surface, restores the same packet and returns to **Check inspection record**. A departure or disposal during a pending receipt check or setup preparation must never confirm a setup, trigger a delivery action, revive a view or move later focus.
+
+Verify both entries, available delivery callbacks and retained hidden controls as well as a delayed receipt reply. Check keyboard traversal and the original focus outline separately on a running desktop.
