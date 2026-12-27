@@ -570,8 +570,11 @@ export function mountGoalManualListings(
         controls.replaceChildren();
         if (next) pageAction('Load more linked listings', next);
         report(next ? `${seen.size} loaded` : seen.size ? `${seen.size} linked` : 'No manually entered listings linked to this goal.');
-        // A nested empty list would expose the same instruction twice to WebKit readers.
-        if (!seen.size && !next) body.replaceChildren('Add a listing manually, then choose this goal to link it.');
+        if (!seen.size && !next) {
+          // The summary owns the status. The settled body contains only static guidance.
+          body.removeAttribute('aria-busy');
+          body.replaceChildren('Add a listing manually, then choose this goal to link it.');
+        }
         const title = records[0]?.querySelector('h3');
         if (title) { title.tabIndex = -1; target = title; }
       });
