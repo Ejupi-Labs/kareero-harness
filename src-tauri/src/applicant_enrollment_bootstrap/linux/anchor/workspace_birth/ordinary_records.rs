@@ -312,6 +312,19 @@ impl Publication {
     ) -> Result<(), Unconfirmed> {
         if self.ordinal != 1
             || self.origin != Self::reserve(originals, self.original.operation_id)?.origin
+        {
+            return Err(Unconfirmed);
+        }
+        self.append_prepared(originals, workspace, origin)
+    }
+
+    fn append_prepared(
+        &mut self,
+        originals: &Originals<'_>,
+        workspace: &ObjectWitness,
+        origin: &ObjectWitness,
+    ) -> Result<(), Unconfirmed> {
+        if self.ordinal != 1
             || !distinct_witnesses(&[
                 originals.config,
                 originals.control,
@@ -500,7 +513,8 @@ impl Publication {
         if expected.origin != origin_bytes {
             return Err(Unconfirmed);
         }
-        expected.prepare(originals, workspace, origin_file)?;
+        // This fresh reservation already matches the supplied origin bytes.
+        expected.append_prepared(originals, workspace, origin_file)?;
         Ok(expected)
     }
 
