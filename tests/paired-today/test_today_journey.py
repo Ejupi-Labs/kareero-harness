@@ -107,9 +107,10 @@ class TodayControls(unittest.TestCase):
 
 
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
-        for fault in (None, "capture", "duplicate-action", "manual-fact", "manual-action",
+        for fault in (None, "wrapped", "capture", "duplicate-action", "manual-fact", "manual-action",
                       "duplicate-fact", "extra-article", "missing-article", "changed-branch",
-                      "changed-focused-summary", "unproved-ancestry"):
+                      "changed-focused-summary", "unproved-ancestry", "deep-wrapper",
+                      "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
             with self.subTest(fault=fault):
                 name = (f"{journey.PREPARE} for {journey.TITLE}, from your browser, "
                         f"{journey.EMPLOYER} · Oct 5, 2026 12:00 UTC")
@@ -150,6 +151,20 @@ class TodayControls(unittest.TestCase):
                         rows.append(row(journey.MANUAL_BODY, "paragraph", path=(0, 2, 1)))
                     else:
                         article = (0, 1, 1)
+                        if fault in ("wrapped", "deep-wrapper", "interactive-wrapper",
+                                     "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
+                            wrapper = {"crossed-wrapper": (0, 2, 2), "under-summary": (0, 1, 0)}.get(
+                                fault, (0, 1, 1))
+                            if fault != "under-summary":
+                                role = "push button" if fault == "interactive-wrapper" else "section"
+                                states = ACTION if fault == "interactive-wrapper" else VISIBLE
+                                rows.append(row("", role, states, path=wrapper))
+                            if fault == "duplicate-wrapper-path":
+                                rows.append(row("", "section", path=wrapper))
+                            if fault == "deep-wrapper":
+                                wrapper = (*wrapper, 0)
+                                rows.append(row("", "section", path=wrapper))
+                            article = (*wrapper, 0)
                         if fault != "missing-article":
                             rows.append(row("", "article", path=article))
                         rows.append(row(journey.TITLE, "heading", path=(*article, 0)))
@@ -174,7 +189,7 @@ class TodayControls(unittest.TestCase):
                 window.wait.side_effect = wait
                 window.focus.side_effect = focus
                 window.key.side_effect = key
-                if fault is None:
+                if fault in (None, "wrapped"):
                     journey.reopen_original_listing(window, STAMP)
                     window.observe.assert_called_once()
                 else:
@@ -202,6 +217,39 @@ class FourVisitControls(unittest.TestCase):
                 raise CheckFailure("today-inbox")
         self.assertEqual(raised.exception.reason, "today-inbox")
         self.assertEqual(receipt, {"cleanupIncomplete": True})
+
+    def test_standalone_cleanup_refusal_is_marked_for_each_original_owner(self):
+        for reason in ("firefox-retirement", "firefox-fixture-cleanup", "firefox-pairing-cleanup"):
+            with self.subTest(reason=reason):
+                @contextmanager
+                def manager():
+                    yield
+                    raise CheckFailure(reason)
+
+                browser = Mock()
+                browser.retire.side_effect = CheckFailure(reason)
+                custody = journey.retire_browser(browser) if reason == "firefox-retirement" else manager()
+                receipt = {}
+                with self.assertRaises(CheckFailure) as raised:
+                    with journey.preserve_failure(custody, receipt):
+                        pass
+                self.assertEqual(raised.exception.reason, reason)
+                self.assertEqual(receipt, {"cleanupIncomplete": True})
+
+    def test_setup_or_body_refusal_without_cleanup_failure_has_no_flag(self):
+        for timing in ("setup", "body"):
+            with self.subTest(timing=timing):
+                @contextmanager
+                def manager():
+                    if timing == "setup":
+                        raise CheckFailure("native-pairing")
+                    yield
+
+                receipt = {}
+                with self.assertRaises(CheckFailure):
+                    with journey.preserve_failure(manager(), receipt):
+                        raise CheckFailure("today-inbox")
+                self.assertEqual(receipt, {})
 
     def test_closed_record_ownership_and_no_newer_shortcut(self):
         calls = []
