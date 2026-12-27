@@ -44,6 +44,36 @@ class BoundQualificationTests(unittest.TestCase):
         self.assertNotIn(b"secret", encode(payload))
         return payload["lastStep"]
 
+    def test_word_launch_extension_requires_its_own_complete_closed_evidence(self):
+        from finish_bound_visit import evaluate_claim
+
+        stages = ("campaign-claim", "panta-interruption", "launch-final")
+        claim_trace = b"".join(f"WORD-LAUNCH-1 {IMAGE} {step}\n".encode() for step in stages)
+        counts = dict(actors=5, normalExits=4, plannedInterruptions=1, permitsConsumed=1, conversions=0)
+        claim = dict(schema="linux-recorded-word-launch-v1", revision=HEAD, tree=TREE,
+                     executableSha256=IMAGE, outcome="PASS", lastStep=stages[-1],
+                     cleanup=True, counts=counts, confirmedPassages=PASS)
+        request = dict(revision=HEAD, tree=TREE, executable=IMAGE, trace=TRACE + claim_trace,
+                       raw=encode(claim), status=0, cleanup="confirmed")
+        self.assertEqual(evaluate_claim(**request), claim)
+        self.assertEqual(self.result(), PASS)
+        for changes in (
+            dict(trace=TRACE), dict(trace=claim_trace), dict(trace=TRACE + claim_trace + claim_trace),
+            dict(trace=TRACE + claim_trace.replace(IMAGE.encode(), b"b" * 64, 1)),
+            dict(cleanup="unconfirmed"), dict(status=1), dict(status=124), dict(raw=encode(PASS)),
+            dict(raw=encode({**claim, "counts": {**counts, "conversions": 1}})),
+            dict(raw=encode({**claim, "counts": {**counts, "permitsConsumed": True}})),
+            dict(raw=encode({**claim, "confirmedPassages": {**PASS, "tree": HEAD}})),
+            dict(raw=encode({**claim, "hidden": "unexpected"})),
+        ):
+            with self.subTest(changes=tuple(changes)):
+                result = evaluate_claim(**{**request, **changes})
+                self.assertEqual(result["schema"], "linux-recorded-word-launch-v1")
+                self.assertEqual(result["outcome"], "INCOMPLETE")
+                self.assertFalse(result["cleanup"])
+                self.assertNotIn("counts", result)
+                self.assertNotIn("confirmedPassages", result)
+
     def test_only_the_complete_matching_visit_with_confirmed_disposal_passes(self):
         self.assertEqual(self.result(), PASS)
         for changes in (dict(status=1), dict(status=124), dict(status=137), dict(status=False),
