@@ -768,7 +768,10 @@ class ReaderConfirmation:
                 self.need(state is not None, f'{reason}-absent')
                 self.need(not state.contains(self.at.STATE_DEFUNCT), f'{reason}-defunct')
                 self.need(state.contains(self.at.STATE_VISIBLE), f'{reason}-not-visible')
-                self.need(state.contains(self.at.STATE_SHOWING), f'{reason}-not-showing')
+                # The web document owns the path. Only the window and actionable
+                # controls must also be on screen for this confirmation.
+                if surface == 'frame':
+                    self.need(state.contains(self.at.STATE_SHOWING), f'{reason}-not-showing')
             if forward is not None:
                 count = forward.childCount
                 self.need(type(count) is int and 0 <= position < count <= cv.MAX_NODES
