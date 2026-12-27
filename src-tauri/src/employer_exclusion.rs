@@ -2,6 +2,9 @@ use serde::{Serialize, Serializer};
 use tauri::WebviewWindow;
 
 mod authority;
+// The owner suppliers and ordinary access remain unavailable until integration.
+#[allow(dead_code)]
+mod proposal_history;
 use authority::{ExclusionAccess, check_access};
 
 impl Serialize for ExclusionAccess {
