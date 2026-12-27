@@ -148,26 +148,81 @@
   const instant = seconds => stamp.format(seconds * 1000);
   const cardStamp = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric',
     hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-  const disclosure = 'Run this authorized search once. The provider may charge for usage. Review any results separately. No application will be sent.';
+  const chargeNotice = 'Charges may apply. No application will be sent.';
   function fields(root, labels) {
-    const nodes = [...(root?.querySelectorAll(':scope > div') ?? [])];
-    return nodes.length === labels.length && labels.every(([term, value], index) =>
-      named(one(nodes[index], ':scope > dt'), term) && named(one(nodes[index], ':scope > dd'), value));
+    const nodes = [...(root?.children ?? [])];
+    return visible(root) && root.tagName === 'DL' && nodes.length === labels.length &&
+      labels.every(([term, value], index) => {
+        const node = nodes[index], [label, answer] = node.children;
+        return node.tagName === 'DIV' && node.children.length === 2 &&
+          label.tagName === 'DT' && visible(label) && named(label, term) &&
+          answer.tagName === 'DD' && visible(answer) && named(answer, value);
+      });
+  }
+  function reviewGroups(limits) {
+    const expected = [
+      ['Search authorization', [
+        ['Runs remaining', '4 of 4'], ['Authorization expires', instant(expires)],
+      ]],
+      ['Search destination', [
+        ['Provider', 'OpenAI web search · api.openai.com'], ['Model', connection.model],
+        ['Search domains', 'jobs.example.org'],
+      ]],
+      ['Search limits', [
+        ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
+      ]],
+    ];
+    const groups = [...(limits?.children ?? [])];
+    return visible(limits) && limits.tagName === 'DIV' && groups.length === expected.length &&
+      expected.every(([name, values], index) => {
+        const group = groups[index];
+        return visible(group) && group.tagName === 'DIV' && group.getAttribute('role') === 'group' &&
+          group.getAttribute('aria-label') === name && group.getAttribute('tabindex') === '0' && group.tabIndex === 0 &&
+          group.children.length === 1 && fields(group.firstElementChild, values);
+      }) ? groups : [];
+  }
+  function decisionTerms(terms, run) {
+    if (!visible(terms) || !visible(run) || terms.tagName !== 'DIV' ||
+        terms.id !== 'due-search-terms' || terms.nextElementSibling !== run ||
+        run.getAttribute('aria-describedby') !== terms.id ||
+        one(document, '[id="due-search-terms"]') !== terms || document.getElementById(terms.id) !== terms) return false;
+    const [query, destination, charge] = terms.children;
+    return terms.children.length === 3 && visible(query) && visible(destination) && visible(charge) &&
+      query.tagName === 'STRONG' && named(query, secondQuery) &&
+      destination.tagName === 'SPAN' && named(destination, 'OpenAI · jobs.example.org') &&
+      charge.tagName === 'SPAN' && named(charge, chargeNotice) &&
+      named(terms, secondQuery + ' OpenAI · jobs.example.org ' + chargeNotice);
   }
   function references(node, goal, campaign) {
     const children = [...(node?.querySelectorAll(':scope > p') ?? [])];
     return children.length === 2 && named(children[0], 'Goal ' + goal) && named(children[1], 'Campaign ' + campaign);
   }
-  function matchesRun(node, expected) {
+  function runDisclosure(node, expected) {
     const refs = one(node, ':scope > details.campaign-activity-references');
+    const summary = one(refs, ':scope > summary');
     const details = [...(refs?.querySelectorAll(':scope > p') ?? [])];
-    return named(one(node, '.campaign-run-title > h3'), 'Search completed') &&
-      named(one(node, '.campaign-run-title > .campaign-identity'),
-        (expected.revision === revision ? 'Current plan' : 'Earlier plan') + ' · Revision ' + expected.revision) &&
-      named(one(refs, ':scope > summary'), 'Run ' + compactId(expected.operationId)) &&
-      details.length === 2 && named(details[0], 'Scheduled ' + instant(expected.due)) &&
-      named(details[1], 'Run ' + expected.operationId) &&
-      [...(node?.querySelectorAll(':scope > p') ?? [])].some(p => named(p, 'Started ' + instant(expected.startedAt)));
+    if (!visible(refs) || refs.open !== false || !visible(summary) || refs.children.length !== 3 ||
+        refs.firstElementChild !== summary || details.length !== 2 ||
+        !named(summary, 'Run ' + compactId(expected.operationId)) ||
+        !named(details[0], 'Scheduled ' + instant(expected.due)) ||
+        !named(details[1], 'Run ' + expected.operationId)) return null;
+    return summary;
+  }
+  function matchesRun(node, expected) {
+    const heading = one(node, ':scope > .campaign-run-title > h3');
+    const identity = one(node, ':scope > .campaign-run-title > .campaign-identity');
+    return visible(heading) && named(heading, 'Search completed') && visible(identity) &&
+      named(identity, (expected.revision === revision ? 'Current plan' : 'Earlier plan') + ' · Revision ' + expected.revision) &&
+      runDisclosure(node, expected) !== null &&
+      [...(node?.querySelectorAll(':scope > p') ?? [])].some(paragraph =>
+        visible(paragraph) && named(paragraph, 'Started ' + instant(expected.startedAt)));
+  }
+  function historyEntry(list, expected) {
+    const cards = [...(list?.children ?? [])];
+    if (cards.length !== expected.length + 1 || cards[0].tagName !== 'H2' ||
+        !expected.every((item, index) => cards[index + 1].tagName === 'ARTICLE' &&
+          matchesRun(cards[index + 1], item))) return null;
+    return cards[1];
   }
   function targets() {
     const main = one(document, 'main#main-content');
@@ -213,26 +268,25 @@
     const status = one(root, route === 'review' ? '.due-search-decision > p[role="status"]' : '.campaign-checks > p[role="status"]');
     const reviewQuery = one(review, '.due-search-summary > #due-search-query');
     const reviewDetails = one(review, ':scope > details.campaign-activity-references');
-    const note = one(review, '#due-search-disclosure');
-    const run = namedControl(review, 'Run due search');
+    const decision = one(review, ':scope > .due-search-decision');
+    const note = one(decision, ':scope > .due-search-terms');
+    const run = namedControl(decision, 'Run due search', ':scope > button');
     const summary = [...(review?.querySelectorAll('.due-search-summary > p') ?? [])];
     const reviewOwner = changed === true && named(reviewQuery, secondQuery) && summary.length === 2 &&
       named(summary[0], secondGoal.title + ' · Revision ' + revision) && named(summary[1], 'Scheduled for ' + instant(due)) &&
       references(reviewDetails, secondGoal.id, secondId) && review?.getAttribute('aria-labelledby') === heading?.id;
-    const reviewPlan = reviewOwner && named(note, disclosure) && run?.getAttribute('aria-describedby') ===
-      'due-search-query due-search-disclosure' && fields(one(review, '.due-search-limits'), [
-        ['Runs remaining', '4 of 4'], ['Authorization expires', instant(expires)],
-        ['Provider', 'OpenAI web search · api.openai.com'], ['Model', connection.model],
-        ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
-        ['Search domains', 'jobs.example.org'],
-      ]);
+    const limits = one(review, '.due-search-limits');
+    const groups = reviewGroups(limits);
+    const reviewPlan = reviewOwner && groups.length === 3 && decisionTerms(note, run);
     const historyDetails = one(history, '.intro > details.campaign-activity-references');
-    const runCards = [...(history?.querySelectorAll('.campaign-run-list > article') ?? [])];
+    const historyNavigation = one(history, ':scope > .campaign-pages[role="group"][aria-label="Recorded search runs"]');
+    const runList = one(history, ':scope > .campaign-run-list');
+    const firstRun = historyEntry(runList, completed ? [completed, prior] : [prior]);
+    const runOutcome = one(firstRun, ':scope > .campaign-run-title');
     const historyOwner = named(one(history, '.intro > p:first-child'), secondGoal.title + ' · Current plan ' + revision) &&
       named(one(history, '.intro > .campaign-search-name'), 'Current query · ' + secondQuery) &&
       references(historyDetails, secondGoal.id, secondId) &&
-      history?.getAttribute('aria-labelledby') === heading?.id && runCards.length === (completed ? 2 : 1) &&
-      matchesRun(runCards[0], completed ?? prior) && (!completed || matchesRun(runCards[1], prior));
+      history?.getAttribute('aria-labelledby') === heading?.id && firstRun !== null;
     const controls = {
       activity: route === 'today' ? namedControl(main, 'Campaign activity', 'button[data-action="campaign-activity"]') : null,
       heading, status, cardTitle: cardOwner ? cardTitle : null,
@@ -241,18 +295,23 @@
       due: cardButton('due', 'Review due search'), settings: cardButton('settings', 'Run settings'),
       runs: cardButton('runs', 'Review recorded runs'), cardRefs: one(cardRefs, ':scope > summary'),
       reviewBack: namedControl(review, 'Back to campaign activity'), reviewRefs: one(reviewDetails, ':scope > summary'),
-      run: reviewPlan ? run : null,
+      authorization: reviewPlan ? groups[0] : null, destination: reviewPlan ? groups[1] : null,
+      requestLimits: reviewPlan ? groups[2] : null, run: reviewPlan ? run : null,
       historyBack: namedControl(history, 'Back to activity'), historyRefs: one(historyDetails, ':scope > summary'),
+      historyUnconfirmed: namedControl(historyNavigation, 'Unconfirmed', ':scope > button'),
+      historyAll: namedControl(historyNavigation, 'All runs', ':scope > button'),
+      historyRefresh: namedControl(historyNavigation, 'Refresh', ':scope > button'),
+      historyRun: historyOwner ? runDisclosure(firstRun, completed ?? prior) : null,
     };
     const dueExpected = changed === true && second && !completed;
     const dueButtons = [...(card?.querySelectorAll('button') ?? [])].filter(node => named(node, 'Review due search'));
     const dueEvidence = dueExpected ? dueButtons.length === 1 && controls.due === dueButtons[0] : dueButtons.length === 0;
-    return { main, root, heading, card, route, controls, active: document.activeElement,
+    return { main, root, heading, card, route, controls, firstRun, active: document.activeElement,
       page: cardOwner ? second ? 'second' : 'first' : 'none', cardQuery, reviewQuery, note, status,
-      limits: one(review, '.due-search-limits'), runTitle: one(runCards[0], '.campaign-run-title > h3'),
+      limits, runTitle: one(runOutcome, ':scope > h3'), runOutcome,
       qualified: { card: !!cardOwner && dueEvidence, review: !!reviewPlan, history: !!historyOwner },
       historyOutcome: historyOwner ? completed ? 'current-completed' : 'earlier-completed' : 'none',
-      progress: reviewPlan && named(status, 'Search checked. Nothing has been started here.') && !pending && !completed
+      progress: reviewPlan && named(status, 'Ready to run once.') && !pending && !completed
         ? 'ready' : reviewPlan && pending && named(status, 'Running this search… Leaving this page will not cancel it.')
           ? 'pending' : reviewPlan && completed && named(status, 'Search completed. Open recorded runs in Campaign activity to see the results.')
             ? 'completed' : 'other',
@@ -280,7 +339,7 @@
       controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
         node && { id: id(node), visible: visible(node),
           disabled: node.disabled === true || node.getAttribute('aria-disabled') === 'true' }])),
-      identity: [view.main, view.root, view.heading, view.card].map(id),
+      identity: [view.main, view.root, view.heading, view.card ?? view.firstRun].map(id),
       refused: failure !== null, failure,
     };
   }
@@ -423,6 +482,7 @@
         [key, measure(node, node?.tagName === 'BUTTON')])),
       cardQuery: measure(v.cardQuery), reviewQuery: measure(v.reviewQuery),
       disclosure: measure(v.note), limits: measure(v.limits), historyTitle: measure(v.runTitle),
+      runOutcome: measure(v.runOutcome),
     };
   }
   Object.defineProperty(window, 'dueVisit', { value: Object.freeze({

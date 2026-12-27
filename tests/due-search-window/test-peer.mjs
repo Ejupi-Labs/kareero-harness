@@ -237,3 +237,126 @@ test('fractional rounded arcs stay painted under integer floor and ceil', () => 
   }
   assert.equal(probePoints({left: 0, top: 0, right: 100, bottom: 50}, roundedStyle('9'.repeat(400) + 'px'), true), null);
 });
+
+function visibleReviewFixtures() {
+  const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
+    .replace('  function targets() {',
+      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, instant, expires, prior };\n  function targets() {');
+  const window = { addEventListener() {} };
+  const idMatches = [];
+  const document = { querySelectorAll: () => idMatches, getElementById: name => idMatches.find(node => node.id === name) };
+  const getComputedStyle = node => ({ visibility: node.hidden ? 'hidden' : 'visible', display: 'block' });
+  runInNewContext(script, { window, document, getComputedStyle, structuredClone, performance });
+  return { ...window.__test, idMatches };
+}
+
+function fixtureElement(tagName, textContent = '', ...children) {
+  const node = {
+    tagName, textContent, children, attrs: {}, hidden: false, isConnected: true, id: '',
+    closest: () => null, getBoundingClientRect: () => ({ width: 100, height: 40 }),
+    getAttribute(name) { return this.attrs[name] ?? null; },
+    get firstElementChild() { return this.children[0] ?? null; },
+    querySelectorAll(selector) {
+      switch (selector) {
+      case ':scope > details.campaign-activity-references': return children.filter(child => child.tagName === 'DETAILS');
+      case ':scope > summary': return children.filter(child => child.tagName === 'SUMMARY');
+      case ':scope > p': return children.filter(child => child.tagName === 'P');
+      case ':scope > .campaign-run-title > h3': return children[0].children.filter(child => child.tagName === 'H3');
+      case ':scope > .campaign-run-title > .campaign-identity': return children[0].children.filter(child => child.tagName === 'P');
+      default: throw new Error('unexpected fixture selector');
+      }
+    },
+  };
+  return node;
+}
+
+test('all three named groups require the ordered visible native term and value pairs', () => {
+  const { reviewGroups, instant, expires } = visibleReviewFixtures();
+  const group = (name, pairs) => {
+    const node = fixtureElement('DIV', '', fixtureElement('DL', '',
+      ...pairs.map(([label, value]) => fixtureElement('DIV', '', fixtureElement('DT', label), fixtureElement('DD', value)))));
+    node.tabIndex = 0;
+    node.attrs = { role: 'group', tabindex: '0', 'aria-label': name };
+    return node;
+  };
+  const authorization = group('Search authorization', [
+    ['Runs remaining', '4 of 4'], ['Authorization expires', instant(expires)],
+  ]);
+  const destination = group('Search destination', [
+    ['Provider', 'OpenAI web search · api.openai.com'], ['Model', 'reviewed-search-model'], ['Search domains', 'jobs.example.org'],
+  ]);
+  const limits = group('Search limits', [
+    ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
+  ]);
+  const grid = fixtureElement('DIV', '', authorization, destination, limits);
+  assert.deepEqual([...reviewGroups(grid)], [authorization, destination, limits]);
+  grid.children = [destination, authorization, limits];
+  assert.equal(reviewGroups(grid).length, 0);
+  grid.children = [authorization, destination, limits];
+  authorization.tabIndex = -1;
+  assert.equal(reviewGroups(grid).length, 0);
+  authorization.tabIndex = 0;
+  const domain = destination.firstElementChild.children[2].children[1];
+  domain.hidden = true;
+  assert.equal(reviewGroups(grid).length, 0);
+  domain.hidden = false;
+  domain.textContent = 'another.example.org';
+  assert.equal(reviewGroups(grid).length, 0);
+});
+
+test('the entire decision block is a unique visible description beside the original Run', () => {
+  const { decisionTerms, idMatches } = visibleReviewFixtures();
+  const query = fixtureElement('STRONG', 'Rail support jobs');
+  const destination = fixtureElement('SPAN', 'OpenAI · jobs.example.org');
+  const charge = fixtureElement('SPAN', 'Charges may apply. No application will be sent.');
+  const terms = fixtureElement('DIV', [query, destination, charge].map(node => node.textContent).join(' '), query, destination, charge);
+  terms.id = 'due-search-terms';
+  const run = fixtureElement('BUTTON', 'Run due search');
+  run.attrs['aria-describedby'] = terms.id;
+  terms.nextElementSibling = run;
+  idMatches.push(terms);
+  assert.equal(decisionTerms(terms, run), true);
+  idMatches.push({ ...terms });
+  assert.equal(decisionTerms(terms, run), false);
+  idMatches.pop();
+  terms.nextElementSibling = { ...run };
+  assert.equal(decisionTerms(terms, run), false);
+  terms.nextElementSibling = run;
+  charge.hidden = true;
+  assert.equal(decisionTerms(terms, run), false);
+  charge.hidden = false;
+  run.attrs['aria-describedby'] += ' unrelated';
+  assert.equal(decisionTerms(terms, run), false);
+  run.attrs['aria-describedby'] = terms.id;
+  query.textContent = 'Library support jobs';
+  assert.equal(decisionTerms(terms, run), false);
+});
+
+test('first history focus target belongs to the exact first completed row and closed disclosure', () => {
+  const { historyEntry, runDisclosure, instant, prior } = visibleReviewFixtures();
+  const current = { ...prior, operationId: '423e4567-e89b-42d3-a456-000000000001', revision: 2 };
+  const card = run => {
+    const summary = fixtureElement('SUMMARY', 'Run ' + run.operationId.slice(0, 8) + '…' + run.operationId.slice(-8));
+    const details = fixtureElement('DETAILS', '', summary, fixtureElement('P', 'Scheduled ' + instant(run.due)),
+      fixtureElement('P', 'Run ' + run.operationId));
+    details.open = false;
+    return fixtureElement('ARTICLE', '',
+      fixtureElement('DIV', '', fixtureElement('H3', 'Search completed'),
+        fixtureElement('P', (run.revision === 2 ? 'Current' : 'Earlier') + ' plan · Revision ' + run.revision)),
+      fixtureElement('P', 'Started ' + instant(run.startedAt)), details);
+  };
+  const first = card(prior), completed = card(current), heading = fixtureElement('H2', 'Recorded search history');
+  const list = fixtureElement('DIV', '', heading, first);
+  assert.equal(historyEntry(list, [prior]), first);
+  assert.equal(runDisclosure(first, prior), first.children[2].firstElementChild);
+  list.children = [heading, completed, first];
+  assert.equal(historyEntry(list, [current, prior]), completed);
+  list.children = [heading, first, completed];
+  assert.equal(historyEntry(list, [current, prior]), null);
+  list.children = [heading, completed, first];
+  completed.children[2].open = true;
+  assert.equal(historyEntry(list, [current, prior]), null);
+  completed.children[2].open = false;
+  completed.children[2].children[2].textContent = 'Run ' + prior.operationId;
+  assert.equal(historyEntry(list, [current, prior]), null);
+});

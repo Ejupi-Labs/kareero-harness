@@ -10,8 +10,9 @@ import time
 # original case enters the due-search path or receives a placeholder for it.
 COMMON = {'first-page': 'next', 'second-page': 'heading'}
 HISTORY = {'history': 'heading', 'history-owner': 'historyRefs',
-           'history-back': 'historyBack', 'resumed': 'runs'}
+           'history-back': 'historyBack', 'history-run': 'historyRun', 'resumed': 'runs'}
 REVIEW = {'campaign': 'due', 'review': 'heading', 'terms': 'reviewRefs',
+          'authorization': 'authorization', 'destination': 'destination', 'request-limits': 'requestLimits',
           'decision': 'run', 'pending': 'run', 'completed': 'run',
           'back': 'reviewBack', 'returned': 'runs'}
 FOCUS = {'original': {**COMMON, 'campaign': 'runs', **HISTORY},
@@ -61,12 +62,16 @@ def movements(scope):
     moves = [('Return', 'activityTitle'), *forward('activityBack', 'refresh', 'next'),
              ('Return', 'activityTitle'), *forward('activityBack', 'refresh', 'firstPage', 'previous')]
     if scope == 'changed':
-        moves += [('Tab', 'due'), ('Return', 'reviewTitle'), *forward('reviewBack', 'reviewRefs', 'run'),
-                  ('Return', 'run'), ('shift+Tab', 'reviewRefs'), ('shift+Tab', 'reviewBack'),
+        moves += [('Tab', 'due'), ('Return', 'reviewTitle'), *forward('reviewBack', 'reviewRefs', 'authorization', 'destination', 'requestLimits', 'run'),
+                  ('Return', 'run'), ('shift+Tab', 'requestLimits'), ('shift+Tab', 'destination'),
+                  ('shift+Tab', 'authorization'), ('shift+Tab', 'reviewRefs'), ('shift+Tab', 'reviewBack'),
                   ('Return', 'runs')]
     else:
         moves += forward('settings', 'runs')
-    return moves + [('Return', 'historyTitle'), *forward('historyRefs', 'historyBack'), ('Return', 'runs')]
+    return moves + [('Return', 'historyTitle'), *forward('historyRefs', 'historyBack', 'historyUnconfirmed',
+                    'historyAll', 'historyRefresh', 'historyRun'), ('shift+Tab', 'historyRefresh'),
+                    ('shift+Tab', 'historyAll'), ('shift+Tab', 'historyUnconfirmed'),
+                    ('shift+Tab', 'historyBack'), ('Return', 'runs')]
 
 
 def role(label):
@@ -285,6 +290,7 @@ class Journey:
         self.calls = self.plan[:1]
         self.focus_ids = []
         self.saved = None
+        self.reverse_ids = {}
 
     def state(self, reason='document'):
         value = self.ui.read('window.dueVisit?.inspect()')
@@ -342,11 +348,18 @@ class Journey:
         if key == 'Return':
             self.ui.require(self.target(before, first[0]), 'target')
         if reverse:
-            allowed = {'run': 'reviewRefs', 'reviewRefs': 'reviewBack'}
+            review_edges = {'run': 'requestLimits', 'requestLimits': 'destination',
+                            'destination': 'authorization', 'authorization': 'reviewRefs', 'reviewRefs': 'reviewBack'}
+            history_edges = {'historyRun': 'historyRefresh', 'historyRefresh': 'historyAll',
+                             'historyAll': 'historyUnconfirmed', 'historyUnconfirmed': 'historyBack'}
+            review = before.get('route') == 'review' and self.scope == 'changed' and before.get('progress') == 'completed' and before.get('qualified', {}).get('review') is True
+            history = before.get('route') == 'history' and before.get('qualified', {}).get('history') is True
+            allowed = review_edges if review else history_edges if history else {}
             destination = before['controls'].get(expect)
-            self.ui.require(first[0] in allowed and expect == allowed[first[0]] and self.scope == 'changed'
-                            and before['progress'] == 'completed' and destination and destination['visible']
-                            and not destination['disabled'] and integer(destination['id']), 'reverse-owner')
+            self.ui.require(first[0] in allowed and expect == allowed[first[0]] and destination
+                            and destination['visible'] and not destination['disabled'] and integer(destination['id'])
+                            and self.reverse_ids.get(first[0]) == first[1]
+                            and self.reverse_ids.get(expect) == destination['id'], 'reverse-owner')
             reverse_owners = (first, (expect, destination['id']))
 
         def preflight():
@@ -361,8 +374,9 @@ class Journey:
             state = self.state(f'reverse-trust-focus-{position}')
             owner = reverse_owners[0 if position == 1 else 1]
             self.ui.require((state['focus'], state['focused']) == owner and state['controls'] == before['controls']
-                            and state['identity'] == before['identity'] and state['progress'] == 'completed'
-                            and state['qualified']['review'] is True, f'reverse-owner-{position}')
+                            and state['identity'] == before['identity'] and state['route'] == before['route']
+                            and state['progress'] == before['progress'] and state['qualified'] == before['qualified']
+                            and state.get('historyOutcome') == before.get('historyOutcome'), f'reverse-owner-{position}')
             ledger = self.trace(reverse=True, position=position)
             self.ui.require(ledger['calls'] == self.calls, f'reverse-changed-call-{position}')
             issue = reverse_issue(ledger['events'], *reverse_owners,
@@ -465,7 +479,13 @@ class Journey:
         self.capture('review', state)
         state = self.forward(state, 'reviewBack', 'reviewRefs')
         self.capture('terms', state)
+        for name, focus in (('authorization', 'authorization'), ('destination', 'destination'),
+                            ('request-limits', 'requestLimits')):
+            state = self.forward(state, focus)
+            self.capture(name, state)
         state = self.forward(state, 'run')
+        self.reverse_ids.update({name: state['controls'][name]['id'] for name in
+                                 ('run', 'requestLimits', 'destination', 'authorization', 'reviewRefs', 'reviewBack')})
         self.reviewed(state, 'ready')
         self.capture('decision', state)
         self.ui.phase('submit')
@@ -483,8 +503,9 @@ class Journey:
                         and completed['controls'] == pending['controls'], 'content')
         self.capture('completed', completed)
         self.ui.phase('return-controls')
-        state = self.send('shift+Tab', completed, expect='reviewRefs')
-        state = self.send('shift+Tab', state, expect='reviewBack')
+        state = completed
+        for target in ('requestLimits', 'destination', 'authorization', 'reviewRefs', 'reviewBack'):
+            state = self.send('shift+Tab', state, expect=target)
         self.capture('back', state)
         self.ui.phase('return-activity')
         state = self.send('Return', state, expect='runs', add=1)
@@ -531,7 +552,13 @@ class Journey:
         self.capture('history-owner', state)
         state = self.forward(state, 'historyBack')
         self.capture('history-back', state)
+        state = self.forward(state, 'historyUnconfirmed', 'historyAll', 'historyRefresh', 'historyRun')
+        self.reverse_ids.update({name: state['controls'][name]['id'] for name in
+                                 ('historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh', 'historyRun')})
+        self.capture('history-run', state)
         self.ui.phase('return-history')
+        for target in ('historyRefresh', 'historyAll', 'historyUnconfirmed', 'historyBack'):
+            state = self.send('shift+Tab', state, expect=target)
         state = self.send('Return', state, expect='runs', add=1)
         self.activity(state, 'second', False)
         self.capture('resumed', state)

@@ -37,7 +37,7 @@ REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
-    **{reason: ('return-controls',) for reason in journey.REVERSE_REASONS},
+    **{reason: ('return-controls', 'return-history') for reason in journey.REVERSE_REASONS},
 }
 
 class Refused(Exception):
@@ -296,11 +296,15 @@ def valid_measure(value, max_lines=24):
 
 MEASUREMENTS = ('activity', 'heading', 'status', 'cardTitle', 'activityBack', 'refresh', 'firstPage',
                 'previous', 'next', 'due', 'settings', 'runs', 'cardRefs', 'reviewBack', 'reviewRefs',
-                'run', 'historyBack', 'historyRefs', 'cardQuery', 'reviewQuery', 'disclosure', 'limits', 'historyTitle')
-CONTEXT = ('heading', 'cardQuery', 'reviewQuery', 'disclosure', 'limits', 'status', 'historyTitle')
+                'authorization', 'destination', 'requestLimits', 'run', 'historyBack', 'historyRefs',
+                'historyUnconfirmed', 'historyAll', 'historyRefresh', 'historyRun', 'cardQuery',
+                'reviewQuery', 'disclosure', 'limits', 'historyTitle', 'runOutcome')
+CONTEXT = ('heading', 'cardQuery', 'reviewQuery', 'disclosure', 'limits', 'status', 'historyTitle',
+           'authorization', 'destination', 'requestLimits', 'runOutcome')
 BUTTONS = {'activity', 'activityBack', 'refresh', 'firstPage', 'previous', 'next', 'due', 'settings',
-           'runs', 'reviewBack', 'run', 'historyBack'}
-FOCUS = {'heading', 'next', 'due', 'runs', 'reviewRefs', 'run', 'historyRefs', 'reviewBack', 'historyBack'}
+           'runs', 'reviewBack', 'run', 'historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh'}
+FOCUS = {'heading', 'next', 'due', 'runs', 'reviewRefs', 'run', 'historyRefs', 'reviewBack', 'historyBack',
+         'authorization', 'destination', 'requestLimits', 'historyRun'}
 
 
 def valid_appearance(value, appearance):
@@ -344,6 +348,8 @@ def layout(value, focus):
     nearby = {'heading': ('cardQuery', 'reviewQuery'), 'due': ('cardQuery',), 'runs': ('cardQuery',),
               'run': ('disclosure', 'status'), 'reviewBack': ('reviewQuery',),
               'historyBack': ('historyTitle',), 'next': ('cardQuery',),
+              'authorization': ('destination',), 'destination': ('authorization', 'requestLimits'),
+              'requestLimits': ('destination', 'disclosure'), 'historyRun': ('runOutcome',),
               'reviewRefs': ('reviewQuery',), 'historyRefs': ('historyTitle',)}
     def separated(item):
         x1, y1, x2, y2 = item['box']
@@ -632,7 +638,9 @@ class Window:
 
     def key(self, key, checkpoint, reverse_edge):
         require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
-        require(key != 'shift+Tab' or self.scope == 'changed', 'input')
+        if key == 'shift+Tab':
+            require((self.scope, self.step) in {('changed', 'return-controls'), ('changed', 'return-history'),
+                                                ('original', 'return-history')}, 'input')
         # Explicit edges keep Shift pressed across the physical reverse Tab.
         sequence = (('keydown', 'Shift_L'), ('keydown', 'Tab'),
                     ('keyup', 'Tab'), ('keyup', 'Shift_L'))

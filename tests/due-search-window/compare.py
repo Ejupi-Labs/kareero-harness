@@ -17,11 +17,11 @@ from inventory import SUBJECTS
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
-BRANCH = 'follow-one-due-search-through-campaign-activity'
+BRANCH = 'inspect-the-final-search-decision-and-its-recorded-run'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('original', 'changed')
 REVISIONS = {'original': 'd68e0ef409236259a6db36eeaf871ccb3e2b154c',
-             'changed': 'd6922af9698310a81ebf504893208df1abf34d11'}
+             'changed': 'ce50a8ed88541043e638752a5cf7eb42a25a2773'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',

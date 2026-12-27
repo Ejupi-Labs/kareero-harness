@@ -24,7 +24,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/follow-one-due-search-through-campaign-activity' &&
+      github.ref == 'refs/heads/inspect-the-final-search-decision-and-its-recorded-run' &&
       github.sha == inputs.comparison_revision
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -62,7 +62,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/follow-one-due-search-through-campaign-activity' &&
+      github.ref == 'refs/heads/inspect-the-final-search-decision-and-its-recorded-run' &&
       github.sha == inputs.comparison_revision
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -90,7 +90,7 @@ jobs:
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      github.ref == 'refs/heads/follow-one-due-search-through-campaign-activity' &&
+      github.ref == 'refs/heads/inspect-the-final-search-decision-and-its-recorded-run' &&
       github.sha == inputs.comparison_revision
     needs: [search-controls, search-analysis]
     runs-on: ubuntu-22.04
@@ -135,7 +135,7 @@ jobs:
           compression-level: 0
 
   linux-native:
-    if: github.ref != 'refs/heads/follow-one-due-search-through-campaign-activity'
+    if: github.ref != 'refs/heads/inspect-the-final-search-decision-and-its-recorded-run'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
@@ -175,7 +175,7 @@ jobs:
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
   windows-arm64:
-    if: github.ref != 'refs/heads/follow-one-due-search-through-campaign-activity'
+    if: github.ref != 'refs/heads/inspect-the-final-search-decision-and-its-recorded-run'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0

@@ -32,7 +32,8 @@ def geometry(appearance='light', focus='heading'):
 class DueWindowTests(unittest.TestCase):
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
-        viewer.scope = 'changed'; viewer.deadline = time.monotonic() + 42; viewer.keys = 0
+        viewer.scope, viewer.step = 'changed', 'return-controls'
+        viewer.deadline = time.monotonic() + 42; viewer.keys = 0
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         checkpoint, edge = Mock(), Mock()
         viewer.key('shift+Tab', checkpoint, edge)
@@ -42,9 +43,28 @@ class DueWindowTests(unittest.TestCase):
         self.assertEqual(edge.call_args_list, [call(1), call(2), call(3), call(4)])
         checkpoint.assert_called_once_with(); self.assertEqual(viewer.keys, 1)
 
-    def test_original_refuses_reverse_and_failed_edge_never_sends_later_key(self):
+    def test_history_returns_in_both_versions_with_all_four_physical_edges(self):
+        for scope in ('original', 'changed'):
+            viewer = object.__new__(window.Window)
+            viewer.scope, viewer.step = scope, 'return-history'
+            viewer.keys = 0
+            viewer.deadline = time.monotonic() + 42
+            viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+            edge = Mock()
+            viewer.key('shift+Tab', Mock(), edge)
+            self.assertEqual(edge.call_args_list, [call(1), call(2), call(3), call(4)])
+            self.assertEqual(viewer.xdo.call_args_list[-1], call('keyup', 'Shift_L', reason='input'))
+            for step in ('terms', 'history-run', 'records', 'return-activity'):
+                viewer.step = step
+                with self.assertRaises(window.Refused):
+                    viewer.key('shift+Tab', Mock(), edge)
+            self.assertEqual(viewer.xdo.call_count, 4)
+            self.assertEqual(viewer.keys, 1)
+
+    def test_original_refuses_review_reverse_and_failed_edge_never_sends_later_key(self):
         viewer = object.__new__(window.Window)
-        viewer.scope = 'original'; viewer.keys = 0; viewer.owner, viewer.xdo = Mock(), Mock()
+        viewer.scope, viewer.step = 'original', 'return-controls'
+        viewer.keys = 0; viewer.owner, viewer.xdo = Mock(), Mock()
         with self.assertRaises(window.Refused):
             viewer.key('shift+Tab', Mock(), Mock())
         viewer.owner.assert_not_called(); viewer.xdo.assert_not_called()
@@ -88,6 +108,19 @@ class DueWindowTests(unittest.TestCase):
                     value[focus] = None
                     self.assertTrue(window.valid_geometry(value, appearance))
                     with self.assertRaises(window.Refused): window.layout(value, focus)
+
+    def test_decision_and_history_context_can_be_clipped_while_focus_stays_whole(self):
+        for target, label in [('run', 'disclosure'), ('historyRun', 'runOutcome'),
+                              ('requestLimits', 'destination'), ('destination', 'authorization')]:
+            data = geometry('doubled-dark', focus=target)
+            data[label] = measurement([2000, -2000, 10000, 300], data[target]['clip'], edge=False)
+            self.assertTrue(window.valid_geometry(data, 'doubled-dark'))
+            flags = window.layout(data, target)
+            self.assertTrue(flags['actionWhole'])
+            self.assertFalse(flags[label + 'Whole'])
+            self.assertTrue(flags['clearSeparation'])
+            data[label] = measurement([1800, 5000, 9000, 7000], data[target]['clip'], edge=False)
+            self.assertFalse(window.layout(data, target)['clearSeparation'])
 
     def test_painted_and_rectangle_hits_and_clipping_remain_independent(self):
         value = geometry(focus='run'); action = value['run']

@@ -33,12 +33,18 @@ def ledger(scope):
         send('Return', 'heading', 10)
         send('Tab', 'reviewBack', 11)
         send('Tab', 'reviewRefs', 12)
+        send('Tab', 'authorization', 19)
+        send('Tab', 'destination', 20)
+        send('Tab', 'requestLimits', 21)
         send('Tab', 'run', 13)
         send('Return', 'run', 13)
+        send('shift+Tab', 'requestLimits', 21)
+        send('shift+Tab', 'destination', 20)
+        send('shift+Tab', 'authorization', 19)
         send('shift+Tab', 'reviewRefs', 12)
         send('shift+Tab', 'reviewBack', 11)
         send('Return', 'runs', 14)
-        ids = [6, 3, 9, 10, 12, 13, 13, 13, 11, 14]
+        ids = [6, 3, 9, 10, 12, 19, 20, 21, 13, 13, 13, 11, 14]
     else:
         send('Tab', 'settings', 15)
         send('Tab', 'runs', 14)
@@ -46,8 +52,16 @@ def ledger(scope):
     send('Return', 'heading', 16)
     send('Tab', 'historyRefs', 17)
     send('Tab', 'historyBack', 18)
+    send('Tab', 'historyUnconfirmed', 22)
+    send('Tab', 'historyAll', 23)
+    send('Tab', 'historyRefresh', 24)
+    send('Tab', 'historyRun', 25)
+    send('shift+Tab', 'historyRefresh', 24)
+    send('shift+Tab', 'historyAll', 23)
+    send('shift+Tab', 'historyUnconfirmed', 22)
+    send('shift+Tab', 'historyBack', 18)
     send('Return', 'runs', 14)
-    return {'calls': calls + history, 'keys': keys, 'focusIds': [*ids, 16, 17, 18, 14]}
+    return {'calls': calls + history, 'keys': keys, 'focusIds': [*ids, 16, 17, 18, 25, 14]}
 
 
 def edge(kind, key, code, target, *, shift=False, trusted=True):
@@ -88,7 +102,7 @@ class DueVisitTests(unittest.TestCase):
                 proof = ledger('changed')
                 proof['keys'][index][4] = bad
                 self.assertFalse(visit.valid_ledger(proof, 'changed'))
-        for index in range(14):
+        for index in range(len(ledger('changed')['focusIds'])):
             proof = ledger('changed')
             proof['focusIds'][index] = 77
             self.assertFalse(visit.valid_ledger(proof, 'changed'))
@@ -217,13 +231,13 @@ class DueVisitTests(unittest.TestCase):
 
         import window
 
-        before, after = ('run', 32), ('reviewRefs', 31)
+        before, after = ('run', 32), ('requestLimits', 31)
         edges = [edge('keydown', 'shift', 'ShiftLeft', before, shift=True),
                  edge('keydown', 'x11-reverse-tab', 'Tab', before, shift=True),
                  edge('keyup', 'unidentified', 'Tab', after, shift=True),
                  edge('keyup', 'shift', 'ShiftLeft', after, shift=shift)]
         identity = [21, 22, 23, None]
-        controls = {'run': {'id': 32, 'visible': True, 'disabled': False}, 'reviewRefs': {'id': 31, 'visible': True, 'disabled': False}}
+        controls = {'run': {'id': 32, 'visible': True, 'disabled': False}, 'requestLimits': {'id': 31, 'visible': True, 'disabled': False}}
         now = [1]
         sampled = []
 
@@ -235,10 +249,12 @@ class DueVisitTests(unittest.TestCase):
 
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.keys, viewer.deadline = 'changed', 0, 43
+        viewer.step = 'return-controls'
         viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
         ui = Mock(key=viewer.key, require=window.require, owner=viewer.owner, deadline=viewer.deadline)
         traveler = visit.Journey(ui, 'changed')
         traveler.calls = traveler.plan[:6]
+        traveler.reverse_ids = {'run': 32, 'requestLimits': 31}
         traveler.state = Mock(side_effect=lambda *_: state_for(*(after if viewer.xdo.call_count >= 2 else before)))
 
         def ledger(**_):
@@ -269,13 +285,13 @@ class DueVisitTests(unittest.TestCase):
         traveler.trace = Mock(side_effect=ledger)
         with patch.object(time, 'monotonic', side_effect=lambda: now[0]), patch.object(visit, 'native_release', release):
             if error is None:
-                self.assertEqual(traveler.send('shift+Tab', state_for(*before), expect='reviewRefs'), state_for(*after))
+                self.assertEqual(traveler.send('shift+Tab', state_for(*before), expect='requestLimits'), state_for(*after))
                 self.assertEqual(traveler.trace.call_count, 8)
                 self.assertEqual(traveler.offset, 4)
 
             else:
                 with self.assertRaisesRegex(window.Refused, '^' + error + '$'):
-                    traveler.send('shift+Tab', state_for(*before), expect='reviewRefs')
+                    traveler.send('shift+Tab', state_for(*before), expect='requestLimits')
                 self.assertEqual(traveler.offset, 0)
                 self.assertEqual(traveler.gestures, [])
 

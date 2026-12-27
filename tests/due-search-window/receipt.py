@@ -124,6 +124,14 @@ CASE_FIELDS = frozenset({'schema', 'product', 'appearance', 'scope', 'outcome', 
 FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256'})
 
 
+def required_context(name):
+    if name in ('authorization', 'destination', 'request-limits', 'decision', 'pending', 'completed'):
+        return ('authorization', 'destination', 'requestLimits', 'limits', 'disclosure', 'reviewQuery', 'status')
+    if name == 'history-run':
+        return ('runOutcome', 'historyTitle')
+    return ()
+
+
 def checked_report(value, product, appearance, scope):
     insist(value.keys() == CASE_FIELDS and value['schema'] == 'due-search-window-v1'
            and type(scope) is str and scope == product and scope in visit.SCOPES
@@ -158,6 +166,7 @@ def checked_report(value, product, appearance, scope):
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focus
                and type(row['sha256']) is str and re.fullmatch('[a-f0-9]{64}', row['sha256']) is not None
                and window.valid_geometry(row['measurements'], appearance)
+               and all(row['measurements'][label] is not None for label in required_context(name))
                and type(row['layout']) is dict and all(type(flag) is bool for flag in row['layout'].values())
                and row['layout'] == window.layout(row['measurements'], focus))
     return width, height

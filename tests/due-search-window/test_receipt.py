@@ -29,6 +29,9 @@ def observation(scope='original', appearance='light'):
     for name in visit.SCOPES[scope]:
         focus = visit.FOCUS[scope][name]
         data = geometry(appearance=appearance, focus=focus)
+        for label in receipt.required_context(name):
+            if data[label] is None:
+                data[label] = deepcopy(data['heading'])
         rows.append({'name': name, 'focus': focus, 'measurements': deepcopy(data),
                      'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
     evidence = ledger(scope)
@@ -47,6 +50,22 @@ def write_case(folder, report, image):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_context_must_exist_even_if_the_remaining_layout_matches(self):
+        for scope in ('original', 'changed'):
+            report, _ = observation(scope)
+            for name, context in [('history-run', 'runOutcome'), ('decision', 'disclosure'),
+                                  ('pending', 'status'), ('completed', 'reviewQuery'),
+                                  ('request-limits', 'destination'), ('destination', 'limits')]:
+                if scope == 'original' and name != 'history-run':
+                    continue
+                invalid = deepcopy(report)
+                target, = (row for row in invalid['frames'] if row['name'] == name)
+                self.assertIsNotNone(target['measurements'][context])
+                target['measurements'][context] = None
+                target['layout'] = window.layout(target['measurements'], target['focus'])
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(invalid, scope, 'light', scope)
+
     def test_exact_product_scope_frame_order_and_layout(self):
         for scope in ('original', 'changed'):
             for appearance in ('light', 'doubled-dark'):
