@@ -148,7 +148,7 @@ pub(super) fn record<T: Eq>(
     assert_eq!(reopened.drafts(), [draft.clone(), later.clone()]);
     assert!(events(&reopened.read(&later)).is_empty());
     let history = reopened.read(&draft);
-    assert_eq!(events(&history), [application.clone()]);
+    assert_eq!(events(&history), std::slice::from_ref(&application));
     let offer =
         json!({"requestId":history["requestId"],"report":1,"kind":"offer","date":"2000-02-29"});
     let recorded = reopened.call("save", offer.clone());

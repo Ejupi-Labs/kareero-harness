@@ -471,10 +471,10 @@ impl Write<'_> {
 
     pub(crate) fn append(&self, rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Result<Append> {
         let (ledger, result) = self.candidate(rows, ready)?;
-        if let Append::Saved(event) = &result {
-            if !ledger.events.iter().any(|old| old.request == event.request) {
-                log::append(rows, &ledger, event)?;
-            }
+        if let Append::Saved(event) = &result
+            && !ledger.events.iter().any(|old| old.request == event.request)
+        {
+            log::append(rows, &ledger, event)?;
         }
         Ok(result)
     }
