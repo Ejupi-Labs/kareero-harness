@@ -32,6 +32,7 @@ it('reads only a complete consistent bounded event stream for the selected draft
   for (const events of [[offer], [applied, { ...offer, position: 3 }], [applied, offer, { ...offer, position: 3 }],
     [applied, { ...offer, date: '2024-01-01' }], [applied, { ...offer, report: 2 }],
     [applied, { ...offer, kind: 'withdrawn' }, { ...offer, position: 3 }],
+    [applied, { ...offer, kind: 'withdrawn' }],
     [applied, { ...offer, private: 'no' }], Array(65).fill(applied)]) {
     invoke.mockResolvedValueOnce({ ...good, events });
     expect(await native.read(id(2), draft, () => true)).toEqual({ status: 'unavailable' });
@@ -58,5 +59,14 @@ it('settles only the exact frozen intent and never retries an ambiguous response
   invoke.mockClear();
   expect(await native.save(id(2), { ...intent, date: '9999-12-31' }, () => true)).toEqual({ status: 'unconfirmed' });
   expect(await native.save(id(2), intent, () => false)).toEqual({ status: 'unconfirmed' });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it('requires a withdrawal to be undated before invoking any operation', async () => {
+  const invoke = vi.fn<Invoke>();
+  const native = createOpenApplicationNative(child, invoke).myHistory;
+  const dated = { ...intent, kind: 'withdrawn' as const };
+  expect(await native.save(id(2), dated, () => true)).toEqual({ status: 'unconfirmed' });
+  expect(await native.check(id(2), dated, () => true)).toEqual({ status: 'unconfirmed' });
   expect(invoke).not.toHaveBeenCalled();
 });

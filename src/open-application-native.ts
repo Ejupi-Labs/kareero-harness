@@ -1,3 +1,4 @@
+import { createMyApplicationHistoryNative } from './my-application-history-native';
 import { waitForNativeResponse, type Invoke } from './local-goals';
 import { canonicalCompanyHandle, companySource, type CompanySource } from './native-followed-companies';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
@@ -49,7 +50,7 @@ function list<T>(value: unknown, minimum: number, maximum: number, item: (entry:
     Object.keys(value).length === value.length && Array.from(value).every(item);
 }
 
-function draft(value: unknown): value is OpenApplicationDraft {
+export function isOpenApplicationDraft(value: unknown): value is OpenApplicationDraft {
   return fields(value, 'revision', 'savedAt', 'introduction', 'document', 'source') &&
     integer(value.revision, 1) && time(value.savedAt) && validIntroduction(value.introduction) &&
     cv(value.document) && companySource(value.source) && value.source.channel !== null;
@@ -72,7 +73,7 @@ function saveResult(value: unknown): value is SaveResult {
 }
 
 function page(value: unknown, before: number | null): value is OpenApplicationHistory {
-  if (!fields(value, 'status', 'drafts', 'more') || value.status !== 'history' || !list(value.drafts, 0, 5, draft)) return false;
+  if (!fields(value, 'status', 'drafts', 'more') || value.status !== 'history' || !list(value.drafts, 0, 5, isOpenApplicationDraft)) return false;
   const drafts = value.drafts;
   return drafts.every((row, index) => {
     const earlier = index ? drafts[index - 1].revision : before;
@@ -114,6 +115,7 @@ export function createOpenApplicationNative(child: SavedGoalFeatureEntry<'follow
   }
 
   return {
+    myHistory: createMyApplicationHistoryNative(child, invoke, isOpenApplicationDraft, onOwnerLoss),
     async prepare(evidence: string, admits: () => boolean) {
       return await send<OpenApplicationReview>('prepare', evidence, {}, admits, review) ?? unavailable;
     },
