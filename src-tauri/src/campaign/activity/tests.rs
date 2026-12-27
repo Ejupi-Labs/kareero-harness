@@ -98,6 +98,10 @@ fn activity_empty_and_boundary_refusal_do_not_initialize_any_store() {
         assert_eq!(snapshots(root), before);
         fs::remove_file(leaf).unwrap();
     }
+    fs::write(root.join(FILE), b"malformed synthetic SQLite").unwrap();
+    let corrupt = snapshots(root);
+    assert_eq!(first(root), unavailable);
+    assert_eq!(snapshots(root), corrupt);
 }
 
 #[test]
@@ -178,8 +182,9 @@ fn activity_preserves_older_controls_and_unresolved_history_without_using_the_la
         let (revision, status) = match n {
             0 => (1, "uncertain"),
             1 => (2, "claimed"),
+            2 | 3 => (2, "completed"),
             8 => (1, "invalid_response"),
-            _ => (2, "completed"),
+            _ => (1, "completed"),
         };
         db.execute(
             "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -209,22 +214,25 @@ fn activity_marks_history_overflow_and_refuses_future_unsettled_revisions_or_con
     let campaign = key(1);
     create_goal(root, goal);
     approve(root, goal, campaign, 0);
-    control(root, goal, campaign, 1, 0, "pause");
+    approve(root, goal, campaign, 1);
+    control(root, goal, campaign, 2, 0, "pause");
     let mut db = open(root, false).unwrap().unwrap();
     let tx = db.transaction().unwrap();
     for n in 0..257 {
         tx.execute(
-            "INSERT INTO attempts VALUES(?1,?2,1,?3,?4,?5,?6)",
-            params![key(1000 + n).to_string(), campaign.to_string(), CHECKED - 400 + n as i64,
-                CHECKED - 400 + n as i64, if n == 0 { "claimed" } else { "completed" },
-                wire(&Evidence::default()).unwrap()],
+            "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![key(1000 + n).to_string(), campaign.to_string(), if n == 0 { 2 } else { 1 },
+                CHECKED - 400 + n as i64, CHECKED - 400 + n as i64,
+                if n <= 1 { "claimed" } else { "completed" }, wire(&Evidence::default()).unwrap()],
         ).unwrap();
     }
+    tx.execute("UPDATE campaigns SET used=1 WHERE id=?1", [campaign.to_string()]).unwrap();
     tx.commit().unwrap();
     drop(db);
     let before = snapshots(root);
     assert_eq!(first(root)["rows"][0]["last"], json!({"kind":"unavailable"}));
     assert_eq!(first(root)["rows"][0]["unresolvedCurrent"], true);
+    assert_eq!(first(root)["rows"][0]["unresolvedEarlier"], true);
     assert_eq!(snapshots(root), before);
     for (table, field, key_id) in [
         ("campaign_controls","plan_revision",campaign),
@@ -236,12 +244,49 @@ fn activity_marks_history_overflow_and_refuses_future_unsettled_revisions_or_con
             db.execute(&format!("UPDATE {table} SET {field}=?1 WHERE {key}=?2"),
                        params![revision, key_id.to_string()]).unwrap();
         };
-        write(2);
+        write(3);
         let invalid = snapshots(root);
         assert_eq!(first(root), json!({"version":1,"status":"unavailable"}));
         assert_eq!(snapshots(root), invalid);
-        write(1);
+        write(2);
     }
+}
+
+#[test]
+fn activity_refuses_undebited_current_attempts_but_retains_earlier_attempts() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let goal = key(101);
+    let campaign = key(1);
+    create_goal(root, goal);
+    approve(root, goal, campaign, 0);
+    approve(root, goal, campaign, 1);
+    let db = open(root, false).unwrap().unwrap();
+    let insert = |n, revision, status| {
+        db.execute(
+            "INSERT INTO attempts VALUES(?1,?2,?3,?4,?4,?5,?6)",
+            params![key(n).to_string(), campaign.to_string(), revision, CHECKED + n as i64 - 600,
+                status, wire(&Evidence::default()).unwrap()],
+        ).unwrap();
+    };
+    insert(200, 1, "uncertain");
+    let row = &first(root)["rows"][0];
+    assert_eq!(row["last"]["revision"], 1);
+    assert_eq!(row["used"], 0);
+    assert_eq!(row["unresolvedEarlier"], true);
+    assert_eq!(row["unresolvedCurrent"], false);
+    insert(201, 2, "completed");
+    let unavailable = json!({"version":1,"status":"unavailable"});
+    let unpaid = snapshots(root);
+    assert_eq!(first(root), unavailable);
+    assert_eq!(select(root, goal, campaign, 2), unavailable);
+    assert_eq!(snapshots(root), unpaid);
+    db.execute("UPDATE campaigns SET used=1 WHERE id=?1", [campaign.to_string()]).unwrap();
+    assert_eq!(first(root)["rows"][0]["last"]["revision"], 2);
+    insert(202, 2, "claimed");
+    let over_count = snapshots(root);
+    assert_eq!(first(root), unavailable);
+    assert_eq!(snapshots(root), over_count);
 }
 
 #[cfg(target_os = "linux")]
