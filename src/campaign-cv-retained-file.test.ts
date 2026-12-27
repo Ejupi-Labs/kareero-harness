@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
 import { activateCv, cvControl, flushRestore, openSectionRestoreRoute, renderedSections } from './campaign-cv-restore.test-fixture';
-import type { DraftView, ExportReceipt } from './campaign-cv-draft';
+import type { DraftView, ExportReceipt, OrderRequest, OrderSave } from './campaign-cv-draft';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { validDocument } from './campaign-material-document';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
@@ -14,6 +14,7 @@ const kinds = ['plain', 'authored'] as const;
 const reviewCommand = 'present_campaign_cv_draft_export';
 const saveCommand = 'save_campaign_cv_draft_export';
 const checkCommand = 'check_campaign_cv_draft_export';
+const stageOrder = 'stage_campaign_cv_order_save', saveOrder = 'save_campaign_cv_order';
 const closes: Array<() => void> = [];
 
 afterEach(() => {
@@ -57,6 +58,12 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
   const save = vi.fn(async () => receipt);
   const check = vi.fn<() => Promise<unknown>>(async () => receipt);
   const requests: Array<[string, unknown]> = [];
+  const writeOrder = vi.fn<(request: OrderRequest) => Promise<OrderSave>>(async request => {
+    const next = nextHead(request.order);
+    const saved: OrderSave = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: next.head } };
+    next.requests.saves = [saved];
+    return saved;
+  });
   async function mount(route: typeof entries[number]) {
     const app = await openSectionRestoreRoute(route, root.review, () => structuredClone(current), async (name, args) => {
       if (name === 'list_profile_facts') return { facts: root.review.draft.facts };
@@ -64,6 +71,15 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       if (name === reviewCommand) return present();
       if (name === saveCommand) return save();
       if (name === checkCommand) return check();
+      if (name === stageOrder) {
+        return { request: args!.input, payloadDigest: 'a'.repeat(64), outcome: { state: 'pending' } };
+      }
+      if (name === saveOrder) {
+        const staged = requests.filter(([command]) => command === stageOrder).at(-1);
+        if (!staged) throw Error('Order was not staged');
+        return writeOrder(staged[1] as OrderRequest);
+      }
+      if (name === 'campaign_cv_wording' && (args?.input as { action?: string })?.action === 'latest') return null;
       throw Error(name);
     });
     let closed = false;
@@ -72,8 +88,8 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
     return { ...app, dispose };
   }
   function pending() { current = { ...view, review: { ...view.review, state: 'save_pending', document: null } }; }
-  function nextHead() {
-    const next = draftFixture(context, identity, 3, [...view.head.order].reverse(), view.head);
+  function nextHead(order = [...view.head.order].reverse()) {
+    const next = draftFixture(context, identity, 3, order, view.head);
     next.binding.scope.publication = publication;
     next.review.draft.eligibility.observationRevision = publication;
     if (kind === 'authored') {
@@ -83,8 +99,9 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       next.review.draft.paragraphs.filter(p => p.provenance.kind === 'fact' && p.provenance.id === target.anchor.factId)[1].text = target.text;
     }
     current = next;
+    return next;
   }
-  return { mount, pending, nextHead, root, view, input, reference, receipt, requests, present, save, check,
+  return { mount, pending, nextHead, root, view, input, reference, receipt, requests, present, save, check, writeOrder,
     setCurrent: (next: DraftView) => { current = next; } };
 }
 
@@ -481,3 +498,123 @@ it.each(entries)('keeps already saved or review-only cold file actions on %s', a
   expect(cvControl(app.host, 'file-check')).toBeNull();
   expect(f.requests).toEqual([]);
 });
+
+
+it.each(entries)('saves the reordered authored revision once and checks that exact file after reopening from %s', async entry => {
+  const f = fixture(entry, 'authored'), { host, dispose } = await f.mount(entry);
+  const [first, second, third] = f.view.head.order;
+  const order = [second, first, third];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let next!: DraftView;
+  f.writeOrder.mockImplementationOnce(async request => {
+    await delayed;
+    next = f.nextHead(request.order);
+    const saved: OrderSave = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: next.head } };
+    next.requests.saves = [saved];
+    return saved;
+  });
+  try {
+    await click(host, 'down-' + first.id);
+    await click(host, 'order-save');
+    const orderButton = cvControl(host, 'order-save');
+    const wording = cvControl(host, 'wording-check');
+    expect(orderButton.getAttribute('aria-disabled')).toBe('true');
+    expect(wording.getAttribute('aria-disabled')).toBe('true');
+    expect(host.querySelector('.campaign-cv-order-cue')?.textContent).toMatch(/saving order/i);
+    orderButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true }));
+    wording.focus();
+    wording.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+    wording.click();
+    expect(host.querySelector('.campaign-cv-wording-host')).toBeNull();
+    expect(f.requests.map(([name]) => name)).toEqual([stageOrder, saveOrder]);
+    release();
+    await flushRestore();
+    expect(f.writeOrder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      binding: f.view.binding, parent: f.view.head.operation, order, intent: { kind: 'reorder' },
+    }));
+    expect(renderedSections(host)).toEqual(order.map(ref => ref.id));
+    expect(document.activeElement).toBe(cvControl(host, 'wording-check'));
+    const paragraph = f.view.review.draft.authoredWording!.edits[0];
+    const section = cvControl(host, 'section-' + paragraph.anchor.factId).closest('li')!;
+    expect(section.textContent).toContain(paragraph.text);
+    expect(section.querySelector('[data-cv-text^="source-"]')).toBeTruthy();
+
+    const reference = { binding: next.binding, revision: next.head.operation };
+    const input = { ...next.binding, revision: next.head.operation };
+    const receipt: ExportReceipt = { ...reference, origin: { kind: 'generated', review: next.head.operation },
+      document: { ...f.receipt.document, fileVersionId: fixtureId(852), contentDigest: next.review.contentDigest } };
+    f.present.mockResolvedValueOnce({ ...reference, review: next.review });
+    f.save.mockRejectedValueOnce('write_outcome_unknown');
+    await click(host, 'present-file');
+    const submit = cvControl(host, 'save-file');
+    const reviewed = host.querySelector<HTMLElement>('[data-cv-text="reviewed-revision"]')!;
+    expect(submit.getAttribute('aria-labelledby')?.split(' ')).toContain(reviewed.id);
+    expect(reviewed.textContent).toBe('Reviewed revision 3. File not yet saved.');
+    await click(host, 'save-file');
+    expect(cvControl(host, 'file-check')).toBeTruthy();
+    expect(cvControl(host, 'down-' + second.id).getAttribute('aria-disabled')).toBe('true');
+    dispose();
+
+    f.setCurrent({ ...next, review: { ...next.review, state: 'save_pending', document: null } });
+    const reopened = await f.mount(opposite(entry));
+    try {
+      expect(renderedSections(reopened.host)).toEqual(order.map(ref => ref.id));
+      expect(file(reopened.host).textContent).toContain('Revision 3');
+      f.check.mockResolvedValueOnce(f.receipt);
+      await click(reopened.host, 'file-check');
+      expect(cvControl(reopened.host, 'file-check')).toBeTruthy();
+      expect(cvControl(reopened.host, 'file-saved')).toBeNull();
+      f.check.mockResolvedValueOnce(receipt);
+      await click(reopened.host, 'file-check');
+      expect(cvControl(reopened.host, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
+      expect(f.requests.slice(2)).toEqual([[reviewCommand, input], [saveCommand, input],
+        [checkCommand, input], [checkCommand, input]]);
+      expect(f.save).toHaveBeenCalledTimes(1);
+    } finally { reopened.dispose(); }
+  } finally { release(); dispose(); }
+});
+
+it.each(['order redraw', 'wording', 'exit'] as const)(
+  'retires an older retained file Check across %s before it can change the next reader', async destination => {
+    const f = fixture('Direct', 'authored'); f.pending();
+    const app = await f.mount('Direct');
+    const move = 'down-' + f.view.head.order[0].id;
+    const originalOrder = renderedSections(app.host);
+    let release!: (receipt: ExportReceipt) => void;
+    f.check.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await click(app.host, 'file-check');
+    const check = cvControl(app.host, 'file-check');
+    let final = app;
+    if (destination === 'order redraw') await click(app.host, move);
+    else if (destination === 'wording') {
+      await click(app.host, 'wording-check');
+      const orderFlow = app.host.querySelector<HTMLElement>('.campaign-cv-order-flow')!;
+      expect(orderFlow.hidden).toBe(true);
+      expect(orderFlow.inert).toBe(true);
+      cvControl(app.host, move).click();
+      check.click();
+      expect(renderedSections(app.host)).toEqual(originalOrder);
+    } else {
+      app.dispose();
+      final = await f.mount('Agent');
+      cvControl(final.host, 'back').focus();
+    }
+    const reader = document.activeElement;
+    release(f.receipt);
+    await flushRestore();
+    expect(document.activeElement).toBe(reader);
+    expect(cvControl(final.host, 'file-saved')).toBeNull();
+    expect(f.requests.filter(([name]) => name === checkCommand)).toEqual([[checkCommand, f.input]]);
+    if (destination === 'order redraw') {
+      expect(cvControl(final.host, 'file-check')).not.toBe(check);
+      expect(renderedSections(final.host)).not.toEqual(originalOrder);
+      await click(final.host, 'file-check');
+      expect(cvControl(final.host, 'file-saved').textContent).toContain(f.receipt.document.fileVersionId);
+      expect(renderedSections(final.host)).toEqual([originalOrder[1], originalOrder[0], originalOrder[2]]);
+      await click(final.host, 'order-save');
+      expect(cvControl(final.host, 'file-saved')).toBeNull();
+      expect(cvControl(final.host, 'present-file')).toBeTruthy();
+    }
+    expect(f.save).not.toHaveBeenCalled();
+  });
