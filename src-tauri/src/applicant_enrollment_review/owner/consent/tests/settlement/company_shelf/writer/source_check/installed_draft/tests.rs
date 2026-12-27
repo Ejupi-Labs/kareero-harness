@@ -1,4 +1,4 @@
-use super::*;
+use super::{priorities::priority_visits_match, *};
 
 fn evidence() -> Evidence {
     Evidence {
@@ -245,4 +245,14 @@ fn installed_priorities_is_a_separate_exact_read_only_role() {
     assert!(exact_role(good.iter().map(OsStr::new), PRIORITIES_READ));
     assert!(!exact_role(good.iter().map(OsStr::new), READ));
     assert!(!exact_role(good.iter().map(OsStr::new), SEED));
+}
+
+#[test]
+fn the_ordinary_draft_reader_rejects_even_a_partial_priority_extension() {
+    for name in ["followed_company_priority_events", "followed_company_priority_head"] {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(draft_only(&db));
+        db.execute(&format!("CREATE TABLE {name} (slot INTEGER)"), []).unwrap();
+        assert!(!draft_only(&db));
+    }
 }
