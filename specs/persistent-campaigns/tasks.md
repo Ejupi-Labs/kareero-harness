@@ -35,3 +35,10 @@ A person can read earlier choices and receipts and explicitly review a replaceme
 ## Dependencies
 
 T001 gates all implementation and test work. After T002, add the native checks before the renderer adopts their projection. Use the resulting approved binding in the recovery cases, then qualify the complete change after T008. Complete the independent receiver and installed checks before the final combined verdict. The picker, both employer scopes and readback ship together as one original-file correction.
+
+## Check a scheduled search from Today
+
+- [ ] T012 Specify and independently review the [cross-goal activity contract](contracts/campaign-activity.md) with the existing campaign and settings owners.
+- [ ] T013 First reproduce the missing native passive read. Test cold and absent stores, repeated titles, page boundaries, limited history, overlapping controls and old unconfirmed runs. Implement the bounded projection and exact settings selection.
+- [ ] T014 First reproduce the missing entry and return. Test strict replies, keyboard navigation, stale selection and recovery. Implement the Today entry, activity view and existing settings handoff.
+- [ ] T015 Bind only the guarded command and review the integrated grants. Verify cold pause and reopen, shared route regressions, visible focus, announcements, supported sizes and themes on the installed candidate. Obtain independent functional, visual and code reviews before delivery.
