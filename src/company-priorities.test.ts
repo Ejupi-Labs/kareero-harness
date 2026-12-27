@@ -482,3 +482,52 @@ it('distinguishes a team named General and offers only relevant criteria in a fi
   await vi.waitFor(() => button('Save reviewed change'));
   expect(host.querySelector('.company-priority-review')?.textContent).toContain('Predictable shifts · Platform (team)');
 });
+
+it('uses the verified reread for the next editor when the original draft is discarded', async () => {
+  const api = port(async () => view(assessed));
+  const later = { ...official, quote: 'Remote work now needs separate approval.' };
+  const reread = {
+    ...view({
+      ...assessed, criteriaRevision: 2, criteriaEffectiveAt: at + 50,
+      criteria: [...assessed.criteria, {
+        criterion: { id: 'later', text: 'Weekend coverage', team: null, importance: 1 as const },
+        outcome: 'unknown' as const, judgments: [],
+      }],
+    }),
+    official: { passage: later, outcome: 'confirmed' as const, observedAt: at + 50 },
+  };
+  api.read.mockResolvedValueOnce(view(assessed)).mockResolvedValueOnce(reread);
+  api.review.mockResolvedValue({ requestId, firstSave: false, assessment: assessed, comparison: view(assessed).comparison });
+  api.save.mockResolvedValue({ kind: 'stale' });
+  await opened(api);
+  button('Record evidence').click();
+  change('Criterion', 'remote');
+  change('Evidence source', 'official');
+  change('Direction', 'supports');
+  button('Review changes').click();
+  await vi.waitFor(() => button('Save reviewed change'));
+  button('Save reviewed change').click();
+  await vi.waitFor(() => button('Read current priorities'));
+  button('Read current priorities').click();
+  await vi.waitFor(() => button('Reconcile draft with current priorities'));
+  button('Cancel editing').click();
+  button('Keep editing').click();
+  expect(field('Evidence source').value).toBe('official');
+  expect(field('Direction').value).toBe('supports');
+  button('Cancel editing').click();
+  button('Discard changes').click();
+  expect(document.activeElement?.textContent).toBe('Current priorities and evidence');
+  expect(host.textContent).toContain('Priority revision 2');
+  expect(host.textContent).not.toContain('Reconcile this draft');
+  button('Set priorities').click();
+  expect(field('Priority 5').value).toBe('Weekend coverage');
+  button('Cancel editing').click();
+  button('Record evidence').click();
+  change('Criterion', 'remote');
+  change('Evidence source', 'official');
+  expect(host.textContent).toContain(later.quote);
+  expect(host.textContent).not.toContain(official.quote);
+  expect(api.read).toHaveBeenCalledTimes(2);
+  expect(api.review).toHaveBeenCalledTimes(1);
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(requestId);
+});
