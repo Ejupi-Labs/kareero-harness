@@ -1455,7 +1455,7 @@ class FirstReaderConfirmation(unittest.TestCase):
                                 deliver(None)
                                 return
                             if kind == 'prior-confirmation':
-                                deliver(native['button'])
+                                deliver(native['action'])
                                 return
                             state = {'FOCUSED', 'VISIBLE', 'SHOWING'}
                             node = Mock(name='native confirmation source')
@@ -1557,7 +1557,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         app.snapshot.side_effect = snapshot
         detail = {
             'setup': 'setup', 'absent': 'event-timeout-no-gain', 'stale': 'event-timeout-no-gain',
-            'timeout-and-teardown': 'event-timeout-no-gain', 'unrelated': 'event-timeout-prior-confirmation',
+            'timeout-and-teardown': 'event-timeout-no-gain', 'unrelated': 'event-timeout-unfocused',
             'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout-invisible',
             'defunct': 'event-timeout-defunct', 'status-not-showing': 'event-timeout-not-showing',
             'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
