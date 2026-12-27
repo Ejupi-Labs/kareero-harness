@@ -1874,6 +1874,22 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.check_original_save_slot('labelled', True, fault)
 
+    def test_unsupported_save_slot_roles_refuse_with_bounded_same_row_name(self):
+        for route in ('described', 'labelled', 'structural'):
+            for role, bucket in (('panel', 'panel'), ('section', 'section'),
+                                 ('filler', 'filler'), ('paragraph', 'other')):
+                for observed, resolved, name_bucket in (
+                    ('Note content', 'Note content', 'named'),
+                    ('', 'Note content', 'unnamed'),
+                    ('Note content', '', 'unnamed'),
+                    ('Other', 'Note content', 'unnamed'),
+                    ('Note content', 'Other', 'unnamed'),
+                    (None, 'Note content', 'unnamed'),
+                ):
+                    with self.subTest(route=route, role=role, observed=observed, resolved=resolved):
+                        self.check_original_save_slot(route, True, 'unsupported slot',
+                                                      (role, observed, resolved, bucket, name_bucket))
+
     def test_note_save_rejects_missing_anonymous_duplicate_foreign_or_replaced_content_groups(self):
         for fault, wrapped in (('no group', False), ('anonymous group', True), ('duplicate group', True),
                                ('wrong group membership', True), ('foreign group', True), ('swapped group before', True),
@@ -1933,7 +1949,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 self.assertEqual(record.get('observed_name'), observed)
                 self.assertEqual('observed_name' in record, isinstance(raw, str))
 
-    def check_original_save_slot(self, route, wrapped, fault):
+    def check_original_save_slot(self, route, wrapped, fault, slot_case=None):
         app, desktop, display, _, _, node = self.native_tree()
         app.window = '0x29'
         keys, waits, after_save_slot_reads = [], [], []
@@ -2026,7 +2042,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'named wrapper': 'wrapper-name',
             'missing name': 'wrapper-name',
             'invalid name': 'wrapper-name',
-            'wrapper role': 'wrapper-role',
+            'wrapper role': 'wrapper-other-named',
             'wrapper hidden': 'visibility',
             'form hidden': 'visibility',
             'focusable wrapper': 'wrapper-state',
@@ -2043,7 +2059,15 @@ class CompanyDraftWindowTests(unittest.TestCase):
             'duplicate group': 'group-inventory',
             'wrong group membership': 'membership',
         }
-        if fault == 'anonymous group':
+        if fault == 'unsupported slot':
+            role, observed, resolved, bucket, name_bucket = slot_case
+            holder_row.update(role=role, name=resolved)
+            if observed is None:
+                del holder_row['observed_name']
+            else:
+                holder_row['observed_name'] = observed
+            route_faults[fault] = f'wrapper-{bucket}-{name_bucket}'
+        elif fault == 'anonymous group':
             holder.name = ''
             holder_row.update(name='', observed_name='')
         elif fault == 'duplicate group':

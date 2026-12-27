@@ -106,6 +106,31 @@ class RouteReceiptTests(unittest.TestCase):
             changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
+    def test_unsupported_note_slot_reasons_are_confined_to_original_save(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        prefix = 'company-draft-private-note-save-slot-wrapper-'
+        legacy = {**receipt, 'reason': prefix + 'role'}
+        self.assertEqual(check.valid_receipt(legacy, route, pins, 0), legacy)
+        for role in ('panel', 'section', 'filler', 'other'):
+            for name in ('named', 'unnamed'):
+                with self.subTest(role=role, name=name):
+                    bounded = {**receipt, 'reason': prefix + role + '-' + name}
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                    for observations in (expected[:end - 1], expected[:end + 1],
+                                         expected[:expected.index('reader-window') + 1]):
+                        self.assertIsNone(check.valid_receipt(
+                            {**bounded, 'observations': list(observations)}, route, pins, 0))
+                    self.assertIsNone(check.valid_receipt(
+                        {**bounded, 'reason': bounded['reason'] + '-private'}, route, pins, 0))
+                    self.assertNotIn(bounded['reason'], check.reasons('first-launch'))
+
     def test_edit_refusals_are_confined_to_the_first_saved_note(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
