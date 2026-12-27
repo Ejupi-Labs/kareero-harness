@@ -15,12 +15,15 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
+mod history;
 mod priorities;
 mod tests;
 
 const MODULE: &str = module_path!();
 const SEED: &str = "seed_installed_open_application_companies";
 const READ: &str = "verify_installed_open_application_drafts";
+const BIND_DRAFTS: &str = "bind_installed_open_application_drafts";
+const HISTORY_READ: &str = "verify_installed_open_application_history";
 const PRIORITIES_READ: &str = "verify_installed_company_priorities";
 const ACCOUNT: &[u8] = b"kareero-company-draft";
 const APPLICATION: &str = "com.ejupilabs.kareero";
@@ -706,7 +709,9 @@ fn draft_only(database: &rusqlite::Connection) -> bool {
     database
         .query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN
-            ('followed_company_priority_events','followed_company_priority_head'))",
+            ('followed_company_priority_events','followed_company_priority_head',
+              'followed_company_application_events','followed_company_application_head',
+              'followed_company_application_format'))",
             [],
             |row| row.get(0),
         )
@@ -931,25 +936,59 @@ fn seed_installed_open_application_companies() {
 #[test]
 #[ignore = "requires the exact closed installed company-draft account and its private seed handoff"]
 fn verify_installed_open_application_drafts() {
-    verify_visit(READ);
+    assert!(verify_visit(READ).is_none());
     println!("KAREERO_COMPANY_DRAFTS_CONFIRMED");
 }
 
 #[test]
 #[ignore = "requires the exact closed installed company-priorities account and its private seed handoff"]
 fn verify_installed_company_priorities() {
-    verify_visit(PRIORITIES_READ);
+    assert!(verify_visit(PRIORITIES_READ).is_none());
     println!("KAREERO_COMPANY_PRIORITIES_CONFIRMED");
 }
 
-fn verify_visit(role: &str) {
+#[test]
+#[ignore = "requires the exact closed installed company account before application reports"]
+fn bind_installed_open_application_drafts() {
+    let binding = verify_visit(BIND_DRAFTS).expect("exact original draft binding");
+    println!("KAREERO_COMPANY_ORIGINAL_DRAFTS {binding}");
+}
+
+#[test]
+#[ignore = "requires the exact closed installed history account and original draft binding"]
+fn verify_installed_open_application_history() {
+    assert!(verify_visit(HISTORY_READ).is_none());
+    println!("KAREERO_COMPANY_HISTORY_CONFIRMED");
+}
+
+fn verify_visit(role: &str) -> Option<String> {
     let account = Account::open(role);
     let mut raw = Vec::new();
-    io::stdin()
-        .take((MAX_INPUT + 1) as u64)
-        .read_to_end(&mut raw)
-        .unwrap();
-    let evidence = decode(&raw).expect("exact private fixture handoff");
+    let limit = if role == HISTORY_READ {
+        MAX_INPUT + 65
+    } else {
+        MAX_INPUT
+    };
+    assert!(
+        io::stdin()
+            .take((limit + 1) as u64)
+            .read_to_end(&mut raw)
+            .is_ok(),
+        "read the private handoff"
+    );
+    assert!(raw.len() <= limit, "bounded private handoff");
+    let (seed, claimed) = match role {
+        HISTORY_READ => {
+            let (seed, marker) = history::parse_handoff(&raw).expect("exact history handoff");
+            (seed, Some(marker))
+        }
+        BIND_DRAFTS => {
+            assert!(!raw.contains(&b'\n'), "canonical original seed");
+            (raw.as_slice(), None)
+        }
+        _ => (raw.as_slice(), None),
+    };
+    let evidence = decode(seed).expect("exact private fixture handoff");
     let enrolled = account.receipts();
     assert!(
         Applicant::from(&enrolled) == evidence.applicant,
@@ -1001,17 +1040,34 @@ fn verify_visit(role: &str) {
         "no extra company, source, application or vacancy records"
     );
     let database = shelf.join("followed-companies.sqlite3");
-    if role == PRIORITIES_READ {
-        let last_draft = visible[0]["drafts"][0]["savedAt"]
-            .as_i64()
-            .expect("exact last draft time");
-        priorities::verify(&account, &issuer, &evidence, &database, last_draft);
-    } else {
-        assert!(
-            draft_only(&immutable(&database)),
-            "the ordinary draft visit must not save priorities"
-        );
-    }
+    let binding = match role {
+        PRIORITIES_READ => {
+            let last_draft = visible[0]["drafts"][0]["savedAt"]
+                .as_i64()
+                .expect("exact last draft time");
+            priorities::verify(&account, &issuer, &evidence, &database, last_draft);
+            None
+        }
+        HISTORY_READ => {
+            history::verify(
+                &account,
+                &issuer,
+                &evidence,
+                &database,
+                seed,
+                claimed.expect("draft binding"),
+            );
+            None
+        }
+        _ => {
+            let db = immutable(&database);
+            assert!(
+                draft_only(&db),
+                "the ordinary draft visit must not record a comparison or application"
+            );
+            (role == BIND_DRAFTS).then(|| history::bind(&db, &evidence, seed))
+        }
+    };
     assert!(
         inventory(&account, &stores) == before && account.receipts() == enrolled,
         "verification must not mutate the original owners or records"
@@ -1021,4 +1077,5 @@ fn verify_visit(role: &str) {
         "the original immutable fixture changed"
     );
     account.closed();
+    binding
 }

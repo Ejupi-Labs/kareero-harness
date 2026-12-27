@@ -38,15 +38,23 @@ if (( $# >= 5 )); then
     test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
     test "${GITHUB_SHA:-}" = "$revision"
     if [[ $# == 6 ]]; then
-        test "$6" = --priorities
-        test "${GITHUB_REF:-}" = refs/heads/feature/compare-a-followed-company-against-this-goal
         test "${GITHUB_RUN_ATTEMPT:-}" = 1
         test "${GITHUB_WORKFLOW_SHA:-}" = "$revision"
         test "$(git -C "$driver" rev-parse --verify HEAD)" = "$revision"
         test "$(git -C "$driver" rev-parse --verify 'HEAD^{tree}')" = "$tree"
-        sources+=(installed_company_priorities_window.py)
-        company_route=company-priorities
-        summary=summarize-priorities
+        if [[ "$6" == --priorities ]]; then
+            test "${GITHUB_REF:-}" = refs/heads/feature/compare-a-followed-company-against-this-goal
+            sources+=(installed_company_priorities_window.py)
+            company_route=company-priorities
+            summary=summarize-priorities
+        elif [[ "$6" == --application-history ]]; then
+            test "${GITHUB_REF:-}" = refs/heads/feature/remember-an-open-application-i-made-elsewhere
+            sources+=(installed_application_history_window.py)
+            company_route=company-application-history
+            summary=summarize-application-history
+        else
+            exit 2
+        fi
     else
         test "${GITHUB_REF:-}" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job
         company_route=company-draft
@@ -119,7 +127,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    if [[ "$route" == company-draft || "$route" == company-priorities ]]; then
+    if [[ "$route" == company-draft || "$route" == company-priorities || "$route" == company-application-history ]]; then
         sudo -n install -m 0550 -g "$account" "$actor" "$stage/company-fixture"
     fi
     for source in "${sources[@]}"; do

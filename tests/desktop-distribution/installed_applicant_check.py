@@ -31,7 +31,8 @@ DIRECTION = "Use short sentences and include one concrete example."
 ROUTES = ("first-launch", "existing-fact")
 DRAFT_ROUTE = "company-draft"
 PRIORITY_ROUTE = "company-priorities"
-COMPANY_ROUTES = (DRAFT_ROUTE, PRIORITY_ROUTE)
+HISTORY_ROUTE = "company-application-history"
+COMPANY_ROUTES = (DRAFT_ROUTE, PRIORITY_ROUTE, HISTORY_ROUTE)
 START = ("ordinary-account", "installed-package", "prelaunch-absent", "first-window")
 FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified")
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
@@ -113,6 +114,13 @@ def required_observations(route):
     if route in COMPANY_ROUTES:
         from installed_company_draft_window import READ_STEPS, WRITE_STEPS
 
+        if route == HISTORY_ROUTE:
+            import installed_application_history_window as history
+
+            return (START + ENROLLMENT + ("companies-and-files-verified", "writing-window") + WRITE_STEPS
+                    + ("writer-closed", "original-drafts-bound", "history-window") + history.WRITE_STEPS
+                    + ("history-closed", "save-verified", "reader-window", READ_STEPS[0]) + history.READ_STEPS
+                    + READ_STEPS[1:] + ("reader-closed", "unchanged-after-read"))
         write, read = WRITE_STEPS, READ_STEPS
         if route == PRIORITY_ROUTE:
             import installed_company_priorities_window as comparison
@@ -125,6 +133,8 @@ def required_observations(route):
 
 
 def required_evidence(route):
+    if route == HISTORY_ROUTE:
+        return ("enrollment", "genesis", "originals", "drafts", "saved", "afterRead")
     if route in COMPANY_ROUTES:
         return ("enrollment", "genesis", "originals", "saved", "afterRead")
     return ("enrollment", "genesis", "saved", "afterRead") + (("fact",) if route == "existing-fact" else ())
@@ -136,6 +146,9 @@ def reasons(route):
         from installed_company_draft_window import REASONS as WINDOW_REASONS, EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS, DRAFT_SAVE_REFUSALS
 
         allowed = REASONS | ACTOR_REASONS | WINDOW_REASONS | EDIT_REFUSALS | NOTE_REFUSALS | TREE_REFUSALS.keys() | DRAFT_SAVE_REFUSALS
+        if route == HISTORY_ROUTE:
+            from installed_application_history_window import REASONS as HISTORY_REFUSALS
+            return allowed | HISTORY_REFUSALS
         if route == PRIORITY_ROUTE:
             from installed_company_priorities_window import REASONS as PRIORITY_REFUSALS
             return allowed | PRIORITY_REFUSALS
@@ -145,6 +158,7 @@ def reasons(route):
 
 def new_receipt(route, pins):
     schema = {DRAFT_ROUTE: "installed-company-draft-v1",
+              HISTORY_ROUTE: "installed-company-application-history-v1",
               PRIORITY_ROUTE: "installed-company-priorities-v1"}.get(route, "installed-applicant-route-v1")
     return {"schema": schema, "route": route, "platform": "linux-x86_64",
             **pins, "outcome": "INCOMPLETE", "reason": "unexpected-failure", "observations": [],
@@ -163,7 +177,7 @@ def valid_receipt(receipt, route, pins, returncode):
     events, evidence, viewports = receipt["observations"], receipt["evidence"], receipt["viewports"]
     if not isinstance(events, list) or not isinstance(evidence, dict) or not isinstance(viewports, list):
         return None
-    launches = sum(name in ("first-window", "writing-window", "reader-window") for name in events)
+    launches = sum(name in ("first-window", "writing-window", "history-window", "reader-window") for name in events)
     if len(viewports) != launches or not all(isinstance(item, dict) and set(item) == {"width", "height"}
             and type(item["width"]) is int and type(item["height"]) is int
             and 600 <= item["width"] <= 1280 and 480 <= item["height"] <= 800 for item in viewports):
@@ -184,6 +198,8 @@ def valid_receipt(receipt, route, pins, returncode):
     if reason == RETIREMENT_READY or reason in RETIREMENT_CLOSE_REFUSALS:
         boundaries = ({"first-window", "writing-window", "reader-window"} if reason == RETIREMENT_READY else
                       {"first-window-closed", "writer-closed", "reader-closed"})
+        if route == HISTORY_ROUTE:
+            boundaries.add("history-window" if reason == RETIREMENT_READY else "history-closed")
         prefixes = (expected, FIRST_USE_HELD) if route == "first-launch" else (expected,)
         if not any(len(events) < len(prefix) and tuple(events) == prefix[:len(events)]
                    and prefix[len(events)] in boundaries for prefix in prefixes):
@@ -193,6 +209,20 @@ def valid_receipt(receipt, route, pins, returncode):
         originals = set(required_evidence(route)) - {"saved", "afterRead"}
         if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
             return None
+    if route == HISTORY_ROUTE:
+        boundaries = (("genesis-verified", "enrollment"), ("genesis-verified", "genesis"),
+                      ("companies-and-files-verified", "originals"), ("original-drafts-bound", "drafts"),
+                      ("save-verified", "saved"), ("unchanged-after-read", "afterRead"))
+        if set(evidence) != {key for step, key in boundaries if step in events}:
+            return None
+        if "saved" in evidence and evidence["saved"] == evidence.get("drafts"):
+            return None
+        if "afterRead" in evidence and evidence["afterRead"] != evidence.get("saved"):
+            return None
+        if reason.startswith("application-history-"):
+            step = reason.removeprefix("application-history-")
+            if outcome != "FAIL" or tuple(events) != expected[:expected.index(step)]:
+                return None
     if route == PRIORITY_ROUTE and reason.startswith("company-priorities-"):
         from installed_company_priorities_window import FIRST_COMPARISON_REFUSALS, READ_STEPS, WRITE_STEPS
 
@@ -208,9 +238,12 @@ def valid_receipt(receipt, route, pins, returncode):
             EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS, DRAFT_SAVE_REFUSALS, PEER_REFUSALS,
         )
 
+        prior_reader = {"enrollment", "genesis", "originals", "saved"}
+        if route == HISTORY_ROUTE:
+            prior_reader.add("drafts")
         if reason in PEER_REFUSALS and (
             outcome != "FAIL" or tuple(events) != expected[:expected.index("namesake-empty")]
-            or set(evidence) != {"enrollment", "genesis", "originals", "saved"}
+            or set(evidence) != prior_reader
         ):
             return None
 
@@ -236,7 +269,7 @@ def valid_receipt(receipt, route, pins, returncode):
         if launch:
             original_evidence = {"enrollment", "genesis", "originals"}
             if launch == "reader-window":
-                original_evidence.add("saved")
+                original_evidence = prior_reader
             if (outcome != "FAIL" or tuple(events) != expected[:expected.index(launch) + 1]
                     or set(evidence) != original_evidence):
                 return None
@@ -529,7 +562,8 @@ def registered_home(route):
     account = pwd.getpwuid(os.geteuid())
     home = Path(account.pw_dir)
     expected = {ROUTES[0]: "kareero-writing-blank", ROUTES[1]: "kareero-writing-fact",
-                DRAFT_ROUTE: "kareero-company-draft", PRIORITY_ROUTE: "kareero-company-draft"}[route]
+                DRAFT_ROUTE: "kareero-company-draft", PRIORITY_ROUTE: "kareero-company-draft",
+                HISTORY_ROUTE: "kareero-company-draft"}[route]
     prefix = "kareero-draft" if route in COMPANY_ROUTES else "kareero-writing"
     require(os.getuid() == os.geteuid() != 0 and os.getegid() == account.pw_gid and account.pw_name == expected
             and account.pw_shell == "/usr/sbin/nologin" and str(home) == os.environ.get("HOME"), "account-preflight")
@@ -767,7 +801,8 @@ def main():
     run.add_argument("package_receipt", type=Path)
     transfer = sub.add_parser("recover")
     transfer.add_argument("route", choices=(*ROUTES, *COMPANY_ROUTES))
-    company_reports = {"summarize-drafts": DRAFT_ROUTE, "summarize-priorities": PRIORITY_ROUTE}
+    company_reports = {"summarize-drafts": DRAFT_ROUTE, "summarize-priorities": PRIORITY_ROUTE,
+                       "summarize-application-history": HISTORY_ROUTE}
     for action in company_reports:
         draft = sub.add_parser(action)
         draft.add_argument("result", type=Path)

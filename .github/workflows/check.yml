@@ -193,6 +193,18 @@ jobs:
             company=(--priorities)
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+             [ "$GITHUB_REF" = refs/heads/feature/remember-an-open-application-i-made-elsewhere ]; then
+            test "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+            test "$GITHUB_SHA" = "$EXPECTED_REVISION"
+            test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+            test "$writing" = 0
+            python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_installed_application_history*.py'
+            company=(--application-history)
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
              { [ "$GITHUB_REF" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job ] ||
                [ "${#company[@]}" = 1 ]; }; then
             test "$GITHUB_SHA" = "$EXPECTED_REVISION"

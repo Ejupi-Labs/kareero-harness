@@ -261,15 +261,54 @@ fn installed_priorities_is_a_separate_exact_read_only_role() {
 }
 
 #[test]
-fn the_ordinary_draft_reader_rejects_even_a_partial_priority_extension() {
+fn the_ordinary_draft_reader_rejects_even_a_partial_comparison_or_history_extension() {
     for name in [
         "followed_company_priority_events",
         "followed_company_priority_head",
+        "followed_company_application_events",
+        "followed_company_application_head",
+        "followed_company_application_format",
     ] {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         assert!(draft_only(&db));
         db.execute(&format!("CREATE TABLE {name} (slot INTEGER)"), [])
             .unwrap();
         assert!(!draft_only(&db));
+    }
+}
+
+#[test]
+fn installed_history_handoff_requires_exact_seed_and_lowercase_marker() {
+    let seed = serde_json::to_vec(&evidence()).unwrap();
+    let marker = "a".repeat(64);
+    let joined = [seed.as_slice(), b"\n", marker.as_bytes()].concat();
+    assert_eq!(
+        history::parse_handoff(&joined),
+        Some((seed.as_slice(), marker.as_str()))
+    );
+    for wrong in [
+        seed.clone(),
+        [joined.as_slice(), b"\n"].concat(),
+        [seed.as_slice(), b"\n\n", marker.as_bytes()].concat(),
+        [seed.as_slice(), b"\n", &marker.as_bytes()[1..]].concat(),
+        [seed.as_slice(), b"\n", marker.to_uppercase().as_bytes()].concat(),
+    ] {
+        assert!(history::parse_handoff(&wrong).is_none());
+    }
+    for role in [BIND_DRAFTS, HISTORY_READ] {
+        let args = [
+            role,
+            "--exact",
+            "--ignored",
+            "--show-output",
+            "--test-threads=1",
+        ];
+        assert!(exact_role(args.iter().map(OsStr::new), role));
+        for other in [SEED, READ, PRIORITIES_READ, BIND_DRAFTS, HISTORY_READ] {
+            assert_eq!(
+                exact_role(args.iter().map(OsStr::new), other),
+                role == other
+            );
+        }
     }
 }

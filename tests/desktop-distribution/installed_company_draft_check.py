@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from uuid import UUID
 
-from installed_applicant_check import (PRIORITY_ROUTE, CheckFailure, exact_hex, protected, read_json, require,
-                                       sha, snapshot_digest)
+from installed_applicant_check import (HISTORY_ROUTE, PRIORITY_ROUTE, CheckFailure, exact_hex, protected, read_json,
+                                       require, sha, snapshot_digest)
 
 
 ROUTE = "company-draft"
@@ -19,6 +19,10 @@ MODULE = ("applicant_enrollment_review::owner::consent::tests::settlement::compa
 SEED = "seed_installed_open_application_companies"
 READ = "verify_installed_open_application_drafts"
 PRIORITY_READ = "verify_installed_company_priorities"
+BIND = "bind_installed_open_application_drafts"
+HISTORY_READ = "verify_installed_open_application_history"
+BINDING = "KAREERO_COMPANY_ORIGINAL_DRAFTS "
+HISTORY_CONFIRMED = "KAREERO_COMPANY_HISTORY_CONFIRMED"
 PREFIX = "KAREERO_COMPANY_FIXTURE "
 CONFIRMED = "KAREERO_COMPANY_DRAFTS_CONFIRMED"
 READBACKS = {READ: CONFIRMED, PRIORITY_READ: "KAREERO_COMPANY_PRIORITIES_CONFIRMED"}
@@ -112,6 +116,20 @@ def result(raw, role, returncode=0):
     if role == SEED:
         return seed_result(raw, returncode)
     reason = "fixture-verify"
+    if role in (BIND, HISTORY_READ):
+        require(returncode == 0 and 0 < len(raw) <= 32768, reason)
+        selector = re.escape(MODULE + role)
+        line = re.escape(BINDING) + r"([a-f0-9]{64})" if role == BIND else HISTORY_CONFIRMED
+        # A marker from another selector, a prefix or an interrupted assertion is never a readback.
+        report = re.fullmatch(
+            rf"\n*running 1 test\ntest {selector} \.\.\. ok\n+successes:\n+"
+            rf"---- {selector} stdout ----\n{line}\n+successes:\n    {selector}\n+"
+            r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+            r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s\n*",
+            raw.decode("utf-8", errors="replace"),
+        )
+        require(report is not None, reason)
+        return report[1].encode() if role == BIND else None
     require(role in READBACKS and returncode == 0 and 0 < len(raw) <= 32768, reason)
     lines = raw.decode("utf-8", errors="replace").splitlines()
     tests = [line for line in lines if line.startswith("test ")]
@@ -125,7 +143,11 @@ def result(raw, role, returncode=0):
 def actor(home, pins, role, original=b""):
     """Invoke only the separate root-owned test image while the installed window is closed."""
     binary = home.parent / "company-fixture"
-    require(role in (SEED, *READBACKS) and (role == SEED) == (original == b""), "fixture-input")
+    require(role in (SEED, BIND, HISTORY_READ, *READBACKS) and (role == SEED) == (original == b""), "fixture-input")
+    if role == HISTORY_READ:
+        require(re.fullmatch(rb"[^\r\n]{1,4096}\n[0-9a-f]{64}", original) is not None, "fixture-input")
+    if role == BIND:
+        require(re.fullmatch(rb"[^\r\n]{1,4096}", original) is not None, "fixture-input")
     try:
         with os.fdopen(os.open(binary, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
             info = os.fstat(source.fileno())
@@ -158,7 +180,7 @@ def actor(home, pins, role, original=b""):
 def visit(desktop, home, pins, receipt, owner, control, registry):
     from installed_company_draft_window import read_drafts, write_drafts
 
-    require(receipt["route"] in (ROUTE, PRIORITY_ROUTE), "fixture-input")
+    require(receipt["route"] in (ROUTE, PRIORITY_ROUTE, HISTORY_ROUTE), "fixture-input")
     compare = receipt["route"] == PRIORITY_ROUTE
     readback = PRIORITY_READ if compare else READ
     if compare:
@@ -169,22 +191,50 @@ def visit(desktop, home, pins, receipt, owner, control, registry):
     documents = handoff(raw, owner)
     evidence["originals"] = sha(raw)
     observe("companies-and-files-verified")
-    for role, journey, label in (("writing", write_drafts, "saved"), ("reader", read_drafts, "afterRead")):
+    history = receipt["route"] == HISTORY_ROUTE
+    if history:
+        from installed_application_history_window import read_history, write_history
+
+    def closed_read(role, message):
+        before = snapshot_digest(protected(control, registry))
+        answer = actor(home, pins, role, message)
+        require(snapshot_digest(protected(control, registry)) == before, "originals-changed")
+        return before, answer
+
+    if history:
+        windows = (("writing", write_drafts, "drafts"), ("history", write_history, "saved"),
+                   ("reader", read_drafts, "afterRead"))
+    else:
+        windows = (("writing", write_drafts, "saved"), ("reader", read_drafts, "afterRead"))
+    message = raw
+    for role, journey, label in windows:
         with desktop.launch() as app:
             require(app.viewport == {"width": 960, "height": 700}, "window-identity")
             receipt["viewports"].append(app.viewport)
             observe(role + "-window")
-            journey(app, documents, observe)
+            if history and role == "reader":
+                journey(app, documents, observe, verify_history=read_history)
+            else:
+                journey(app, documents, observe)
             if compare:
                 continuation = write_priorities if role == "writing" else read_priorities
                 continuation(app, documents, observe)
             app.close()
-            observe("writer-closed" if role == "writing" else "reader-closed")
-        before = snapshot_digest(protected(control, registry))
-        actor(home, pins, readback, raw)
-        require(snapshot_digest(protected(control, registry)) == before, "originals-changed")
+            observe("writer-closed" if role == "writing" else role + "-closed")
+        if label == "drafts":
+            before, binding = closed_read(BIND, raw)
+            require(type(binding) is bytes and re.fullmatch(rb"[0-9a-f]{64}", binding), "fixture-verify")
+            message = raw + b"\n" + binding
+            evidence[label] = before
+            observe("original-drafts-bound")
+            continue
+        before, _ = closed_read(HISTORY_READ if history else readback, message)
+        if history and label == "saved":
+            require(evidence["drafts"] != before, "originals-changed")
+        if history and label == "afterRead":
+            require(evidence["saved"] == before, "originals-changed")
         evidence[label] = before
-        if label == "afterRead":
+        if not history and label == "afterRead":
             require(evidence["saved"] == before, "originals-changed")
         observe("save-verified" if label == "saved" else "unchanged-after-read")
     receipt.update(outcome="PASS", reason="complete")

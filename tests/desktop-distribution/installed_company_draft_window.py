@@ -2328,12 +2328,14 @@ def save_introduction(app, company, documents, target, words, revision):
     press(app, (company, 'Draft result'), 'Back to company')
 
 
-def inspect_history(app, company, documents):
+def inspect_history(app, company, documents, *, verify_history=None, observe=None):
     press(app, company, 'Saved drafts')
     history = (company, 'Saved drafts')
     branch = evidence(app, history, 'history', *INTRODUCTIONS)
     need(not has_private_material(branch), 'history')
     history_matches(snapshot(app), documents, company)
+    if verify_history is not None:
+        verify_history(app, company, documents, observe)
     press(app, history, 'Back to company')
 
 
@@ -2427,12 +2429,12 @@ def write_drafts(app, documents, observe):
     observe(WRITE_STEPS[5])
 
 
-def read_drafts(app, documents, observe):
+def read_drafts(app, documents, observe, *, verify_history=None):
     validate_documents(documents)
     company = open_goal(app, visit='reader')
     evidence(app, company, 'company', REASON, visit='reader', surface='private-reason')
     observe(READ_STEPS[0])
-    inspect_history(app, company, documents)
+    inspect_history(app, company, documents, verify_history=verify_history, observe=observe)
     observe(READ_STEPS[1])
     with exact_inventory(app):
         panel = (company, 'Private note')
