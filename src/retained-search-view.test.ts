@@ -473,6 +473,45 @@ describe.each(areas)('Keep this search in %s', area => {
     return { v, rowActions, handle, operation, openOriginal, displayed, save, keep };
   }
 
+  it('names each result from its own title on first read and deliberate reopen', async () => {
+    const { v, rowActions } = withActions();
+    const titles = () => {
+      const articles = [...v.host.querySelectorAll<HTMLElement>('article.retained-listing')];
+      expect(articles).toHaveLength(2);
+      const headings = articles.map((article, index) => {
+        const heading = article.querySelector(':scope > h4')!;
+        expect(heading.textContent).toBe('Water engineer');
+        expect(heading.closest('[hidden], [inert]')).toBeNull();
+        expect(article.textContent).toContain(index === 0 ? 'River Works' : 'Hill Works');
+        expect(heading.id).not.toBe('');
+        expect(heading.id).not.toMatch(/Water|engineer|Works|original|other|87000000/i);
+        expect(article.getAttribute('aria-labelledby')).toBe(heading.id);
+        expect(document.getElementById(heading.id)).toBe(heading);
+        expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading.id)).toEqual([heading]);
+        expect(article.hasAttribute('tabindex')).toBe(false);
+        return heading;
+      });
+      expect(headings[0]!.id).not.toBe(headings[1]!.id);
+      return headings;
+    };
+
+    await v.preview();
+    v.press('Search with Panta');
+    await flush();
+    const first = titles();
+    expect(rowActions.display).not.toHaveBeenCalled();
+    expect(v.buttons('Save with this goal')).toHaveLength(0);
+    v.press('Open retained search');
+    await flush();
+    const [match, source] = titles();
+    expect(first.every(heading => !heading.isConnected)).toBe(true);
+    expect(v.button('Save with this goal').closest('article')).toBe(match!.parentElement);
+    expect(v.button('Keep source to verify').closest('article')).toBe(source!.parentElement);
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+    expect(rowActions.display).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(rowActions.keep).not.toHaveBeenCalled();
+  });
+
   it('uses deliberate Open for each exact row, keeping source verification distinct from Save', async () => {
     const { v, rowActions, handle, openOriginal, save, keep } = withActions();
     const [opening] = await openOriginal();
