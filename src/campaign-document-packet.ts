@@ -320,10 +320,8 @@ export function createCampaignPacket(options: Options) {
     if (review) {
       const blocked = held(review);
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
-      if (review.state === 'reviewed') {
-        title.id = prefix + 'review-title';
-        card.setAttribute('aria-labelledby', title.id);
-      }
+      title.id = prefix + 'review-title';
+      card.setAttribute('aria-labelledby', title.id);
       if (review.binding.localPreparation === 'edited_cv') {
         const scope = doc.createElement('p');
         scope.textContent = 'Local preparation only. This packet includes a CV with changes to its wording or sections. You can save and read the packet here. Sending is unavailable.';
@@ -342,14 +340,11 @@ export function createCampaignPacket(options: Options) {
       for (const [index, member] of review.binding.members.entries()) {
         const item = doc.createElement(reviewing ? 'div' : 'li');
         const caption = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`;
-        if (reviewing) {
-          item.setAttribute('role', 'listitem');
-          const text = doc.createElement('p');
-          text.textContent = caption;
-          item.append(text);
-        } else {
-          item.textContent = caption;
-        }
+        if (reviewing) item.setAttribute('role', 'listitem');
+        const text = doc.createElement('p');
+        if (!reviewing) text.className = 'packet-saved-caption';
+        text.textContent = caption;
+        item.append(text);
         if (options.savedCv && context.campaignId && review.state === 'saved' && review.binding.campaignId === context.campaignId && member.role === 'cv') {
           const saved = structuredClone(review);
           const slot = doc.createElement('div'); slot.className = 'packet-saved-cv';

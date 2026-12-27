@@ -458,6 +458,11 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   margin-inline: 0;
   white-space: normal;
 }
+.campaign-document-packet .packet-saved-caption {
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .campaign-document-packet .packet-review-members { margin-block: 1em; }
 .campaign-document-packet .packet-review-members > [role="listitem"] + [role="listitem"] { margin-block-start: .6rem; }
 .campaign-document-packet .packet-review-members > [role="listitem"] > p {
