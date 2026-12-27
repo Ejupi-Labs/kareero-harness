@@ -42,6 +42,10 @@ _TASKS = (
     (_KEPT, _READ, ("review-engagement",)),
     (_KEPT, _ACTION, ("confirm-send",)),
     (_KEPT, _READ | {"recheck"}, ("confirm-focus",)),
+    (_KEPT, _READ, tuple(f"kept-{visit}-{check}" for visit in ("first", "opened")
+                         for check in ("heading", "match", "source", "continuation"))),
+    (_KEPT, _ACTION, ("kept-open", "kept-save", "kept-keep")),
+    (_KEPT, _READ, ("kept-save-reference", "kept-keep-reference")),
 )
 # Later visits approach the saved goal from the opposite person entry.
 _ORIGINS = ("opportunities", "agent")
@@ -83,6 +87,7 @@ _DIAGNOSTICS = {
     for phases, details, tasks in _TASKS for task in tasks
     for detail in details | NATIVE_FAILURES | _task_command_failures(details)
 }
+_DIAGNOSTICS["kept-references-repeated"] = frozenset((origin, "kept") for origin in _ORIGINS)
 _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
 })

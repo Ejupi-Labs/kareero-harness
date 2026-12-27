@@ -83,19 +83,26 @@ def _review(window: Window, origin: Origin, internship: bool) -> None:
     _review_scope(window, internship)
 
 
-def _page(window: Window) -> None:
-    _observe(window, "heading", "Page 1 result")
-    _observe(window, "heading", "Synthetic role", _SAVED_ROW)
-    _observe(window, "heading", "Synthetic lead", _SOURCE_ROW)
-    _observe(window, "text", "Panta reported another page. Only page 1 was requested.")
+def _page(window: Window, *, kept_visit: str | None = None) -> None:
+    checks = (
+        ("heading", "heading", "Page 1 result", ()),
+        ("match", "heading", "Synthetic role", (_SAVED_ROW,)),
+        ("source", "heading", "Synthetic lead", (_SOURCE_ROW,)),
+        ("continuation", "text", "Panta reported another page. Only page 1 was requested.", ()),
+    )
+    for task, role, name, within in checks:
+        if kept_visit is None:
+            _observe(window, role, name, *within)
+        else:
+            checked_task(f"kept-{kept_visit}-{task}", _observe, window, role, name, *within)
 
 
-def _destination_note(window: Window, row: Target, note: str) -> str:
+def _destination_note(window: Window, row: Target, note: str, task: str) -> str:
     pattern = re.compile(rf"{re.escape(note)} Local reference ({_UUID})")
-    observed = window.observe(Target("text", pattern, (row,)))
+    observed = checked_task(task, window.observe, Target("text", pattern, (row,)))
     match = pattern.fullmatch(observed)
     if not match:
-        raise JourneyFailure("scope")
+        raise JourneyFailure(f"{task}-unavailable")
     return match[1]
 
 
@@ -107,15 +114,16 @@ def _keep(window: Window) -> tuple[str, str]:
         checked_task("confirm-focus", window.observe, confirm, require_focus=True)
 
     checked_task("confirm-send", window.activate, confirm, scope_guard=verify_confirmation_scope, confirm=True)
-    _page(window)
-    window.activate(_button("Open retained search"))
-    _page(window)
-    window.activate(_button("Save with this goal · Synthetic role · native-original", _SAVED_ROW))
-    saved = _destination_note(window, _SAVED_ROW, "Saved with this goal.")
-    window.activate(_button("Keep source to verify · Synthetic lead · native-unresolved", _SOURCE_ROW))
-    source = _destination_note(window, _SOURCE_ROW, "Kept in Sources to verify. This is not a verified match.")
+    _page(window, kept_visit="first")
+    checked_task("kept-open", window.activate, _button("Open retained search"))
+    _page(window, kept_visit="opened")
+    checked_task("kept-save", window.activate, _button("Save with this goal · Synthetic role · native-original", _SAVED_ROW))
+    saved = _destination_note(window, _SAVED_ROW, "Saved with this goal.", "kept-save-reference")
+    checked_task("kept-keep", window.activate, _button("Keep source to verify · Synthetic lead · native-unresolved", _SOURCE_ROW))
+    source = _destination_note(window, _SOURCE_ROW, "Kept in Sources to verify. This is not a verified match.",
+                               "kept-keep-reference")
     if saved == source:
-        raise JourneyFailure("scope")
+        raise JourneyFailure("kept-references-repeated")
     return saved, source
 
 
