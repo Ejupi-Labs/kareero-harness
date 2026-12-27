@@ -1,9 +1,13 @@
 """Synthetic controls for the installed writing form before the first Save."""
 
 import importlib.util
+import os
+import select
+import signal
 import subprocess
 from pathlib import Path
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -372,7 +376,9 @@ class ApplicantRetirementTests(unittest.TestCase):
         desktop = driver.Desktop(launcher, driver.sha(b"original"))
         process = Mock(pid=101)
         retire = Mock(return_value=True)
-        with patch.multiple(driver, process_start=Mock(return_value="17"), force_group=retire), \
+        with patch.multiple(driver, process_start=Mock(return_value="17"), force_group=retire, \
+                            arm_child_subreaper=Mock(), retirement_exclusions=Mock(return_value={}), \
+                            WindowRetirement=Mock()), \
                 patch.object(driver.subprocess, "Popen", return_value=process) as launch, \
                 patch.object(driver.Window, "ready"), self.assertRaises(CheckFailure) as failure:
             with desktop.launch() as window:
@@ -381,6 +387,142 @@ class ApplicantRetirementTests(unittest.TestCase):
         launch.assert_called_once()
         retire.assert_called_once_with(process)
 
+
+
+class AdoptedWindowChildTests(unittest.TestCase):
+    def scope(self):
+        uid = os.geteuid()
+        own_pid = os.getpid()
+        return driver.WindowRetirement(driver.ProcessRecord(101, "17", uid, own_pid, 101, 101, "S"), {})
+
+    def test_only_exact_exited_adopted_originals_are_reaped(self):
+        own_pid = os.getpid()
+        uid = os.geteuid()
+        original = driver.ProcessRecord(102, "19", uid, own_pid, 101, 101, "Z")
+        escaped = driver.ProcessRecord(103, "21", uid, own_pid, 103, 103, "Z")
+        excluded = driver.ProcessRecord(104, "22", uid, own_pid, 104, 104, "Z")
+        boundary = self.scope()
+        boundary.tracked[103] = "21"
+        boundary.exclusions[104] = "22"
+        records = {row.pid: row for row in (original, escaped, excluded)}
+
+        def wait(pid, flags):
+            del records[pid]
+            return pid, 0
+
+        with patch.multiple(driver, retirement_children=Mock(return_value={102, 103, 104}),
+                            process_record=Mock(side_effect=records.get)), \
+                patch.object(driver.os, 'waitpid', side_effect=wait) as reap, \
+                patch.object(driver.time, 'monotonic', return_value=1):
+            self.assertTrue(boundary.sweep(8))
+        self.assertEqual(reap.call_args_list, [call(102, os.WNOHANG), call(103, os.WNOHANG)])
+        self.assertEqual(set(records), {104})
+
+    def test_changed_owners_generations_and_unexplained_adoptions_are_refused(self):
+        own_pid = os.getpid()
+        uid = os.geteuid()
+        for row, tracked in (
+            (driver.ProcessRecord(102, "19", uid + 1, own_pid, 101, 101, "Z"), {}),
+            (driver.ProcessRecord(102, "20", uid, own_pid, 101, 101, "Z"), {102: "19"}),
+            (driver.ProcessRecord(102, "19", uid, own_pid + 1, 101, 101, "Z"), {}),
+            (driver.ProcessRecord(102, "19", uid, own_pid, 102, 102, "Z"), {}),
+        ):
+            with self.subTest(row=row, tracked=tracked):
+                boundary = self.scope()
+                boundary.tracked.update(tracked)
+                with patch.multiple(driver, retirement_children=Mock(return_value={102}),
+                                    process_record=Mock(return_value=row)), \
+                        patch.object(driver.os, 'waitpid') as reap:
+                    with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
+                        boundary.sweep(8)
+                    reap.assert_not_called()
+
+    def test_live_escaped_and_expired_adopted_children_are_not_reaped(self):
+        own_pid = os.getpid()
+        uid = os.geteuid()
+        for state, now in (("S", 0), ("Z", 8)):
+            boundary = self.scope()
+            boundary.tracked[102] = "19"
+            child = driver.ProcessRecord(102, "19", uid, own_pid, 102, 102, state)
+            with patch.multiple(driver, retirement_children=Mock(return_value={102}),
+                                process_record=Mock(return_value=child)), \
+                    patch.object(driver.time, 'monotonic', return_value=now), \
+                    patch.object(driver.os, 'waitpid') as reap:
+                self.assertFalse(boundary.sweep(8))
+                reap.assert_not_called()
+
+    def test_wait_and_inspection_failures_are_closed(self):
+        record = driver.ProcessRecord(102, "19", os.geteuid(), os.getpid(), 101, 101, "Z")
+        for inspect, wait in ((PermissionError(), None), (None, PermissionError()),
+                              (None, ChildProcessError()), (None, None)):
+            boundary = self.scope()
+            with patch.multiple(driver, retirement_children=Mock(return_value={102}),
+                                process_record=Mock(return_value=record, side_effect=inspect)), \
+                    patch.object(driver.os, 'waitpid', return_value=(0, 0), side_effect=wait) as reap, \
+                    patch.object(driver.time, 'monotonic', return_value=1):
+                with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
+                    boundary.sweep(8)
+                if inspect:
+                    reap.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux", "the installed owner uses Linux adoption")
+    def test_real_private_supervisor_reaps_the_adopted_child_without_waiting_on_its_other_helper(self):
+        result_read, result_write = os.pipe()
+        supervisor = os.fork()
+        if supervisor == 0:
+            try:
+                os.close(result_read)
+                driver.arm_child_subreaper()
+                helper = os.fork()
+                if helper == 0:
+                    os._exit(37)
+                keep = driver.retirement_exclusions()
+                child_read, child_write = os.pipe()
+                release_read, release_write = os.pipe()
+                app = os.fork()
+                if app == 0:
+                    os.close(child_read)
+                    os.close(release_write)
+                    os.setsid()
+                    adopted = os.fork()
+                    if adopted == 0:
+                        os._exit(21)
+                    os.write(child_write, str(adopted).encode() + b"\n")
+                    os.close(child_write)
+                    os.read(release_read, 1)
+                    os._exit(0)
+                os.close(child_write)
+                os.close(release_read)
+                with os.fdopen(child_read, 'rb') as announced:
+                    adopted = int(announced.readline(32))
+                scope = driver.WindowRetirement(driver.process_record(app), keep)
+                scope.observe()
+                os.close(release_write)
+                assert os.waitpid(app, 0) == (app, 0)
+                deadline = time.monotonic() + 2
+                while not scope.sweep(deadline):
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+                assert driver.group_gone(app) and driver.process_record(adopted) is None
+                assert os.waitpid(helper, 0) == (helper, 37 << 8)
+                os.write(result_write, b"verified")
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(result_write)
+        try:
+            self.assertTrue(select.select([result_read], [], [], 5)[0])
+            self.assertEqual(os.read(result_read, 32), b"verified")
+            self.assertEqual(os.waitpid(supervisor, 0), (supervisor, 0))
+            supervisor = None
+        finally:
+            os.close(result_read)
+            if supervisor is not None:
+                try:
+                    os.kill(supervisor, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(supervisor, 0)
 
 
 if __name__ == "__main__":
