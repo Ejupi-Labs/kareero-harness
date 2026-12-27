@@ -60,6 +60,8 @@ fn criteria(weight: u8) -> Value {
 
 pub(super) fn record<T: Eq>(
     main: &WebviewWindow<MockRuntime>,
+    entries: &Entries,
+    caller: &Caller,
     employer: Uuid,
     namesake: Uuid,
     choose: &impl Fn(Uuid) -> EvidenceKey,
@@ -79,15 +81,29 @@ pub(super) fn record<T: Eq>(
             .invoke("read", json!({"goal": Uuid::new_v4()}))
             .is_null()
     );
-    let abandoned = reader.review(criteria(1));
-    assert!(abandoned["firstSave"] == true);
-    let reviewed = reader.review(criteria(3));
-    assert!(reviewed["firstSave"] == true);
-    assert_ne!(abandoned["requestId"], reviewed["requestId"]);
-    let old = reader.finish("save", &abandoned);
-    assert!(old.is_null() || old["kind"] != "saved");
-    assert!(snapshot(true) == baseline);
-    let view = reader.save_and_check(&reviewed);
+    let absent = reader.review(criteria(2));
+    assert!(absent["firstSave"] == true);
+    entries.with_priority_save_interrupted(caller, reader.key, || {
+        assert!(reader.read() == initial);
+        let abandoned = reader.review(criteria(1));
+        assert!(abandoned["firstSave"] == true);
+        let reviewed = reader.review(criteria(3));
+        assert!(reviewed["firstSave"] == true);
+        assert_ne!(abandoned["requestId"], reviewed["requestId"]);
+        let old = reader.finish("save", &abandoned);
+        assert!(old.is_null() || old["kind"] != "saved");
+        assert!(snapshot(true) == baseline);
+        let saved = reader.save_and_check(&reviewed);
+        assert!(saved["assessment"]["criteriaRevision"] == 1);
+    });
+    let after_competitor = snapshot(true);
+    assert!(reader.finish("check", &absent) == json!({"kind":"absent"}));
+    assert!(
+        reader.review(criteria(2)).is_null(),
+        "Check silently replaced the priorities being edited"
+    );
+    assert!(snapshot(true) == after_competitor);
+    let view = reader.read();
     let first = &view["assessment"];
     assert!(first["criteriaRevision"] == 1 && first["components"]["unknown"] == 5);
     assert!(first["attention"].is_null());
@@ -125,6 +141,20 @@ pub(super) fn record<T: Eq>(
     assert!(current["assessment"] == rated["assessment"]);
     let history = here.history();
     assert!(history["after"].is_null() && history["entries"].as_array().unwrap().len() == 2);
+
+    // Back to company rereads the same association before presenting Prepare.
+    // The earlier drafts and both selected file versions must still be there.
+    let before_prepare = snapshot(true);
+    let offer = native_reply(
+        main,
+        DRAFT_COMMAND,
+        json!({
+            "entry":here.key.entry, "evidence":here.key.evidence, "operation":"prepare",
+        }),
+    );
+    assert!(offer["status"] == "ready" && offer["head"] == 2);
+    assert_eq!(offer["documents"].as_array().unwrap().len(), 2);
+    assert!(snapshot(true) == before_prepare);
 }
 
 pub(super) fn read_cold(main: &WebviewWindow<MockRuntime>, key: EvidenceKey) {

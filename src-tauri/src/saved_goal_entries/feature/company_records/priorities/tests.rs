@@ -1,5 +1,33 @@
 use super::*;
 
+// Model a second writer using the same qualified association. Only the
+// uncommitted in-memory offer is held aside. Both reads, the other write,
+// the original Check and the next review go through the native command.
+impl Entries {
+    pub(in super::super) fn with_priority_save_interrupted(
+        &self,
+        caller: &Caller,
+        key: EvidenceKey,
+        competing_save: impl FnOnce(),
+    ) {
+        let mut interrupted = Progress::default();
+        let exchange = |other: &mut Progress| {
+            self.with_company_records(caller, key.entry, |records| {
+                let detail = records.current_detail_for_local_review(key.entry, key.evidence)?;
+                std::mem::swap(&mut *detail.priorities.0.lock().unwrap(), other);
+                Ok(())
+            })
+            .unwrap();
+        };
+        exchange(&mut interrupted);
+        interrupted.submitted = interrupted.offered.take();
+        assert!(interrupted.submitted.is_some() && interrupted.shown.is_some());
+        interrupted.pending = true;
+        competing_save();
+        exchange(&mut interrupted);
+    }
+}
+
 fn invoke(action: &str, extras: Value) -> InvokeBody {
     let mut request = json!({"entry":Uuid::new_v4(),"evidence":Uuid::new_v4(),"operation":action});
     request

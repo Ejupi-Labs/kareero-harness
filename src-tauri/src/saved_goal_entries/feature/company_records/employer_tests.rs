@@ -367,6 +367,8 @@ impl Entries {
         );
         priority_visit::record(
             &main,
+            &entries,
+            &caller,
             employer.handle,
             namesake_subject.handle,
             &choose,
