@@ -120,6 +120,9 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
                               row((*item, 1), 'paragraph', authority), namesake_balances[index]))
         self.assertTrue(journey.criteria_review(inventory))
         for changed in (
+            [dict(item, text='Attention balance +3') if item is balance else item for item in inventory],
+            [dict(item, text='Attention balance +3') if item is namesake_balances[0] else item for item in inventory],
+            [dict(item, text='Attention balance +3') if item is namesake_balances[1] else item for item in inventory],
             [item for item in inventory if item is not balance],
             [*inventory, row((*totals, 3), 'paragraph', 'Unassessed')],
             [item for item in inventory if item is not namesake_balances[1]],
