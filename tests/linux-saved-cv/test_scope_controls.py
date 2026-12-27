@@ -48,7 +48,9 @@ class RuntimeLayoutTests(unittest.TestCase):
         )
         self.assertEqual(workflow.count(expected), 1)
         self.assertEqual(workflow.count("&& 100 ||"), 1)
-        self.assertEqual(workflow.count("timeout-minutes: 50"), 2)
+        self.assertEqual(workflow.count("timeout-minutes: 50"), 3)
+        installed = workflow.split("\n  installed-word-verifier-arm64:\n", 1)[1].split("\n  ordinary-saved-pages-arm64:", 1)[0]
+        self.assertEqual(installed.count("timeout-minutes: 50"), 1)
         bound = HELPERS.with_name("qualify_bound.sh").read_text().splitlines()
         self.assertEqual([line.split()[:7] for line in bound if line.startswith("timeout ")], [
             ["timeout", "--signal=TERM", "--kill-after=5s", "26m", "sudo", "-n", "/usr/bin/unshare"]
