@@ -3995,7 +3995,7 @@ class InitialWordInputDiagnostics(unittest.TestCase):
         for guard in ('projection', 'ancestry', 'document'):
             with self.subTest(guard=guard):
                 journey = cv.Journey(app, Mock())
-                journey.input_tree_step = 'fact-two-review'
+                journey.input_tree_step = 'create' if guard == 'document' else 'fact-two-review'
                 journey.ancestry = 'prior' if guard == 'ancestry' else None
                 journey.starting_document_path = ('old',) if guard == 'document' else None
                 projection = Mock(side_effect=cv.WindowFailure('campaign-tree')) if guard == 'projection' else Mock(return_value=[])
@@ -4005,7 +4005,7 @@ class InitialWordInputDiagnostics(unittest.TestCase):
                      patch.object(cv, 'campaign_document_path', return_value=('other',)), \
                      self.assertRaises(cv.InputTreeFailure) as caught:
                     journey.snapshot()
-                self.assertEqual(caught.exception.reason, f'word-copy-input-fact-two-review-{guard}')
+                self.assertEqual(caught.exception.reason, f'word-copy-input-{journey.input_tree_step}-{guard}')
                 app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics='word-copy')
         journey = cv.Journey(app, Mock())
         journey.input_tree_step = 'create'

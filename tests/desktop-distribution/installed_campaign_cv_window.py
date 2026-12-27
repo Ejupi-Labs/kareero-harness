@@ -88,7 +88,8 @@ INPUT_TREE_GUARDS = frozenset({
     'root-change', 'embedding-recheck', 'projection', 'ancestry', 'document', 'binding',
 })
 INPUT_TREE_REASONS = frozenset(f'word-copy-input-{step}-{guard}'
-                               for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS)
+                               for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS
+                               if step == 'create' or guard not in ('document', 'binding'))
 
 
 class InputTreeFailure(WindowFailure):
