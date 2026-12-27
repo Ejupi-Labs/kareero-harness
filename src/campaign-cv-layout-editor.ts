@@ -1,6 +1,7 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { Paragraph } from './campaign-reviewed-material';
+import type { SavedDocument } from './career-documents';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import './campaign-cv-layout-editor.css';
@@ -9,6 +10,7 @@ type Options = {
   draft: DraftView;
   preview: NonNullable<CvDraftService['previewLayout']>;
   graphicalFile?: CvDraftService['graphicalFile'];
+  originalFile?: SavedDocument | null;
   makeId?: () => string;
   onHistory?: (file: GraphicalFileReference) => void;
   active(): boolean;
@@ -198,7 +200,8 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       area.setAttribute('aria-label', 'Two-column Word document');
       content.prepend(area);
       releaseDecision = mountGraphicalFileDecision(area, {
-        source, preview: data, service: options.graphicalFile, makeId: options.makeId, onHistory: options.onHistory,
+        source, preview: data, service: options.graphicalFile, originalFile: options.originalFile,
+        makeId: options.makeId, onHistory: options.onHistory,
         active: () => current() && generation === request && graphical.checked && area.parentElement === content,
       });
     }

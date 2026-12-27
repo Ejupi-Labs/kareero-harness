@@ -2,12 +2,15 @@ import type { DraftView, Result } from './campaign-cv-draft';
 import { watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { matchesGraphicalPreview, type GraphicalFileService, type GraphicalReview } from './campaign-cv-graphical-file';
 import type { CvLayoutPreview } from './campaign-cv-layout';
+import type { SavedDocument } from './career-documents';
+import { distinctGeneratedVersion } from './campaign-material-document';
 
 export type GraphicalFileReference = { goalId: string; requestId: string; reviewDigest: string | null };
 type Options = {
   source: DraftView;
   preview: CvLayoutPreview;
   service: GraphicalFileService;
+  originalFile?: SavedDocument | null;
   makeId(): string;
   active(): boolean;
   onHistory?(file: GraphicalFileReference): void;
@@ -43,6 +46,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   const doc = host.ownerDocument;
   const { source, service } = options;
   const preview = structuredClone(options.preview);
+  const originalFile = options.originalFile && structuredClone(options.originalFile);
   const goal = preview.binding.scope.context.selection.goalId;
   let requestId: string | undefined, digest: string | null = null;
   let presented: GraphicalReview | undefined;
@@ -75,7 +79,13 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     }
   });
   actions.append(history);
-  host.append(summary, explanation, actions, notice, receipt);
+  host.append(summary, explanation);
+  if (originalFile) {
+    const original = doc.createElement('p');
+    original.textContent = 'Existing Plain file: ' + originalFile.filename + ' · Version ' + originalFile.fileVersionId;
+    host.append(original);
+  }
+  host.append(actions, notice, receipt);
 
   function available(next: Action | null) {
     if (control && next !== action) {
@@ -155,7 +165,9 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       }
       if (!owns()) return;
       if (result.ok && result.value && matchesGraphicalPreview(result.value, preview) &&
-        result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest)) {
+        result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest) &&
+        (result.value.state !== 'saved' || !originalFile ||
+          distinctGeneratedVersion(result.value.document, [{ document: originalFile }]))) {
         publish(result.value, which);
         return;
       }

@@ -8,6 +8,9 @@ import { validDocument } from './campaign-material-document';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { createNativeCvDraftService } from './native-campaign-reviewed-material';
 import { SavedCvReceipts } from './saved-cv-receipt';
+import type { GraphicalReview } from './campaign-cv-graphical-file';
+import { mountGoalMaterialHistory } from './goal-material-history';
+import type { Invoke } from './local-goals';
 
 const entries = ['Direct', 'Agent'] as const;
 const kinds = ['plain', 'authored'] as const;
@@ -15,6 +18,7 @@ const reviewCommand = 'present_campaign_cv_draft_export';
 const saveCommand = 'save_campaign_cv_draft_export';
 const checkCommand = 'check_campaign_cv_draft_export';
 const previewCommand = 'preview_campaign_cv_layout';
+const graphicalCommand = 'campaign_graphical_cv_file';
 const stageOrder = 'stage_campaign_cv_order_save', saveOrder = 'save_campaign_cv_order';
 const closes: Array<() => void> = [];
 
@@ -59,6 +63,9 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
   const save = vi.fn(async () => receipt);
   const check = vi.fn<() => Promise<unknown>>(async () => receipt);
   const requests: Array<[string, unknown]> = [];
+  const graphicalFile = vi.fn<(input: Record<string, unknown>) => Promise<unknown>>(async () => {
+    throw Error('A graphical file operation must be explicitly expected');
+  });
   const writeOrder = vi.fn<(request: OrderRequest) => Promise<OrderSave>>(async request => {
     const next = nextHead(request.order);
     const saved: OrderSave = { request, payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: next.head } };
@@ -72,6 +79,7 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
       if (name === reviewCommand) return present();
       if (name === saveCommand) return save();
       if (name === checkCommand) return check();
+      if (name === graphicalCommand) return graphicalFile(args!.input as Record<string, unknown>);
       if (name === previewCommand) {
         return { ...args!.input as object, paragraphs: structuredClone(current.review.draft.paragraphs),
           contentDigest: '8'.repeat(64), byteLength: 4157 };
@@ -110,7 +118,7 @@ function fixture(entry: typeof entries[number], kind: typeof kinds[number]) {
     current = next;
     return next;
   }
-  return { mount, pending, nextHead, root, view, input, reference, receipt, requests, present, save, check, writeOrder,
+  return { mount, pending, nextHead, root, view, input, reference, receipt, requests, present, save, check, writeOrder, graphicalFile,
     setCurrent: (next: DraftView) => { current = next; } };
 }
 
@@ -516,7 +524,7 @@ it.each(entries)('keeps already saved or review-only cold file actions on %s', a
 });
 
 
-it.each(entries)('compares the saved order and wording after recovering an original Word Save started in %s', async entry => {
+it.each(entries)('saves and reopens separate Plain and two-column versions of the reordered draft from %s', async entry => {
   const f = fixture(entry, 'authored'), { host, dispose } = await f.mount(entry);
   const [first, second, third] = f.view.head.order;
   const order = [second, first, third];
@@ -641,6 +649,7 @@ it.each(entries)('compares the saved order and wording after recovering an origi
       const afterRecovery = [[reviewCommand, input], [saveCommand, input],
         [checkCommand, input], [checkCommand, input], [checkCommand, input], [checkCommand, input]];
       expect(f.requests.slice(2)).toEqual(afterRecovery);
+      const nativeCallsBeforeCompare = reopened.call.mock.calls.length;
 
       const opener = cvControl(editor, 'compare-layouts');
       const words = next.review.draft.paragraphs.map(p => p.text);
@@ -665,31 +674,172 @@ it.each(entries)('compares the saved order and wording after recovering an origi
         expect(cvControl(editor, 'file-saved').textContent).toContain(receipt.document.fileVersionId);
         expect(renderedSections(editor)).toEqual(order.map(ref => ref.id));
       };
+      const change = (label: string, value: string) => {
+        const control = [...comparison()!.querySelectorAll<HTMLSelectElement>('select')]
+          .find(select => select.labels?.[0]?.textContent?.trim() === label)!;
+        control.focus();
+        control.value = value;
+        control.dispatchEvent(new Event('change', { bubbles: true }));
+        return control;
+      };
+      const find = (label: string) => [...comparison()!.querySelectorAll<HTMLButtonElement>('button')]
+        .find(action => action.textContent === label && !action.hidden && action.getAttribute('aria-disabled') !== 'true');
+      const press = async (label: string) => { const button = named(label); button.focus(); button.click(); await flushRestore(); return button; };
+      const reviewResult = (input: Record<string, unknown>) => {
+        expect(input.kind).toBe('review');
+        return { composition: input.composition as GraphicalReview['composition'],
+          operation: { operationId: input.requestId as string, reviewDigest: '4'.repeat(64) },
+          paragraphs: structuredClone(next.review.draft.paragraphs), photo: 'off',
+          byteLength: 4157, contentDigest: '8'.repeat(64), state: 'reviewed', document: null, origin: null } satisfies GraphicalReview;
+      };
+
       open();
       const graphical = [...comparison()!.querySelectorAll<HTMLInputElement>('input[type=radio]')]
         .find(radio => radio.labels?.[0]?.textContent?.trim() === 'Graphical')!;
       graphical.click();
+      change('Section placement', '1');
       expect(f.requests.slice(2)).toEqual(afterRecovery);
-      named('Preview layout').click();
+      await press('Preview layout');
+      expect(readWords()).toEqual(words);
+      expect(find('Save this document')).toBeUndefined();
+
+      let oldReview!: GraphicalReview, releaseReview!: (result: GraphicalReview) => void;
+      const lateReview = new Promise<GraphicalReview>(resolve => { releaseReview = resolve; });
+      f.graphicalFile.mockImplementationOnce(input => { oldReview = reviewResult(input); return lateReview; });
+      const staleReview = await press('Review graphical CV');
+      const width = change('Column widths', 'wider_right');
+      releaseReview(oldReview);
       await flushRestore();
+      expect(document.activeElement).toBe(width);
+      staleReview.click();
+      expect(f.graphicalFile).toHaveBeenCalledTimes(1);
+      expect(find('Save this document')).toBeUndefined();
+
+      await press('Preview layout');
       expect(readWords()).toEqual(words);
       expect(comparison()!.querySelector('.cv-layout-columns')).toBeTruthy();
-      expect(f.requests.slice(2)).toEqual([...afterRecovery, [previewCommand, {
-        binding: next.binding, root: next.root, revision: next.head.operation,
-        layout: { profile: 'two_columns_v1', widths: 'equal', startNext: null },
-      }]]);
+      let reviewedLayout!: ReturnType<typeof reviewResult>;
+      f.graphicalFile.mockImplementationOnce(async input => (reviewedLayout = reviewResult(input)));
+      await press('Review graphical CV');
+      const composition = { binding: next.binding, root: next.root, revision: next.head.operation,
+        layout: { profile: 'two_columns_v1', widths: 'wider_right', startNext: order[1] } };
+      expect(reviewedLayout.composition).toEqual(composition);
+      expect(reviewedLayout.operation.operationId).not.toBe(oldReview.operation.operationId);
+      expect(reviewedLayout.operation.operationId).not.toBe(receipt.revision.operationId);
+      expect(comparison()!.textContent).toContain('Photo off');
+      expect(comparison()!.textContent).toContain('Wider right');
+      expect(comparison()!.textContent).toContain('Section 2 starts in the next column');
+      expect(comparison()!.textContent).toContain('Existing Plain file: ' + receipt.document.filename +
+        ' · Version ' + receipt.document.fileVersionId);
+
+      const graphicalSaved = { ...reviewedLayout, state: 'saved',
+        document: { ...receipt.document, fileVersionId: fixtureId(855), contentDigest: reviewedLayout.contentDigest,
+          byteLength: reviewedLayout.byteLength, duplicateOf: null },
+        origin: { kind: 'generated', review: reviewedLayout.operation } } satisfies GraphicalReview;
+      f.graphicalFile.mockRejectedValueOnce('outcome_unknown');
+      const save = named('Save this document');
+      save.focus();
+      expect(enter()).toBe(false);
+      expect(enter(true)).toBe(true);
+      enter(false, 'Enter', 'keyup');
+      await flushRestore();
+      save.click();
+      expect(comparison()!.textContent).toContain('Review ID ' + reviewedLayout.operation.operationId);
+      expect(find('Save this document')).toBeUndefined();
+      const crossedLayout = { ...graphicalSaved, document: { ...graphicalSaved.document,
+        fileVersionId: receipt.document.fileVersionId } };
+      f.graphicalFile.mockResolvedValueOnce(crossedLayout);
+      await press('Check saved file');
+      expect(find('Check saved file')).toBeTruthy();
+      expect(find('Save this document')).toBeUndefined();
+      expect(comparison()!.textContent).not.toContain('Two-column CV saved locally');
+      f.graphicalFile.mockResolvedValueOnce(graphicalSaved);
+      await press('Check saved file');
+      expect(comparison()!.textContent).toContain(graphicalSaved.document.fileVersionId);
+      expect(find('Save this document')).toBeUndefined();
+      expect(find('Check saved file')).toBeUndefined();
+      const goalId = next.binding.scope.context.selection.goalId;
+      const passive = { kind: 'check', goalId, requestId: reviewedLayout.operation.operationId,
+        reviewDigest: reviewedLayout.operation.reviewDigest };
+      const commands = (name: string) => f.requests.filter(([command]) => command === name).map(([, args]) => args);
+      expect(commands(graphicalCommand)).toEqual([
+        { kind: 'review', requestId: oldReview.operation.operationId, photo: 'off',
+          composition: { ...composition, layout: { ...composition.layout, widths: 'equal' } },
+          contentDigest: '8'.repeat(64), byteLength: 4157 },
+        { kind: 'review', requestId: reviewedLayout.operation.operationId, photo: 'off', composition,
+          contentDigest: '8'.repeat(64), byteLength: 4157 },
+        { kind: 'save', goalId, operation: reviewedLayout.operation }, passive, passive,
+      ]);
+      expect(commands(previewCommand)).toEqual([
+        { ...composition, layout: { ...composition.layout, widths: 'equal' } }, composition,
+      ]);
       back();
       const calls = [...f.requests];
       open(); back();
       expect(f.requests).toEqual(calls);
+      expect(reopened.call.mock.calls.slice(nativeCallsBeforeCompare).map(([name]) => name)).toEqual([
+        previewCommand, graphicalCommand, previewCommand, graphicalCommand, graphicalCommand,
+        graphicalCommand, graphicalCommand,
+      ]);
       expect(f.save).toHaveBeenCalledTimes(1);
       expect(f.writeOrder).toHaveBeenCalledTimes(1);
+      reopened.dispose();
+
+      const historyHost = document.body.appendChild(document.createElement('main'));
+      const incompleteVersion = { state: 'graphical_unavailable', goalId, operationId: oldReview.operation.operationId,
+        reason: 'collision' };
+      const historyCall = vi.fn<Invoke>(async (name, args) => {
+        if (name === 'list_campaign_materials') {
+          expect(args?.input).toMatchObject({ goalId, view: 'document_history' });
+          const mixed = [{ state: 'graphical_cv', review: graphicalSaved }, incompleteVersion, exactHistory];
+          const position = (row: typeof mixed[number]) =>
+            'state' in row && row.state === 'graphical_unavailable' ? incompleteVersion.operationId :
+              'review' in row ? graphicalSaved.operation.operationId : exactHistory.operation.operationId;
+          mixed.sort((a, b) => position(a) < position(b) ? 1 : -1);
+          return { reviews: structuredClone(mixed), nextBefore: null };
+        }
+        expect(name).toBe(graphicalCommand);
+        expect(args?.input).toEqual(passive);
+        return graphicalSaved;
+      });
+      const history = mountGoalMaterialHistory(historyHost, goalId, vi.fn(), historyCall);
+      try {
+        await flushRestore();
+        const rows = [...historyHost.querySelectorAll<HTMLButtonElement>('.document-history > ul > li > button')];
+        expect(rows).toHaveLength(3);
+        const plainFile = rows.find(row => row.textContent?.includes(receipt.document.fileVersionId))!;
+        expect(plainFile.textContent).not.toContain('Graphical CV');
+        expect(rows.find(row => /conflict/i.test(row.textContent ?? ''))).toBeTruthy();
+        const secondFile = rows.find(row => row.textContent?.includes(graphicalSaved.document.fileVersionId))!;
+        expect(secondFile.textContent).toContain('Graphical CV');
+        secondFile.focus(); secondFile.click(); await flushRestore();
+        const detail = historyHost.querySelector('[data-graphical-review]')!;
+        expect(detail.textContent).toContain(graphicalSaved.document.fileVersionId);
+        expect(detail.textContent).toContain(paragraph.text);
+        expect(detail.textContent).toContain('Photo off');
+        expect(historyCall.mock.calls.map(([name]) => name)).toEqual(['list_campaign_materials', graphicalCommand]);
+      } finally { history.dispose(); historyHost.remove(); }
     } finally {
       releaseCheck(f.receipt);
       shared.mockRestore();
       reopened.dispose();
     }
   } finally { release(); dispose(); }
+});
+
+it('holds comparison on a reopened Plain file missing duplicate evidence', async () => {
+  const f = fixture('Direct', 'authored');
+  const document = { ...f.receipt.document };
+  delete document.duplicateOf;
+  f.setCurrent({ ...f.view, review: { ...f.view.review, state: 'saved', document } });
+  const app = await f.mount('Agent');
+  expect(cvControl(app.host, 'file-saved').textContent).toContain(document.fileVersionId);
+  const compare = cvControl(app.host, 'compare-layouts');
+  expect(compare.getAttribute('aria-disabled')).toBe('true');
+  expect(app.host.textContent).toContain('Recheck the file in Document review history');
+  compare.click();
+  expect(app.host.querySelector('.campaign-cv-comparison')).toBeNull();
+  expect(f.requests).toEqual([]);
 });
 
 it.each(['order redraw', 'wording', 'exit'] as const)(

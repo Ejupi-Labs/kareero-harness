@@ -421,7 +421,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return next;
   }
   function comparisonHold() {
-    if (recordedFileOnly)
+    if (recordedFileOnly || (savedFile && savedFile.duplicateOf === undefined))
       return 'Recheck the file in Document review history before comparing layouts.';
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
@@ -449,7 +449,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     original.inert = true;
     const visit = mountCvLayoutComparison(host, {
       draft: revision, preview: service.previewLayout,
-      graphicalFile: service.graphicalFile, makeId: options.makeId, onHistory: options.onGraphicalHistory,
+      graphicalFile: service.graphicalFile, originalFile: savedFile && structuredClone(savedFile),
+      makeId: options.makeId, onHistory: options.onGraphicalHistory,
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
         if (layoutVisit !== visit) return;
