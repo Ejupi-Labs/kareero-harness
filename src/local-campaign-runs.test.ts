@@ -26,6 +26,8 @@ it('reads the selected campaign with an explicit group and cursor and returns a 
 it('validates run identity, outcome, cursor and first blocker consistency without side effects', async () => {
   const call = vi.fn<Invoke>(); const activity = createLocalCampaignActivity(call);
   for (const bad of [
+    { ...runs, runs: [{ ...run, due: run.startedAt + 1 }] },
+    { ...runs, runs: [{ ...run, revision: row.revision }] },
     { ...runs, extra: true }, { ...runs, row: { ...row, campaignId: id(8) } },
     { ...runs, group: 'all' }, { ...runs, runs: [] }, { ...runs, runs: [run, run] },
     { ...runs, runs: [{ ...run, revision: 4 }] }, { ...runs, runs: [{ ...run, startedAt: 151 }] },
@@ -63,7 +65,8 @@ it('opens only results matching the exact selected record and public hostname', 
   for (const bad of [{ ...results, run: { ...complete, recordKey: 'b'.repeat(64) } },
     { ...results, candidates: [{ title: 'Engineer', domain: 'https://jobs.example.org' }] },
     { ...results, candidates: [{ title: '', domain: 'jobs.example.org' }] },
-    { ...results, candidates: [{ title: 'Engineer', domain: 'localhost' }] },
+    ...['localhost', 'jobs.invalid', 'jobs.onion', 'home.arpa', 'jobs.home.arpa', 'jobs.12', 'jobs.0x7f']
+      .map(domain => ({ ...results, candidates: [{ title: 'Engineer', domain }] })),
     { ...results, candidates: [{ ...results.candidates[0], url: 'https://jobs.example.org' }] },
     { ...results, candidates: [] }]) {
     call.mockResolvedValueOnce(bad);

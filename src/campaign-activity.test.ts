@@ -632,3 +632,52 @@ it('withholds old results when a run changed and rechecks the exact parent page 
   expect(view.host.textContent).toContain('The selected campaign changed');
   expect(view.native).toHaveBeenCalledTimes(5);
 });
+
+it('leaves selected campaign text in place during a delayed return until the selection is released', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let deliver!: (value: unknown) => void;
+  const late = new Promise<unknown>(resolve => { deliver = resolve; });
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page()).mockResolvedValueOnce(unconfirmedRuns)
+    .mockReturnValueOnce(late);
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Review recorded runs'));
+  await view.key(view.button('Back to activity'));
+  const subject = view.host.querySelector<HTMLElement>('.campaign-schedules .campaign-search-name')!;
+  const selected = document.getSelection()!;
+  selected.selectAllChildren(subject);
+  const refresh = view.button('Refresh');
+  refresh.focus();
+  deliver(page([second]));
+  await flush();
+  expect(selected.toString()).toBe(first.query);
+  expect(subject.isConnected).toBe(true);
+  expect(document.activeElement).toBe(refresh);
+  selected.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  await flush();
+  expect(subject.isConnected).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  expect(view.native).toHaveBeenCalledTimes(3);
+});
+
+it('does not move the reader back to a replaced card after scrolling during return', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let deliver!: (value: unknown) => void;
+  const late = new Promise<unknown>(resolve => { deliver = resolve; });
+  const view = openApp(vi.fn<Invoke>().mockResolvedValueOnce(page()).mockResolvedValueOnce(unconfirmedRuns)
+    .mockReturnValueOnce(late));
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Review recorded runs'));
+  await view.key(view.button('Back to activity'));
+  const open = view.button('Review recorded runs');
+  open.focus();
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 160 }));
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  deliver(page([second]));
+  await flush();
+  expect(focus).not.toHaveBeenCalled();
+  expect(open.isConnected).toBe(false);
+});

@@ -74,6 +74,30 @@ fn open_results(goal: Uuid, campaign: Uuid, operation: Uuid, record: &Value) -> 
 }
 
 #[test]
+fn an_unconfirmed_run_cannot_start_before_its_due_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (goal, campaign) = requests(root);
+    let connection = Connection::open(root.join(FILE)).unwrap();
+    assert_eq!(
+        connection
+            .execute(
+                "UPDATE attempts SET started=due-1 WHERE id=?1",
+                [key(300).to_string()]
+            )
+            .unwrap(),
+        1
+    );
+    drop(connection);
+    let before = snapshots(root);
+    assert_eq!(
+        read_activity(root, list(goal, campaign, "unconfirmed", Value::Null))["status"],
+        "unavailable"
+    );
+    assert_eq!(snapshots(root), before);
+}
+
+#[test]
 fn separate_keysets_keep_older_unconfirmed_runs_and_refuse_crossed_cursors() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -173,6 +197,12 @@ fn read_only_result_binding_rejects_replaced_bytes_and_never_releases_an_address
         vec!["https://name:secret@saved.example/credential"],
         vec!["http://saved.example/plain"],
         vec!["https://127.0.0.1/local"],
+        vec!["https://jobs.invalid/source"],
+        vec!["https://jobs.onion/source"],
+        vec!["https://home.arpa/source"],
+        vec!["https://jobs.home.arpa/source"],
+        vec!["https://jobs.12/source"],
+        vec!["https://jobs.0x7f/source"],
     ] {
         replace(results_evidence(&urls));
         assert_eq!(
