@@ -425,7 +425,7 @@ it('keeps a changed official observation out of a stale draft until deliberate r
 });
 
 it('makes the next save action reachable only from focus and reading position the person still owns', async () => {
-  for (const laterFocus of [false, true]) {
+  for (const followup of ['check', 'saved', 'later-focus', 'later-scroll'] as const) {
     const api = port(async () => view());
     const reply = deferred<PriorityOutcome>();
     api.save.mockReturnValue(reply.promise);
@@ -440,10 +440,12 @@ it('makes the next save action reachable only from focus and reading position th
     save.focus();
     save.click();
     expect(document.activeElement).toBe(save);
-    if (laterFocus) back.focus();
-    reply.resolve({ kind: 'unresolved' });
-    await vi.waitFor(() => button('Check save'));
-    expect(document.activeElement).toBe(laterFocus ? back : button('Check save'));
+    if (followup === 'later-focus') back.focus();
+    if (followup === 'later-scroll') window.dispatchEvent(new Event('wheel'));
+    const saved = followup === 'saved';
+    reply.resolve(saved ? { kind: 'saved', view: view(assessed) } : { kind: 'unresolved' });
+    const next = await vi.waitFor(() => button(saved ? 'View saved priorities' : 'Check save'));
+    expect(document.activeElement).toBe(followup === 'later-focus' ? back : followup === 'later-scroll' ? save : next);
     dispose?.();
     dispose = undefined;
   }
