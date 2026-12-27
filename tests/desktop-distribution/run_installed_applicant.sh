@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && $# != 5 ]]; then exit 2; fi
+if [[ $# != 4 && $# != 5 && $# != 6 ]]; then exit 2; fi
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
 revision=$3
@@ -33,11 +33,25 @@ pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha"
 
 prefix=kareero-writing
 sources=(installed_applicant_check.py installed_applicant_window.py linux_package_smoke.py linux_installed.py)
-if [[ $# == 5 ]]; then
+if (( $# >= 5 )); then
     test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
     test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
-    test "${GITHUB_REF:-}" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job
     test "${GITHUB_SHA:-}" = "$revision"
+    if [[ $# == 6 ]]; then
+        test "$6" = --priorities
+        test "${GITHUB_REF:-}" = refs/heads/feature/compare-a-followed-company-against-this-goal
+        test "${GITHUB_RUN_ATTEMPT:-}" = 1
+        test "${GITHUB_WORKFLOW_SHA:-}" = "$revision"
+        test "$(git -C "$driver" rev-parse --verify HEAD)" = "$revision"
+        test "$(git -C "$driver" rev-parse --verify 'HEAD^{tree}')" = "$tree"
+        sources+=(installed_company_priorities_window.py)
+        company_route=company-priorities
+        summary=summarize-priorities
+    else
+        test "${GITHUB_REF:-}" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job
+        company_route=company-draft
+        summary=summarize-drafts
+    fi
     prefix=kareero-draft
     actor=$(realpath -e "$5")
     [[ "$actor" =~ ^.*/target/debug/deps/kareero_lib-[a-f0-9]+$ && -f "$actor" && -x "$actor" ]]
@@ -105,7 +119,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    if [[ "$route" == company-draft ]]; then
+    if [[ "$route" == company-draft || "$route" == company-priorities ]]; then
         sudo -n install -m 0550 -g "$account" "$actor" "$stage/company-fixture"
     fi
     for source in "${sources[@]}"; do
@@ -134,11 +148,11 @@ run_route() (
 if [[ "$prefix" == kareero-draft ]]; then
     # Keep raw output private and report only after the account has been retired.
     set +e
-    run_route company-draft kareero-company-draft >"$reports/draft-carrier.log" 2>&1
+    run_route "$company_route" kareero-company-draft >"$reports/draft-carrier.log" 2>&1
     draft_status=$?
     set -e
-    python3 -B "$driver/installed_applicant_check.py" "${pins[@]}" summarize-drafts \
-        "$reports/company-draft.json" "$draft_status"
+    python3 -B "$driver/installed_applicant_check.py" "${pins[@]}" "$summary" \
+        "$reports/$company_route.json" "$draft_status"
     exit 0
 fi
 

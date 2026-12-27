@@ -30,6 +30,8 @@ FACT_SOURCE = "Practice exercise"
 DIRECTION = "Use short sentences and include one concrete example."
 ROUTES = ("first-launch", "existing-fact")
 DRAFT_ROUTE = "company-draft"
+PRIORITY_ROUTE = "company-priorities"
+COMPANY_ROUTES = (DRAFT_ROUTE, PRIORITY_ROUTE)
 START = ("ordinary-account", "installed-package", "prelaunch-absent", "first-window")
 FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified")
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
@@ -100,32 +102,42 @@ def confirmation_time(text, expected=None):
 
 
 def required_observations(route):
-    if route == DRAFT_ROUTE:
+    if route in COMPANY_ROUTES:
         from installed_company_draft_window import READ_STEPS, WRITE_STEPS
 
-        return (START + ENROLLMENT + ("companies-and-files-verified", "writing-window") + WRITE_STEPS
-                + ("writer-closed", "save-verified", "reader-window") + READ_STEPS
+        write, read = WRITE_STEPS, READ_STEPS
+        if route == PRIORITY_ROUTE:
+            import installed_company_priorities_window as comparison
+            write += comparison.WRITE_STEPS
+            read += comparison.READ_STEPS
+        return (START + ENROLLMENT + ("companies-and-files-verified", "writing-window") + write
+                + ("writer-closed", "save-verified", "reader-window") + read
                 + ("reader-closed", "unchanged-after-read"))
     return START + (("fact-created",) if route == "existing-fact" else ()) + ENROLLMENT + WRITER + READER
 
 
 def required_evidence(route):
-    if route == DRAFT_ROUTE:
+    if route in COMPANY_ROUTES:
         return ("enrollment", "genesis", "originals", "saved", "afterRead")
     return ("enrollment", "genesis", "saved", "afterRead") + (("fact",) if route == "existing-fact" else ())
 
 
 def reasons(route):
-    if route == DRAFT_ROUTE:
+    if route in COMPANY_ROUTES:
         from installed_company_draft_check import ACTOR_REASONS
         from installed_company_draft_window import REASONS as WINDOW_REASONS, EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS
 
-        return REASONS | ACTOR_REASONS | WINDOW_REASONS | EDIT_REFUSALS | NOTE_REFUSALS | TREE_REFUSALS.keys()
+        allowed = REASONS | ACTOR_REASONS | WINDOW_REASONS | EDIT_REFUSALS | NOTE_REFUSALS | TREE_REFUSALS.keys()
+        if route == PRIORITY_ROUTE:
+            from installed_company_priorities_window import REASONS as PRIORITY_REFUSALS
+            return allowed | PRIORITY_REFUSALS
+        return allowed
     return REASONS | WRITING_FORM_REFUSALS
 
 
 def new_receipt(route, pins):
-    schema = "installed-company-draft-v1" if route == DRAFT_ROUTE else "installed-applicant-route-v1"
+    schema = {DRAFT_ROUTE: "installed-company-draft-v1",
+              PRIORITY_ROUTE: "installed-company-priorities-v1"}.get(route, "installed-applicant-route-v1")
     return {"schema": schema, "route": route, "platform": "linux-x86_64",
             **pins, "outcome": "INCOMPLETE", "reason": "unexpected-failure", "observations": [],
             "viewports": [], "evidence": {}}
@@ -134,7 +146,7 @@ def new_receipt(route, pins):
 def valid_receipt(receipt, route, pins, returncode):
     if returncode or not isinstance(receipt, dict) or set(receipt) != set(new_receipt(route, pins)):
         return None
-    lengths = PIN_LENGTHS | ({"fixtureSha256": 64} if route == DRAFT_ROUTE else {})
+    lengths = PIN_LENGTHS | ({"fixtureSha256": 64} if route in COMPANY_ROUTES else {})
     if (set(pins) != set(lengths) or receipt["schema"] != new_receipt(route, pins)["schema"]
             or receipt["route"] != route
             or receipt["platform"] != "linux-x86_64"
@@ -148,7 +160,7 @@ def valid_receipt(receipt, route, pins, returncode):
             and type(item["width"]) is int and type(item["height"]) is int
             and 600 <= item["width"] <= 1280 and 480 <= item["height"] <= 800 for item in viewports):
         return None
-    if route == DRAFT_ROUTE and any(view != {"width": 960, "height": 700} for view in viewports):
+    if route in COMPANY_ROUTES and any(view != {"width": 960, "height": 700} for view in viewports):
         return None
     expected = required_observations(route)
     allowed = set(required_evidence(route))
@@ -166,7 +178,17 @@ def valid_receipt(receipt, route, pins, returncode):
         originals = set(required_evidence(route)) - {"saved", "afterRead"}
         if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
             return None
-    if route == DRAFT_ROUTE:
+    if route == PRIORITY_ROUTE and reason.startswith("company-priorities-"):
+        from installed_company_priorities_window import READ_STEPS, WRITE_STEPS
+
+        step = reason.removeprefix("company-priorities-")
+        prior = {"enrollment", "genesis", "originals"}
+        if step in READ_STEPS:
+            prior.add("saved")
+        if (step not in WRITE_STEPS + READ_STEPS or outcome != "FAIL" or set(evidence) != prior
+                or tuple(events) != expected[:expected.index(step)]):
+            return None
+    if route in COMPANY_ROUTES:
         from installed_company_draft_window import EDIT_REFUSALS, NOTE_REFUSALS, TREE_REFUSALS
 
         if reason in EDIT_REFUSALS and (outcome != "FAIL"
@@ -476,8 +498,8 @@ def registered_home(route):
     account = pwd.getpwuid(os.geteuid())
     home = Path(account.pw_dir)
     expected = {ROUTES[0]: "kareero-writing-blank", ROUTES[1]: "kareero-writing-fact",
-                DRAFT_ROUTE: "kareero-company-draft"}[route]
-    prefix = "kareero-draft" if route == DRAFT_ROUTE else "kareero-writing"
+                DRAFT_ROUTE: "kareero-company-draft", PRIORITY_ROUTE: "kareero-company-draft"}[route]
+    prefix = "kareero-draft" if route in COMPANY_ROUTES else "kareero-writing"
     require(os.getuid() == os.geteuid() != 0 and os.getegid() == account.pw_gid and account.pw_name == expected
             and account.pw_shell == "/usr/sbin/nologin" and str(home) == os.environ.get("HOME"), "account-preflight")
     require(home.name == "home" and home.parent.parent == Path("/var/lib")
@@ -596,7 +618,7 @@ def prove_route(args, pins, receipt):
         if route == "existing-fact":
             require(fact_evidence(workspace) == evidence["fact"])
         observe("genesis-verified")
-        if route == DRAFT_ROUTE:
+        if route in COMPANY_ROUTES:
             from installed_company_draft_check import visit
 
             visit(desktop, home, pins, receipt, original, control, registry)
@@ -709,14 +731,16 @@ def main():
     parser.add_argument("--fixtureSha256")
     sub = parser.add_subparsers(dest="action", required=True)
     run = sub.add_parser("run")
-    run.add_argument("route", choices=(*ROUTES, DRAFT_ROUTE))
+    run.add_argument("route", choices=(*ROUTES, *COMPANY_ROUTES))
     run.add_argument("archive", type=Path)
     run.add_argument("package_receipt", type=Path)
     transfer = sub.add_parser("recover")
-    transfer.add_argument("route", choices=(*ROUTES, DRAFT_ROUTE))
-    draft = sub.add_parser("summarize-drafts")
-    draft.add_argument("result", type=Path)
-    draft.add_argument("status", type=int)
+    transfer.add_argument("route", choices=(*ROUTES, *COMPANY_ROUTES))
+    company_reports = {"summarize-drafts": DRAFT_ROUTE, "summarize-priorities": PRIORITY_ROUTE}
+    for action in company_reports:
+        draft = sub.add_parser(action)
+        draft.add_argument("result", type=Path)
+        draft.add_argument("status", type=int)
     report = sub.add_parser("summarize")
     report.add_argument("blank", type=Path)
     report.add_argument("blank_status", type=int)
@@ -727,15 +751,16 @@ def main():
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
-    is_draft = args.action == "summarize-drafts" or getattr(args, "route", None) == DRAFT_ROUTE
+    is_draft = args.action in company_reports or getattr(args, "route", None) in COMPANY_ROUTES
     if is_draft != (args.fixtureSha256 is not None) or is_draft and not exact_hex(args.fixtureSha256, 64):
         return 2
     if is_draft:
         pins["fixtureSha256"] = args.fixtureSha256
-    if args.action == "summarize-drafts":
-        result = read_route(args.result, args.status, DRAFT_ROUTE, pins)
+    if args.action in company_reports:
+        route = company_reports[args.action]
+        result = read_route(args.result, args.status, route, pins)
         if result is None:
-            result = new_receipt(DRAFT_ROUTE, pins)
+            result = new_receipt(route, pins)
             result["reason"] = "scope-retirement" if args.status == 97 else "carrier-incomplete"
         print(json.dumps(result, sort_keys=True))
         return 0 if not args.status and result["outcome"] == "PASS" else 1

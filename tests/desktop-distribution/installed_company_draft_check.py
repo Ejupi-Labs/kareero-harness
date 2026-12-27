@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from uuid import UUID
 
-from installed_applicant_check import (CheckFailure, exact_hex, protected, read_json, require, sha,
-                                       snapshot_digest)
+from installed_applicant_check import (PRIORITY_ROUTE, CheckFailure, exact_hex, protected, read_json, require,
+                                       sha, snapshot_digest)
 
 
 ROUTE = "company-draft"
@@ -18,8 +18,10 @@ MODULE = ("applicant_enrollment_review::owner::consent::tests::settlement::compa
           "source_check::installed_draft::")
 SEED = "seed_installed_open_application_companies"
 READ = "verify_installed_open_application_drafts"
+PRIORITY_READ = "verify_installed_company_priorities"
 PREFIX = "KAREERO_COMPANY_FIXTURE "
 CONFIRMED = "KAREERO_COMPANY_DRAFTS_CONFIRMED"
+READBACKS = {READ: CONFIRMED, PRIORITY_READ: "KAREERO_COMPANY_PRIORITIES_CONFIRMED"}
 PREPARATION = "KAREERO_COMPANY_PREPARATION "
 SEED_STAGES = (
     "invocation", "account", "owner", "unused", "goal",
@@ -110,20 +112,20 @@ def result(raw, role, returncode=0):
     if role == SEED:
         return seed_result(raw, returncode)
     reason = "fixture-verify"
-    require(role == READ and returncode == 0 and 0 < len(raw) <= 32768, reason)
+    require(role in READBACKS and returncode == 0 and 0 < len(raw) <= 32768, reason)
     lines = raw.decode("utf-8", errors="replace").splitlines()
     tests = [line for line in lines if line.startswith("test ")]
     require(len(tests) == 2 and tests[0] == f"test {MODULE}{role} ... ok"
             and re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
                              r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s", tests[1])
             and lines.count("running 1 test") == 1, reason)
-    require([line for line in lines if line.startswith("KAREERO_")] == [CONFIRMED], reason)
+    require([line for line in lines if line.startswith("KAREERO_")] == [READBACKS[role]], reason)
 
 
 def actor(home, pins, role, original=b""):
     """Invoke only the separate root-owned test image while the installed window is closed."""
     binary = home.parent / "company-fixture"
-    require(role in (SEED, READ) and (role == SEED) == (original == b""), "fixture-input")
+    require(role in (SEED, *READBACKS) and (role == SEED) == (original == b""), "fixture-input")
     try:
         with os.fdopen(os.open(binary, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
             info = os.fstat(source.fileno())
@@ -156,6 +158,11 @@ def actor(home, pins, role, original=b""):
 def visit(desktop, home, pins, receipt, owner, control, registry):
     from installed_company_draft_window import read_drafts, write_drafts
 
+    require(receipt["route"] in (ROUTE, PRIORITY_ROUTE), "fixture-input")
+    compare = receipt["route"] == PRIORITY_ROUTE
+    readback = PRIORITY_READ if compare else READ
+    if compare:
+        from installed_company_priorities_window import read_priorities, write_priorities
     observe = receipt["observations"].append
     evidence = receipt["evidence"]
     raw = actor(home, pins, SEED)
@@ -168,10 +175,13 @@ def visit(desktop, home, pins, receipt, owner, control, registry):
             receipt["viewports"].append(app.viewport)
             observe(role + "-window")
             journey(app, documents, observe)
+            if compare:
+                continuation = write_priorities if role == "writing" else read_priorities
+                continuation(app, documents, observe)
             app.close()
             observe("writer-closed" if role == "writing" else "reader-closed")
         before = snapshot_digest(protected(control, registry))
-        actor(home, pins, READ, raw)
+        actor(home, pins, readback, raw)
         require(snapshot_digest(protected(control, registry)) == before, "originals-changed")
         evidence[label] = before
         if label == "afterRead":
