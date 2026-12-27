@@ -63,6 +63,9 @@ _DIAGNOSTICS.update({
 _FIRST_REACH = frozenset({
     "document-absent", "document-owner", "keyboard-owner", "focus-lost", "focus-repeat",
     "target-changed", "target-unusable", "tab-limit",
+    "documents-multiple", "root-window", "root-other", "root-inactive",
+    "heading-owner", "heading-changed", "action-owner", "owner-ancestry",
+    "owner-binding", "focus-competing", "owner-editable", "owner-hidden", "owner-changed",
 })
 _DIAGNOSTICS.update({
     f"{task}-{detail}": frozenset((origin, phase) for origin in _ORIGINS for phase in phases)

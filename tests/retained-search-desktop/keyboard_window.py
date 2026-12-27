@@ -97,19 +97,31 @@ class _Frame:
         for group in self.children.values():
             group.sort(key=lambda row: row["path"])
 
-    def _chain(self, leaf: AccessibleRow) -> list[AccessibleRow] | None:
+    def _chain(self, leaf: AccessibleRow, failed: Callable[[str], None] | None = None) -> list[AccessibleRow] | None:
+        def report(detail: str) -> None:
+            if failed is not None:
+                failed(detail)
+
         path = leaf["path"]
         root = self.rows.get(())
         if not path or root is None or root["role"] != "frame":
+            report("root-window" if root is not None and root["role"] == "window" else "root-other")
             return None
         chain = []
         for depth in range(len(path) + 1):
             node = self.rows.get(path[:depth])
-            if node is None or node["identity"] is None or (
-                node is not leaf and ("EDITABLE" in node["states"] or (node is not root and node["role"] == "frame"))
-            ):
+            if node is None or node["identity"] is None:
+                report("owner-binding")
                 return None
+            if node is not leaf:
+                if "EDITABLE" in node["states"]:
+                    report("owner-editable")
+                    return None
+                if node is not root and node["role"] == "frame":
+                    report("owner-ancestry")
+                    return None
             if sum(other["identity"] == node["identity"] for other in self.rows.values()) != 1:
+                report("owner-binding")
                 return None
             chain.append(node)
         return chain
@@ -133,21 +145,22 @@ class _Frame:
         leaf = leaves[0]
         return leaf if self._chain(leaf) and self.owns_focus(leaf) else None
 
-    def binding(self, row: AccessibleRow) -> tuple | None:
-        chain = self._chain(row)
-        if chain is None or "EDITABLE" in row["states"]:
+    def binding(self, row: AccessibleRow, failed: Callable[[str], None] | None = None) -> tuple | None:
+        chain = self._chain(row, failed)
+        if chain is None:
+            return None
+        if "EDITABLE" in row["states"]:
+            if failed is not None:
+                failed("owner-editable")
             return None
         return tuple((node["path"], node["identity"], node["role"]) for node in chain)
 
     def today_document(
-        self, action: AccessibleRow, original_heading: tuple | None,
+        self, action: AccessibleRow, original_heading: tuple | None, heading_failure: str,
     ) -> tuple[AccessibleRow, tuple]:
-        documents = [
-            row for row in self.rows.values()
-            if row["role"] in _DOCUMENT_ROLES
-        ]
+        documents = [row for row in self.rows.values() if row["role"] in _DOCUMENT_ROLES]
         if len(documents) != 1:
-            detail = "document-absent" if not documents else "document-owner"
+            detail = "document-absent" if not documents else "documents-multiple"
             raise KeyboardFailure("control", detail)
         document = documents[0]
         if not self.visible(document):
@@ -155,25 +168,38 @@ class _Frame:
         try:
             headings = self.find(_TODAY)
         except KeyboardFailure:
-            raise KeyboardFailure("control", "document-owner") from None
-        if (
-            original_heading is None or len(headings) != 1
-            or self.binding(headings[0]) != original_heading
-            or not _descends(headings[0]["path"], document["path"])
-            or not _descends(action["path"], document["path"])
-            or (binding := self.binding(action)) is None
-        ):
-            raise KeyboardFailure("control", "document-owner")
+            raise KeyboardFailure("control", "heading-owner") from None
+        if original_heading is None:
+            raise KeyboardFailure("control", heading_failure)
+        if len(headings) != 1:
+            raise KeyboardFailure("control", "heading-owner")
+        heading_failures = []
+        if self.binding(headings[0], heading_failures.append) != original_heading:
+            detail = heading_failures[0] if heading_failures else "heading-changed"
+            raise KeyboardFailure("control", detail)
+        if not _descends(headings[0]["path"], document["path"]) or not _descends(action["path"], document["path"]):
+            raise KeyboardFailure("control", "owner-ancestry")
+        action_failures = []
+        binding = self.binding(action, action_failures.append)
+        if binding is None:
+            detail = action_failures[0] if action_failures else "action-owner"
+            raise KeyboardFailure("control", "action-owner" if detail == "owner-binding" else detail)
         return document, binding
 
     def unfocused_entry(self, document: AccessibleRow) -> tuple[tuple[int, ...], ...]:
-        chain = self._chain(document)
-        if (
-            chain is None or "ACTIVE" not in chain[0]["states"]
-            or not self.owns_focus(document) or "FOCUSED" in document["states"]
-            or any({"EDITABLE", "DEFUNCT"} & row["states"] or not self.visible(row) for row in chain)
-        ):
-            raise KeyboardFailure("control", "document-owner")
+        failures = []
+        chain = self._chain(document, failures.append)
+        if chain is None:
+            raise KeyboardFailure("control", failures[0])
+        if "ACTIVE" not in chain[0]["states"]:
+            raise KeyboardFailure("control", "root-inactive")
+        if not self.owns_focus(document) or "FOCUSED" in document["states"]:
+            raise KeyboardFailure("control", "focus-competing")
+        for row in chain:
+            if "EDITABLE" in row["states"]:
+                raise KeyboardFailure("control", "owner-editable")
+            if "DEFUNCT" in row["states"] or not self.visible(row):
+                raise KeyboardFailure("control", "owner-hidden")
         return tuple(sorted(row["path"] for row in self.rows.values() if "FOCUSED" in row["states"]))
 
     def focus_path(self, row: AccessibleRow) -> tuple[object, ...]:
@@ -324,6 +350,7 @@ class KeyboardWindow:
         self._first_action = True
         self._today_read = False
         self._today_binding: tuple | None = None
+        self._today_failure = "heading-owner"
 
     def _frame(self) -> _Frame:
         return _Frame(self._driver.snapshot())
@@ -397,7 +424,10 @@ class KeyboardWindow:
         value = frame.value(row, target)
         if self._first_action and not self._today_read and not require_focus and target == _TODAY:
             self._today_read = True
-            self._today_binding = frame.binding(row)
+            failures = []
+            self._today_binding = frame.binding(row, failures.append)
+            if failures:
+                self._today_failure = failures[0]
         return value
 
     def assert_absent(self, target: Target) -> None:
@@ -434,8 +464,8 @@ class KeyboardWindow:
             self._check_reach_time(deadline)
             if binding is not None:
                 if frame.binding(row) != binding:
-                    refuse("target-changed")
-                document, _ = frame.today_document(row, self._today_binding)
+                    refuse("owner-changed")
+                document, _ = frame.today_document(row, self._today_binding, self._today_failure)
                 if (
                     focused is None or "EDITABLE" in focused["states"]
                     or not _descends(focused["path"], document["path"])
@@ -450,9 +480,11 @@ class KeyboardWindow:
                 ):
                     refuse("target-unusable")
             if focused is None and startup and step == 0:
-                document, binding = frame.today_document(row, self._today_binding)
-                if not frame.owns_focus(document) or "EDITABLE" in document["states"]:
-                    refuse("document-owner")
+                document, binding = frame.today_document(row, self._today_binding, self._today_failure)
+                if not frame.owns_focus(document):
+                    refuse("focus-competing")
+                if "EDITABLE" in document["states"]:
+                    refuse("owner-editable")
                 if "FOCUSED" not in document["states"]:
                     if step == self._tab_limit:
                         refuse("tab-limit")
@@ -467,11 +499,11 @@ class KeyboardWindow:
                     self._check_reach_time(deadline)
                     matches = frame.find(target)
                     if len(matches) != 1 or frame.binding(matches[0]) != binding:
-                        refuse("target-changed")
+                        refuse("owner-changed")
                     row = matches[0]
-                    document, _ = frame.today_document(row, self._today_binding)
+                    document, _ = frame.today_document(row, self._today_binding, self._today_failure)
                     if frame.unfocused_entry(document) != before:
-                        refuse("document-owner")
+                        refuse("owner-changed")
                     enter_from_client = True
             elif focused is None:
                 refuse("focus-lost")
@@ -523,8 +555,8 @@ class KeyboardWindow:
             raise KeyboardFailure("control", "recheck")
         if original.startup_binding is not None:
             if frame.binding(row) != original.startup_binding:
-                raise KeyboardFailure("control", "target-changed")
-            frame.today_document(row, self._today_binding)
+                raise KeyboardFailure("control", "owner-changed")
+            frame.today_document(row, self._today_binding, self._today_failure)
         self._check_reach_time(original.deadline)
         return row
 
