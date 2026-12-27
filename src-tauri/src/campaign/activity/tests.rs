@@ -289,6 +289,31 @@ fn activity_refuses_undebited_current_attempts_but_retains_earlier_attempts() {
     assert_eq!(snapshots(root), over_count);
 }
 
+#[test]
+fn activity_goal_date_requires_the_shared_utc_calendar_and_epoch() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let goal = key(101);
+    create_goal(root, goal);
+    approve(root, goal, key(1), 0);
+    let db = Connection::open(root.join("goals.sqlite3")).unwrap();
+    for timestamp in ["1970-01-01T00:00:00Z", "9999-12-31T23:59:59.123456789Z"] {
+        db.execute("UPDATE goals SET created_at=?1", [timestamp]).unwrap();
+        assert_eq!(first(root)["rows"][0]["goal"]["createdAt"], timestamp);
+    }
+    for timestamp in [
+        "1969-12-31T23:59:59.999Z",
+        "2016-12-31T23:59:60Z",
+        "2025-02-29T00:00:00Z",
+        "2024-02-29t00:00:00Z",
+    ] {
+        db.execute("UPDATE goals SET created_at=?1", [timestamp]).unwrap();
+        let before = snapshots(root);
+        assert_eq!(first(root), json!({"version":1,"status":"unavailable"}));
+        assert_eq!(snapshots(root), before);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn activity_refuses_byte_equal_replacement_of_either_original_store() {
