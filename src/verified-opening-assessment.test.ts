@@ -1598,11 +1598,13 @@ it.each([
   ['agent', 'replacement', 'intentional focus move'],
   ['agent', 'changed summary', 'intentional focus move'],
   ['agent', 'replacement', 'Connections round trip'],
+  ['agent', 'missing selection', 'Settings round trip'],
+  ['agent', 'changed summary', 'Settings round trip'],
   ['agent', 'missing selection', 'Connections round trip'],
 ] as const)('returns to %s History after a Browser packet encounters a %s during a %s', async (surface, change, transition) => {
   const peer = capturedApplicationPeer(true);
   const original = peer.session();
-  const throughConnections = transition === 'Connections round trip';
+  const throughSettings = transition !== 'intentional focus move';
   const replacement = change === 'missing selection' ? null : change === 'replacement'
     ? original.vacancies.find(item => item.provider === 'Browser' && item.id !== browserVacancy.id)!
     : { ...browserVacancy, employer: 'Corrected synthetic employer' };
@@ -1635,7 +1637,7 @@ it.each([
       expect(args).toEqual({ input: { goalId: packetGoal.id } });
       if (++continuedReads === 1) {
         await held;
-        if (throughConnections) return structuredClone(original);
+        if (throughSettings) return structuredClone(original);
       }
       return structuredClone(current);
     }
@@ -1696,13 +1698,15 @@ it.each([
     await ready();
     expect(continuedReads).toBe(1);
     let retainedFocus = elsewhere;
-    if (throughConnections) {
-      await press('Open Connections');
-      expect(host.querySelector('.connection-settings')).not.toBeNull();
+    if (throughSettings) {
+      const connections = transition === 'Connections round trip';
+      const opener = connections ? 'Open Connections' : 'Settings';
+      await press(opener);
+      expect(host.querySelector(connections ? '.connection-settings' : '[data-action="back-settings"]')).not.toBeNull();
       expect(continuedReads).toBe(1);
-      await press('Back to Settings');
+      await press(connections ? 'Back to Settings' : 'Back');
       expect(continuedReads).toBe(2);
-      retainedFocus = find(host, 'Open Connections');
+      retainedFocus = find(host, opener);
       expect(document.activeElement).toBe(retainedFocus);
       expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
       expect(host.textContent).toMatch(/Browser listing is no longer the current choice/i);
