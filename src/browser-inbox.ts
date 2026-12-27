@@ -305,7 +305,22 @@ export function mountGoalBrowserListings(
   let resuming: {
     item: BrowserListing; review?: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
   } | undefined;
-  toggle.addEventListener('click', () => { if (body.hidden) assessment?.interruptGoalDeparture?.(); });
+  toggle.addEventListener('click', () => {
+    if (body.hidden) { assessment?.interruptGoalDeparture?.(); return; }
+    const view = doc.defaultView;
+    if (!view || !live || busy || assessment || resuming || group.dataset.state !== 'ready'
+      || doc.activeElement !== toggle || !group.isConnected || group.parentElement !== host
+      || toggle.parentElement !== group || body.parentElement !== group
+      || toggle.closest('[hidden], [inert], [aria-hidden="true"]')) return;
+    const first = body.firstElementChild;
+    if (!(first instanceof HTMLElement) || !first.matches('article.browser-observation')) return;
+    // Keep the original button and its focus outline. For long listings, include
+    // the title, distinguishing caption and actions only when they fit with it.
+    const height = view.visualViewport?.height ?? view.innerHeight;
+    const span = first.getBoundingClientRect().bottom - toggle.getBoundingClientRect().top;
+    const decision = first.querySelector<HTMLElement>(':scope > [data-focus-context]');
+    revealWorkspaceControl(toggle, span + 20 <= height ? first : decision);
+  });
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
