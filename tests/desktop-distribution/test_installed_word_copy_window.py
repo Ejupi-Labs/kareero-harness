@@ -1333,8 +1333,12 @@ class FirstReaderConfirmation(unittest.TestCase):
                     source.get_process_id.return_value = 57
                     source.getApplication.return_value = Mock()
                 if fault == 'document':
-                    source.get_parent.return_value = Mock()
-                    source.get_parent.return_value.get_parent.return_value = None
+                    other_document = Mock()
+                    other_document.get_process_id.return_value = source.get_process_id()
+                    other_document.getApplication.return_value = source.getApplication()
+                    other_document.getRoleName.return_value = 'document web'
+                    other_document.get_parent.return_value = None
+                    source.get_parent.return_value = other_document
                 if fault in ('hidden', 'defunct'):
                     states = {'FOCUSED'} if fault == 'hidden' else {'FOCUSED', 'VISIBLE', 'SHOWING', 'DEFUNCT'}
                     source.getState.return_value.contains.side_effect = states.__contains__
