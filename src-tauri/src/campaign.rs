@@ -25,6 +25,9 @@ pub use verify::application_channel;
 mod advance;
 mod verify;
 pub(crate) mod worker;
+#[cfg(test)]
+#[path = "campaign/activity/tests.rs"]
+mod activity_tests;
 
 use crate::vacancy_assessment;
 use provider_connections::{
