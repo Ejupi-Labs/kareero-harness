@@ -1,0 +1,151 @@
+use super::*;
+use provider_connections::discovery_diagnostics as diagnostics;
+
+fn results_evidence(urls: &[&str]) -> Evidence {
+    Evidence {
+        leads: urls.iter().map(|&url| Lead {
+            title: "Synthetic recorded candidate".into(),
+            source_url: url.into(),
+        }).collect(),
+        model: Some("private recorded model".into()),
+        discovery_diagnostic: Some(ResponseDiagnostic {
+            provider_status: diagnostics::ProviderStatus::Completed,
+            envelope_state: Some(diagnostics::EnvelopeState::Consistent),
+            ..ResponseDiagnostic::default()
+        }),
+        ..Evidence::default()
+    }
+}
+
+fn requests(root: &Path) -> (Uuid, Uuid) {
+    let (goal, campaign) = (key(101), key(1));
+    for owner in [goal, key(102)] {
+        create_goal(root, owner);
+    }
+    approve(root, goal, campaign, 0);
+    approve(root, goal, campaign, 1);
+    let db = open(root, false).unwrap().unwrap();
+    // Historical unresolved rows model retained records below two later revisions.
+    // The production authorizer continues to block creating such a replacement.
+    for index in 0..8 {
+        let (revision, status, evidence) = match index {
+            0 => (1, "claimed", Evidence::default()),
+            1 => (1, "uncertain", Evidence::default()),
+            7 => (2, "completed", results_evidence(&["https://saved.example/hidden-path?private=value"])),
+            _ => (1, "completed", Evidence::default()),
+        };
+        db.execute(
+            "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                key(300 + index).to_string(), campaign.to_string(), revision,
+                CHECKED - 100 + index as i64, CHECKED - 20 + index as i64, status,
+                wire(&evidence).unwrap()
+            ]
+        ).unwrap();
+    }
+    db.execute("UPDATE campaigns SET used=1 WHERE id=?1", [campaign.to_string()]).unwrap();
+    (goal, campaign)
+}
+
+fn list(goal: Uuid, campaign: Uuid, group: &str, cursor: Value) -> Value {
+    json!({"version":1,"action":"runs","goalId":goal,"campaignId":campaign,
+           "revision":2,"group":group,"cursor":cursor})
+}
+
+fn open_results(goal: Uuid, campaign: Uuid, operation: Uuid, record: &Value) -> Value {
+    json!({"version":1,"action":"run_results","goalId":goal,"campaignId":campaign,
+           "revision":2,"operationId":operation,"recordKey":record})
+}
+
+#[test]
+fn separate_keysets_keep_older_unconfirmed_runs_and_refuse_crossed_cursors() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (goal, campaign) = requests(root);
+    let baseline = snapshots(root);
+    let read = |group, cursor| read_activity(root, list(goal, campaign, group, cursor));
+    let blocked = read("unconfirmed", Value::Null);
+    assert_eq!(blocked["status"], "runs");
+    assert_eq!(blocked["checkedAt"], CHECKED);
+    assert_eq!(blocked["group"], "unconfirmed");
+    assert_eq!(blocked["row"]["goal"]["id"], json!(goal));
+    assert_eq!(blocked["row"]["last"]["outcome"], "completed");
+    assert_eq!(blocked["runs"], json!([
+        {"operationId":key(301),"revision":1,"due":CHECKED-99,"startedAt":CHECKED-19,
+         "outcome":"uncertain","candidateCount":null,"recordKey":null},
+        {"operationId":key(300),"revision":1,"due":CHECKED-100,"startedAt":CHECKED-20,
+         "outcome":"uncertain","candidateCount":null,"recordKey":null}
+    ]));
+    let first = read("all", Value::Null);
+    let page = first["runs"].as_array().unwrap();
+    assert_eq!(page.len(), 5);
+    assert_eq!(page[0]["operationId"], json!(key(307)));
+    assert_eq!(first["hasPrevious"], false);
+    assert_eq!(first["hasNext"], true);
+    let next = read("all", json!({"direction":"next","operationId":page[4]["operationId"]}));
+    assert_eq!(next["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(next["hasPrevious"], true);
+    assert_eq!(next["hasNext"], false);
+    assert_eq!(read("all", json!({"direction":"previous","operationId":next["runs"][0]["operationId"]})), first);
+    for operation in [key(307), key(999)] {
+        assert_eq!(read("unconfirmed", json!({"direction":"next","operationId":operation}))["status"], "stale");
+    }
+    assert_eq!(read_activity(root, list(key(102), campaign, "all", Value::Null))["status"], "stale");
+    assert_eq!(snapshots(root), baseline);
+}
+
+#[test]
+fn read_only_result_binding_rejects_replaced_bytes_and_never_releases_an_address() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (goal, campaign) = requests(root);
+    let baseline = snapshots(root);
+    let recorded = read_activity(root, list(goal, campaign, "all", Value::Null));
+    let run = &recorded["runs"][0];
+    assert_eq!(run["candidateCount"], 1);
+    assert_eq!(recorded["runs"][1]["candidateCount"], Value::Null);
+    assert_eq!(recorded["runs"][1]["recordKey"], Value::Null);
+    let read = open_results(goal, campaign, key(307), &run["recordKey"]);
+    let answer = read_activity(root, read.clone());
+    assert_eq!(answer["status"], "run_results");
+    assert_eq!(answer["run"], *run);
+    assert_eq!(answer["candidates"], json!([{"title":"Synthetic recorded candidate","domain":"saved.example"}]));
+    let projected = answer.to_string();
+    for secret in ["hidden-path", "private=value", "private recorded model"] {
+        assert!(!projected.contains(secret));
+    }
+    assert_eq!(snapshots(root), baseline);
+    let replace = |evidence: Evidence| {
+        let db = open(root, false).unwrap().unwrap();
+        db.execute("UPDATE attempts SET evidence=?1 WHERE id=?2",
+            params![wire(&evidence).unwrap(), key(307).to_string()]).unwrap();
+    };
+    replace(results_evidence(&["https://elsewhere.example/replacement"]));
+    assert_eq!(read_activity(root, read)["status"], "stale");
+    for urls in [
+        vec!["https://saved.example/repeated", "https://saved.example/repeated"],
+        vec!["https://name:secret@saved.example/credential"],
+        vec!["http://saved.example/plain"],
+        vec!["https://127.0.0.1/local"],
+    ] {
+        replace(results_evidence(&urls));
+        assert_eq!(read_activity(root, list(goal, campaign, "all", Value::Null))["status"], "unavailable");
+    }
+}
+
+#[test]
+fn history_envelopes_fail_closed_without_creating_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let valid = list(key(101), key(1), "all", Value::Null);
+    assert_eq!(read_activity(root, valid.clone())["status"], "stale");
+    let mut missing = valid.clone();
+    missing.as_object_mut().unwrap().remove("cursor");
+    for malformed in [missing, list(key(101), key(1), "all", json!({"direction":"next","operationId":key(307),"extra":true})),
+                      list(key(101), key(1), "unknown", Value::Null),
+                      open_results(key(101), key(1), key(307), &json!("A".repeat(64)))] {
+        assert_eq!(read_activity(root, malformed)["status"], "unavailable");
+    }
+    assert_eq!(fixture_read(root, "other", json!({"input":valid}))["status"], "unavailable");
+    assert!(snapshots(root).is_empty());
+}

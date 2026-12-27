@@ -570,3 +570,6 @@ fn activity_refuses_byte_equal_replacement_of_either_original_store() {
     assert_eq!(first(root), json!({"version":1,"status":"unavailable"}));
     assert_eq!(snapshots(root), unowned);
 }
+
+#[path = "tests/runs.rs"]
+mod runs;
