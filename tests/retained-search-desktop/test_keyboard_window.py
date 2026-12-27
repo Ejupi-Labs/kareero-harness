@@ -390,3 +390,57 @@ class NativeKeyboardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TransitionEvidenceTests(unittest.TestCase):
+    def test_only_passive_positive_observation_may_replace_a_transient_frame(self):
+        from unittest.mock import patch
+        from journey_protocol import NativeReadFailure
+
+        target = Target("button", "Create a goal")
+        for operation, allowed in (
+            (lambda window: window.observe(target), True),
+            (lambda window: window.observe(target, require_focus=True), False),
+            (lambda window: window.assert_absent(target), False),
+            (lambda window: window.activate(target), False),
+        ):
+            driver = Driver(row((0,), "button", "Create a goal", focused=True))
+            valid = driver.snapshot()
+            window = KeyboardWindow(driver, lambda: self.fail("unexpected confirmation"))
+            with patch.object(driver, "snapshot", side_effect=[NativeReadFailure("native-change"), valid]) as observe:
+                if allowed:
+                    self.assertEqual(operation(window), "Create a goal")
+                    self.assertEqual(observe.call_count, 2)
+                else:
+                    with self.assertRaisesRegex(JourneyFailure, "^native-change$"):
+                        operation(window)
+                    self.assertEqual(observe.call_count, 1)
+            self.assertEqual(driver.keys, [])
+
+    def test_passive_read_never_accepts_a_late_complete_frame_or_retries_a_label_failure(self):
+        from unittest.mock import patch
+        from journey_protocol import NativeReadFailure
+
+        driver = Driver(row((0,), "button", "Create a goal", focused=True))
+        window = KeyboardWindow(driver, lambda: None)
+        target = Target("button", "Create a goal")
+        with patch("keyboard_window.monotonic", side_effect=[0, 6]), self.assertRaises(JourneyFailure):
+            window.observe(target)
+        with patch.object(driver, "snapshot", side_effect=NativeReadFailure("native-label")) as observe:
+            with self.assertRaisesRegex(JourneyFailure, "^native-label$"):
+                window.observe(target)
+        observe.assert_called_once()
+        self.assertEqual(driver.keys, [])
+
+    def test_task_specific_native_failure_respects_the_opposite_entry_phase(self):
+        from journey_protocol import NativeReadFailure, accepts_diagnostic, checked_task
+
+        def fail():
+            raise NativeReadFailure("native-change")
+
+        with self.assertRaisesRegex(JourneyFailure, "^agent-open-native-change$"):
+            checked_task("agent-open", fail)
+        self.assertTrue(accepts_diagnostic("forgotten", "agent-open-native-change", "opportunities"))
+        self.assertTrue(accepts_diagnostic("acknowledged", "agent-open-native-change", "opportunities"))
+        self.assertFalse(accepts_diagnostic("forgotten", "agent-open-native-change", "agent"))
+        self.assertFalse(accepts_diagnostic("forgotten", "direct-panta-native-change", "opportunities"))
+        self.assertFalse(accepts_diagnostic("finalize", "ready-native-change", "agent"))
