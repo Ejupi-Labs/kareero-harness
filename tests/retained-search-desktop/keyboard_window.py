@@ -291,10 +291,13 @@ class KeyboardWindow:
                 return frame, matches[0]
             if len(matches) > 1:
                 raise KeyboardFailure("observation", "ambiguous")
-            if monotonic() >= deadline:
-                detail = "unavailable" if value_unavailable else "no-match"
-                raise KeyboardFailure("observation", detail)
-            sleep(_POLL_INTERVAL)
+            remaining = deadline - monotonic()
+            if remaining > 0:
+                sleep(min(_POLL_INTERVAL, remaining))
+                if monotonic() < deadline:
+                    continue
+            detail = "unavailable" if value_unavailable else "no-match"
+            raise KeyboardFailure("observation", detail)
 
     def _inside(self, row: AccessibleRow) -> bool:
         if row["rect"] is None:
