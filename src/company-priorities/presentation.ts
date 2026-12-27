@@ -55,7 +55,11 @@ export function option(doc: Document, text: string, value: string) {
   return control;
 }
 
-export const scoped = (team: string | null) => team ?? 'General';
+export const scoped = (team: string | null) => team === null ? 'General' : `${team} (team)`;
+
+export function includesScope(scope: string, team: string | null) {
+  return scope === 'all' || (team === null ? scope === 'general' : scope === 'team:' + team);
+}
 export const attention = (value: number | null) =>
   value === null ? 'Unassessed' : `Attention balance ${value > 0 ? '+' : ''}${value}`;
 
@@ -113,7 +117,8 @@ function totals(doc: Document, components: Components, balance: number | null) {
   for (const key of Object.keys(componentLabel) as (keyof Components)[]) {
     pair(doc, list, componentLabel[key], String(components[key]));
   }
-  group.append(el(doc, 'p', attention(balance)), list);
+  group.append(el(doc, 'p', attention(balance)), list,
+    el(doc, 'p', 'Attention is favorable weight minus contrary weight. Conflicting and unknown weights count on neither side.'));
   if (components.conflicting > 0) group.append(el(doc, 'p', 'Compare the conflicting accounts below.'));
   return group;
 }
@@ -139,8 +144,7 @@ export function describeAssessment(doc: Document, assessment: Assessment, option
     section.append(el(doc, 'p', 'Priorities effective ' + timestamp(assessment.criteriaEffectiveAt)));
   }
 
-  const main = scope === 'all' ? assessment.criteria : assessment.criteria.filter(({ criterion }) =>
-    scope === 'general' ? criterion.team === null : 'team:' + criterion.team === scope && criterion.team !== null);
+  const main = assessment.criteria.filter(({ criterion }) => includesScope(scope, criterion.team));
   const overall = scope === 'all' ? { components: assessment.components, balance: assessment.attention } : localTotals(main);
   section.append(totals(doc, overall.components, overall.balance));
   appendCriteria(section, main, options.actions);
