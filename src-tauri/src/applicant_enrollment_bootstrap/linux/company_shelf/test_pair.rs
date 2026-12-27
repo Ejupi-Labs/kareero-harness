@@ -50,6 +50,22 @@ impl Pair {
         }
     }
 
+    /// Damage this fixture behind the guarded writer, without giving the
+    /// production domain permission to drop schema objects.
+    pub(super) fn damage_schema(&self, statements: &str) {
+        let path = self.temp.path().join("shelf").join("draft.sqlite3");
+        let connection = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        connection
+            .execute_batch("PRAGMA journal_mode=PERSIST")
+            .unwrap();
+        connection.execute_batch(statements).unwrap();
+        connection.close().unwrap();
+    }
+
     pub(super) fn passive(&self) -> PreparedPair<'_> {
         PreparedPair {
             journal: self.read_journal.as_fd(),

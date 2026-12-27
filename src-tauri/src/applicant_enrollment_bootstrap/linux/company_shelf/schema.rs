@@ -211,7 +211,7 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateSt
         != 6 + u32::from(openings)
             + u32::from(drafts)
             + 2 * u32::from(priorities)
-            + 2 * u32::from(applications)
+            + 3 * u32::from(applications)
     {
         return Err(PrivateStoreUnavailable);
     }

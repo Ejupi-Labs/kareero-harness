@@ -335,3 +335,165 @@ fn an_optional_table_without_its_independent_companion_is_not_an_old_layout() {
         .unwrap();
     }
 }
+
+fn marker(rows: &PreparedRows<'_>) -> Result<(u32, u32, Vec<u8>)> {
+    Ok(rows.query_row(
+        "SELECT format, first_ordinal, digest FROM followed_company_application_format WHERE slot=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?)
+}
+
+#[test]
+fn the_first_event_and_presence_witness_commit_together_and_later_events_keep_the_witness() {
+    let pair = Pair::new();
+    let applied = event(1, 1, EventKind::Applied, None);
+    let response = event(2, 1, EventKind::Interview, None);
+    let mut revision = None;
+    assert!(matches!(
+        write_prepared_pair(pair.prepared(), &pair, |rows| {
+            let draft = seed(rows, StoreVersion::Original)?;
+            let empty = log::Ledger::read(rows, draft, [4; 32], None)?;
+            assert!(!log::qualify_extension(rows)? && marker(rows).is_err());
+            revision = Some(draft);
+            assert!(empty.events.is_empty());
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(())
+    ));
+    let draft = revision.unwrap();
+    let before = read_prepared_pair(pair.passive(), &pair, |rows| {
+        assert!(!log::qualify_extension(rows)?);
+        Ok(log::Ledger::read(rows, draft, [4; 32], None)?.head())
+    })
+    .unwrap();
+    let interrupted = write_prepared_pair(pair.prepared(), &pair, |rows| {
+        log::append(
+            rows,
+            &log::Ledger::read(rows, draft, [4; 32], None)?,
+            &applied,
+        )?;
+        assert_eq!(marker(rows)?.0, 1);
+        Err::<(), _>(PrivateStoreUnavailable)
+    });
+    assert!(matches!(interrupted, PreparedPairResult::RolledBack));
+    read_prepared_pair(pair.passive(), &pair, |rows| {
+        assert!(marker(rows).is_err() && !log::qualify_extension(rows)?);
+        assert!(log::Ledger::read(rows, draft, [4; 32], None)?.head() == before);
+        Ok(())
+    })
+    .unwrap();
+
+    let mut witnessed = None;
+    assert!(matches!(
+        write_prepared_pair(pair.prepared(), &pair, |rows| {
+            log::append(
+                rows,
+                &log::Ledger::read(rows, draft, [4; 32], None)?,
+                &applied,
+            )?;
+            let initial = marker(rows)?;
+            assert_eq!((initial.0, initial.1, initial.2.len()), (1, 1, 32));
+            assert_ne!(initial.2, [0; 32]);
+            log::append(
+                rows,
+                &log::Ledger::read(rows, draft, [4; 32], None)?,
+                &response,
+            )?;
+            assert_eq!(marker(rows)?, initial);
+            witnessed = Some(initial);
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(())
+    ));
+    read_prepared_pair(pair.passive(), &pair, |rows| {
+        assert_eq!(marker(rows)?, witnessed.unwrap());
+        assert!(schema::require(rows).is_ok());
+        let cold = log::Ledger::read(rows, draft, [4; 32], Some(applied.request))?;
+        assert!(cold.includes(before) && cold.events == [applied, response]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn cold_reader_and_initial_empty_head_check_fail_if_the_witness_outlives_the_pair() {
+    for damage in [
+        "DROP TABLE followed_company_application_events",
+        "DROP TABLE followed_company_application_head",
+        "DROP TABLE followed_company_application_events; DROP TABLE followed_company_application_head",
+        "DROP TABLE followed_company_application_format",
+        "DELETE FROM followed_company_application_format",
+        "UPDATE followed_company_application_format SET digest=zeroblob(32)",
+    ] {
+        let pair = Pair::new();
+        let applied = event(1, 1, EventKind::Applied, None);
+        let mut original = None;
+        assert!(matches!(
+            write_prepared_pair(pair.prepared(), &pair, |rows| {
+                let draft = seed(rows, StoreVersion::Original)?;
+                let initial = log::Ledger::read(rows, draft, [4; 32], None)?;
+                original = Some((draft, initial.head()));
+                log::append(rows, &initial, &applied)?;
+                Ok(())
+            }),
+            PreparedPairResult::CommittedCandidate(())
+        ));
+        let (draft, reviewed_empty) = original.unwrap();
+        pair.damage_schema(damage);
+        read_prepared_pair(pair.passive(), &pair, |rows| {
+            if damage.contains("DROP TABLE followed_company_application_events") {
+                assert!(marker(rows).is_ok());
+            }
+            assert!(schema::require(rows).is_err());
+            assert!(log::Ledger::read(rows, draft, [4; 32], None).is_err());
+            let check = log::Ledger::read(rows, draft, [4; 32], Some(applied.request));
+            assert!(!check.is_ok_and(|ledger| ledger.includes(reviewed_empty)));
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn the_presence_witness_cannot_be_borrowed_from_another_valid_shelf() {
+    fn begin(pair: &Pair) -> Vec<u8> {
+        let first = event(1, 1, EventKind::Applied, None);
+        let mut digest = None;
+        assert!(matches!(
+            write_prepared_pair(pair.prepared(), pair, |rows| {
+                let draft = seed(rows, StoreVersion::Original)?;
+                let initial = log::Ledger::read(rows, draft, [4; 32], None)?;
+                log::append(rows, &initial, &first)?;
+                digest = Some(marker(rows)?.2);
+                Ok(())
+            }),
+            PreparedPairResult::CommittedCandidate(())
+        ));
+        digest.unwrap()
+    }
+    let one = Pair::new();
+    let two = Pair::new();
+    let first = begin(&one);
+    let unrelated = begin(&two);
+    assert_ne!(first, unrelated);
+    assert!(matches!(
+        write_prepared_pair(one.prepared(), &one, |rows| {
+            assert_eq!(
+                rows.execute(
+                    "UPDATE followed_company_application_format SET digest=?1 WHERE slot=1",
+                    [unrelated.as_slice()],
+                )?,
+                1
+            );
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(())
+    ));
+    read_prepared_pair(one.passive(), &one, |rows| {
+        assert_eq!(marker(rows)?.2, unrelated);
+        assert!(schema::require(rows).is_err());
+        Ok(())
+    })
+    .unwrap();
+}
