@@ -153,6 +153,19 @@ fn status(name: &'static str) -> Value {
     json!({"status":name})
 }
 
+pub(super) fn saved_draft(
+    company: &SavedCompany,
+    record: &crate::applicant_enrollment_bootstrap::linux::company_shelf::open_application::Draft,
+) -> Value {
+    json!({
+        "revision":record.revision,
+        "savedAt":record.saved_at,
+        "introduction":record.introduction,
+        "document":record.document,
+        "source":preview(company.label(),&record.observation),
+    })
+}
+
 fn saved(revision: u32, at: i64) -> Value {
     json!({"status":"saved","revision":revision,"savedAt":at})
 }
@@ -180,15 +193,7 @@ impl Visit<'_> {
         let drafts = page
             .drafts
             .into_iter()
-            .map(|record| {
-                json!({
-                    "revision":record.revision,
-                    "savedAt":record.saved_at,
-                    "introduction":record.introduction,
-                    "document":record.document,
-                    "source":preview(company.label(),&record.observation),
-                })
-            })
+            .map(|record| saved_draft(company, &record))
             .collect::<Vec<_>>();
         let response = json!({"status":"history","drafts":drafts,"more":page.before});
         if serde_json::to_vec(&response)

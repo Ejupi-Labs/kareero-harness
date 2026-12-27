@@ -39,6 +39,11 @@ description = "Prepare, save and read a private draft for the selected followed 
 commands.allow = ["visit_open_application"]
 
 [[permission]]
+identifier = "allow-visit-my-application-history"
+description = "Read and record personal outcomes for one saved company draft in the selected Direct goal."
+commands.allow = ["visit_my_application_history"]
+
+[[permission]]
 identifier = "allow-visit-company-priorities"
 description = "Review and save a local comparison for the selected company and current Direct goal."
 commands.allow = ["visit_company_priorities"]

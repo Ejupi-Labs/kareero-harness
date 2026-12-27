@@ -10,10 +10,12 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod application_history;
 mod commands;
 mod official_page;
 mod open_application;
 mod priorities;
+pub(crate) use application_history::visit_my_application_history;
 pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
@@ -339,6 +341,7 @@ impl Entries {
                     Box::new(SourceDetail {
                         expected: detail.expected,
                         draft: open_application::Session::default(),
+                        personal_history: application_history::Session::default(),
                         priorities: priorities::Session::default(),
                         witness,
                     }),

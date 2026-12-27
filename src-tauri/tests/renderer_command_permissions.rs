@@ -59,6 +59,10 @@ const COMPANY_PERMISSIONS: [(&str, &[&str]); 9] = [
     ),
     ("allow-visit-open-application", &["visit_open_application"]),
     (
+        "allow-visit-my-application-history",
+        &["visit_my_application_history"],
+    ),
+    (
         "allow-visit-company-priorities",
         &["visit_company_priorities"],
     ),
@@ -164,6 +168,7 @@ fn the_shared_company_shelf_is_passive_and_direct_actions_are_separate() {
             || command.contains("company_")
             || command.ends_with("_company")
             || *command == "visit_open_application"
+            || *command == "visit_my_application_history"
     };
     let expected = BTreeSet::from([
         "enter_followed_companies",

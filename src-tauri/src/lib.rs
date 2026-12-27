@@ -625,6 +625,8 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             saved_goal_entries::visit_open_application,
             #[cfg(target_os = "linux")]
+            saved_goal_entries::visit_my_application_history,
+            #[cfg(target_os = "linux")]
             saved_goal_entries::visit_company_priorities,
             #[cfg(target_os = "linux")]
             saved_goal_entries::visit_company_note,
