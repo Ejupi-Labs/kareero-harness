@@ -2,8 +2,10 @@
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -40,6 +42,14 @@ ACTIONS = ('Open saved version 2', 'Open saved version 1')
 MARKER = 'Selected in Agent · Version 2'
 READ_WINDOW = 15
 OK = b'owners-verified\n'
+DBUS = 'org.freedesktop.DBus'
+DBUS_PATH = '/org/freedesktop/DBus'
+ACCESSIBILITY = 'org.a11y.Bus'
+ACCESSIBILITY_PATH = '/org/a11y/bus'
+UNIQUE = re.compile(r':[0-9]{1,10}\.[0-9]{1,10}', re.ASCII)
+WELL_KNOWN = re.compile(r'[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+', re.ASCII)
+LOCAL_BUS = re.compile(r'unix:(path|abstract)=(/[A-Za-z0-9_./-]+)(?:,guid=([a-f0-9]{32}))?', re.ASCII)
+MAX_SENDERS, MAX_BUS_READS = 32, 240
 
 
 class OwnerFailure(ValueError):
@@ -217,7 +227,8 @@ def prove_owners(rows, times, *, geometry_reason=OWNER_BINDING):
         for path, row in indexed.items()
         if not any(path == item or inside(path, item) for item in items) and row['role'] in LABEL_ROLES
     ))
-    ownership = tuple((path, row['identity'], row['role'], tuple(sorted(row['states'])), row['name'], row.get('bridge'))
+    ownership = tuple((path, row['identity'], row['role'], tuple(sorted(row['states'])), row['name'],
+                       row.get('bridge'), row.get('bus_binding'))
                       for path, row in indexed.items()
                       if path == common or inside(path, common) or inside(common, path))
     facts = tuple((path, tuple(sorted(projections(indexed[path]))), rectangle(indexed[path], geometry_reason))
@@ -239,6 +250,181 @@ def verify_samples(capture, times, active, *, geometry_reason=OWNER_BINDING):
     require(observe() == first, OWNER_CHANGED)
 
 
+def current_process(pid):
+    """Pin the Unix effective UID and start time for an already admitted peer."""
+    with operation(OWNER_IDENTITY):
+        proc = Path('/proc') / str(pid)
+        require(proc.stat().st_uid == os.geteuid(), OWNER_IDENTITY)
+        with (proc / 'status').open(encoding='ascii') as source:
+            status = source.read(16385)
+        uid = re.search(r'^Uid:[ \t]+[0-9]+[ \t]+([0-9]+)[ \t]+[0-9]+[ \t]+[0-9]+$', status, re.M | re.ASCII)
+        require(len(status) <= 16384 and uid is not None, OWNER_IDENTITY)
+        with (proc / 'stat').open(encoding='ascii') as source:
+            raw = source.read(4097)
+        generation = raw.rsplit(')', 1)[1].split()[19]
+        require(len(raw) <= 4096 and re.fullmatch(r'[0-9]{1,20}', generation), OWNER_IDENTITY)
+        return int(uid[1]), generation
+
+
+def local_address(value, runtime):
+    require(type(value) is str and len(value) <= 255, OWNER_IDENTITY)
+    match = LOCAL_BUS.fullmatch(value)
+    require(match is not None, OWNER_IDENTITY)
+    kind, target, guid = match.groups()
+    path = Path(target)
+    require(path.as_posix() == target and '..' not in path.parts and path != Path('/tmp') and path != runtime and
+            (path.is_relative_to('/tmp') or path.is_relative_to(runtime)), OWNER_IDENTITY)
+    return kind, path, guid
+
+
+def positive_uint(value, *, minimum=0):
+    require(type(value) is int and minimum <= value < 2**32, OWNER_IDENTITY)
+    return value
+
+
+class BusReads:
+    """Only typed, bounded calls to already active peers of the private buses."""
+
+    def __init__(self, gio, glib, deadline):
+        self.gio, self.glib, self.deadline, self.calls = gio, glib, deadline, 0
+
+    def call(self, bus, dest, path, interface, method, signature, request=None):
+        require(not bus.is_closed() and self.calls < MAX_BUS_READS, OWNER_IDENTITY)
+        remaining = int((self.deadline - time.monotonic()) * 1000)
+        require(remaining > 0, OWNER_DEADLINE)
+        self.calls += 1
+        args = None if request is None else self.glib.Variant('(s)', (request,))
+        reply = bus.call_sync(dest, path, interface, method, args, self.glib.VariantType.new(signature),
+                              self.gio.DBusCallFlags.NO_AUTO_START, min(remaining, 250), None)
+        require(time.monotonic() < self.deadline, OWNER_DEADLINE)
+        require(reply is not None and reply.get_type_string() == signature, OWNER_IDENTITY)
+        result = reply.unpack()
+        require(type(result) is tuple and len(result) == 1, OWNER_IDENTITY)
+        return result[0]
+
+    def unique(self, bus, name):
+        value = self.call(bus, DBUS, DBUS_PATH, DBUS, 'GetNameOwner', '(s)', name)
+        require(type(value) is str and UNIQUE.fullmatch(value), OWNER_IDENTITY)
+        return value
+
+    def peer(self, bus, unique, uid, *, expected_pid=None):
+        actual_uid = positive_uint(self.call(bus, DBUS, DBUS_PATH, DBUS, 'GetConnectionUnixUser', '(u)', unique))
+        require(actual_uid == uid, OWNER_IDENTITY)
+        pid = positive_uint(self.call(bus, DBUS, DBUS_PATH, DBUS, 'GetConnectionUnixProcessID', '(u)', unique), minimum=2)
+        require(expected_pid is None or pid == expected_pid, OWNER_IDENTITY)
+        effective, start = current_process(pid)
+        require(effective == uid, OWNER_IDENTITY)
+        return pid, uid, start
+
+
+class NativeOwners:
+    """Resolve and retain only bus names present in one owned native sample."""
+
+    def __init__(self, reads, session, accessibility, service, address):
+        self.reads, self.session, self.accessibility = reads, session, accessibility
+        self.service, self.address = service, address
+        self.names, self.peers = {}, {}
+
+    def begin(self):
+        self.names, self.peers = {}, {}
+        unique = self.reads.unique(self.session, ACCESSIBILITY)
+        require(unique == self.service[0] and self.reads.peer(self.session, unique, os.geteuid(),
+                                                              expected_pid=self.service[1][0]) == self.service[1],
+                OWNER_IDENTITY)
+
+    def bind(self, raw, pid):
+        require(type(raw) is str and 0 < len(raw) <= 255, OWNER_IDENTITY)
+        named = not UNIQUE.fullmatch(raw)
+        require(not named or WELL_KNOWN.fullmatch(raw), OWNER_IDENTITY)
+        if raw not in self.names:
+            require(len(self.names) < MAX_SENDERS, OWNER_IDENTITY)
+            unique = self.reads.unique(self.accessibility, raw) if named else raw
+            if unique not in self.peers:
+                self.peers[unique] = self.reads.peer(self.accessibility, unique, os.geteuid(), expected_pid=pid)
+            self.names[raw] = unique
+        unique = self.names[raw]
+        require(self.peers[unique][0] == pid, OWNER_IDENTITY)
+        return unique
+
+    def finish(self):
+        unique = self.reads.unique(self.session, ACCESSIBILITY)
+        require(unique == self.service[0] and self.reads.peer(self.session, unique, os.geteuid(),
+                                                              expected_pid=self.service[1][0]) == self.service[1],
+                OWNER_FINAL)
+        current = self.reads.call(self.session, unique, ACCESSIBILITY_PATH, ACCESSIBILITY, 'GetAddress', '(s)')
+        require(current == self.address, OWNER_FINAL)
+        for raw, unique in self.names.items():
+            if raw != unique:
+                require(self.reads.unique(self.accessibility, raw) == unique, OWNER_FINAL)
+        for unique, original in self.peers.items():
+            require(self.reads.peer(self.accessibility, unique, os.geteuid(), expected_pid=original[0]) == original,
+                    OWNER_FINAL)
+        return self.service, tuple(sorted(self.names.items())), tuple(sorted(self.peers.items()))
+
+
+@contextmanager
+def private_owners(deadline):
+    with operation(OWNER_IMPORT):
+        from gi.repository import Gio, GLib
+
+    def connect(address, runtime):
+        kind, path, _ = local_address(address, runtime)
+        if kind == 'path':
+            info = path.lstat()
+            require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid() and path.resolve(strict=True) == path,
+                    OWNER_IDENTITY)
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        bus = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+        # Keep a disconnected peer a controlled refusal.
+        connections.append(bus)
+        bus.set_exit_on_close(False)
+        return bus
+
+    connections = []
+    failed = True
+    previous = os.environ.get('AT_SPI_BUS_ADDRESS')
+    installed = False
+    try:
+        with operation(OWNER_IDENTITY):
+            uid = os.geteuid()
+            require(uid > 0 and os.getuid() == uid, OWNER_IDENTITY)
+            runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+            info = runtime.lstat()
+            require(runtime.is_absolute() and runtime.resolve(strict=True) == runtime and info.st_uid == uid and
+                    stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700, OWNER_IDENTITY)
+            original = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
+            session_endpoint = local_address(original, runtime)
+            session = connect(original, runtime)
+            reads = BusReads(Gio, GLib, deadline)
+            service = reads.unique(session, ACCESSIBILITY)
+            service_peer = reads.peer(session, service, uid)
+            address = reads.call(session, service, ACCESSIBILITY_PATH, ACCESSIBILITY, 'GetAddress', '(s)')
+            accessibility_endpoint = local_address(address, runtime)
+            require(session_endpoint[:2] != accessibility_endpoint[:2] and
+                    (previous is None or local_address(previous, runtime) == accessibility_endpoint), OWNER_IDENTITY)
+            accessibility = connect(address, runtime)
+            if previous is None:
+                # The worker is disposable. Pin the bus before the stock helper
+                # imports pyatspi so the observed proxies cannot use another bus.
+                os.environ['AT_SPI_BUS_ADDRESS'] = address
+                installed = True
+            owners = NativeOwners(reads, session, accessibility, (service, service_peer), address)
+        yield owners
+        failed = False
+    finally:
+        if installed:
+            os.environ.pop('AT_SPI_BUS_ADDRESS', None)
+        close_failed = False
+        for bus in reversed(connections):
+            try:
+                if not bus.is_closed() and bus.close_sync(None) is not True:
+                    close_failed = True
+            except Exception:
+                close_failed = True
+        if not failed:
+            require(not close_failed, OWNER_FINAL)
+
+
 def native_dependencies():
     with operation(OWNER_IMPORT):
         from installed_desktop_window import belongs, process_start
@@ -247,12 +433,40 @@ def native_dependencies():
     return at, belongs, process_start, WebKitBridge
 
 
-def capture_native(pid, generation):
+class OwnedBridgeReference:
+    """Give the frozen bridge its native shape with independently bound equality."""
+
+    def __init__(self, node, identify):
+        self.node, self.identify = node, identify
+        self.key = identify(node, OWNER_BRIDGE)
+
+    def __eq__(self, other):
+        return isinstance(other, OwnedBridgeReference) and self.key == other.key
+
+    def __getattr__(self, name):
+        return getattr(self.node, name)
+
+    def referenced(self, node):
+        return None if node is None else OwnedBridgeReference(node, self.identify)
+
+    def get_parent(self):
+        return self.referenced(self.node.get_parent())
+
+    def getChildAtIndex(self, index):
+        return self.referenced(self.node.getChildAtIndex(index))
+
+    def get_application(self):
+        return self.referenced(self.node.get_application())
+
+
+def capture_native(pid, generation, owners):
     """Read one complete owned tree. Inspect text only in the candidate history."""
     at, belongs, process_start, bridge_type = native_dependencies()
     with operation(OWNER_ROOTS):
         desktop = at.Registry.getDesktop(0)
         require(desktop is not None and process_start(pid) == generation, OWNER_ROOTS)
+    with operation(OWNER_IDENTITY):
+        owners.begin()
 
     def owned_roots(reason):
         with operation(reason):
@@ -275,11 +489,10 @@ def capture_native(pid, generation):
 
     def identity(node, reason=OWNER_IDENTITY):
         with operation(reason):
-            owner, path = node.app.bus_name, node.path
-            require(type(owner) is str and re.fullmatch(r':[0-9]{1,10}\.[0-9]{1,10}', owner) is not None and
-                    type(path) is str and len(path) <= 180 and re.fullmatch(r'(?:/[A-Za-z0-9_]+)+', path) is not None,
-                    reason)
-            return owner, path
+            raw, path = node.app.bus_name, node.path
+            require(type(path) is str and len(path) <= 180 and re.fullmatch(r'(?:/[A-Za-z0-9_]+)+', path), reason)
+            pid = process(node, reason)
+            return owners.bind(raw, pid), path
 
     observed, nodes, seen = {}, {}, set()
     states = ('VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'EDITABLE', 'BUSY')
@@ -296,29 +509,38 @@ def capture_native(pid, generation):
                 observed[owner] = start
             return owner
 
-    def reciprocal(path, node, parent):
+    def same_reference(one, other, reason):
+        return one is not None and other is not None and identity(one, reason) == identity(other, reason)
+
+    def reciprocal(path, node, parent, role):
         nonlocal bridge_pin
         with operation(OWNER_CHILD):
             returned = node.get_parent()
-            require(parent.getChildAtIndex(path[-1]) == node, OWNER_CHILD)
-        if returned == parent:
-            with operation(OWNER_CHILD):
-                require(node.get_index_in_parent() == path[-1], OWNER_CHILD)
-            return
+            require(same_reference(parent.getChildAtIndex(path[-1]), node, OWNER_CHILD), OWNER_CHILD)
+        require(returned is not None, OWNER_CHILD)
+        with operation(OWNER_CHILD):
+            # A different raw parent for the embedded pane is itself evidence
+            # of the bridge shape. Do not normalize its distinct handles away.
+            bridge_edge = role == 'scroll pane' and returned != parent
+            if not bridge_edge:
+                require(same_reference(returned, parent, OWNER_CHILD) and
+                        node.get_index_in_parent() == path[-1], OWNER_CHILD)
+                return
         with operation(OWNER_BRIDGE):
-            require(bridge_pin is None and path[-1] == 0 and returned is not None and
-                    node.getRoleName() == 'scroll pane' and parent.getRoleName() == 'filler', OWNER_BRIDGE)
+            require(bridge_pin is None and path[-1] == 0 and parent.getRoleName() == 'filler', OWNER_BRIDGE)
             embedded = process(node, OWNER_BRIDGE)
             require(embedded != pid and process(parent, OWNER_BRIDGE) == embedded and
                     process(returned, OWNER_BRIDGE) == embedded, OWNER_BRIDGE)
             host_path = path[:-2]
             require(host_path in nodes, OWNER_BRIDGE)
             host = nodes[host_path][0]
-            require(parent.get_parent() == host and process(host, OWNER_BRIDGE) == pid, OWNER_BRIDGE)
+            require(same_reference(parent.get_parent(), host, OWNER_BRIDGE) and process(host, OWNER_BRIDGE) == pid,
+                    OWNER_BRIDGE)
             handles = tuple(identity(member, OWNER_BRIDGE) for member in (host, parent, returned, node))
             require(len(set(handles)) == 4 and handles[2] not in seen and handles[1][0] == handles[2][0] == handles[3][0],
                     OWNER_BRIDGE)
-            bridge.observe(node, parent, returned, path[-1])
+            forward, peer, pane = (OwnedBridgeReference(member, identity) for member in (parent, returned, node))
+            bridge.observe(pane, forward, peer, path[-1])
             bridge_pin = handles
             return handles
 
@@ -338,7 +560,7 @@ def capture_native(pid, generation):
         role = 'section-text' if role == 'section' and children == 0 else role
         row = dict(path=path, identity=handle, role=role, name='', text='', states=frozenset(), rect=None)
         if parent is not None:
-            checked_bridge = reciprocal(path, node, parent)
+            checked_bridge = reciprocal(path, node, parent, role)
             if checked_bridge is not None:
                 row['bridge'] = checked_bridge
         if role in BUTTONS | {'frame', 'window'}:
@@ -355,10 +577,10 @@ def capture_native(pid, generation):
     candidates = [path for path, (_, row, _) in nodes.items() if row['name'] in ACTIONS]
     # Include the structural owner and its whole native subtree, even if the
     # later pure proof will reject the particular row positions or roles.
-    owners = {path[:depth] for path in candidates for depth in range(1, len(path))
+    history_owners = {path[:depth] for path in candidates for depth in range(1, len(path))
               if nodes[path[:depth]][1]['role'] == 'list'}
-    require(len(owners) == 1, OWNER_BINDING)
-    history, = owners
+    require(len(history_owners) == 1, OWNER_BINDING)
+    history, = history_owners
     frames = []
     for path, (node, row, children) in nodes.items():
         in_history = path == history or inside(path, history)
@@ -377,7 +599,7 @@ def capture_native(pid, generation):
                 expected_parent = nodes[path[:-1]][0]
                 parent = node.get_parent()
                 require(parent is not None and identity(parent, OWNER_CHILD) == nodes[path[:-1]][1]['identity'] and
-                        expected_parent.getChildAtIndex(path[-1]) == node and
+                        same_reference(expected_parent.getChildAtIndex(path[-1]), node, OWNER_CHILD) and
                         node.get_index_in_parent() == path[-1], OWNER_CHILD)
         role = row['role']
         if role in LABEL_ROLES | {'list item', 'section', 'panel', 'grouping', 'filler'}:
@@ -410,14 +632,17 @@ def capture_native(pid, generation):
             nodes[frames[0]][1]['name'] == 'Kareero', OWNER_BINDING)
     with operation(OWNER_BRIDGE):
         if bridge_pin is not None:
-            bridge.verify([node for node, _, _ in nodes.values()])
-            require(tuple(identity(member, OWNER_BRIDGE) for member in bridge.edge) == bridge_pin, OWNER_BRIDGE)
+            host, forward, returned, pane = bridge.edge
+            require(all(ref.key in seen for ref in (host, forward, pane)) and returned.key not in seen and
+                    tuple(identity(ref.node, OWNER_BRIDGE) for ref in bridge.edge) == bridge_pin, OWNER_BRIDGE)
+            bridge.verify([host, forward, pane])
     final_count, (final_path, final_node) = owned_roots(OWNER_FINAL)
     with operation(OWNER_FINAL):
         require(final_count == root_count and final_path == root_path and
                 identity(final_node, OWNER_FINAL) == nodes[root_path][1]['identity'] and
                 all(process_start(process) == start and belongs(process, pid) for process, start in observed.items()) and
                 process_start(pid) == generation, OWNER_FINAL)
+        nodes[root_path][1]['bus_binding'] = owners.finish()
     return [row for _, row, _ in nodes.values()]
 
 
@@ -472,14 +697,16 @@ def verify_indexed_history(window, times, *, capture=None):
 
 
 def worker():
-    from os import geteuid
-
+    deadline = time.monotonic() + READ_WINDOW
     try:
         with operation(OWNER_ENVELOPE):
             pid, generation, times = worker_request(sys.stdin.buffer.read(257))
         with operation(OWNER_ROOTS):
-            require((Path('/proc') / str(pid)).stat().st_uid == geteuid(), OWNER_ROOTS)
-        verify_samples(lambda: capture_native(pid, generation), times, lambda: True, geometry_reason=OWNER_GEOMETRY)
+            require((Path('/proc') / str(pid)).stat().st_uid == os.geteuid(), OWNER_ROOTS)
+        with private_owners(deadline) as owners:
+            verify_samples(lambda: capture_native(pid, generation, owners), times, lambda: True,
+                           geometry_reason=OWNER_GEOMETRY)
+        require(time.monotonic() < deadline, OWNER_DEADLINE)
         result = OK
     except OwnerFailure as refused:
         result = (refused.reason + '\n').encode('ascii')

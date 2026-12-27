@@ -1,10 +1,12 @@
 """Inert native ownership controls for the captured Agent history."""
+from contextlib import nullcontext
 from copy import deepcopy
 import io
 import json
 import os
 import subprocess
-from types import SimpleNamespace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -170,7 +172,10 @@ class Native:
         return self.index
 
     def get_application(self):
-        return 'original-owner' if self.pid == 100 else 'same-webkit-application'
+        suffix = 'different_application' if getattr(self, 'other_application', False) else 'application'
+        app = Native('/' + suffix, 'application', pid=self.pid)
+        app.app = self.app
+        return app
 
     def getState(self):
         return SimpleNamespace(contains=lambda flag: flag in self.flags)
@@ -217,6 +222,36 @@ def native_fixture(*, embedded=False):
             lambda pid: '10' if pid == 100 else '11', WebKitBridge), indexed, desktop
 
 
+class PrivateReads:
+    """Typed inference tests must never resolve a name outside the fake buses."""
+
+    def __init__(self):
+        self.aliases = {subject.ACCESSIBILITY: ':1.30',
+                        'example.Toolkit.WebProcess-42': ':1.11'}
+        self.credits = {':1.10': (100, 1000, '10'), ':1.11': (101, 1000, '11'),
+                        ':1.30': (102, 1000, '12')}
+        self.address = 'unix:abstract=/tmp/a11y-private'
+
+    def unique(self, bus, value):
+        return self.aliases[value]
+
+    def peer(self, bus, unique, uid, *, expected_pid=None):
+        value = self.credits[unique]
+        if (expected_pid is not None and value[0] != expected_pid) or value[1] != uid:
+            raise subject.OwnerFailure(subject.OWNER_IDENTITY)
+        return value
+
+    def call(self, bus, dest, path, interface, method, signature):
+        if (bus, dest, path, interface, method, signature) != (
+                getattr(self, 'session', 'session'), ':1.30', subject.ACCESSIBILITY_PATH, subject.ACCESSIBILITY, 'GetAddress', '(s)'):
+            raise AssertionError('unexpected transport argument')
+        return self.address
+
+    def owners(self):
+        return subject.NativeOwners(self, 'session', 'accessibility',
+                                    (':1.30', (102, 1000, '12')), self.address)
+
+
 class NativeFailureAttribution(unittest.TestCase):
     def assert_refusal(self, reason, action):
         with self.assertRaises(subject.OwnerFailure) as result:
@@ -243,6 +278,7 @@ class NativeFailureAttribution(unittest.TestCase):
             with self.subTest(expected=expected), patch.object(subject.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw))), \
                     patch.object(subject.sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())) as output, \
                     patch.object(subject.Path, 'stat', return_value=SimpleNamespace(st_uid=os.geteuid())), \
+                    patch.object(subject, 'private_owners', return_value=nullcontext(object())), \
                     patch.object(subject, 'capture_native', side_effect=replies) as capture:
                 subject.worker()
                 self.assertEqual(output.buffer.getvalue(), expected)
@@ -276,8 +312,8 @@ class NativeFailureAttribution(unittest.TestCase):
 
     def test_owned_reciprocal_webkit_projection_passes_and_crossed_returns_stop(self):
         dependencies, _, _ = native_fixture(embedded=True)
-        with patch.object(subject, 'native_dependencies', return_value=dependencies):
-            self.assertIsNotNone(subject.prove_owners(subject.capture_native(100, '10'), TIMES))
+        with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
+            self.assertIsNotNone(subject.prove_owners(subject.capture_native(100, '10', PrivateReads().owners()), TIMES))
         for fault in ('foreign', 'same-identity', 'wrong-application', 'another-child'):
             with self.subTest(fault=fault):
                 dependencies, nodes, _ = native_fixture(embedded=True)
@@ -287,11 +323,11 @@ class NativeFailureAttribution(unittest.TestCase):
                 elif fault == 'same-identity':
                     returned.path = '/forward'
                 elif fault == 'wrong-application':
-                    returned.get_application = lambda: 'other'
+                    returned.other_application = True
                 else:
                     returned.children.append(Native('/different', 'scroll pane', pid=101))
-                with patch.object(subject, 'native_dependencies', return_value=dependencies):
-                    self.assert_refusal(subject.OWNER_BRIDGE, lambda: subject.capture_native(100, '10'))
+                with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
+                    self.assert_refusal(subject.OWNER_BRIDGE, lambda: subject.capture_native(100, '10', PrivateReads().owners()))
                 if fault == 'foreign':
                     self.assertEqual(returned.flushes, 0)
 
@@ -313,8 +349,140 @@ class NativeFailureAttribution(unittest.TestCase):
                 elif fault == 'state': mark.flags = {'DEFUNCT'}
                 elif fault == 'geometry': mark.queryComponent = Mock(side_effect=RuntimeError('private'))
                 else: desktop.getChildAtIndex = Mock(side_effect=[nodes[(0,)], None])
-                with patch.object(subject, 'native_dependencies', return_value=dependencies):
-                    self.assert_refusal(reason, lambda: subject.capture_native(100, '10'))
+                with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
+                    self.assert_refusal(reason, lambda: subject.capture_native(100, '10', PrivateReads().owners()))
+
+    def test_exact_named_and_unique_references_bind_the_same_native_object(self):
+        dependencies, nodes, _ = native_fixture(embedded=True)
+        alias = 'example.Toolkit.WebProcess-42'
+        original = nodes[(0, 0, 0, 1, 1)]
+        original.app = SimpleNamespace(bus_name=alias)
+        # One reciprocal reference uses a different proxy spelling for the
+        # exact same object. The child's process and path are unchanged.
+        parent = original.parent
+        alternate = Native(parent.path, parent.role, pid=parent.pid, flags=parent.flags)
+        alternate.parent, alternate.children, alternate.index = parent.parent, parent.children, parent.index
+        alternate.app = SimpleNamespace(bus_name=alias)
+        original.parent = alternate
+        with patch.object(subject, 'native_dependencies', return_value=dependencies), patch.object(os, 'geteuid', return_value=1000):
+            owners = PrivateReads().owners()
+            captured = subject.capture_native(100, '10', owners)
+            self.assertIsNotNone(subject.prove_owners(captured, TIMES))
+            self.assertIn((alias, ':1.11'), captured[0]['bus_binding'][1])
+            self.assertEqual(next(row['identity'] for row in captured if row['name'] == MARKER),
+                             (':1.11', original.path))
+            alternate.path = '/foreign'
+            self.assert_refusal(subject.OWNER_CHILD, lambda: subject.capture_native(100, '10', owners))
+
+    def test_alias_or_peer_drift_and_crossed_pid_cannot_transfer_ownership(self):
+        alias = 'example.Toolkit.WebProcess-42'
+        with patch.object(os, 'geteuid', return_value=1000):
+            for fault, reason in [('alias', subject.OWNER_FINAL), ('generation', subject.OWNER_FINAL),
+                                  ('service', subject.OWNER_FINAL), ('address', subject.OWNER_FINAL),
+                                  ('crossed-pid', subject.OWNER_IDENTITY), ('uid', subject.OWNER_IDENTITY)]:
+                with self.subTest(fault=fault):
+                    reads = PrivateReads()
+                    owners = reads.owners()
+                    owners.begin()
+                    self.assertEqual(owners.bind(alias, 101), owners.bind(':1.11', 101))
+                    if fault == 'crossed-pid':
+                        self.assert_refusal(reason, lambda: owners.bind(alias, 100)); continue
+                    if fault == 'alias': reads.aliases[alias] = ':1.10'
+                    elif fault == 'generation': reads.credits[':1.11'] = (101, 1000, '999')
+                    elif fault == 'service': reads.aliases[subject.ACCESSIBILITY] = ':1.10'
+                    elif fault == 'address': reads.address = 'unix:abstract=/tmp/other'
+                    elif fault == 'uid': reads.credits[':1.11'] = (101, 65534, '11')
+                    self.assert_refusal(reason, owners.finish)
+            reads = PrivateReads()
+            owners = reads.owners()
+            owners.begin()
+            owners.bind(alias, 101)
+            first = owners.finish()
+            reads.aliases[alias] = ':1.10'
+            owners.begin()
+            owners.bind(alias, 100)
+            second = owners.finish()
+            first_rows, second_rows = rows(), rows()
+            first_rows[0]['bus_binding'], second_rows[0]['bus_binding'] = first, second
+            self.assert_refusal(subject.OWNER_CHANGED,
+                                lambda: subject.verify_samples(Mock(side_effect=[first_rows, second_rows]), TIMES, lambda: True))
+
+    def test_bus_transport_allows_only_typed_replies_and_uses_no_auto_start(self):
+        flags = SimpleNamespace(NO_AUTO_START=7)
+        gio = SimpleNamespace(DBusCallFlags=flags)
+        glib = SimpleNamespace(Variant=lambda t, v: (t, v), VariantType=SimpleNamespace(new=lambda v: v))
+        bus = Mock()
+        bus.is_closed.return_value = False
+        reply = Mock()
+        reply.get_type_string.return_value = '(s)'
+        reply.unpack.return_value = (':1.11',)
+        bus.call_sync.return_value = reply
+        with patch.object(subject.time, 'monotonic', return_value=10):
+            reads = subject.BusReads(gio, glib, deadline=11)
+            self.assertEqual(reads.unique(bus, 'example.Toolkit'), ':1.11')
+            bus.call_sync.assert_called_once_with(subject.DBUS, subject.DBUS_PATH, subject.DBUS, 'GetNameOwner',
+                ('(s)', ('example.Toolkit',)), '(s)', 7, 250, None)
+            for tag, payload in [('(u)', (42,)), ('(s)', ('example.Toolkit',)), ('(s)', [':1.11']), ('(s)', ())]:
+                reply.get_type_string.return_value = tag
+                reply.unpack.return_value = payload
+                self.assert_refusal(subject.OWNER_IDENTITY, lambda: reads.unique(bus, 'example.Toolkit'))
+            bus.is_closed.return_value = True
+            self.assert_refusal(subject.OWNER_IDENTITY, lambda: reads.unique(bus, 'example.Toolkit'))
+            bus.is_closed.return_value = False
+            expired = subject.BusReads(gio, glib, deadline=10)
+            self.assert_refusal(subject.OWNER_DEADLINE, lambda: expired.unique(bus, 'example.Toolkit'))
+
+    def test_private_socket_admission_rejects_alternates_and_closes_every_peer(self):
+        runtime = Path('/tmp/unit-runtime')
+        for address in ('tcp:host=localhost', 'unix:path=/etc/a11y', 'unix:path=/tmp/../other',
+                        'unix:path=/tmp//repeated', 'unix:path=/tmp/a;unix:path=/tmp/b',
+                        'unix:path=/tmp/a,server=true', 'unix:path=/tmp/unit-runtime'):
+            self.assert_refusal(subject.OWNER_IDENTITY, lambda: subject.local_address(address, runtime))
+        self.assertEqual(subject.local_address('unix:abstract=/tmp/private', runtime)[:2],
+                         ('abstract', Path('/tmp/private')))
+
+        def fake_bus():
+            bus = Mock()
+            bus.is_closed.return_value = False
+            bus.close_sync.return_value = True
+            return bus
+
+        for fault in ('none', 'separate-environment', 'same-bus', 'failure-inside'):
+            with self.subTest(fault=fault):
+                session, accessibility = fake_bus(), fake_bus()
+                reads = PrivateReads()
+                reads.session = session
+                if fault == 'same-bus':
+                    reads.address = 'unix:abstract=/tmp/affirmed-session'
+                gi, repository = ModuleType('gi'), ModuleType('gi.repository')
+                connection = Mock(side_effect=[session, accessibility])
+                repository.Gio = SimpleNamespace(DBusConnection=SimpleNamespace(new_for_address_sync=connection),
+                    DBusConnectionFlags=SimpleNamespace(AUTHENTICATION_CLIENT=1, MESSAGE_BUS_CONNECTION=2))
+                repository.GLib = object()
+                env = {'DBUS_SESSION_BUS_ADDRESS': 'unix:abstract=/tmp/affirmed-session',
+                       'XDG_RUNTIME_DIR': str(runtime)}
+                if fault == 'separate-environment':
+                    env['AT_SPI_BUS_ADDRESS'] = 'unix:abstract=/tmp/unproved'
+                with patch.dict(subject.sys.modules, {'gi': gi, 'gi.repository': repository}), \
+                        patch.dict(os.environ, env, clear=True), patch.object(os, 'geteuid', return_value=1000), \
+                        patch.object(os, 'getuid', return_value=1000), \
+                        patch.object(Path, 'resolve', return_value=runtime), \
+                        patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=1000, st_mode=0o40700)), \
+                        patch.object(subject, 'BusReads', return_value=reads):
+                    def run():
+                        with subject.private_owners(100):
+                            self.assertEqual(os.environ['AT_SPI_BUS_ADDRESS'], reads.address)
+                            if fault == 'failure-inside':
+                                raise subject.OwnerFailure(subject.OWNER_CHILD)
+
+                    if fault == 'none': run()
+                    else: self.assert_refusal(subject.OWNER_CHILD if fault == 'failure-inside' else subject.OWNER_IDENTITY, run)
+                    self.assertEqual(os.environ.get('AT_SPI_BUS_ADDRESS'), env.get('AT_SPI_BUS_ADDRESS'))
+                session.close_sync.assert_called_once_with(None)
+                if fault in ('none', 'failure-inside'):
+                    accessibility.close_sync.assert_called_once_with(None)
+                else:
+                    accessibility.close_sync.assert_not_called()
 
 
 if __name__ == '__main__':
