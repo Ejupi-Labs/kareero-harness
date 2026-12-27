@@ -1,7 +1,12 @@
 """Inert native ownership controls for the captured Agent history."""
 from copy import deepcopy
+import io
+import json
+import os
+import subprocess
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import choice_owners as subject
 
@@ -120,7 +125,7 @@ class IndexedHistoryOwners(unittest.TestCase):
         capture = Mock(return_value=rows())
         with self.assertRaises(subject.OwnerFailure) as refused:
             subject.verify_indexed_history(window, TIMES, capture=capture)
-        self.assertEqual(refused.exception.reason, subject.OWNER_READ)
+        self.assertEqual(refused.exception.reason, subject.OWNER_WINDOW)
         capture.assert_called_once()
         window.active.side_effect = None
         capture = Mock(return_value=rows()[:-1])
@@ -128,6 +133,188 @@ class IndexedHistoryOwners(unittest.TestCase):
             subject.verify_indexed_history(window, TIMES, capture=capture)
         self.assertEqual(refused.exception.reason, subject.OWNER_BINDING)
         capture.assert_called_once()
+
+class Native:
+    """Inert proxy with the frozen helper's actual method and identity shape."""
+
+    def __init__(self, path, role, name='', *, pid=100, flags=VISIBLE):
+        self.path, self.role, self.name, self.pid, self.flags = path, role, name, pid, flags
+        self.app = SimpleNamespace(bus_name=':1.10' if pid == 100 else ':1.11')
+        self.parent, self.children, self.index = None, [], 0
+        self.flushes = 0
+
+    def append(self, node):
+        node.parent, node.index = self, len(self.children)
+        self.children.append(node)
+
+    def clear_cache(self):
+        self.flushes += 1
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def getChildAtIndex(self, index):
+        return self.children[index]
+
+    def getRoleName(self):
+        return self.role
+
+    def get_process_id(self):
+        return self.pid
+
+    def get_parent(self):
+        return self.parent
+
+    def get_index_in_parent(self):
+        return self.index
+
+    def get_application(self):
+        return 'original-owner' if self.pid == 100 else 'same-webkit-application'
+
+    def getState(self):
+        return SimpleNamespace(contains=lambda flag: flag in self.flags)
+
+    def get_interfaces(self):
+        return []
+
+    def queryComponent(self):
+        return SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=10, y=20, width=100, height=20))
+
+
+def native_fixture(*, embedded=False):
+    from installed_webkit_bridge import WebKitBridge
+
+    indexed = {}
+    desktop = Native('/desktop', 'desktop', flags=set())
+    rendered = rows()
+    for slot, row in enumerate(rendered):
+        path = row['path']
+        indexed[path] = Native('/object_' + str(slot), row['role'], row['name'],
+                               pid=101 if embedded and slot else 100, flags=row['states'])
+        if slot and not (embedded and slot == 1):
+            indexed[path[:-1]].append(indexed[path])
+    frame = indexed[(0,)]
+    frame.name = 'Kareero'
+    desktop.append(frame)
+    if embedded:
+        host = Native('/host', 'filler', flags=set())
+        forward = Native('/forward', 'filler', pid=101, flags=set())
+        returned = Native('/returned', 'filler', pid=101, flags=set())
+        pane = Native('/pane', 'scroll pane', pid=101, flags=set())
+        frame.append(host)
+        host.append(forward)
+        forward.append(pane)
+        returned.append(pane)
+        returned.parent = host
+        pane.append(indexed[(0, 0)])
+        indexed['returned'] = returned
+    at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), DESKTOP_COORDS=0)
+    for name in ('VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'DEFUNCT', 'EDITABLE',
+                 'BUSY', 'ACTIVE', 'FOCUSED', 'FOCUSABLE'):
+        setattr(at, 'STATE_' + name, name)
+    return (at, lambda pid, owner: owner == 100 and pid in (100, 101),
+            lambda pid: '10' if pid == 100 else '11', WebKitBridge), indexed, desktop
+
+
+class NativeFailureAttribution(unittest.TestCase):
+    def assert_refusal(self, reason, action):
+        with self.assertRaises(subject.OwnerFailure) as result:
+            action()
+        self.assertEqual(result.exception.reason, reason)
+        self.assertNotIn('private', str(result.exception))
+
+    def test_worker_request_imports_and_only_fixed_output(self):
+        raw = json.dumps([100, '10', list(TIMES)]).encode()
+        for value in (b'', b'[' * 257, b'{"a":1}', b'[true,"10",[]]', b'[100,10,[]]'):
+            self.assert_refusal(subject.OWNER_ENVELOPE, lambda: subject.worker_request(value))
+        self.assertEqual(subject.worker_request(raw), (100, '10', list(TIMES)))
+        stock = __import__
+
+        def import_gate(name, *args, **kwargs):
+            if name == 'installed_webkit_bridge':
+                raise ImportError('private')
+            return stock(name, *args, **kwargs)
+
+        with patch('builtins.__import__', side_effect=import_gate):
+            self.assert_refusal(subject.OWNER_IMPORT, subject.native_dependencies)
+        for replies, expected in (([rows(), rows()], subject.OK),
+                                  ([subject.OwnerFailure(subject.OWNER_TEXT)], (subject.OWNER_TEXT + '\n').encode())):
+            with self.subTest(expected=expected), patch.object(subject.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw))), \
+                    patch.object(subject.sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())) as output, \
+                    patch.object(subject.Path, 'stat', return_value=SimpleNamespace(st_uid=os.geteuid())), \
+                    patch.object(subject, 'capture_native', side_effect=replies) as capture:
+                subject.worker()
+                self.assertEqual(output.buffer.getvalue(), expected)
+                self.assertEqual(capture.call_count, len(replies))
+
+    def test_window_and_worker_refuse_the_first_failed_boundary(self):
+        def window():
+            return SimpleNamespace(active=Mock(return_value=None), process=SimpleNamespace(pid=100),
+                                   generation='10', window='0x20')
+        for side, reason in (
+            (OSError('private'), subject.OWNER_START),
+            (subprocess.TimeoutExpired('private', 5), subject.OWNER_DEADLINE),
+            (SimpleNamespace(returncode=1, stdout=subject.OK), subject.OWNER_START),
+            (SimpleNamespace(returncode=0, stdout=b'owners-verified\nprivate'), subject.OWNER_ENVELOPE),
+            (SimpleNamespace(returncode=0, stdout=(subject.OWNER_IMPORT + '\n').encode()), subject.OWNER_IMPORT),
+        ):
+            with self.subTest(reason=reason):
+                owned = window()
+                with patch.object(subject.subprocess, 'run', side_effect=[side]) as launch:
+                    self.assert_refusal(reason, lambda: subject.verify_indexed_history(owned, TIMES))
+                    launch.assert_called_once()
+                    owned.active.assert_called_once()
+        owned = window()
+        owned.active.side_effect = [None, False]
+        with patch.object(subject.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=subject.OK)):
+            self.assert_refusal(subject.OWNER_FINAL, lambda: subject.verify_indexed_history(owned, TIMES))
+        owned.active.side_effect = [False]
+        with patch.object(subject.subprocess, 'run') as launch:
+            self.assert_refusal(subject.OWNER_WINDOW, lambda: subject.verify_indexed_history(owned, TIMES))
+            launch.assert_not_called()
+
+    def test_owned_reciprocal_webkit_projection_passes_and_crossed_returns_stop(self):
+        dependencies, _, _ = native_fixture(embedded=True)
+        with patch.object(subject, 'native_dependencies', return_value=dependencies):
+            self.assertIsNotNone(subject.prove_owners(subject.capture_native(100, '10'), TIMES))
+        for fault in ('foreign', 'same-identity', 'wrong-application', 'another-child'):
+            with self.subTest(fault=fault):
+                dependencies, nodes, _ = native_fixture(embedded=True)
+                returned = nodes['returned']
+                if fault == 'foreign':
+                    returned.pid = 102
+                elif fault == 'same-identity':
+                    returned.path = '/forward'
+                elif fault == 'wrong-application':
+                    returned.get_application = lambda: 'other'
+                else:
+                    returned.children.append(Native('/different', 'scroll pane', pid=101))
+                with patch.object(subject, 'native_dependencies', return_value=dependencies):
+                    self.assert_refusal(subject.OWNER_BRIDGE, lambda: subject.capture_native(100, '10'))
+                if fault == 'foreign':
+                    self.assertEqual(returned.flushes, 0)
+
+    def test_native_first_failed_operations_are_closed_and_ordered(self):
+        for fault, reason in (('roots', subject.OWNER_ROOTS), ('owner', subject.OWNER_DESCENDANT),
+                              ('identity', subject.OWNER_IDENTITY), ('walk', subject.OWNER_TRAVERSAL),
+                              ('child', subject.OWNER_CHILD), ('text', subject.OWNER_TEXT),
+                              ('state', subject.OWNER_STATE), ('geometry', subject.OWNER_GEOMETRY),
+                              ('final', subject.OWNER_FINAL)):
+            with self.subTest(fault=fault):
+                dependencies, nodes, desktop = native_fixture()
+                mark = nodes[(0, 0, 0, 1, 1)]
+                if fault == 'roots': desktop.children = []
+                elif fault == 'owner': mark.pid = 102
+                elif fault == 'identity': mark.path = 'private'
+                elif fault == 'walk': mark.getRoleName = Mock(side_effect=RuntimeError('private'))
+                elif fault == 'child': mark.index = 0
+                elif fault == 'text': mark.get_interfaces = lambda: [object()]
+                elif fault == 'state': mark.flags = {'DEFUNCT'}
+                elif fault == 'geometry': mark.queryComponent = Mock(side_effect=RuntimeError('private'))
+                else: desktop.getChildAtIndex = Mock(side_effect=[nodes[(0,)], None])
+                with patch.object(subject, 'native_dependencies', return_value=dependencies):
+                    self.assert_refusal(reason, lambda: subject.capture_native(100, '10'))
 
 
 if __name__ == '__main__':
