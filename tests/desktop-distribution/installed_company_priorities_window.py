@@ -147,7 +147,7 @@ def comparison_rows(tree, *, original_assessed=True):
         branch = owned[0]
         balances = [row for row in _visible(branch) if row['role'] in SOURCE_TEXT and any(
             value == 'Unassessed' or value.startswith('Attention balance ') for value in draft.values(row))]
-        if (len(balances) != 1 or rating not in draft.values(balances[0])
+        if (len(balances) != 1 or draft.values(balances[0]) != {rating}
                 or len(_exact(branch, draft.COMPANY + ' · /works')) != 1
                 or any(_exact(branch, other_url) for other_url, _ in ballots if other_url != url)):
             return False
@@ -347,7 +347,7 @@ def assessment(tree, points, *, attention=None):
     balances = [row for row in siblings if any(value == 'Unassessed' or value.startswith('Attention balance ')
                                              for value in draft.values(row))]
     return (_pairs(pairs, tuple(zip(COMPONENTS, map(str, points), strict=True)))
-            and len(balances) == 1 and (attention or 'Unassessed') in draft.values(balances[0])
+            and len(balances) == 1 and draft.values(balances[0]) == {attention or 'Unassessed'}
             and balances[0]['path'][-1] < list_path[-1])
 
 
