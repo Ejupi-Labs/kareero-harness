@@ -28,6 +28,11 @@ SCHEMA = 'installed-linux-campaign-cv-v1'
 WORD_COPY = 'word-copy'
 WORD_SCHEMA = 'installed-linux-word-copy-v1'
 WORD_INITIAL_TREE_REASONS = {'word-copy-startup-tree', 'word-copy-input-tree'}
+WORD_INITIAL_WINDOW_REASONS = {
+    (phase, guard): f'word-copy-window-{phase}-{guard}'
+    for phase in ('acquisition', 'today', 'inputs')
+    for guard in windows.WINDOW_IDENTITY_GUARDS
+}
 INITIAL_TREE_REASONS = {'campaign-startup-tree', 'campaign-input-tree'}
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
@@ -191,7 +196,8 @@ def result(pins, progress, *, passed, outer=False):
         word_failure = (word_copy and progress.phases
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
         if word_copy and progress.phases == ['birth-verified']:
-            word_failure = progress.reason in WORD_INITIAL_TREE_REASONS or word_failure
+            word_failure = (progress.reason in WORD_INITIAL_TREE_REASONS
+                            or progress.reason in WORD_INITIAL_WINDOW_REASONS.values() or word_failure)
         if word_copy and progress.phases[-1:] == ['campaign-file-bound']:
             from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
             word_failure = word_failure or progress.reason in PRE_PACKET_REASONS | LIBRARY_REASONS
@@ -240,26 +246,43 @@ def native_source(home, inputs, pins):
                 raise RuntimeError('Source process did not retire.')
 
 
+class InitialWordWindowFailure(windows.WindowFailure):
+    def __init__(self, phase, guard):
+        self.reason = WORD_INITIAL_WINDOW_REASONS[phase, guard]
+        self.identity_guard = guard
+        Exception.__init__(self, self.reason)
+
+
 def app_session(launcher, digest, sample, action, *, empty_today=False, word_inputs=False):
-    with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
-        try:
-            app.ready_ordinary(empty_today=empty_today)
-        except windows.WindowFailure as error:
-            if word_inputs and error.reason == 'campaign-tree':
-                raise windows.WindowFailure('word-copy-startup-tree') from None
-            if empty_today and error.reason == 'campaign-tree':
-                raise windows.WindowFailure('campaign-startup-tree') from None
-            raise
-        try:
-            value = action(app)
-        except windows.WindowFailure as error:
-            if word_inputs and error.reason == 'campaign-tree':
-                raise windows.WindowFailure('word-copy-input-tree') from None
-            if empty_today and error.reason == 'campaign-tree':
-                raise windows.WindowFailure('campaign-input-tree') from None
-            raise
-        app.close()
-        return value
+    phase = 'acquisition'
+    try:
+        with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
+            phase = 'today'
+            try:
+                app.ready_ordinary(empty_today=empty_today)
+            except windows.WindowFailure as error:
+                if word_inputs and error.reason == 'campaign-tree':
+                    raise windows.WindowFailure('word-copy-startup-tree') from None
+                if empty_today and error.reason == 'campaign-tree':
+                    raise windows.WindowFailure('campaign-startup-tree') from None
+                raise
+            phase = 'inputs'
+            try:
+                value = action(app)
+            except windows.WindowFailure as error:
+                if word_inputs and error.reason == 'campaign-tree':
+                    raise windows.WindowFailure('word-copy-input-tree') from None
+                if empty_today and error.reason == 'campaign-tree':
+                    raise windows.WindowFailure('campaign-input-tree') from None
+                raise
+            phase = None
+            app.close()
+            return value
+    except windows.WindowFailure as error:
+        if (word_inputs and error.reason == 'window-identity'
+                and (phase, error.identity_guard) in WORD_INITIAL_WINDOW_REASONS):
+            raise InitialWordWindowFailure(phase, error.identity_guard) from None
+        raise
 
 
 def product_inventory(inventory):

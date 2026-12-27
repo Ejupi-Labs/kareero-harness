@@ -72,15 +72,25 @@ MAX_NODES = 1200
 MAX_TEXT = 14000
 
 
+WINDOW_IDENTITY_GUARDS = frozenset({'principal', 'inventory', 'changed', 'foreground', 'geometry'})
+
+
 class WindowFailure(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason, *, identity_guard=None):
         self.reason = reason if reason in REASONS | POST_DRAFT_TREE_REASONS else 'window-identity'
+        self.identity_guard = (identity_guard if reason == 'window-identity'
+                               and identity_guard in WINDOW_IDENTITY_GUARDS else None)
         super().__init__(self.reason)
 
 
 def require(condition, reason):
     if not condition:
         raise WindowFailure(reason)
+
+
+def require_window(condition, guard):
+    if not condition:
+        raise WindowFailure('window-identity', identity_guard=guard)
 
 
 @dataclass(frozen=True)
@@ -565,7 +575,7 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
         reason = diagnostic('traversal')
         require(node is not None and node not in seen and len(records) < MAX_NODES and depth <= 55, reason)
         pid = node.get_process_id()
-        require(belongs(pid, owner), 'window-identity')
+        require_window(belongs(pid, owner), 'principal')
         seen.add(node)
         node.clear_cache()
         reason = diagnostic('forward-parent')
@@ -678,13 +688,13 @@ def window_rows():
         reply = subprocess.run(['wmctrl', '-lp'], stdin=subprocess.DEVNULL, capture_output=True, timeout=4)
         if reply.returncode == 1 and not reply.stdout and b'Cannot get client list properties' in reply.stderr:
             return []
-        require(reply.returncode == 0 and len(reply.stdout) <= 65536, 'window-identity')
+        require_window(reply.returncode == 0 and len(reply.stdout) <= 65536, 'inventory')
         rows = [line.split(None, 4) for line in reply.stdout.decode('utf-8').splitlines()]
-        require(all(len(row) == 5 and re.fullmatch(r'0x[0-9a-fA-F]+', row[0]) and row[2].isdecimal()
-                    for row in rows) and len({row[0] for row in rows}) == len(rows), 'window-identity')
+        require_window(all(len(row) == 5 and re.fullmatch(r'0x[0-9a-fA-F]+', row[0]) and row[2].isdecimal()
+                           for row in rows) and len({row[0] for row in rows}) == len(rows), 'inventory')
         return [(row[0], int(row[2]), row[4]) for row in rows]
     except (OSError, UnicodeError, subprocess.SubprocessError):
-        raise WindowFailure('window-identity') from None
+        raise WindowFailure('window-identity', identity_guard='inventory') from None
 
 
 class Window:
@@ -699,16 +709,16 @@ class Window:
         self.closed = False
 
     def installed(self):
-        require(self.launcher.resolve(strict=True) == self.image and file_witness(self.image) == self.witness,
-                'window-identity')
+        require_window(self.launcher.resolve(strict=True) == self.image and file_witness(self.image) == self.witness,
+                       'principal')
 
     def identity(self):
         pid = self.process.pid
         proc = Path('/proc') / str(pid)
         self.installed()
-        require(self.process.poll() is None and proc_fields(pid)[0::2] == (os.geteuid(), self.generation)
-                and (proc / 'exe').resolve(strict=True) == self.image and file_witness(proc / 'exe') == self.witness,
-                'window-identity')
+        require_window(self.process.poll() is None and proc_fields(pid)[0::2] == (os.geteuid(), self.generation)
+                       and (proc / 'exe').resolve(strict=True) == self.image
+                       and file_witness(proc / 'exe') == self.witness, 'principal')
 
     def owned_windows(self):
         self.sample()
@@ -719,28 +729,36 @@ class Window:
             if row[1] > 1 and belongs(row[1], self.process.pid):
                 owned.append(row)
             elif row[2] in (DIALOG_TITLE, 'Kareero'):
-                raise WindowFailure('window-identity')
+                raise WindowFailure('window-identity', identity_guard='principal')
         return owned
 
     def foreground(self, waiting=False):
         try:
             value = command('xdotool', 'getactivewindow', reason='window-identity').strip()
-        except WindowFailure:
+        except WindowFailure as error:
             if waiting:
                 return False
+            if error.reason == 'window-identity':
+                raise WindowFailure('window-identity', identity_guard='foreground') from None
             raise
         return value.isdecimal() and int(value) == int(self.window, 16)
 
     def active(self):
-        require(self.owned_windows() == [(self.window, self.process.pid, self.title)] and self.foreground(), 'window-identity')
+        require_window(self.owned_windows() == [(self.window, self.process.pid, self.title)], 'changed')
+        require_window(self.foreground(), 'foreground')
 
     def viewport(self):
-        info = command('xwininfo', '-id', self.window, reason='window-identity')
+        try:
+            info = command('xwininfo', '-id', self.window, reason='window-identity')
+        except WindowFailure as error:
+            if error.reason == 'window-identity':
+                raise WindowFailure('window-identity', identity_guard='geometry') from None
+            raise
         matches = [re.search(pattern, info) for pattern in (r'Absolute upper-left X:\s+(-?\d+)',
                    r'Absolute upper-left Y:\s+(-?\d+)', r'Width:\s+(\d+)', r'Height:\s+(\d+)')]
-        require(all(matches), 'window-identity')
+        require_window(all(matches), 'geometry')
         result = tuple(int(match[1]) for match in matches)
-        require(result[2] > 0 and result[3] > 0, 'window-identity')
+        require_window(result[2] > 0 and result[3] > 0, 'geometry')
         return result
 
     def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False,
@@ -831,13 +849,13 @@ class Window:
         observed_cue = False
         while time.monotonic() < deadline:
             owned = self.owned_windows()
-            require(pinned_frame is None or bool(owned), 'window-identity')
+            require_window(pinned_frame is None or bool(owned), 'changed')
             if owned:
-                require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero') and
-                        (self.window is None or self.window == owned[0][0]), 'window-identity')
+                require_window(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero') and
+                               (self.window is None or self.window == owned[0][0]), 'changed')
                 self.window, _, self.title = owned[0]
                 foreground = self.foreground(waiting=True)
-                require(pinned_frame is None or foreground, 'window-identity')
+                require_window(pinned_frame is None or foreground, 'foreground')
                 if foreground:
                     try:
                         rows, _ = self.snapshot(today=True, empty_readiness=True)
@@ -977,8 +995,8 @@ class Desktop:
         self.launcher, self.digest = launcher, digest
         self.image = launcher.resolve(strict=True)
         self.witness = file_witness(self.image)
-        require(stat.S_ISREG(self.witness[3]) and re.fullmatch(r'[a-f0-9]{64}', digest)
-                and file_digest(self.image) == digest, 'window-identity')
+        require_window(stat.S_ISREG(self.witness[3]) and re.fullmatch(r'[a-f0-9]{64}', digest)
+                       and file_digest(self.image) == digest, 'principal')
         self.sample = sample
         self.manager = None
 
@@ -1014,8 +1032,8 @@ class Desktop:
 
     @contextmanager
     def launch(self, prepare_workspace=True):
-        require(self.launcher.resolve(strict=True) == self.image and file_witness(self.image) == self.witness,
-                'window-identity')
+        require_window(self.launcher.resolve(strict=True) == self.image and file_witness(self.image) == self.witness,
+                       'principal')
         self.sample()
         require(type(prepare_workspace) is bool, 'window-identity')
         arguments = [self.launcher, SELECTOR] if prepare_workspace else [self.launcher]
