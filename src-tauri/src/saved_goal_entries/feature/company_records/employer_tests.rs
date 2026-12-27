@@ -11,6 +11,7 @@ use tauri::{
     webview::InvokeRequest,
 };
 
+mod application_history_visit;
 mod open_application_visit;
 mod priority_visit;
 
@@ -59,11 +60,13 @@ struct ColdEvidence {
     retired_original: Value,
     retired_review: Value,
     draft_history_digest: [u8; 32],
+    application_history_digest: [u8; 32],
 }
 
 const PERSONAL_EXPERIENCE: &str = "I met the workshop team. Ask about part-time schedules.";
 const PRIVATE_COMMAND: &str = "visit_private_experience";
 const DRAFT_COMMAND: &str = "visit_open_application";
+const APPLICATION_HISTORY: &str = "visit_my_application_history";
 const PRIORITIES: &str = "visit_company_priorities";
 const COMPANY_NOTE: &str = "visit_company_note";
 const DISPATCH_PROBE: &str = "company_note_dispatch_probe";
@@ -91,6 +94,7 @@ fn employer_window(
             super::super::employer_decisions::visit_employer_decisions,
             super::super::employer_decisions::experience::visit_private_experience,
             super::open_application::visit_open_application,
+            super::application_history::visit_my_application_history,
             super::priorities::visit_company_priorities,
             super::super::employer_decisions::experience::visit_company_note,
             company_note_dispatch_probe
@@ -114,7 +118,7 @@ fn enter(entries: &Entries, caller: &Caller, issuer: &dyn ApplicantAuthority, go
 }
 
 fn native_request(command: &str, input: Value) -> InvokeRequest {
-    let envelope = if matches!(command, DRAFT_COMMAND | PRIORITIES) {
+    let envelope = if matches!(command, DRAFT_COMMAND | PRIORITIES | APPLICATION_HISTORY) {
         json!({"request":input})
     } else {
         json!({"input":input})
@@ -487,6 +491,13 @@ impl Entries {
             &choose,
             &snapshot,
         );
+        let application_history_digest = application_history_visit::record(
+            &main,
+            employer.handle,
+            namesake_subject.handle,
+            &choose,
+            &snapshot,
+        );
         // Deliberate writes changed the company shelf pair. Issue a
         // fresh review before continuing the original employer decision journey.
         let key = choose(employer.handle);
@@ -659,6 +670,7 @@ impl Entries {
             assert_eq!(again["status"], "recorded");
             assert!(again.get("text").is_none());
         }
+        application_history_visit::refuse_agent(&entries, &main, &caller, issuer, goal);
         serde_json::to_value(ColdEvidence {
             goal,
             employer,
@@ -671,6 +683,7 @@ impl Entries {
             retired_original: original["selector"].clone(),
             retired_review: undo["review"].clone(),
             draft_history_digest,
+            application_history_digest,
         })
         .unwrap()
     }
@@ -828,6 +841,7 @@ impl Entries {
             visit(json!({"entry":company_entry,"action":"identify","evidence":key.evidence}));
         assert_ne!(withdrawn["status"], "verified");
         priority_visit::read_cold(&main, key);
+        application_history_visit::read_cold(&main, key, expected.application_history_digest);
         open_application_visit::read_cold(
             &entries,
             &main,
@@ -887,6 +901,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             "visit_employer_decisions",
             PRIVATE_COMMAND,
             DRAFT_COMMAND,
+            APPLICATION_HISTORY,
             PRIORITIES,
             COMPANY_NOTE,
             DISPATCH_PROBE,
@@ -911,7 +926,7 @@ fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Val
             Value::Null
         }
         Err(Value::String(reason))
-            if matches!(command, DRAFT_COMMAND | PRIORITIES)
+            if matches!(command, DRAFT_COMMAND | PRIORITIES | APPLICATION_HISTORY)
                 && matches!(reason.as_str(), "unavailable" | "stale_parent") =>
         {
             Value::Null
@@ -941,6 +956,24 @@ fn assert_production_employer_permissions(context: &mut tauri::Context<MockRunti
             .resolve_access(PRIORITIES, "main", "main", &tauri::ipc::Origin::Local)
             .is_some()
     );
+    for (window, origin) in [
+        ("main", tauri::ipc::Origin::Local),
+        ("other", tauri::ipc::Origin::Local),
+        (
+            "main",
+            tauri::ipc::Origin::Remote {
+                url: "https://example.test/".parse().unwrap(),
+            },
+        ),
+    ] {
+        let expected = window == "main" && matches!(origin, tauri::ipc::Origin::Local);
+        assert_eq!(
+            authority
+                .resolve_access(APPLICATION_HISTORY, window, window, &origin)
+                .is_some(),
+            expected
+        );
+    }
     for command in ["visit_employer_decisions", PRIVATE_COMMAND, DISPATCH_PROBE] {
         assert!(
             authority
@@ -982,6 +1015,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
         "visit_employer_decisions",
         PRIVATE_COMMAND,
         DRAFT_COMMAND,
+        APPLICATION_HISTORY,
         PRIORITIES,
         COMPANY_NOTE,
     ] {
