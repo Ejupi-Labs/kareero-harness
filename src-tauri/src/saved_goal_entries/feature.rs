@@ -97,6 +97,18 @@ pub(crate) trait HeldApplicantSelection {
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
+    /// Lend only the original company-priority owner for an explicit priority visit.
+    #[cfg(target_os = "linux")]
+    fn with_company_priorities_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldCompanyPrioritiesOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
     /// Lend the same original writing directory only for passive discovery.
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     fn with_discovery_owner(
@@ -182,6 +194,8 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(target_os = "linux")]
     OpenApplication,
     #[cfg(target_os = "linux")]
+    CompanyPriorities,
+    #[cfg(target_os = "linux")]
     SavedEmployerDecision,
     #[cfg(target_os = "linux")]
     EmployerDecisionHistory,
@@ -222,6 +236,7 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                     | ApplicantPurpose::CompanyReview
                     | ApplicantPurpose::CompanyFollowCheck
                     | ApplicantPurpose::OpenApplication
+                    | ApplicantPurpose::CompanyPriorities
                     | ApplicantPurpose::SavedEmployerDecision
                     | ApplicantPurpose::EmployerDecisionHistory
             )
@@ -1076,3 +1091,44 @@ pub(crate) use tests::{
     assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
     write_personal_opening_cycle,
 };
+
+#[cfg(all(test, target_os = "linux"))]
+mod company_priorities_authority_tests {
+    use super::*;
+
+    #[test]
+    fn a_generic_applicant_hold_cannot_start_a_priority_visit_even_if_it_advertises_the_purpose() {
+        struct BroadIssuer<'a>(&'a std::sync::atomic::AtomicBool);
+
+        impl ApplicantAuthority for BroadIssuer<'_> {
+            fn permits(&self, _: ApplicantPurpose) -> bool {
+                true
+            }
+
+            fn with_hold(
+                &self,
+                _: &Path,
+                _: Uuid,
+                _: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+            ) -> Result<(), Unavailable> {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                Err(Unavailable)
+            }
+        }
+
+        let generic_entered = std::sync::atomic::AtomicBool::new(false);
+        let issuer = BroadIssuer(&generic_entered);
+        assert!(issuer.permits(ApplicantPurpose::CompanyPriorities));
+        assert!(
+            issuer
+                .with_purpose_hold(
+                    ApplicantPurpose::CompanyPriorities,
+                    Path::new("unused"),
+                    Uuid::new_v4(),
+                    &mut |_| panic!("a generic applicant hold cannot lend the original company"),
+                )
+                .is_err()
+        );
+        assert!(!generic_entered.load(std::sync::atomic::Ordering::Relaxed));
+    }
+}

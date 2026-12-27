@@ -793,6 +793,8 @@ fn provision(
 
 mod open_application;
 pub(crate) use open_application::DraftWrite;
+mod priorities;
+pub(crate) use priorities::PriorityWrite;
 
 struct CompanyWritePair<'a, 'owner> {
     root: &'owner File,

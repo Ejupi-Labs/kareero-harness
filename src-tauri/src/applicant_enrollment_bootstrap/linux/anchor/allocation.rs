@@ -15,9 +15,9 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
-pub(crate) use company_writer::DraftWrite;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
+pub(crate) use company_writer::{DraftWrite, PriorityWrite};
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 
 const REGISTRY_SIDECARS: &[&CStr] = &[
@@ -613,6 +613,7 @@ pub(super) enum DirectoryAccess {
     CompanyReview,
     CompanyFollowCheck,
     OpenApplication,
+    CompanyPriorities,
     SavedEmployerDecision,
     EmployerDecisionHistory,
     #[cfg(feature = "protected-employer-discovery")]
@@ -632,7 +633,7 @@ impl DirectoryAccess {
     }
 
     pub(super) fn exclusive_company(self) -> bool {
-        self.exclusion() || self == Self::OpenApplication
+        self.exclusion() || matches!(self, Self::OpenApplication | Self::CompanyPriorities)
     }
 
     fn reads_company(self) -> bool {
@@ -646,6 +647,7 @@ impl DirectoryAccess {
                 | Self::CompanyReview
                 | Self::CompanyFollowCheck
                 | Self::OpenApplication
+                | Self::CompanyPriorities
                 | Self::SavedEmployerDecision
         )
     }
@@ -890,6 +892,7 @@ pub(super) fn with_first_active(
         report_context: Option<WritingContext<'a>>,
         exclusion_context: Option<WritingContext<'a>>,
         draft_context: Option<WritingContext<'a>>,
+        priorities_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
         discovery_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
@@ -965,6 +968,17 @@ pub(super) fn with_first_active(
             })
             .map_err(|_| Unavailable)
         }
+        fn with_company_priorities_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldCompanyPrioritiesOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.priorities_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(&HeldCompanyPrioritiesOwner(owner)).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
         fn with_exclusion_owner(
             &self,
             access: WritingAccess,
@@ -1019,6 +1033,8 @@ pub(super) fn with_first_active(
                 report_context: (access == DirectoryAccess::PersonalReport)
                     .then(|| WritingContext::new(outer, settlement)),
                 draft_context: (access == DirectoryAccess::OpenApplication)
+                    .then(|| WritingContext::new(outer, settlement)),
+                priorities_context: (access == DirectoryAccess::CompanyPriorities)
                     .then(|| WritingContext::new(outer, settlement)),
                 exclusion_context: access
                     .exclusion()
@@ -1096,6 +1112,41 @@ pub(crate) struct HeldWritingOwner<'a> {
     pub(super) settlement: &'a ObjectWitness,
     current: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
+}
+
+/// Existing company-priority custody. Other writing purposes cannot issue it
+/// or recover the general-purpose owner from it.
+pub(crate) struct HeldCompanyPrioritiesOwner<'a>(&'a HeldWritingOwner<'a>);
+
+impl HeldCompanyPrioritiesOwner<'_> {
+    pub(crate) fn current(&self) -> bool {
+        self.0.current()
+    }
+
+    pub(crate) fn discovery_current(&self) -> bool {
+        self.0.discovery_current()
+    }
+
+    pub(crate) fn matches(
+        &self,
+        root: &CompanyWritingRoot<'_>,
+        applicant: Uuid,
+        enrollment: Uuid,
+        selection: Uuid,
+    ) -> bool {
+        self.same_root(root)
+            && self.0.receipt.applicant_id == applicant
+            && self.0.receipt.enrollment_generation == enrollment
+            && self.0.receipt.selection_generation == selection
+            && self.current()
+    }
+
+    fn same_root(&self, root: &CompanyWritingRoot<'_>) -> bool {
+        self.0.original == root.original
+            && self.0.workspace_location.join(&self.0.writing_name) == root.location
+            && ObjectWitness::original(root.directory, true).ok().as_ref() == Some(root.original)
+            && root.review_continuity.current()
+    }
 }
 
 /// Only the verified opening's publication lender can seal this writing loan.
@@ -1657,5 +1708,21 @@ impl<'a> PreparedRegistryRead<'a> {
 impl private_sqlite::PreparedPairCustody for PreparedRegistryRead<'_> {
     fn originals_current(&self, _: private_sqlite::PreparedPairUse) -> bool {
         self.current()
+    }
+}
+
+#[cfg(test)]
+mod company_priorities_access_tests {
+    use super::DirectoryAccess;
+
+    #[test]
+    fn a_priority_visit_holds_existing_company_custody_without_entering_the_exclusion_lane() {
+        let access = DirectoryAccess::CompanyPriorities;
+        assert!(access.exclusive_company());
+        assert!(access.reads_company());
+        assert!(!access.exclusion());
+        assert!(access != DirectoryAccess::OpenApplication);
+        assert!(access != DirectoryAccess::PersonalReport);
+        assert!(access != DirectoryAccess::CompanyReview);
     }
 }
