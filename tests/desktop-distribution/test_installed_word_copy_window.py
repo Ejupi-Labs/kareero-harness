@@ -1280,6 +1280,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         if terminal == 'stale-reader':
             stale = reader(packet)
             stale[0]['parent'] = stale[0]['actual_parent'] = 'member'
+            next(item for item in stale if item['id'] == 'member')['id'] = 'reader-member'
             for item in stale:
                 item['states'].discard('FOCUSED')
             packet_tree.extend(stale)
@@ -1443,6 +1444,7 @@ class FirstReaderConfirmation(unittest.TestCase):
             body[0]['parent'] = body[0]['actual_parent'] = 'member'
             heading = next(item for item in body if item['id'] == 'heading')
             member = next(item for item in body if item['id'] == 'member')
+            member['id'] = 'reader-member'
             status = next(item for item in body if item['id'] == 'confirmed')
             for item in body:
                 item['states'].discard('FOCUSED')
@@ -1466,6 +1468,14 @@ class FirstReaderConfirmation(unittest.TestCase):
                     body.append(row('retry', 'reader', 'push button', 'Read saved CV again'))
                 if terminal == 'contradictory-status':
                     body.append(row('another-status', 'reader', 'paragraph', actor.CONFIRMED))
+            if terminal == 'missing-heading':
+                body.remove(heading)
+                content[-1]['states'].add('FOCUSED')
+                status['name'] = 'Checking the original saved CV…'
+                body.remove(next(item for item in body if item['id'] == 'button'))
+            if terminal == 'extra-sibling':
+                content[-1]['states'].add('FOCUSED')
+                body = [row('unclassified', 'member', 'section')]
             if terminal == 'crossed-file':
                 member['name'] = f'Another.docx · Version {FILE.version}'
             if terminal == 'competing-reader':
@@ -1776,7 +1786,8 @@ class FirstReaderConfirmation(unittest.TestCase):
     def test_terminal_snapshot_must_qualify_the_original_packet_document_and_unique_status(self):
         for terminal in ('changed-document', 'foreign-owner', 'crossed-packet', 'crossed-file',
                          'competing-reader', 'stale-reader', 'wrong-reader-slot', 'malformed-status',
-                         'contradictory-status', 'unavailable-status', 'snapshot-error'):
+                         'contradictory-status', 'unavailable-status', 'missing-heading',
+                         'extra-sibling', 'snapshot-error'):
             with self.subTest(terminal=terminal):
                 self.visit(timeout='no-gain', gains=('wrong-kind', 'focus-loss'), terminal=terminal,
                            terminal_reads=1)
