@@ -8,6 +8,14 @@ repository=Ejupi-Labs/kareero-harness
 ref=refs/heads/feature/verify-original-saved-cv
 revision= tree= executable= scope= entered=no
 fallback='{"schema":"linux-confirmed-passages-v2","outcome":"INCOMPLETE","revision":null,"tree":null,"executableSha256":null,"lastStep":"none","cleanup":false}'
+selector=()
+if [[ $# == 1 && $1 == --recorded-launch ]]; then
+  selector=(--recorded-launch)
+  fallback=${fallback/linux-confirmed-passages-v2/linux-recorded-word-launch-v1}
+elif [[ $# != 0 ]]; then
+  printf '%s\n' "$fallback" >&3
+  exit 1
+fi
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-bound-logs.XXXXXXXX" 2>/dev/null); then
   printf '%s\n' "$fallback" >&3
   exit 1
@@ -38,12 +46,12 @@ finish() {
     fi
   fi
   if report=$(python3 -B -E -s "$verifier/finish_bound_visit.py" "$logs" \
-      "$revision" "$tree" "$executable" "$status" "$cleanup"); then
+      "$revision" "$tree" "$executable" "$status" "$cleanup" "${selector[@]}"); then
     report_status=0
   fi
   # Prepare a refusal before removing the two private evidence streams.
   refused=$(python3 -B -E -s "$verifier/finish_bound_visit.py" "$logs" \
-      "$revision" "$tree" "$executable" "$status" unconfirmed) || true
+      "$revision" "$tree" "$executable" "$status" unconfirmed "${selector[@]}") || true
   if ! rm -rf -- "$logs" || [[ -e "$logs" ]]; then
     report_status=1
     report=$refused
@@ -58,7 +66,8 @@ finish() {
 trap finish EXIT
 exec >"$logs/private.log" 2>&1
 
-[[ $# == 0 && $(id -u) != 0 && $(uname -m) == x86_64 ]]
+[[ $# == 0 || ${#selector[@]} == 1 ]]
+[[ $(id -u) != 0 && $(uname -m) == x86_64 ]]
 [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${GITHUB_REPOSITORY:-} == "$repository" ]]
 [[ ${GITHUB_REF:-} == "$ref" && ${GITHUB_REF_TYPE:-} == branch && ${GITHUB_RUN_ATTEMPT:-} == 1 ]]
 [[ ${GITHUB_WORKFLOW:-} == Checks && ${GITHUB_WORKFLOW_REF:-} == "$repository/.github/workflows/check.yml@$ref" ]]
@@ -144,6 +153,9 @@ for helper in account_bootstrap.py native_scope.py observe.py case_results.py or
     visit_progress.py bound_reservation.py bound_recorded_snapshot.py bound_receipt.py; do
   stage_helper "$helper" "$fixed/helpers/$helper" 0444
 done
+if [[ ${#selector[@]} == 1 ]]; then
+  stage_helper bound_launch_claim.py "$fixed/helpers/bound_launch_claim.py" 0444
+fi
 printf 'revision %s\ntree %s\n' "$revision" "$tree" >"$logs/bound-source"
 sudo -n install -o root -g root -m 0444 -- "$logs/bound-source" "$fixed/helpers/bound-source"
 sudo -n cmp -s -- "$logs/bound-source" "$fixed/helpers/bound-source"

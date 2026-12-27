@@ -16,19 +16,22 @@ ORIGINAL = COMMON | {
     "reorder_during_inspection_records.py",
 }
 BOUND = COMMON | {"bound_reservation.py", "bound_recorded_snapshot.py", "bound_receipt.py", "bound-source"}
+CLAIM_BOUND = BOUND | {"bound_launch_claim.py"}
 
 
 def observer_inventory():
     names = set(os.listdir(HELPERS))
-    if names not in (ORIGINAL, BOUND):
+    if names not in (ORIGINAL, BOUND, CLAIM_BOUND):
         return None
     for name in names:
         info = os.lstat(HELPERS + "/" + name)
         if (info.st_uid, info.st_gid, info.st_mode, info.st_nlink) != (0, 0, 0o100444, 1):
             return None
-    if names == BOUND and any(os.path.lexists("/kareero-cv-scope/" + name)
+    if names in (BOUND, CLAIM_BOUND) and any(os.path.lexists("/kareero-cv-scope/" + name)
                               for name in ("earlier-writer", "current-writer", "writer-images")):
         return None
+    if names == CLAIM_BOUND:
+        return "recorded-launch"
     return "bound" if names == BOUND else "original"
 
 
@@ -70,7 +73,7 @@ def entry():
         except Exception:
             return 103
     try:
-        if inventory == "bound":
+        if inventory in ("bound", "recorded-launch"):
             import bound_reservation as observer
         else:
             import observe as observer
@@ -79,6 +82,8 @@ def entry():
     sys.argv[:] = [observer.__file__, "--executable", "/kareero-cv-scope/test-image",
                    "--home", "/kareero-cv-scope/home", "--gate", "/kareero-cv-scope/observation",
                    "--uid", sys.argv[1], "--gid", sys.argv[2], "--digest", sys.argv[3]]
+    if inventory == "recorded-launch":
+        sys.argv.append("--recorded-launch")
     try:
         return observer.main()
     except Exception:

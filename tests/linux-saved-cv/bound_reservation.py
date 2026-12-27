@@ -529,7 +529,17 @@ def actor_type():
                 "bound-writer-first", "bound-inspection-first", "bound-contender",
                 "bound-cold-empty", "bound-cold-reserved",
                 "bound-publication", "bound-publication-contender", "bound-cold-recorded",
+                "launch-winner", "launch-contender", "launch-cold", "launch-cold-unresolved",
             ))
+            self.claim_route = None
+            if mode.startswith("launch-"):
+                require(getattr(run.args, "recorded_launch", False)
+                        and (mode == "launch-winner" or (route, mode) in (
+                            ("campaign", "launch-contender"), ("campaign", "launch-cold"),
+                            ("panta", "launch-cold-unresolved"),
+                        )))
+                self.claim_route = route
+                self.actor_counter = "claimActors"
             publication.Actor.__init__(self, run, case, mode, ())
             self.mode = mode
             self.inspection_failure = getattr(run.args, "inspection_failure", None)
@@ -568,9 +578,10 @@ def actor_type():
             self._bound_time_left("verify")
 
         def finish_interrupted(self, retired):
-            require(retired and (self.mode, self.point) in (
+            require(retired and ((self.mode, self.point) in (
                 ("bound-inspection-first", "before-reply"), ("bound-publication", "publication-before-reply"),
-            ))
+            ) or (self.claim_route, self.mode, self.point) ==
+                ("panta", "launch-winner", "launch-witness-synchronized")))
             self.point = None
 
     return BoundActor
@@ -1331,6 +1342,13 @@ def run_recorded_case(run, case, route, journey, candidate, deadline):
         case.last = inventory
         run.retained[case.root.name] = inventory
 
+    if getattr(run.args, "recorded_launch", False):
+        from bound_launch_claim import Baseline
+
+        return Baseline(generation, binding, reservation, passages, initial[3], initial[4],
+                        claims, positions, material, documents, inventory)
+    return None
+
 
 def verify_midpoint(native, args, image, journeys, completed):
     import ordinary_publication as publication
@@ -1437,10 +1455,13 @@ def run(args, observed, mark, deadline, renew, sample):
                  observed["boundActors"], observed["reservationWriterActors"]) == (24, 14, 6))
         require(all(observed[key] == count for key, count in bound_receipt.RESERVATION_COUNTS.items()))
         require([route for _, route, _, _ in recorded_cases] == ["campaign", "panta"])
+    launch_cases = []
     for case, route, journey, candidate in recorded_cases:
         sample()
         args.recorded_failure = RecordedFailure(route)
-        run_recorded_case(native, case, route, journey, candidate, deadline)
+        baseline = run_recorded_case(native, case, route, journey, candidate, deadline)
+        if getattr(args, "recorded_launch", False):
+            launch_cases.append((case, route, baseline))
         args.recorded_failure = None
         mark(route + "-recorded")
     verify_retained_roots()
@@ -1449,6 +1470,9 @@ def run(args, observed, mark, deadline, renew, sample):
              observed["boundActors"], observed["reservationWriterActors"]) == (24, 22, 10))
     require(all(observed[key] == count for key, count in bound_receipt.COUNTS.items()))
     mark("final-verification")
+    if getattr(args, "recorded_launch", False):
+        return native, launch_cases, verify_retained_roots
+    return None
 
 
 def main():
@@ -1461,6 +1485,7 @@ def main():
     parser.add_argument("--uid", type=int, required=True)
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
+    parser.add_argument("--recorded-launch", action="store_true")
     args = parser.parse_args()
     require(valid_digest(args.digest))
     with Path(__file__).with_name("bound-source").open("rb") as source:
@@ -1495,10 +1520,12 @@ def main():
 
     status = 1
     refusal = None
+    claim_receipt = None
+    claim_steps = []
     try:
         with timer:
             try:
-                run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew, timer._time)
+                result = run(args, observed, mark, int(timer.deadline * 1_000_000_000), renew, timer._time)
             except BoundActorDeadline as error:
                 recording = getattr(args, "recorded_failure", None)
                 failure = getattr(args, "inspection_failure", None)
@@ -1512,6 +1539,21 @@ def main():
                 require(renewed and tuple(steps) == bound_receipt.STEPS)
                 receipt.update(outcome="PASS", cleanup=True,
                                counts={key: observed[key] for key in bound_receipt.COUNTS})
+                if args.recorded_launch:
+                    from bound_launch_claim import CLAIM_SCHEMA, CLAIM_STEPS, CLAIM_TRACE, run_claims
+
+                    def claim_mark(step):
+                        timer._time()
+                        require(len(claim_steps) < len(CLAIM_STEPS) and step == CLAIM_STEPS[len(claim_steps)])
+                        sys.stderr.write(f"{CLAIM_TRACE} {args.digest} {step}\n")
+                        sys.stderr.flush()
+                        claim_steps.append(step)
+
+                    native, cases, verify_retained = result
+                    counts = run_claims(native, cases, verify_retained, claim_mark, timer._time)
+                    require(tuple(claim_steps) == CLAIM_STEPS)
+                    claim_receipt = {**receipt, "schema": CLAIM_SCHEMA, "counts": counts,
+                                     "lastStep": claim_steps[-1], "confirmedPassages": receipt.copy()}
                 status = 0
             finally:
                 # The visit clock remains active through a failed actor unwind.
@@ -1536,6 +1578,14 @@ def main():
         receipt["refusal"] = refusal
         sys.stderr.write(bound_receipt.deadline_trace(args.digest, refusal).decode("ascii"))
         sys.stderr.flush()
+    if args.recorded_launch:
+        from bound_launch_claim import CLAIM_SCHEMA
+
+        receipt = claim_receipt if status == 0 else {
+            **{name: receipt[name] for name in ("revision", "tree", "executableSha256")},
+            "schema": CLAIM_SCHEMA, "outcome": "INCOMPLETE", "cleanup": False,
+            "lastStep": claim_steps[-1] if claim_steps else "none",
+        }
     print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
     return status
 

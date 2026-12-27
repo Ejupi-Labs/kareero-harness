@@ -74,6 +74,44 @@ class BoundQualificationTests(unittest.TestCase):
                 self.assertNotIn("counts", result)
                 self.assertNotIn("confirmedPassages", result)
 
+    def test_word_launch_carriers_join_only_the_exact_completed_row(self):
+        import bound_launch_claim as claim
+        import observe
+        from ordinary_publication_records import canonical
+
+        generation = "00000000-0000-4000-8000-000000000001"
+        identifier = "00000000-0000-4000-8000-000000000002"
+        nonce = "00000000-0000-4000-8000-000000000003"
+        store = "00000000-0000-4000-8000-000000000004"
+        configuration = "a" * 64
+        witness = lambda inode: dict(device=3, inode=inode, handle_type=1, handle=[inode])
+        reservation = dict(requested_configuration=configuration, store_witness=store, lock={"nonce": nonce})
+        value = dict(generation=generation, reservation=reservation, legacy=None,
+                     publicationCompletion=dict(witness=witness(10), snapshot=witness(11)))
+        payload = canonical(value)
+        digest = observe.digest(payload)
+        original = (1, "original-operation", "original-file", "original-attempt", payload.decode(), digest, 2)
+        physical = f"{identifier}\n{digest}\n{configuration}\n".encode()
+        selected = witness(12)
+        joined = canonical({**value, "launchClaim": {
+            "id": identifier, "completionDigest": digest, "configuration": configuration, "witness": selected,
+        }})
+        committed = (*original[:4], joined.decode(), observe.digest(joined), 2)
+        self.assertEqual(claim.verify_row((original,), (original,), physical, selected, reservation, committed=False),
+                         identifier)
+        self.assertEqual(claim.verify_row((original,), (committed,), physical, selected, reservation, committed=True),
+                         identifier)
+        for rows, raw, observed, is_committed in (
+            ((original,), physical, selected, True), ((committed,), physical, selected, False),
+            ((committed,), physical, witness(13), True),
+            ((committed,), physical.replace(digest.encode(), b"b" * 64), selected, True),
+            ((committed,), physical + b"\n", selected, True),
+            ((("unrelated", *committed[1:]),), physical, selected, True),
+        ):
+            with self.subTest(rows=len(rows), committed=is_committed):
+                with self.assertRaises(observe.Refusal):
+                    claim.verify_row((original,), rows, raw, observed, reservation, committed=is_committed)
+
     def test_only_the_complete_matching_visit_with_confirmed_disposal_passes(self):
         self.assertEqual(self.result(), PASS)
         for changes in (dict(status=1), dict(status=124), dict(status=137), dict(status=False),
