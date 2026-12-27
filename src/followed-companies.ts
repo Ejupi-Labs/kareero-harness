@@ -608,7 +608,7 @@ export function mountFollowedCompanies(
       return result;
     }
 
-    function showDetail(value: CompanyDetails, historyOpen = false) {
+    function showDetail(value: CompanyDetails, historyOpen = false, priorityOpener?: HTMLButtonElement) {
       rendered?.abort();
       rendered = new AbortController();
       const detailSignal = rendered.signal;
@@ -657,6 +657,7 @@ export function mountFollowedCompanies(
         </div>
         ${exclusionPort ? '<div data-company-exclusion-action></div>' : ''}`;
 
+      if (priorityOpener) control('open-priorities').replaceWith(priorityOpener);
       const verified = value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged';
       if (exclusionPort && verified) {
         exclusion = mountSavedEmployerExclusion({
@@ -902,19 +903,98 @@ export function mountFollowedCompanies(
           if (priorityVisit || !admits() || sourceReadPending || openApplication?.busy() || !mayLeave()) return;
           const scroll = captureDocumentScroll(doc);
           const priorityCurrent = () => admits() && !visitHost.hidden && visitHost.isConnected;
+          const api = priorities.create(value.evidence, priorityCurrent);
+          let submitted = false;
+
+          async function refreshAfterPrioritySave(restoreFocus: boolean) {
+            const invalidated = rendered;
+            const historyWasOpen = detail.querySelector<HTMLDetailsElement>('[data-company-history]')?.open ?? false;
+            const heading = host.querySelector<HTMLElement>('#company-detail-heading')!;
+            const retry = doc.createElement('button');
+            retry.type = 'button';
+            retry.className = 'button button-secondary';
+            retry.textContent = 'Read saved company evidence again';
+            retry.hidden = true;
+            sourceNotice.after(retry);
+
+            // The comparison write can invalidate the physical evidence
+            // witness even when its outcome could not be acknowledged.
+            detail.hidden = true;
+            retireEvidence();
+            invalidated?.abort();
+            if (restoreFocus) heading.focus({ preventScroll: true });
+
+            async function refresh(lease?: ReturnType<typeof focusLease>) {
+              retry.hidden = true;
+              owner.setAttribute('aria-busy', 'true');
+              sourceNotice.textContent = 'Reading fresh evidence for ' + identity + '…';
+              const latest = await readDetail();
+              const restore = lease?.owns();
+              lease?.release();
+              if (!active() || rendered !== invalidated) {
+                if (latest) void native.retireEvidence(company.company, latest.evidence);
+                return;
+              }
+              owner.removeAttribute('aria-busy');
+              if (!latest || latest.evidence === value.evidence) {
+                if (latest) void native.retireEvidence(company.company, latest.evidence);
+                sourceNotice.textContent = 'Could not read fresh evidence for ' + identity + '. Try reading it again.';
+                retry.hidden = false;
+                if (restore) retry.focus({ preventScroll: true });
+                return;
+              }
+              sourceNotice.textContent = '';
+              retry.remove();
+              showDetail(latest, historyWasOpen, trigger);
+              detail.hidden = false;
+              note.textContent = 'Saved details for ' + identity + '.';
+              if (restore) {
+                trigger.focus({ preventScroll: true });
+                scroll.restore();
+              }
+            }
+
+            retry.addEventListener('click', () => {
+              if (retry.hidden || !active() || rendered !== invalidated) return;
+              const move = doc.activeElement === retry;
+              if (move) heading.focus({ preventScroll: true });
+              void refresh(move ? focusLease(heading, signal, true) : undefined);
+            }, { signal });
+            await refresh(restoreFocus ? focusLease(heading, signal, true) : undefined);
+          }
+
           function back() {
             if (!priorityCurrent()) return;
+            const restore = !doc.hidden && doc.hasFocus() && visitHost.contains(doc.activeElement) &&
+              doc.getSelection()?.isCollapsed !== false;
             priorityVisit?.panel.dispose();
             priorityVisit = undefined;
             visitHost.hidden = true;
             owner.hidden = false;
-            if (!doc.hidden && trigger.isConnected) trigger.focus({ preventScroll: true });
-            scroll.restore();
+            if (submitted) {
+              void refreshAfterPrioritySave(restore);
+            } else if (restore && trigger.isConnected) {
+              trigger.focus({ preventScroll: true });
+              scroll.restore();
+            }
           }
           visitHost.hidden = false;
           owner.hidden = true;
           const panel = mountCompanyPriorities({
-            host: visitHost, api: priorities.create(value.evidence, priorityCurrent), current: priorityCurrent,
+            host: visitHost,
+            api: {
+              ...api,
+              async read() {
+                const state = await api.read();
+                if (state.pendingRequestId) submitted = true;
+                return state;
+              },
+              save(requestId) {
+                submitted = true;
+                return api.save(requestId);
+              },
+            },
+            current: priorityCurrent,
             onBack: back, goalTitle, goalDetail: priorities.goalDetail,
             company: identity, authority: value.original.sourceUrl,
           });
