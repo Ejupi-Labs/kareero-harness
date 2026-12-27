@@ -102,6 +102,25 @@ class RouteReceiptTests(unittest.TestCase):
             for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
                 changed = {**bounded, 'observations': list(observations)}
                 self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+        prefix = 'company-draft-private-note-save-slot-state-'
+        for phase in ('before', 'after'):
+            legacy = {**receipt, 'reason': f'{prefix}{phase}-return-ancestor'}
+            self.assertEqual(check.valid_receipt(legacy, route, pins, 0), legacy)
+            for boundary in ('outer', 'inner'):
+                for fault in ('missing', 'defunct', 'collapsed', 'visibility', 'read'):
+                    with self.subTest(phase=phase, boundary=boundary, fault=fault):
+                        reason = f'{prefix}{phase}-return-{boundary}-ancestor-{fault}'
+                        result = {**receipt, 'reason': reason}
+                        checked = check.valid_receipt(result, route, pins, 0)
+                        if boundary == 'outer' and fault == 'visibility':
+                            self.assertIsNone(checked)
+                        else:
+                            self.assertEqual(checked, result)
+                        for observations in (expected[:end - 1], expected[:end + 1]):
+                            self.assertIsNone(check.valid_receipt(
+                                {**result, 'observations': list(observations)}, route, pins, 0))
+            self.assertIsNone(check.valid_receipt(
+                {**receipt, 'reason': f'{prefix}{phase}-return-outer-ancestor-arbitrary'}, route, pins, 0))
         for fault in ('native-address', 'passive-tree-native-address'):
             changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
