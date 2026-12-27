@@ -12,6 +12,7 @@ use tauri::{
 };
 
 mod open_application_visit;
+mod priority_visit;
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +64,7 @@ struct ColdEvidence {
 const PERSONAL_EXPERIENCE: &str = "I met the workshop team. Ask about part-time schedules.";
 const PRIVATE_COMMAND: &str = "visit_private_experience";
 const DRAFT_COMMAND: &str = "visit_open_application";
+const PRIORITIES: &str = "visit_company_priorities";
 const COMPANY_NOTE: &str = "visit_company_note";
 const DISTINCT_EXPERIENCE: &str = "Ask the other workshop about evening shifts.";
 
@@ -82,6 +84,7 @@ fn employer_window(
             super::super::employer_decisions::visit_employer_decisions,
             super::super::employer_decisions::experience::visit_private_experience,
             super::open_application::visit_open_application,
+            super::priorities::visit_company_priorities,
             super::super::employer_decisions::experience::visit_company_note
         ])
         .build(employer_context())
@@ -107,7 +110,7 @@ fn native_response(
     command: &str,
     input: Value,
 ) -> Result<InvokeResponseBody, Value> {
-    let envelope = if command == DRAFT_COMMAND {
+    let envelope = if matches!(command, DRAFT_COMMAND | PRIORITIES) {
         json!({"request":input})
     } else {
         json!({"input":input})
@@ -362,7 +365,14 @@ impl Entries {
             &choose,
             &snapshot,
         );
-        // The deliberate draft write changed the Company Shelf pair. Issue a
+        priority_visit::record(
+            &main,
+            employer.handle,
+            namesake_subject.handle,
+            &choose,
+            &snapshot,
+        );
+        // Deliberate writes changed the company shelf pair. Issue a
         // fresh review before continuing the original employer decision journey.
         let key = choose(employer.handle);
         let one = review(key.evidence);
@@ -702,6 +712,7 @@ impl Entries {
         let withdrawn =
             visit(json!({"entry":company_entry,"action":"identify","evidence":key.evidence}));
         assert_ne!(withdrawn["status"], "verified");
+        priority_visit::read_cold(&main, key);
         open_application_visit::read_cold(
             &entries,
             &main,
@@ -761,6 +772,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             "visit_employer_decisions",
             PRIVATE_COMMAND,
             DRAFT_COMMAND,
+            PRIORITIES,
             COMPANY_NOTE,
         ]
         .into_iter()
@@ -783,7 +795,7 @@ fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Val
             Value::Null
         }
         Err(Value::String(reason))
-            if command == DRAFT_COMMAND
+            if matches!(command, DRAFT_COMMAND | PRIORITIES)
                 && matches!(reason.as_str(), "unavailable" | "stale_parent") =>
         {
             Value::Null
@@ -806,6 +818,11 @@ fn assert_production_employer_permissions(context: &mut tauri::Context<MockRunti
     assert!(
         authority
             .resolve_access(COMPANY_NOTE, "main", "main", &tauri::ipc::Origin::Local)
+            .is_some()
+    );
+    assert!(
+        authority
+            .resolve_access(PRIORITIES, "main", "main", &tauri::ipc::Origin::Local)
             .is_some()
     );
     for command in ["visit_employer_decisions", PRIVATE_COMMAND] {
@@ -849,6 +866,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
         "visit_employer_decisions",
         PRIVATE_COMMAND,
         DRAFT_COMMAND,
+        PRIORITIES,
         COMPANY_NOTE,
     ] {
         assert!(
