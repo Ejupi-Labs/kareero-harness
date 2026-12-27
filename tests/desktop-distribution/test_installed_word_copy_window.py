@@ -1437,7 +1437,11 @@ class FirstReaderConfirmation(unittest.TestCase):
             log.append('read-terminal')
             self.assertEqual(log.count('read-terminal'), 1)
             if terminal == 'snapshot-error':
-                raise actor.WindowFailure('campaign-draft-tree-recheck')
+                raise actor.cv.FirstCopyTreeFailure('reader', 'recheck')
+            if terminal == 'window-replaced':
+                raise actor.WindowFailure('window-identity')
+            if terminal in ('crossed-ancestry', 'crossed-document'):
+                raise actor.cv.FirstCopyTreeFailure('reader', terminal.removeprefix('crossed-'))
             content = card(saved=True)
             content[-1]['states'].add('FOCUSED')
             if terminal == 'crossed-packet':
@@ -1810,6 +1814,7 @@ class FirstReaderConfirmation(unittest.TestCase):
             ('malformed-status', 'feedback-identity'), ('contradictory-status', 'feedback-identity'),
             ('unavailable-status', 'feedback-visibility'), ('missing-heading', 'heading'),
             ('extra-sibling', 'member'), ('snapshot-error', 'snapshot'),
+            ('window-replaced', 'owner'), ('crossed-ancestry', 'owner'), ('crossed-document', 'owner'),
             ('replaced-opener', 'opener-identity'), ('hidden-opener', 'opener-visibility'),
             ('clipped-opener', 'opener-visibility'), ('missing-focus', 'focus'), ('competing-focus', 'focus'),
         ):
