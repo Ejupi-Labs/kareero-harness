@@ -2,9 +2,11 @@
 
 ## Purpose and subjects
 
-Compare the exact production renderer at `d68e0ef409236259a6db36eeaf871ccb3e2b154c` with `d8e6cd42019429db59697f1af747ba8a790f3a11` for [one due search](review-one-due-search.md). Retain the mounted tests. This separate, temporary verification branch does not ship. Do not edit the renderer, product assets, lock file, build or ordinary checks. Verify the baseline with the same guarded 352 MiB local production build that qualified the changed source. Bind all six members of each renderer and its exact source, tree and lock before a visit. Keep the two original commits independent of the comparison revision.
+Compare the exact production renderer at `d68e0ef409236259a6db36eeaf871ccb3e2b154c` with `d6922af9698310a81ebf504893208df1abf34d11` for [one due search](review-one-due-search.md). Retain the mounted tests. This separate, temporary verification branch does not ship. Do not edit the renderer, product assets, lock file, build or ordinary checks. Verify the baseline with the same guarded 352 MiB local production build that qualified the changed source. Bind all six members of each renderer and its exact source, tree and lock before a visit. Keep the two original commits independent of the comparison revision.
 
 Use the stock, reviewed isolated WebKitGTK window and physical input machinery from `68a277c3294d9201d8509ad1820ecd960f03adf9` with its existing separate desktop account, sandbox, owner checks, denied external access, no host profile and controlled local renderer responses. Scope this comparison to the exact temporary reference, first attempt and explicit comparison revision. Keep read-only repository permissions, credential-free checkouts, pinned dependencies, bounded time and complete retirement before publication. Require the offline controls and the existing verification-language checks first. Preserve existing job boundaries. Never expose a provider, connector, credential, email, real page or real saved profile. No extension, system grant, account or installed data is needed.
+
+The first proposed changed source `d8e6cd42019429db59697f1af747ba8a790f3a11` built and passed its focused tests but failed the hosted TypeScript check. Keep its failure. The corrected online discovery adapter preserves the validated result type. Rebuild and verify all changed members at the corrected revision before any comparison.
 
 ## Four fresh visits
 
