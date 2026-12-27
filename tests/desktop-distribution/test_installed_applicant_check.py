@@ -68,9 +68,14 @@ class RouteReceiptTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 bounded = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
                 self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
-        for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
-            changed = {**receipt, 'observations': list(observations)}
-            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+        for reason in ('company-draft-private-note-save-result-unconfirmed', *(
+                'company-draft-private-note-save-slot-state' + suffix
+                for suffix in ('', '-before-return', '-after-return'))):
+            bounded = {**receipt, 'reason': reason}
+            self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+            for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
+                changed = {**bounded, 'observations': list(observations)}
+                self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
         for fault in ('native-address', 'passive-tree-native-address'):
             changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))

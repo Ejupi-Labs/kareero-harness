@@ -1802,7 +1802,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for route, wrapped in (('described', False), ('labelled', True), ('structural', True)):
             for fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy', 'missing slot',
                           'changed owner', 'hidden note', 'hidden owner', 'defunct replacement', 'foreign replacement',
-                          'lost foreground', 'lost focus', 'read error', 'stuck', 'changed before Return', 'rival form'):
+                          'lost foreground', 'lost focus', 'read error', 'stuck', 'changed before Return', 'rival form',
+                          'visibility delay', 'invisible', 'changed successor', 'returned form', 'renewed busy', 'busy before'):
                 with self.subTest(route=route, fault=fault):
                     self.check_original_save_slot(route, wrapped, fault)
 
@@ -1943,7 +1944,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
         replacement.name = ''
         replacement.getRoleName.return_value = 'panel'
         replacement.getState.return_value.contains.side_effect = lambda state: state in (
-            {'VISIBLE', 'SHOWING'} | ({'DEFUNCT'} if fault == 'defunct replacement' else set()))
+            ({'VISIBLE', 'SHOWING'} if fault != 'invisible' and (
+                fault not in ('visibility delay', 'changed successor', 'returned form', 'renewed busy') or waits
+            ) else set()) | ({'DEFUNCT'} if fault == 'defunct replacement' else set()))
         replacement.getParent.return_value = holder
         replacement.getIndexInParent.return_value = form_path[-1]
         if fault == 'rival form':
@@ -2004,6 +2007,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         def note_state(state):
             visible = not (keys and (fault == 'hidden note' or fault == 'hidden owner' and not wrapped))
             busy = bool(keys) and not waits and fault in ('busy delay', 'replacement while busy')
+            busy = busy or (not keys and fault == 'busy before') or (bool(waits) and fault == 'renewed busy')
             return state == 'BUSY' and busy or state in ('VISIBLE', 'SHOWING') and visible
 
         note.getState.return_value.contains.side_effect = note_state
@@ -2030,6 +2034,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 raise RuntimeError('private native access detail')
             if fault == 'missing slot':
                 return None
+            if waits and fault == 'changed successor':
+                return save
+            if waits and fault == 'returned form':
+                return form
             if fault == 'stuck' or fault in ('idle delay', 'busy delay') and not waits:
                 return form
             return replacement
@@ -2048,7 +2056,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
         app.key.side_effect = press
         positive = fault in ('prompt', 'idle delay', 'busy delay', 'replacement while busy',
-                             'aggregate text', 'object marker')
+                             'aggregate text', 'object marker', 'visibility delay')
+        slot_faults = {
+            'busy before': 'state-before-return', 'hidden note': 'state-after-return',
+            'hidden owner': 'state-after-return', 'defunct replacement': 'state-after-return',
+            'renewed busy': 'state-after-return', 'invisible': 'deadline',
+            'changed successor': 'owner', 'returned form': 'owner',
+        }
 
         def activate():
             binding = driver.note_save_route(rows, panel, current, driver.NOTE)
@@ -2060,18 +2074,19 @@ class CompanyDraftWindowTests(unittest.TestCase):
             if positive:
                 self.assertEqual(driver.note_step('save', activate), (replacement, form_path))
             else:
-                reason = (f'^company-draft-private-note-save-slot-{route_faults[fault]}$' if fault in route_faults
+                known = route_faults | slot_faults
+                reason = (f'^company-draft-private-note-save-slot-{known[fault]}$' if fault in known
                           else r'^company-draft-private-note-save-[a-z-]+$')
                 with self.assertRaisesRegex(CheckFailure, reason) as error:
                     driver.note_step('save', activate)
                 self.assertIn(str(error.exception), driver.NOTE_REFUSALS)
-        before_input = fault in route_faults or fault in ('lost focus', 'changed before Return')
+        before_input = fault in route_faults or fault in ('lost focus', 'changed before Return', 'busy before')
         self.assertEqual(keys, [] if before_input else ['Return'])
         if positive:
-            self.assertEqual(bool(waits), fault in ('idle delay', 'busy delay', 'replacement while busy'))
+            self.assertEqual(bool(waits), fault in ('idle delay', 'busy delay', 'replacement while busy', 'visibility delay'))
         if fault == 'read error':
             self.assertEqual(len(after_save_slot_reads), 1)
-        if fault == 'stuck':
+        if fault in ('stuck', 'invisible'):
             self.assertEqual(now[0], 115)
 
     def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
