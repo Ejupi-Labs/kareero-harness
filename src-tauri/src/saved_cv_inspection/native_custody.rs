@@ -1342,6 +1342,51 @@ mod tests {
     }
 
     #[test]
+    fn cold_claim_keeps_the_exact_completed_reservation_without_a_new_attempt() {
+        use super::bound_publication::{Completion, advance, complete, recorded_reservation};
+
+        let (_temp, mut db, profile, original) = first_publication_ledger();
+        let proof = Completion {
+            witness: 11u64,
+            snapshot: 12u64,
+            reservation_digest: sha256(&serde_json::to_vec(&original).unwrap()),
+            snapshot_digest: "d".repeat(64),
+        };
+        let tx = db.transaction().unwrap();
+        advance(&tx, profile.generation, &original, ReservationPhase::Unpublished).unwrap();
+        advance(&tx, profile.generation, &original, ReservationPhase::PublicationFenced).unwrap();
+        complete(&tx, profile.generation, &original, &proof).unwrap();
+        tx.commit().unwrap();
+        let (phase, completed, digest) = publication_row(&db);
+        let id = Uuid::new_v4();
+        let claimed = format!(
+            r#"{},"launchClaim":{{"id":"{id}","completionDigest":"{digest}","configuration":"{}","witness":13}}}}"#,
+            completed.strip_suffix('}').unwrap(),
+            original.requested_configuration,
+        );
+        let install = |payload: &str| {
+            assert_eq!(db.execute(
+                "UPDATE inspection_reservations SET payload=?1,digest=?2 WHERE ordinal=1",
+                params![payload, sha256(payload.as_bytes())],
+            ).unwrap(), 1);
+        };
+        install(&claimed);
+        let operation = &original.request.operation_id;
+        assert_eq!(recorded_reservation(&db, operation).unwrap(), original);
+        assert_eq!(publication_row(&db), (phase, claimed.clone(), sha256(claimed.as_bytes())));
+        assert!(recorded_reservation(&db, "another-operation").is_err());
+        for malformed in [
+            claimed.replace(&digest, &"a".repeat(64)),
+            claimed.replace(&original.requested_configuration, &"e".repeat(64)),
+            claimed.replace(""witness":13", ""witness":11"),
+            claimed.replace(&id.to_string(), &Uuid::nil().to_string()),
+        ] {
+            install(&malformed);
+            assert!(recorded_reservation(&db, operation).is_err());
+        }
+    }
+
+    #[test]
     fn legacy_reservation_keeps_its_encoding_and_cannot_enter_the_bound_publication_path() {
         use super::bound_publication::advance;
 
