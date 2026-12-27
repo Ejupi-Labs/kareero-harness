@@ -48,11 +48,11 @@ class PackageComparison(unittest.TestCase):
         self.comparison_revision, self.comparison_tree = repository(self.comparison)
         self.output.mkdir()
         self.event = root / 'event.json'
-        self.event.write_text(json.dumps({'ref': 'feature/verify-a-listing-from-firefox-on-today'}), encoding='utf-8')
+        self.event.write_text(json.dumps({'ref': 'feature/confirm-the-earlier-goal-after-a-firefox-delivery'}), encoding='utf-8')
         self.env = {
             'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_EVENT_PATH': str(self.event),
             'GITHUB_SHA': self.comparison_revision, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
-            'GITHUB_REF': 'refs/heads/feature/verify-a-listing-from-firefox-on-today', 'GITHUB_RUN_ATTEMPT': '1',
+            'GITHUB_REF': 'refs/heads/feature/confirm-the-earlier-goal-after-a-firefox-delivery', 'GITHUB_RUN_ATTEMPT': '1',
         }
         self.enterContext(patch.dict(os.environ, self.env))
         self.enterContext(patch.object(package, 'PRODUCT_REVISION', self.product_revision))
@@ -111,6 +111,14 @@ class PackageComparison(unittest.TestCase):
         self.assertEqual(comparison['productRevision'], self.product_revision)
         self.assertEqual(comparison['productTree'], self.product_tree)
         self.assertEqual(comparison['packageSha256'], hashlib.sha256(original).hexdigest())
+
+    def test_prior_terminal_comparison_cannot_start_another_package(self):
+        prior = 'feature/verify-a-listing-from-firefox-on-today'
+        self.event.write_text(json.dumps({'ref': prior}), encoding='utf-8')
+        with patch.dict(os.environ, GITHUB_REF='refs/heads/' + prior), self.assertRaises(package.PackageFailure):
+            self.run_package()
+        self.loader.assert_not_called()
+        self.builder.assert_not_called()
 
     def test_refuses_wrong_or_dirty_inputs_before_loading_or_building(self):
         for fault in ('comparison revision', 'product tree', 'extra output', 'dirty product', 'dirty comparison'):

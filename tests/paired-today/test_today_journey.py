@@ -107,7 +107,12 @@ class TodayControls(unittest.TestCase):
 
 
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
-        for fault in (None, "wrapped", "capture", "duplicate-action", "manual-fact", "manual-action",
+        for fault in (None, "wrapped", "expandable", "mixed-closed-states",
+                      "missing-state", "contradictory-state", "closed-hidden", "closed-early-body",
+                      "closed-early-listing", "crossed-identities", "manual-replacement",
+                      "browser-replaced-during-manual", "manual-no-expansion", "manual-crossed-guidance",
+                      "browser-no-expansion", "browser-contradiction", "manual-replaced-during-browser",
+                      "capture", "duplicate-action", "manual-fact", "manual-action",
                       "duplicate-fact", "extra-article", "missing-article", "changed-branch",
                       "changed-focused-summary", "unproved-ancestry", "deep-wrapper",
                       "interactive-wrapper", "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
@@ -121,6 +126,22 @@ class TodayControls(unittest.TestCase):
                 rows = [row(journey.GOAL, "heading", path=(0, 0)),
                         row("", "details", path=(0, 1)), browser,
                         row("", "details", path=(0, 2)), manual]
+                if fault in ("expandable", "mixed-closed-states"):
+                    browser["states"] = ACTION | {"EXPANDABLE"}
+                    if fault == "expandable":
+                        manual["states"] = ACTION | {"EXPANDABLE"}
+                if fault == "missing-state":
+                    browser["states"] = set(ACTION)
+                if fault == "contradictory-state":
+                    browser["states"].add("EXPANDED")
+                if fault == "closed-hidden":
+                    browser["states"].discard("VISIBLE")
+                if fault == "crossed-identities":
+                    manual["native_button"] = browser["native_button"]
+                if fault == "closed-early-body":
+                    rows.append(row("Premature saved rows", "section", path=(0, 1, 1)))
+                if fault == "closed-early-listing":
+                    rows.append(row(journey.TITLE, "heading", path=(0, 3)))
                 dispatched = []
                 window = Mock()
                 window.client.return_value = (0, 0, 960, 700)
@@ -145,11 +166,22 @@ class TodayControls(unittest.TestCase):
                     self.assertEqual(key_name, "Return")
                     selected = next(candidate for candidate in (browser, manual) if "FOCUSED" in candidate["states"])
                     dispatched.append(selected["name"])
-                    selected["states"].remove("COLLAPSED")
-                    selected["states"].add("EXPANDED")
+                    selected["states"].discard("COLLAPSED")
+                    if not (selected is manual and fault == "manual-no-expansion"
+                            or selected is browser and fault == "browser-no-expansion"):
+                        selected["states"].add("EXPANDED")
+                    if selected is browser and fault == "browser-contradiction":
+                        selected["states"].add("COLLAPSED")
                     if selected is manual:
-                        rows.append(row(journey.MANUAL_BODY, "paragraph", path=(0, 2, 1)))
+                        if fault == "manual-replacement":
+                            manual["native_button"] = object()
+                        if fault == "browser-replaced-during-manual":
+                            browser["native_button"] = object()
+                        path = (0, 1, 1) if fault == "manual-crossed-guidance" else (0, 2, 1)
+                        rows.append(row(journey.MANUAL_BODY, "paragraph", path=path))
                     else:
+                        if fault == "manual-replaced-during-browser":
+                            manual["native_button"] = object()
                         article = (0, 1, 1)
                         if fault in ("wrapped", "deep-wrapper", "interactive-wrapper",
                                      "crossed-wrapper", "duplicate-wrapper-path", "under-summary"):
@@ -189,17 +221,33 @@ class TodayControls(unittest.TestCase):
                 window.wait.side_effect = wait
                 window.focus.side_effect = focus
                 window.key.side_effect = key
-                if fault in (None, "wrapped"):
+                expected = (2, None)
+                if fault in (None, "wrapped", "expandable", "mixed-closed-states"):
                     journey.reopen_original_listing(window, STAMP)
                     window.observe.assert_called_once()
                 else:
                     with self.assertRaises(CheckFailure) as raised:
                         journey.reopen_original_listing(window, STAMP)
-                    expected = "today-browser-shelf" if fault == "changed-focused-summary" else "today-linked-evidence"
-                    self.assertEqual(raised.exception.reason, expected)
+                    expected = {
+                        "missing-state": (0, "today-saved-shelves-browser-state"),
+                        "contradictory-state": (0, "today-saved-shelves-browser-state"),
+                        "closed-hidden": (0, "today-saved-shelves-browser-summary"),
+                        "closed-early-body": (0, "today-saved-shelves-early-content"),
+                        "closed-early-listing": (0, "today-saved-shelves-early-content"),
+                        "crossed-identities": (0, "today-saved-shelves-owner"),
+                        "manual-replacement": (1, "today-manual-shelf-owner"),
+                        "browser-replaced-during-manual": (1, "today-manual-shelf-owner"),
+                        "manual-no-expansion": (1, "today-manual-shelf-state"),
+                        "manual-crossed-guidance": (1, "today-manual-shelf-guidance"),
+                        "changed-focused-summary": (1, "today-browser-shelf"),
+                        "browser-no-expansion": (2, "today-linked-evidence-state"),
+                        "browser-contradiction": (2, "today-linked-evidence-state"),
+                        "manual-replaced-during-browser": (2, "today-linked-evidence-owner"),
+                        "changed-branch": (2, "today-linked-evidence-owner"),
+                    }.get(fault, (2, "today-linked-evidence"))
+                    self.assertEqual(raised.exception.reason, expected[1])
                     window.observe.assert_not_called()
-                expected = [journey.MANUAL_EMPTY, journey.ODOO_GROUP]
-                self.assertEqual(dispatched, expected[:1] if fault == "changed-focused-summary" else expected)
+                self.assertEqual(dispatched, [journey.MANUAL_EMPTY, journey.ODOO_GROUP][:expected[0]])
 
 
 class FourVisitControls(unittest.TestCase):
@@ -213,13 +261,14 @@ class FourVisitControls(unittest.TestCase):
 
         receipt = {}
         with self.assertRaises(CheckFailure) as raised:
-            with journey.preserve_failure(manager(), receipt):
+            with journey.preserve_failure(manager(), receipt, "fixture"):
                 raise CheckFailure("today-inbox")
         self.assertEqual(raised.exception.reason, "today-inbox")
-        self.assertEqual(receipt, {"cleanupIncomplete": True})
+        self.assertEqual(receipt, {"cleanupIncomplete": True, "cleanupOwners": ["fixture"]})
 
     def test_standalone_cleanup_refusal_is_marked_for_each_original_owner(self):
-        for reason in ("firefox-retirement", "firefox-fixture-cleanup", "firefox-pairing-cleanup"):
+        for owner, reason in (("browser", "firefox-retirement"), ("fixture", "firefox-fixture-cleanup"),
+                              ("pairing", "firefox-pairing-cleanup")):
             with self.subTest(reason=reason):
                 @contextmanager
                 def manager():
@@ -231,10 +280,26 @@ class FourVisitControls(unittest.TestCase):
                 custody = journey.retire_browser(browser) if reason == "firefox-retirement" else manager()
                 receipt = {}
                 with self.assertRaises(CheckFailure) as raised:
-                    with journey.preserve_failure(custody, receipt):
+                    with journey.preserve_failure(custody, receipt, owner):
                         pass
                 self.assertEqual(raised.exception.reason, reason)
-                self.assertEqual(receipt, {"cleanupIncomplete": True})
+                self.assertEqual(receipt, {"cleanupIncomplete": True, "cleanupOwners": [owner]})
+
+    def test_multiple_retirement_failures_keep_the_first_observation(self):
+        @contextmanager
+        def manager(reason):
+            try:
+                yield
+            finally:
+                raise CheckFailure(reason)
+
+        receipt = {"cleanupIncomplete": False, "cleanupOwners": []}
+        with self.assertRaises(CheckFailure) as raised:
+            with journey.preserve_failure(manager("firefox-fixture-cleanup"), receipt, "fixture"):
+                with journey.preserve_failure(manager("firefox-retirement"), receipt, "browser"):
+                    raise CheckFailure("today-saved-shelves")
+        self.assertEqual(raised.exception.reason, "today-saved-shelves")
+        self.assertEqual(receipt, {"cleanupIncomplete": True, "cleanupOwners": ["browser", "fixture"]})
 
     def test_setup_or_body_refusal_without_cleanup_failure_has_no_flag(self):
         for timing in ("setup", "body"):
@@ -247,7 +312,7 @@ class FourVisitControls(unittest.TestCase):
 
                 receipt = {}
                 with self.assertRaises(CheckFailure):
-                    with journey.preserve_failure(manager(), receipt):
+                    with journey.preserve_failure(manager(), receipt, "fixture"):
                         raise CheckFailure("today-inbox")
                 self.assertEqual(receipt, {})
 

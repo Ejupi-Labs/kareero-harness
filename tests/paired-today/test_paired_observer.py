@@ -10,7 +10,7 @@ import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import paired_observer as compare
 from comparison_package import PackageFailure, PRODUCT_REVISION, PRODUCT_TREE, BRANCH, REPOSITORY
@@ -117,7 +117,10 @@ class ComparisonControls(unittest.TestCase):
                 return check.checked_result({**receipt, **changes}, pins, status, firefox_assets=browser)
 
             self.assertEqual(verify(), receipt)
-            self.assertEqual(receipt["schema"], "paired-today-installed-v1")
+            self.assertEqual(receipt["schema"], "paired-today-installed-v2")
+            self.assertEqual(receipt["cleanupOwners"], [])
+            self.assertIsNone(verify(schema="paired-today-installed-v1"))
+            self.assertIsNone(verify(cleanupIncomplete=True, cleanupOwners=["desktop"]))
             self.assertIsNone(verify(cleanupIncomplete=True))
             self.assertIsNone(verify(status=97))
             self.assertIsNone(verify(viewports=receipt["viewports"][:-1]))
@@ -130,11 +133,46 @@ class ComparisonControls(unittest.TestCase):
                     self.assertIsNone(verify(observations=[s for s in check.FIREFOX_VISIT if s != missing]))
             prefix = list(check.FIREFOX_VISIT[:check.FIREFOX_VISIT.index("original-listing-reopened")])
             self.assertIsNotNone(verify(observations=prefix, outcome="FAIL", reason="today-linked-evidence",
-                                        cleanupIncomplete=True))
+                                        cleanupIncomplete=True, cleanupOwners=["desktop", "manager"]))
             self.assertIsNone(verify(observations=prefix, outcome="FAIL", reason="today-inbox-return"))
             self.assertIsNone(verify(observations=prefix, outcome="FAIL", reason="unbounded"))
             self.assertIsNone(verify(observations=prefix, outcome="FAIL", reason="today-linked-evidence",
                                      cleanupIncomplete=1))
+
+    def test_cleanup_owner_receipt_matches_its_exact_stage_and_failure(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (check, assets, _, __):
+            pins = {k: "5" * n for k, n in check.PIN_LENGTHS.items()}
+            browser = {**assets.REVIEWED, **dict.fromkeys(assets.RUNTIME_DIGESTS, "4" * 64),
+                       "firefoxVersion": "153.0", "firefoxBuildId": "20261222000000"}
+            receipt = check.new_receipt(pins, firefox_assets=browser)
+
+            def verify(stage, owners, *, incomplete=True, status=0):
+                observations = list(check.FIREFOX_VISIT[:check.FIREFOX_VISIT.index(stage) + 1])
+                views = [{"width": 960, "height": 700}] * int("first-window" in observations)
+                data = {**receipt, "outcome": "FAIL", "reason": "scope-retirement",
+                        "observations": observations, "viewports": views,
+                        "cleanupIncomplete": incomplete, "cleanupOwners": owners}
+                return check.checked_result(data, pins, status, firefox_assets=browser)
+
+            for stage, admitted, forbidden in (
+                ("first-window", ["desktop", "manager"], ["pairing", "browser", "fixture"]),
+                ("native-pairing-verified", ["manager", "pairing"], ["browser", "fixture"]),
+                ("fixture-ready", ["browser", "fixture", "pairing"], []),
+            ):
+                with self.subTest(stage=stage):
+                    self.assertIsNotNone(verify(stage, admitted))
+                    for owner in forbidden:
+                        self.assertIsNone(verify(stage, [owner]))
+            for owners, incomplete in (
+                ([], True), (["manager"], False), (["manager", "manager"], True),
+                (["manager", "unknown"], True), (["manager", True], True),
+                (("manager",), True), ({"manager"}, True), ("manager", True), (["manager"], 1),
+            ):
+                with self.subTest(owners=owners, incomplete=incomplete):
+                    self.assertIsNone(verify("fixture-ready", owners, incomplete=incomplete))
+            self.assertIsNone(verify("fixture-ready", ["manager"], status=1))
+            self.assertIsNone(verify("fixture-ready", ["manager"], status=False))
 
     def test_unknown_webkit_summary_requires_the_original_manual_label(self):
         compare.stage_sources(SOURCE, self.stage)
@@ -199,12 +237,49 @@ class ComparisonControls(unittest.TestCase):
                                             self.fail("unavailable desktop opened")
                             self.assertIs(result.exception, failed)
                             self.assertIs(owner.cleanup_incomplete, True)
+                            expected = "desktop" if place == "process" else "manager"
+                            self.assertEqual(set(owner.cleanup_owners), {expected})
             owner = manager()
             with (patch.object(desktop, "force_group", return_value=False),
                   self.assertRaises(check.CheckFailure) as result):
                 owner.__exit__(None, None, None)
             self.assertEqual(result.exception.reason, "scope-retirement")
             self.assertIs(owner.cleanup_incomplete, True)
+
+    def test_process_group_retirement_requires_positive_absence_within_original_budget(self):
+        compare.stage_sources(SOURCE, self.stage)
+        with imports(self.stage) as (_, __, desktop, ___):
+            pid = 45
+            for error, gone in ((None, False), (ProcessLookupError(), True)):
+                with patch.object(desktop.os, "killpg", side_effect=error) as probe:
+                    self.assertIs(desktop.group_gone(pid), gone)
+                    probe.assert_called_once_with(pid, 0)
+            with (patch.object(desktop.os, "killpg", side_effect=PermissionError()),
+                  self.assertRaises(PermissionError)):
+                desktop.group_gone(pid)
+
+            for retires in (True, False):
+                with self.subTest(retires=retires):
+                    now = [0.0]
+                    process = Mock(pid=pid)
+                    process.wait.return_value = 0
+
+                    def advance(seconds):
+                        self.assertGreater(seconds, 0)
+                        now[0] += seconds
+                        self.assertLessEqual(now[0], 6)
+
+                    def group_signal(owner, signal):
+                        self.assertEqual(owner, pid)
+                        if signal == 0 and retires and now[0] >= 0.1:
+                            raise ProcessLookupError
+
+                    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
+                    with (patch.object(desktop, "time", clock),
+                          patch.object(desktop.os, "killpg", side_effect=group_signal) as groups):
+                        self.assertIs(desktop.force_group(process), retires)
+                    self.assertTrue(any(call.args == (pid, 0) for call in groups.call_args_list))
+                    self.assertLessEqual(sum(call.kwargs["timeout"] for call in process.wait.call_args_list), 6)
 
     def test_projection_preserves_every_index_and_drops_incomplete_walks(self):
         compare.stage_sources(SOURCE, self.stage)
