@@ -1222,7 +1222,7 @@ class FirstWordCopyTreeControls(unittest.TestCase):
 
 
 class FirstReaderConfirmation(unittest.TestCase):
-    def visit(self, fault=None):
+    def visit(self, fault=None, *, structural=None):
         from contextlib import nullcontext
 
         packet = saved_cv_packet()
@@ -1236,7 +1236,7 @@ class FirstReaderConfirmation(unittest.TestCase):
         native = {}
         focus_event = 'object:state-changed:focused'
         registration_changes = ('register-focus', 'register-name', 'register-role',
-                                'register-identity', 'register-disabled')
+                                'register-identity', 'register-disabled', 'register-not-showing')
         ownership_cutoffs = {
             'return-ownership-timeout': 'packet',
             'tab-ownership-timeout': 'confirmation',
@@ -1317,6 +1317,8 @@ class FirstReaderConfirmation(unittest.TestCase):
         def arrival_api():
             if visibility and visibility[0] == 'setup':
                 change_visibility()
+            if structural in ('setup', 'all'):
+                native['document'].getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
             return api, pump, constants, type(None)
 
         def change_live_document(detail):
@@ -1371,11 +1373,19 @@ class FirstReaderConfirmation(unittest.TestCase):
                             action['id'] = 'another-native-button'
                         elif fault == 'register-disabled':
                             action['states'].discard('ENABLED')
+                        elif fault == 'register-not-showing':
+                            action['states'].discard('SHOWING')
                         project(changed)
 
                     queued.append(replace_during_drain)
                 if visibility and visibility[0] == 'dispatch':
                     queued.append(change_visibility)
+                if structural == 'dispatch':
+                    queued.append(lambda: setattr(native['document'].getState.return_value.contains,
+                                                  'side_effect', {'VISIBLE'}.__contains__))
+                elif structural == 'setup':
+                    queued.append(lambda: setattr(native['document'].getState.return_value.contains,
+                                                  'side_effect', {'VISIBLE', 'SHOWING'}.__contains__))
                 if fault and fault.startswith('document-before-'):
                     queued.append(lambda: change_live_document(fault.removeprefix('document-before-')))
                 return True
@@ -1449,10 +1459,16 @@ class FirstReaderConfirmation(unittest.TestCase):
                     source.get_parent.return_value = parent
                 if visibility and visibility[0] == 'event':
                     change_visibility()
+                if structural in ('event', 'all'):
+                    native['document'].getState.return_value.contains.side_effect = {'VISIBLE'}.__contains__
                 if fault and fault.startswith('document-after-'):
                     change_live_document(fault.removeprefix('document-after-'))
-                if fault in ('hidden', 'defunct'):
-                    states = {'FOCUSED'} if fault == 'hidden' else {'FOCUSED', 'VISIBLE', 'SHOWING', 'DEFUNCT'}
+                if fault in ('hidden', 'defunct', 'status-not-showing'):
+                    states = {'FOCUSED', 'VISIBLE'}
+                    if fault == 'hidden':
+                        states.discard('VISIBLE')
+                    elif fault == 'defunct':
+                        states.update(('SHOWING', 'DEFUNCT'))
                     source.getState.return_value.contains.side_effect = states.__contains__
 
                 def deliver_after_return():
@@ -1486,7 +1502,7 @@ class FirstReaderConfirmation(unittest.TestCase):
             'setup': 'setup', 'absent': 'event-timeout', 'stale': 'event-timeout',
             'timeout-and-teardown': 'event-timeout', 'unrelated': 'event-timeout',
             'owner': 'owner', 'document': 'document-ancestry-nested', 'hidden': 'event-timeout', 'defunct': 'event-timeout',
-            'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
+            'status-not-showing': 'event-timeout', 'wrong-status': 'evidence', 'read-timeout': 'read-timeout', 'teardown': 'teardown',
             'relations': 'read-relations', 'recheck': 'read-recheck', 'navigation': 'navigation-relations',
         }.get(fault)
         if fault and fault.startswith('document-'):
@@ -1577,22 +1593,24 @@ class FirstReaderConfirmation(unittest.TestCase):
             'details-tab', 'details-return', 'copy-return',
         )]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(log.count('details-return'), 1)
-        self.assertEqual(log.count('copy-return'), 1)
+        for step in ('register', 'deregister', 'reader-return', 'read-confirmation',
+                     'details-tab', 'details-return', 'copy-return'):
+            self.assertEqual(log.count(step), 1)
 
     def test_listener_precedes_the_one_reader_return_and_complete_confirmation(self):
         self.visit()
 
     def test_first_confirmation_refuses_without_replay_resampling_or_weakening(self):
         for fault in ('setup', 'absent', 'stale', 'timeout-and-teardown', 'unrelated', 'owner', 'document',
-                      'hidden', 'defunct', 'wrong-status', 'read-timeout', 'teardown',
+                      'hidden', 'defunct', 'status-not-showing', 'wrong-status', 'read-timeout', 'teardown',
                       'relations', 'recheck', 'navigation'):
             with self.subTest(fault=fault):
                 self.visit(fault)
 
 
     def test_listener_setup_cannot_leave_a_changed_reader_button_authorized(self):
-        for fault in ('register-focus', 'register-name', 'register-role', 'register-identity', 'register-disabled'):
+        for fault in ('register-focus', 'register-name', 'register-role', 'register-identity', 'register-disabled',
+                      'register-not-showing'):
             with self.subTest(fault=fault):
                 self.visit(fault)
 
@@ -1620,10 +1638,17 @@ class FirstReaderConfirmation(unittest.TestCase):
                 self.visit(fault)
 
 
+    def test_same_visible_structural_document_confirms_without_showing_at_each_boundary(self):
+        for boundary in ('setup', 'dispatch', 'event', 'all'):
+            with self.subTest(boundary=boundary):
+                self.visit(structural=boundary)
+
     def test_first_unavailable_native_surface_refuses_at_the_actual_listener_boundary(self):
         for boundary in ('setup', 'dispatch', 'event'):
             for surface in ('frame', 'document'):
                 for state in ('absent', 'defunct', 'not-visible', 'not-showing'):
+                    if surface == 'document' and state == 'not-showing':
+                        continue
                     fault = f'visibility-{boundary}-{surface}-{state}'
                     with self.subTest(fault=fault):
                         self.visit(fault)
