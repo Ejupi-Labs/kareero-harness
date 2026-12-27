@@ -3,7 +3,7 @@ import unittest
 import json
 import subprocess
 
-from visit import (FRAMES, PHASES, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
+from visit import (FRAMES, VERSION_STEPS, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
                    absent, activate, control_probe, enter_settings, exact, expression, result_context, result_probe, reveal_result, visit)
 
 
@@ -31,7 +31,7 @@ class RecordingWindow:
             state = self.focus_state
             if '!!active?.closest' in expression and 'if (false && owner' in expression:
                 state = 'traverse'
-            return {'state': state, 'identity': 19, 'owner': 17}
+            return {'state': state, 'identity': 19, 'owner': 17, 'selection': [None, 0, None, 0]}
         if 'resultId:originalResult' in expression:
             return {'state': 'ready', 'resultId': 31}
         if ' ? identify(' in expression:
@@ -47,7 +47,9 @@ class RecordingWindow:
         if label == self.stop:
             raise Refused(label)
 
-    def key(self, key):
+    def key(self, key, *, pinned=None):
+        if pinned is not None:
+            self.calls.append(pinned)
         self.keys.append(key)
 
     def phase(self, phase):
@@ -105,7 +107,12 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
                 ui = RecordingWindow()
                 self.assertEqual(visit(ui, changed, False, original), expected)
                 self.assertEqual(tuple(ui.frames), FRAMES)
-                self.assertEqual(tuple(ui.phases), PHASES)
+                self.assertEqual(tuple(ui.phases), (
+                    'today', 'agent-original',
+                    *(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS),
+                    'pending-handback', 'settings-first', 'returned-pending', 'current-reply',
+                    'earlier-reply', 'settings-second', 'second-return',
+                ))
                 releases = [call for call in ui.calls if 'window.choiceVisit.release' in call]
                 self.assertEqual(len(releases), 2)
                 self.assertIn('window.choiceVisit.releaseCurrent()', releases[0])
@@ -206,6 +213,49 @@ process.stdout.write(JSON.stringify(results));
         self.assertEqual(json.loads(outcome.stdout),
                          ['ready', 'settle-target-changed', 'settle-focus-lost', 'settle-session-changed'])
 
+
+    def test_saved_control_distinguishes_top_bottom_horizontal_and_hit_refusals(self):
+        probe = control_probe('target', 'true', identity=4, focused_only=True, exact_edges=True)
+        stub = """
+let box, obscured = false;
+const root = {scrollWidth:600};
+const target = {isConnected:true, disabled:false, closest:() => null, getAttribute:() => null,
+  getClientRects:() => [box], getBoundingClientRect:() => box, contains:e => e === target};
+const document = {querySelector:() => ({contains:() => true}), activeElement:target, body:{},
+  scrollingElement:root, hasFocus:() => true, elementFromPoint:() => obscured ? {} : target};
+const window = {choiceVisit:{inspect:() => ({failed:false})}, choiceNodes:() => 4};
+const getComputedStyle = () => ({visibility:'visible',display:'block'});
+const innerWidth=600, innerHeight=480, scrollX=0, scrollY=0;
+const observe=() => EXPRESSION;
+const results = [];
+for (const [left, top, right, bottom] of [[10,-1,90,35],[10,450,90,490],[-1,20,90,49],
+                                          [10,-1,90,490],[10,20,90,49]]) {
+  box = {left,top,right,bottom,width:right-left,height:bottom-top};
+  results.push(observe().state);
+}
+obscured = true; results.push(observe().state);
+root.scrollWidth = 601; results.push(observe().state);
+process.stdout.write(JSON.stringify(results));
+""".replace('EXPRESSION', probe)
+        outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(outcome.stdout), [
+            'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge', 'settle-vertical-edges',
+            'ready', 'settle-obscured-center', 'settle-page-overflow',
+        ])
+
+    def test_second_saved_choice_refusal_occurs_before_any_rescue_or_frame(self):
+        class Clipped(RecordingWindow):
+            def settle(self, expression, **kwargs):
+                if 'Open saved version 2' in expression:
+                    raise Refused('settle-bottom-edge')
+                return super().settle(expression, **kwargs)
+
+        ui = Clipped()
+        with self.assertRaisesRegex(Refused, '^settle-bottom-edge$'):
+            visit(ui, True, False, False)
+        self.assertEqual(ui.phases[-1], 'version-two-choose')
+        self.assertNotIn('version-two', ui.frames)
+        self.assertEqual(ui.keys, ['Return'] * 6)
 
     def test_replaced_result_before_stable_geometry_sends_no_arrow_or_result_capture(self):
         class ReplacedResult(RecordingWindow):

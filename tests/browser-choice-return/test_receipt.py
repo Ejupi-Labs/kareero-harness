@@ -118,6 +118,23 @@ class ReceiptTests(unittest.TestCase):
             status.write_bytes(data)
             self.assertEqual(stop_label(self.directory), 'unconfirmed')
 
+    def test_new_refusal_categories_are_bound_to_actual_visit_phases(self):
+        for phase, reason in (
+            ('version-two-choose', 'settle-bottom-edge'),
+            ('version-one-read-letter', 'settle-page-overflow'),
+            ('settings-first', 'pointer-focus'),
+            ('earlier-reply', 'settle-arrow-stopped'),
+            ('earlier-reply', 'snapshot-viewport-changed'),
+        ):
+            with self.subTest(phase=phase, reason=reason):
+                self.status(phase, reason)
+                self.assertEqual(stop_label(self.directory), f'{phase}-{reason}')
+                self.refuse()
+                self.status('today', reason)
+                self.assertEqual(stop_label(self.directory), 'unconfirmed')
+        self.status('version-two', 'settle-hidden-edge')
+        self.assertEqual(stop_label(self.directory), 'version-two-settle-hidden-edge')
+
 
 class ViewerStopTests(unittest.TestCase):
     def test_closed_viewer_status_and_exit_pair(self):

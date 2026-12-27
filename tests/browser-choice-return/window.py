@@ -37,13 +37,44 @@ REASONS = (
     'settle-session-changed', 'settle-tab-exhausted', 'settle-hidden-edge', 'settle-obscured-center',
     'settle-result-changed', 'settle-result-unreachable', 'settle-viewport-changed', 'settle-frame-state',
     'snapshot-image', 'pointer-gesture',
+    'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge', 'settle-vertical-edges',
+    'settle-page-overflow', 'settle-arrow-stopped', 'settle-scroll-reversed', 'settle-scroll-overshoot',
+    'snapshot-viewport-changed', 'pointer-arm', 'pointer-target-changed', 'pointer-sequence',
+    'pointer-focus', 'pointer-incomplete', 'pointer-extra-activation',
 )
+REASON_PHASES = {
+    **{reason: journey.VERSION_PHASES for reason in (
+        'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge', 'settle-vertical-edges',
+        'settle-page-overflow',
+    )},
+    **{reason: ('earlier-reply',) for reason in (
+        'settle-arrow-stopped', 'settle-scroll-reversed', 'settle-scroll-overshoot',
+    )},
+    'snapshot-viewport-changed': (
+        'agent-original', 'returned-pending', 'earlier-reply', 'second-return',
+        'version-one-frame', 'version-two-frame',
+    ),
+    **{reason: ('settings-first', 'settings-second') for reason in (
+        'pointer-arm', 'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
+        'pointer-incomplete', 'pointer-extra-activation',
+    )},
+}
 INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Up', 'Down')
-PENDING_LAYOUT = ('settle-hidden-edge', 'settle-obscured-center', 'settle-viewport-changed')
+PENDING_LAYOUT = (
+    'settle-hidden-edge', 'settle-obscured-center', 'settle-viewport-changed',
+    'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge', 'settle-vertical-edges',
+)
 NODE_IDENTITIES = """
 (() => {
   const identities = new Map();
-  let next = 0;
+  let next = 0, displayFrame = 0, scheduled = false;
+  Object.defineProperty(window, 'choiceFrame', { value() {
+    if (!scheduled) {
+      scheduled = true;
+      requestAnimationFrame(() => { ++displayFrame; scheduled = false; });
+    }
+    return displayFrame;
+  }});
   Object.defineProperty(window, 'choiceNodes', { value(node) {
     if (!(node instanceof Node) || !node.isConnected) return null;
     if (!identities.has(node)) {
@@ -70,42 +101,76 @@ POINTER_WORLD = 'settings-activation-observer'
 ARM_POINTER = """
 (() => {
   const name = '__finishSettingsObservation';
-  const matches = [...document.querySelectorAll('header .workspace-nav button[data-focus="nav-settings"]')]
+  const selector = 'header .workspace-nav button[data-focus="nav-settings"]';
+  const targets = () => [...document.querySelectorAll(selector)]
     .filter(button => button.isConnected && button.textContent.trim() === 'Settings'
       && !button.closest('[hidden], [inert], [aria-hidden="true"]'));
-  if (name in window || matches.length !== 1 || !document.hasFocus()) return false;
-  const target = matches[0], owner = document.activeElement;
-  if (!owner || target.disabled || target.contains(document.activeElement)) return false;
+  const matches = targets();
+  const owner = document.activeElement;
+  const selection = () => {
+    const s = document.getSelection();
+    return s && s.isCollapsed ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null;
+  };
+  if (name in window || matches.length !== 1 || !document.hasFocus()
+      || !owner?.closest('#main-content .agent-session')) return false;
+  const target = matches[0], savedSelection = selection();
+  if (target.disabled || target.contains(owner) || !savedSelection) return false;
+  const bounds = target.getBoundingClientRect();
+  const x = Math.floor((bounds.left + bounds.right) / 2);
+  const y = Math.floor((bounds.top + bounds.bottom) / 2);
+  const sameHit = () => {
+    const current = targets(), box = target.getBoundingClientRect();
+    return current.length === 1 && current[0] === target && !target.disabled
+      && box.left === bounds.left && box.top === bounds.top
+      && box.right === bounds.right && box.bottom === bounds.bottom
+      && target.contains(document.elementFromPoint(x, y));
+  };
+  if (!sameHit()) return false;
   const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
-  const events = [...sequence, 'focus', 'focusin'];
-  let position = 0, invalid = false, consumed = false;
-  function detach() {
-    for (const kind of events) window.removeEventListener(kind, observe, true);
-  }
+  const events = [...sequence, 'pointercancel', 'dblclick', 'auxclick', 'focus', 'focusin', 'blur'];
+  let position = 0, failure = null, blurred = false;
+  const fail = reason => { failure ??= reason; };
   function observe(event) {
-    if (event.type === 'focus' || event.type === 'focusin') {
-      if (event.target === target) invalid = true;
+    const kind = event.type;
+    const active = document.activeElement;
+    if (kind === 'focus' || kind === 'focusin' || kind === 'blur') {
+      if (event.target === target || !document.hasFocus()) fail('pointer-focus');
+      if (position === sequence.length) return;
+      if (kind === 'blur' && event.isTrusted && event.target === owner
+          && (position === 1 || position === 2) && !blurred
+          && (active === owner || active === document.body)) {
+        blurred = true;
+        return;
+      }
+      if (!(blurred && event.isTrusted && event.target === document.body
+            && (position === 1 || position === 2))) fail('pointer-focus');
       return;
     }
-    if (!event.isTrusted || !target.isConnected || !target.contains(event.target) ||
-        target.contains(document.activeElement) || document.activeElement !== owner || !document.hasFocus() ||
-        event.type !== sequence[position] || event.button !== 0 ||
-        (event.type === 'click' && event.detail !== 1)) invalid = true;
-    position++;
-    if (event.type === 'click') detach();
+    if (position === sequence.length) { fail('pointer-extra-activation'); return; }
+    if (!sameHit() || !target.contains(event.target) || event.clientX !== x || event.clientY !== y)
+      fail('pointer-target-changed');
+    const chosen = selection();
+    if (!document.hasFocus() || !owner.isConnected
+        || active !== (position === 0 || !blurred ? owner : document.body)
+        || !chosen || !chosen.every((part, i) => part === savedSelection[i]))
+      fail('pointer-focus');
+    if (!event.isTrusted || kind !== sequence[position] || event.button !== 0
+        || ((kind === 'pointerdown' || kind === 'pointerup') && (event.pointerType !== 'mouse' || !event.isPrimary))
+        || (kind === 'click' && event.detail !== 1)) fail('pointer-sequence');
+    if (!failure) position++;
   }
   for (const kind of events) window.addEventListener(kind, observe, {capture: true, passive: true});
   window[name] = function finish() {
-    detach();
+    for (const kind of events) window.removeEventListener(kind, observe, true);
     delete window[name];
-    const valid = !consumed && !invalid && position === sequence.length;
-    consumed = true;
-    return valid;
+    if (failure) return failure;
+    if (!document.hasFocus() || target.contains(document.activeElement)) return 'pointer-focus';
+    return position === sequence.length ? 'complete' : 'pointer-incomplete';
   };
   return true;
 })()
 """
-FINISH_POINTER = 'window.__finishSettingsObservation?.() === true'
+FINISH_POINTER = 'window.__finishSettingsObservation?.() ?? "pointer-incomplete"'
 
 
 class Refused(Exception):
@@ -573,9 +638,14 @@ class Window:
     def wait(self, expression, label):
         return self.until(lambda: self.read(expression) is True, label, 7)
 
-    def key(self, key):
+    def key(self, key, *, pinned=None):
         require(key in INPUTS and self.keys + self.pointers < MAX_INPUT, 'input')
         self.owner()
+        if pinned is not None:
+            current = self.read(pinned)
+            require(type(current) is dict and type(current.get('state')) is str, 'settle-target-changed')
+            state = current['state']
+            require(state == 'ready', state if state in REASONS else 'settle-target-changed')
         self.xdo('key', key, reason='input')
         self.keys += 1
         self.owner()
@@ -583,26 +653,46 @@ class Window:
     def settle(self, expression, *, after=None, direction=None):
         return self.settle_observations(lambda: self.read(expression), after=after, direction=direction)
 
-    def settle_observations(self, observe, *, after=None, direction=None):
+    def settle_observations(self, observe, *, after=None, direction=None, distinct_frames=False,
+                            reached_scroll=None):
         deadline = min(self.deadline, time.monotonic() + 7)
         previous = None
-        reason = 'settle-viewport-changed'
+        previous_frame = None
+        position = reached_scroll
+        reason = 'settle-arrow-stopped' if after is not None else 'settle-viewport-changed'
         while time.monotonic() < deadline:
             value = observe()
             require(type(value) is dict and type(value.get('state')) is str, 'settle-target-changed')
             state = value['state']
+            frame = None
+            if distinct_frames:
+                frame = value.get('displayFrame')
+                require(type(frame) is int and frame >= 0
+                        and (previous_frame is None or frame >= previous_frame),
+                        'settle-viewport-changed')
+                value = {key: fact for key, fact in value.items() if key != 'displayFrame'}
             if state != 'ready':
                 if after is not None and state == 'settle-hidden-edge':
                     raise Refused(state)
                 require(state in PENDING_LAYOUT, state if state in REASONS else 'unexpected')
                 previous, reason = None, state
-            elif after is not None and not arrow_progress(after, value, direction):
-                previous, reason = None, 'settle-viewport-changed'
-            elif value == previous:
-                require(time.monotonic() < deadline, 'settle-viewport-changed')
-                return value
             else:
-                previous, reason = value, 'settle-viewport-changed'
+                geometry = value.get('details', value)
+                progressed = after is None or arrow_progress(after, geometry, direction)
+                if after is not None and progressed:
+                    scroll = geometry['viewport'][3]
+                    require(position is None or (scroll >= position if direction == 'Down' else scroll <= position),
+                            'settle-scroll-reversed')
+                    position = scroll
+                if not progressed:
+                    require(position is None, 'settle-scroll-reversed')
+                    previous, reason = None, 'settle-arrow-stopped'
+                elif value == previous and (not distinct_frames or frame > previous_frame):
+                    require(time.monotonic() < deadline, 'settle-viewport-changed')
+                    return value
+                elif value != previous:
+                    previous, reason = value, 'settle-viewport-changed'
+            previous_frame = frame
             self.pump()
             remaining = deadline - time.monotonic()
             if remaining > 0:
@@ -620,29 +710,43 @@ class Window:
         })()""" % expression
         def check_pinned():
             current = self.read(pinned)
-            require(type(current) is dict and type(current.get('state')) is str, 'settle-target-changed')
+            require(type(current) is dict and type(current.get('state')) is str, 'pointer-target-changed')
             state = current['state']
-            require(state == 'ready', state if state in REASONS else 'unexpected')
-            require(current == before, 'settle-viewport-changed')
+            require(state == 'ready', 'pointer-focus' if state == 'settle-focus-lost' else 'pointer-target-changed')
+            require(current == before, 'pointer-target-changed')
 
         check_pinned()
         point = self.read(point_probe)
-        require(valid_point(point, self.width, self.height), 'pointer-settings-target')
+        require(valid_point(point, self.width, self.height), 'pointer-target-changed')
         origin = self.surface.get_window().get_origin()
         require(len(origin) == 3 and origin[0], 'ownership')
         self.xdo('mousemove', str(origin[1] + point[0]), str(origin[2] + point[1]), reason='input')
-        require(self.settle(pinned) == before and self.read(point_probe) == point, 'settle-viewport-changed')
-        require(self.read(ARM_POINTER, POINTER_WORLD) is True, 'pointer-gesture')
+        try:
+            settled = self.settle(pinned)
+        except Refused as failure:
+            reason = str(failure)
+            if reason == 'settle-focus-lost':
+                raise Refused('pointer-focus') from None
+            if reason in ('settle-target-changed', 'settle-target-missing', 'settle-target-disabled',
+                          'settle-viewport-changed', 'settle-hidden-edge', 'settle-obscured-center'):
+                raise Refused('pointer-target-changed') from None
+            raise
+        require(settled == before and self.read(point_probe) == point, 'pointer-target-changed')
+        require(self.read(ARM_POINTER, POINTER_WORLD) is True, 'pointer-arm')
         check_pinned()
-        require(self.read(point_probe) == point, 'settle-viewport-changed')
+        require(self.read(point_probe) == point, 'pointer-target-changed')
         self.owner()
         require(self.surface.get_window().get_origin() == origin, 'ownership')
-        self.xdo('click', '1', reason='input')
+        self.xdo('click', '1', reason='pointer-incomplete')
         self.pointers += 1
         self.owner()
-        require(self.read(FINISH_POINTER, POINTER_WORLD) is True, 'pointer-gesture')
+        result = self.read(FINISH_POINTER, POINTER_WORLD)
+        require(result == 'complete', result if result in (
+            'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
+            'pointer-incomplete', 'pointer-extra-activation',
+        ) else 'pointer-incomplete')
 
-    def frame_facts(self, predicate, layout):
+    def frame_facts(self, predicate, layout, *, version_frame=False):
         self.owner()
         xid = str(self.surface.get_window().get_xid())
         require(self.xdo('getwindowpid', xid, reason='ownership') == f'{os.getpid()}\n'.encode('ascii'),
@@ -654,41 +758,55 @@ class Window:
                 and self.view.get_zoom_level() == self.zoom / 100
                 and self.gtk.Settings.get_default().get_property('gtk-application-prefer-dark-theme') is self.dark,
                 'ownership')
+        frame_edge = journey.expression('controlEdge(active)') if version_frame else 'null'
         observed = self.read('(() => { const facts = (() => {' + FOCUS_FACTS + '})();'
                              'const active = document.activeElement, rect = active?.getBoundingClientRect();'
                              'const edges = rect ? [rect.left, rect.top, rect.right, rect.bottom, scrollX, scrollY] : null;'
                              'return [facts, window.choiceNodes(active), (' + predicate + '), edges, ('
-                             + (layout or 'null') + ')]; })()')
-        require(type(observed) is list and len(observed) == 5, 'settle-frame-state')
-        facts, identity, precise, edges, details = observed
+                             + (layout or 'null') + '), window.choiceFrame(), (' + frame_edge + ')]; })()')
+        require(type(observed) is list and len(observed) == 7, 'settle-frame-state')
+        facts, identity, precise, edges, details, display_frame, classified_edge = observed
+        require(type(display_frame) is int and display_frame >= 0, 'settle-frame-state')
         require(facts is not None and type(identity) is int and identity > 0, 'settle-focus-lost')
-        if not facts['focusWithin']:
-            return {'state': 'settle-hidden-edge', 'identity': identity}
-        if not facts['focusUnobscured']:
-            return {'state': 'settle-obscured-center', 'identity': identity}
         if layout is not None:
             require(type(details) is dict and type(details.get('state')) is str, 'settle-frame-state')
             kind = details['state']
             if kind != 'ready':
                 require(kind in PENDING_LAYOUT, kind if kind in REASONS else 'settle-frame-state')
-                return {'state': kind, 'identity': identity}
-            require(details.get('arrow') is None, 'settle-hidden-edge')
+                return {'state': kind, 'identity': identity, 'displayFrame': display_frame}
+            if details.get('arrow') is not None:
+                # The earlier stable result must not fall out of view after the
+                # same bounded arrow is dispatched. Do not send a rescue key.
+                raise Refused('settle-scroll-overshoot')
+        if version_frame and classified_edge != 'ready':
+            require(classified_edge in PENDING_LAYOUT or classified_edge == 'settle-page-overflow',
+                    'settle-frame-state')
+            return {'state': classified_edge, 'identity': identity, 'displayFrame': display_frame}
+        if not facts['focusWithin']:
+            return {'state': 'settle-hidden-edge', 'identity': identity, 'displayFrame': display_frame}
+        if not facts['focusUnobscured']:
+            return {'state': 'settle-obscured-center', 'identity': identity, 'displayFrame': display_frame}
         require(precise is True and valid_frame(facts, self.width, self.height, self.dark), 'settle-frame-state')
-        return {'state': 'ready', 'identity': identity, 'facts': facts, 'edges': edges, 'details': details}
+        return {'state': 'ready', 'identity': identity, 'facts': facts, 'edges': edges,
+                'details': details, 'displayFrame': display_frame}
 
     def frame(self, name, predicate, *, layout=None):
         from frames import clean, MAX_FILE
         require(len(self.frames) < len(journey.FRAMES) and name == journey.FRAMES[len(self.frames)], 'snapshot')
         identity = None
+        probe, movement, reached = layout if layout is not None else (None, None, None)
+        after, direction = movement if movement is not None else (None, None)
+        reached_scroll = reached['viewport'][3] if movement is not None else None
 
         def observe():
             nonlocal identity
-            value = self.frame_facts(predicate, layout)
+            value = self.frame_facts(predicate, probe, version_frame=name in ('version-one', 'version-two'))
             require(identity in (None, value['identity']), 'settle-target-changed')
             identity = value['identity']
             return value
 
-        before = self.settle_observations(observe)
+        before = self.settle_observations(observe, after=after, direction=direction,
+                                          distinct_frames=True, reached_scroll=reached_scroll)
         wk = self.webkit
         surface = self.async_result(
             lambda cancel, done: self.view.get_snapshot(wk.SnapshotRegion.VISIBLE, wk.SnapshotOptions.NONE,
@@ -696,7 +814,9 @@ class Window:
             lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot-image')
         require(surface is not None and surface.get_width() == self.width and surface.get_height() == self.height,
                 'snapshot-image')
-        require(observe() == before, 'settle-viewport-changed')
+        final = observe()
+        final.pop('displayFrame')
+        require(final == before, 'snapshot-viewport-changed')
         out = io.BytesIO()
         try:
             surface.write_to_png(out)
@@ -726,7 +846,8 @@ def arrow_progress(before, after, direction):
     if change == 0:
         require(before == after, 'settle-viewport-changed')
         return False
-    require(0 < abs(change) <= 64 and (change > 0) == (direction == 'Down'), 'settle-viewport-changed')
+    require((change > 0) == (direction == 'Down'), 'settle-scroll-reversed')
+    require(abs(change) <= 64, 'settle-scroll-overshoot')
     for key in ('box', 'resultBox'):
         old, new = before.get(key), after.get(key)
         require(type(old) is list and type(new) is list and len(old) == len(new) == 4

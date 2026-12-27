@@ -92,7 +92,8 @@ def status(root):
     phase, reason = value['phase'], value['reason']
     insist(type(phase) is str and phase in window.PHASES
            and type(reason) is str and reason in window.REASONS
-           and (phase == 'finished') == (reason == 'success'))
+           and (phase == 'finished') == (reason == 'success')
+           and (reason not in window.REASON_PHASES or phase in window.REASON_PHASES[reason]))
     return phase, reason
 
 

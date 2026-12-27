@@ -37,10 +37,11 @@ class WindowProtocolTests(unittest.TestCase):
         # listener table for each inert sequence, including two successful uses.
         stub = """
 const assert = require('node:assert/strict');
-function check(fault) {
+function check(fault, expected) {
   const handlers = new Map(), button = {
     isConnected:true, disabled:false, textContent:'Settings', closest:() => null,
-    contains:e => e === button
+    contains:e => e === button,
+    getBoundingClientRect:() => ({left:10,top:10,right:30,bottom:30})
   };
   const window = {
     addEventListener(name, callback, options) {
@@ -53,28 +54,58 @@ function check(fault) {
       handlers.delete(name);
     }
   };
-  const document = { hasFocus:() => true, querySelectorAll:() => [button], activeElement:{} };
+  const owner = {isConnected:true, closest:() => owner}, body = {};
+  const anchor = {};
+  let here = true, selection = anchor, target = button;
+  const document = { hasFocus:() => here, querySelectorAll:() => [target], activeElement:owner,
+    getSelection:() => ({isCollapsed:true,anchorNode:selection,anchorOffset:0,focusNode:selection,focusOffset:0}),
+    elementFromPoint:() => target, body };
   const arm = () => (ARM);
   const finish = () => (FINISH);
   for (let visit = 0; visit < 2; visit++) {
+    target = button; document.activeElement = owner; here = true; selection = anchor;
     assert.equal(arm(), true);
     assert.equal(arm(), false);
+    const send = type => handlers.get(type)({type, target:fault === 'other' ? {} : button,
+      isTrusted:fault !== 'synthetic', pointerType:'mouse', isPrimary:true,
+      button:0, detail:1, clientX:20, clientY:20});
+    const blur = actual => {
+      document.activeElement = actual;
+      handlers.get('blur')({type:'blur', target:owner, isTrusted:true});
+    };
+    if (fault === 'early-blur') blur(body);
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-      if (type === 'pointerup' && fault === 'focus') {
-        document.activeElement = button;
-        handlers.get('focus')({type:'focus',target:button});
-        document.activeElement = {};
+      if (type === 'pointerup') {
+        if (fault === 'body-blur') blur(body);
+        if (fault === 'focus') {
+          document.activeElement = button;
+          handlers.get('focus')({type:'focus',target:button,isTrusted:true});
+        }
+        if (fault === 'peer-focus') {
+          document.activeElement = {};
+          handlers.get('focusin')({type:'focusin',target:document.activeElement,isTrusted:true});
+        }
+        if (fault === 'new-document') here = false;
+        if (fault === 'selection') selection = {};
+        if (fault === 'replacement') target = {...button};
       }
       if (type === 'mousedown' && fault === 'missed') continue;
-      handlers.get(type)({type, target:fault === 'other' ? {} : button, isTrusted:fault !== 'synthetic',
-                          button:0, detail:1});
+      if (type === 'click' && fault === 'incomplete') break;
+      send(type);
     }
-    assert.equal(finish(), fault === 'none');
-    assert.equal(finish(), false);
+    if (fault === 'extra') send('click');
+    assert.equal(finish(), expected);
+    assert.equal(finish(), 'pointer-incomplete');
     assert.equal(handlers.size, 0);
   }
 }
-for (const fault of ['none', 'focus', 'missed', 'synthetic', 'other']) check(fault);
+for (const [fault, expected] of [
+  ['none','complete'], ['body-blur','complete'], ['early-blur','pointer-focus'],
+  ['focus','pointer-focus'], ['peer-focus','pointer-focus'], ['new-document','pointer-focus'],
+  ['selection','pointer-focus'], ['missed','pointer-sequence'], ['synthetic','pointer-sequence'],
+  ['other','pointer-target-changed'], ['replacement','pointer-target-changed'],
+  ['incomplete','pointer-incomplete'], ['extra','pointer-extra-activation']
+]) check(fault, expected);
 """
         source = stub.replace('(ARM)', '(' + ARM_POINTER + ')').replace('(FINISH)', '(' + FINISH_POINTER + ')')
         subprocess.run(['node', '-'], input=source, text=True, capture_output=True, check=True, timeout=5)
@@ -305,12 +336,73 @@ class ScrollSettlementTests(unittest.TestCase):
                 'resultBox': [40, 400, 500, 490]}
         self.assertTrue(arrow_progress(start, good, 'Down'))
         self.assertFalse(arrow_progress(start, start, 'Down'))
-        for data, direction in ((good, 'Up'), ({**good, 'viewport': [600, 480, 1, 50]}, 'Down'),
-                                ({**good, 'viewport': [600, 480, 0, 100]}, 'Down'),
-                                ({**good, 'resultBox': [42, 400, 500, 490]}, 'Down')):
+        for data, direction, reason in (
+            (good, 'Up', 'settle-scroll-reversed'),
+            ({**good, 'viewport': [600, 480, 1, 50]}, 'Down', 'settle-viewport-changed'),
+            ({**good, 'viewport': [600, 480, 0, 100]}, 'Down', 'settle-scroll-overshoot'),
+            ({**good, 'resultBox': [42, 400, 500, 490]}, 'Down', 'settle-viewport-changed'),
+        ):
             with self.subTest(data=data, direction=direction), self.assertRaisesRegex(
-                    Refused, '^settle-viewport-changed$'):
+                    Refused, '^' + reason + '$'):
                 arrow_progress(start, data, direction)
+
+    def test_still_geometry_requires_two_distinct_native_frames(self):
+        from unittest.mock import Mock, patch
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.deadline, viewer.pump = 8, Mock()
+        stable = {'state': 'ready', 'identity': 4, 'viewport': [600, 480, 0, 40]}
+        moved = dict(stable, viewport=[600, 480, 0, 50])
+        observations = Mock(side_effect=[
+            dict(stable, displayFrame=1), dict(stable, displayFrame=1),
+            dict(moved, displayFrame=2), dict(moved, displayFrame=3),
+        ])
+        with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+            self.assertEqual(viewer.settle_observations(observations, distinct_frames=True), moved)
+        self.assertEqual(observations.call_count, 4)
+
+    def test_motion_during_snapshot_refuses_without_a_second_image_or_output(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.deadline, viewer.pump, viewer.owner = 8, Mock(), Mock()
+        viewer.frames, viewer.width, viewer.height = [], 600, 480
+        viewer.output = Mock()
+        viewer.webkit = SimpleNamespace(SnapshotRegion=SimpleNamespace(VISIBLE=0),
+                                       SnapshotOptions=SimpleNamespace(NONE=0))
+        surface = Mock()
+        surface.get_width.return_value, surface.get_height.return_value = 600, 480
+        viewer.async_result = Mock(return_value=surface)
+        ready = {'state': 'ready', 'identity': 19, 'facts': {}, 'edges': [0, 0, 0, 0, 0, 40],
+                 'details': None}
+        viewer.frame_facts = Mock(side_effect=[
+            dict(ready, displayFrame=1), dict(ready, displayFrame=2),
+            dict(ready, displayFrame=3, edges=[0, 0, 0, 0, 0, 45]),
+        ])
+        with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+            with self.assertRaisesRegex(Refused, '^snapshot-viewport-changed$'):
+                viewer.frame('agent-original', 'true')
+        viewer.async_result.assert_called_once()
+        viewer.output.put.assert_not_called()
+        surface.write_to_png.assert_not_called()
+
+    def test_reversed_arrow_stops_even_before_crossing_its_original_position(self):
+        from unittest.mock import Mock, patch
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.deadline, viewer.pump = 8, Mock()
+        start = {'state': 'ready', 'viewport': [600, 480, 0, 10], 'box': [40, 100, 200, 150],
+                 'resultBox': [40, 440, 500, 530]}
+        moved = dict(start, viewport=[600, 480, 0, 50], box=[40, 60, 200, 110],
+                     resultBox=[40, 400, 500, 490])
+        reversed_position = dict(start, viewport=[600, 480, 0, 45], box=[40, 65, 200, 115],
+                                 resultBox=[40, 405, 500, 495])
+        observations = Mock(side_effect=[moved, reversed_position, moved])
+        with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+            with self.assertRaisesRegex(Refused, '^settle-scroll-reversed$'):
+                viewer.settle_observations(observations, after=start, direction='Down')
+        self.assertEqual(observations.call_count, 2)
 
     def test_exact_dom_identity_survives_reobservation_and_refuses_detached_nodes(self):
         from window import NODE_IDENTITIES

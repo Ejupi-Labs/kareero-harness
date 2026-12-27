@@ -12,8 +12,10 @@ MOTIVATIONS = {
 }
 WARNING = 'The previously selected Browser listing is no longer the current choice for this session.'
 FRAMES = ('agent-original', 'version-one', 'version-two', 'where-settings-returned', 'current-result', 'second-return')
+VERSION_STEPS = ('navigate', 'choose', 'read-cv', 'read-letter', 'frame')
+VERSION_PHASES = tuple(f'version-{number}-{step}' for number in ('one', 'two') for step in VERSION_STEPS)
 PHASES = ('today', 'agent-original', 'version-one', 'version-two', 'pending-handback', 'settings-first',
-          'returned-pending', 'current-reply', 'earlier-reply', 'settings-second', 'second-return')
+          'returned-pending', 'current-reply', 'earlier-reply', 'settings-second', 'second-return', *VERSION_PHASES)
 OUTCOMES = ('changed-refused', 'unchanged-selected', 'original-changed-selected', 'original-unchanged-selected')
 
 HELPERS = """
@@ -48,8 +50,26 @@ const geometry = e => {
 };
 const viewport = () => [innerWidth, innerHeight, scrollX, scrollY];
 const edge = e => !inView(e) ? 'settle-hidden-edge' : !unobscured(e) ? 'settle-obscured-center' : 'ready';
+const controlEdge = e => {
+  const box = e.getBoundingClientRect();
+  const root = document.scrollingElement;
+  if (root && (root.scrollWidth > innerWidth || scrollX !== 0)) return 'settle-page-overflow';
+  if (!(box.width > 0 && box.height > 0)) return 'settle-hidden-edge';
+  if (box.left < 0 || box.right > innerWidth) return 'settle-horizontal-edge';
+  if (box.top < 0 && box.bottom > innerHeight) return 'settle-vertical-edges';
+  if (box.top < 0) return 'settle-top-edge';
+  if (box.bottom > innerHeight) return 'settle-bottom-edge';
+  return unobscured(e) ? 'ready' : 'settle-obscured-center';
+};
 const active = document.activeElement;
 const ownedFocus = document.hasFocus() && (active === document.body || shown(active));
+const selectionProof = () => {
+  const selection = document.getSelection();
+  if (!selection || !selection.isCollapsed) return null;
+  const anchor = identify(selection.anchorNode), focus = identify(selection.focusNode);
+  if ((selection.anchorNode && anchor === null) || (selection.focusNode && focus === null)) return null;
+  return [anchor, selection.anchorOffset, focus, selection.focusOffset];
+};
 const peer = window.choiceVisit.inspect();
 """
 
@@ -88,7 +108,8 @@ def frame(ui, name, *conditions, layout=None):
     ui.frame(name, expression(both('!peer.failed', *conditions)), layout=layout)
 
 
-def control_probe(button, guard, *, identity=None, owner=None, focused_only=False):
+def control_probe(button, guard, *, identity=None, owner=None, focused_only=False, exact_edges=False,
+                  selection=False, held_selection=None):
     return expression(f"""(() => {{
       const button = {button};
       if (!({both('!peer.failed', guard)})) return {{state:'settle-session-changed'}};
@@ -100,10 +121,14 @@ def control_probe(button, guard, *, identity=None, owner=None, focused_only=Fals
       if (!ready(button)) return {{state:'settle-target-disabled'}};
       if ({str(owner is not None).lower()} && owner !== {json.dumps(owner)})
         return {{state:'settle-focus-lost'}};
+      const selection = {str(selection).lower()} ? selectionProof() : null;
+      if ({str(selection).lower()} && (selection === null
+          || ({str(held_selection is not None).lower()} && JSON.stringify(selection) !==
+             JSON.stringify({json.dumps(held_selection)})))) return {{state:'pointer-focus'}};
       const isFocused = focused(button);
       if ({str(focused_only).lower()} && !isFocused) return {{state:'settle-focus-lost'}};
-      return {{state: isFocused || {str(owner is not None).lower()} ? edge(button) : 'traverse',
-               identity, owner, box:geometry(button), viewport:viewport()}};
+      return {{state: isFocused || {str(owner is not None).lower()} ? {('controlEdge' if exact_edges else 'edge')}(button) : 'traverse',
+               identity, owner, selection, box:geometry(button), viewport:viewport()}};
     }})()""")
 
 
@@ -113,28 +138,40 @@ def control(ui, probe):
     return observed
 
 
-def focus(ui, button, label, *, reverse=False, limit=64, guard='true'):
+def focus(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edges=False, on_focused=None):
     """Traverse once, then settle the exact focused control without another Tab."""
-    wait(ui, f'({guard}) && ready({button}) && ownedFocus', label)
+    if not exact_edges:
+        wait(ui, f'({guard}) && ready({button}) && ownedFocus', label)
     identity = None
     for count in range(limit + 1):
-        observed = control(ui, control_probe(button, guard, identity=identity))
+        observed = control(ui, control_probe(button, guard, identity=identity, exact_edges=exact_edges))
         state = observed['state']
-        ui.require(state in ('traverse', 'ready', 'settle-hidden-edge', 'settle-obscured-center'), state)
+        ui.require(state in ('traverse', 'ready', 'settle-hidden-edge', 'settle-obscured-center',
+                             'settle-top-edge', 'settle-bottom-edge', 'settle-horizontal-edge',
+                             'settle-vertical-edges'), state)
         identity = observed['identity']
         if state != 'traverse':
-            held = control_probe(button, guard, identity=identity, focused_only=True)
+            if on_focused:
+                on_focused()
+            held = control_probe(button, guard, identity=identity, focused_only=True,
+                                 exact_edges=exact_edges)
             ui.settle(held)
             return identity
         ui.require(count < limit, 'settle-tab-exhausted')
         ui.key('shift+Tab' if reverse else 'Tab')
 
 
-def activate(ui, button, label, *, reverse=False, limit=64, guard='true'):
-    identity = focus(ui, button, label, reverse=reverse, limit=limit, guard=guard)
-    held = control(ui, control_probe(button, guard, identity=identity, focused_only=True))
-    ui.require(held['state'] == 'ready', held['state'])
-    ui.key('Return')
+def activate(ui, button, label, *, reverse=False, limit=64, guard='true', exact_edges=False, on_focused=None):
+    identity = focus(ui, button, label, reverse=reverse, limit=limit, guard=guard,
+                     exact_edges=exact_edges, on_focused=on_focused)
+    pinned = control_probe(button, guard, identity=identity, focused_only=True,
+                           exact_edges=exact_edges)
+    if exact_edges:
+        ui.key('Return', pinned=pinned)
+    else:
+        held = control(ui, pinned)
+        ui.require(held['state'] == 'ready', held['state'])
+        ui.key('Return')
 
 
 SETTINGS = node('header .workspace-nav button[data-focus="nav-settings"]', 'Settings')
@@ -173,9 +210,10 @@ def packet_version(version):
                 '!peer.currentPending', '!peer.earlierPending', '!peer.currentReleased', '!peer.earlierReleased')
 
 
-def read_documents(ui, version):
+def read_documents(ui, version, phase):
     receipt = packet_version(version)
-    for name in ('CV', 'Cover letter'):
+    for name, step in (('CV', 'read-cv'), ('Cover letter', 'read-letter')):
+        ui.phase(f'{phase}-{step}')
         read = node(PACKET + ' [data-packet-read-document]', 'Read ' + name.lower() if name != 'CV' else 'Read CV')
         heading = node(PACKET + ' .packet-document-heading', name)
         section = heading + '?.parentElement'
@@ -186,7 +224,7 @@ def read_documents(ui, version):
             content = both(exact('h4', 'Application for ' + TITLE, section), exact('p', 'Dear hiring team,', section),
                            exact('p', MOTIVATIONS[version], section), absent('p', MOTIVATIONS[3 - version], section))
         proof = both(receipt, f'focused({heading})', f'inView({heading})', content)
-        activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28, guard=receipt)
+        activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28, guard=receipt, exact_edges=True)
         wait(ui, proof, 'saved-document-identity')
     identity = ui.read(expression(f'({both("!peer.failed", proof)}) ? identify({heading}) : null'))
     ui.require(type(identity) is int and identity > 0, 'settle-target-changed')
@@ -206,10 +244,11 @@ def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
     if pointer:
         guard = both(guard, f'!focused({SETTINGS})', '!!active?.closest("#main-content .agent-session")')
         ui.require(ui.read(expression(both('!peer.failed', guard))) is True, 'pointer-settings-target')
-        seed = control(ui, control_probe(SETTINGS, guard))
+        seed = control(ui, control_probe(SETTINGS, guard, selection=True))
         ui.require(seed['state'] == 'traverse', seed['state'])
         identity, owner = seed['identity'], seed['owner']
-        pinned = control_probe(SETTINGS, guard, identity=identity, owner=owner)
+        pinned = control_probe(SETTINGS, guard, identity=identity, owner=owner,
+                               selection=True, held_selection=seed['selection'])
         first = control(ui, pinned)
         if first['state'] == 'settle-hidden-edge':
             ui.key('Home')
@@ -268,13 +307,15 @@ def reveal_result(ui, button, target, correct, control_id):
     ui.require(type(result_id) is int and result_id > 0, 'settle-result-changed')
     probe = result_probe(context, result_id)
     current = ui.settle(probe)
+    movement = None
     for count in range(5):
         arrow = current['arrow']
         if arrow is None:
             visible = both(f'identify({button}) === {control_id}', f'identify({target}) === {result_id}',
                            f'focused({button})', f'unobscured({button})', f'unobscured({target})')
-            return visible, probe
+            return visible, (probe, movement, current)
         ui.require(count < 4 and arrow in ('Up', 'Down'), 'settle-result-unreachable')
+        movement = (current, arrow)
         ui.key(arrow)
         current = ui.settle(probe, after=current, direction=arrow)
 
@@ -309,14 +350,16 @@ def visit(ui, changed, pointer, original):
     activate(ui, RESUME, 'reopen-original-packet', guard=resume)
 
     for version, label in ((1, 'version-one'), (2, 'version-two')):
-        ui.phase(label)
+        ui.phase(f'{label}-navigate')
         select = node(PACKET + ' .packet-history button', f'Open saved version {version}')
-        wait(ui, both(f'!!{PACKET_HEADING}', f'ready({select})'), 'saved-version-available')
         opening = both(f'!!{PACKET_HEADING}', f'peer.openedVersion === {"null" if version == 1 else 1}',
                        'peer.sessionReads === 1', 'peer.updateCount === 0')
-        activate(ui, select, 'open-saved-version', guard=opening)
+        wait(ui, opening, 'saved-version-available')
+        activate(ui, select, 'open-saved-version', guard=opening, exact_edges=True,
+                 on_focused=lambda: ui.phase(f'{label}-choose'))
         wait(ui, packet_version(version), 'matching-saved-version')
-        proof = read_documents(ui, version)
+        proof = read_documents(ui, version, label)
+        ui.phase(f'{label}-frame')
         frame(ui, label, proof, f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}')
 
     ui.phase('pending-handback')
