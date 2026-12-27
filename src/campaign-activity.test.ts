@@ -409,3 +409,117 @@ it.each([{ moved: false }, { moved: true }])('keeps the original search through 
   await view.key(view.button('Back to Today'));
   expect(document.activeElement).toBe(view.button('Campaign activity'));
 });
+
+function compactSettingsTitle(initialTop: number) {
+  const view = document.defaultView!;
+  const descriptors = new Map(['scrollY', 'visualViewport'].map(key =>
+    [key, Object.getOwnPropertyDescriptor(view, key)] as const));
+  let offset = 2005;
+  Object.defineProperties(view, {
+    scrollY: { configurable: true, get: () => offset },
+    visualViewport: { configurable: true, value: { offsetTop: 0, offsetLeft: 0, width: 600, height: 480 } },
+  });
+  mounted.push(() => {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(view, key, descriptor);
+      else Reflect.deleteProperty(view, key);
+    }
+  });
+  const scroll = vi.spyOn(view, 'scrollTo').mockImplementation((position?: number | ScrollToOptions, y?: number) => {
+    offset = Math.max(0, typeof position === 'number' ? (y ?? offset) : (position?.top ?? offset));
+  });
+  const nativeRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.tagName === 'H1' && this.textContent === 'Campaign run settings') {
+      return new DOMRect(32, initialTop + 2005 - offset, 460, 92);
+    }
+    return nativeRect.call(this);
+  });
+  return { scroll, position: () => offset };
+}
+
+it.each([{ initialTop: -1730, clipped: true }, { initialTop: 44, clipped: false }])(
+  'reveals the focused settings title only on entry from the later activity page when clipped is $clipped',
+  async ({ initialTop, clipped }) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const answer = vi.fn<Invoke>().mockResolvedValueOnce(page([first], false, true))
+      .mockResolvedValueOnce(page([second], true))
+      .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second })
+      .mockResolvedValueOnce(page([second], true));
+    const view = openApp(answer, async name => {
+      if (name === 'list_goal_campaign_controls') {
+        await pending;
+        return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: second.campaignId,
+          revision: second.revision, controlRevision: 1, backgroundEnabled: false, paused: false, revoked: false, unsettled: false }] };
+      }
+      if (name === 'manage_installed_campaign_worker') throw 'platform_unsupported';
+      throw Error('Unexpected settings operation ' + name);
+    });
+    await flush();
+    await view.key(view.button('Campaign activity'));
+    await view.key(view.button('Next'));
+    const opener = view.button('Run settings');
+    const geometry = compactSettingsTitle(initialTop);
+    await view.key(opener);
+    const heading = document.activeElement as HTMLElement;
+    expect(heading.textContent).toBe('Campaign run settings');
+    expect(heading.parentElement?.textContent).toContain(second.query);
+    const box = heading.getBoundingClientRect();
+    expect(box.top - 6).toBeGreaterThanOrEqual(0);
+    expect(box.bottom + 6).toBeLessThanOrEqual(480);
+    if (!clipped) {
+      expect(geometry.scroll).not.toHaveBeenCalled();
+      expect(geometry.position()).toBe(2005);
+    }
+    const references = heading.parentElement?.querySelector('summary')!;
+    references.focus();
+    geometry.scroll.mockClear();
+    release();
+    await flush();
+    expect(document.activeElement).toBe(references);
+    expect(geometry.scroll).not.toHaveBeenCalled();
+    await view.key(view.button('Back to campaign activity'));
+    expect(document.activeElement).toBe(opener);
+    await view.key(view.button('Back to Today'));
+    expect(document.activeElement).toBe(view.button('Campaign activity'));
+  },
+);
+
+it('does not reveal a settings title when the person moves away while selection is pending', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let select!: (reply: unknown) => void;
+  const answer = vi.fn<Invoke>().mockResolvedValueOnce(page([second]))
+    .mockReturnValueOnce(new Promise(resolve => { select = resolve; }));
+  const view = openApp(answer);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const geometry = compactSettingsTitle(-1730);
+  await view.key(view.button('Run settings'));
+  const other = view.button('Back to Today');
+  other.focus();
+  select({ version: 1, status: 'selection', checkedAt, row: second });
+  await flush();
+  expect(document.activeElement).toBe(other);
+  expect(view.host.textContent).not.toContain('Campaign run settings');
+  expect(geometry.scroll).not.toHaveBeenCalled();
+});
+
+it('leaves the ordinary Run settings entry scroll behavior unchanged', async () => {
+  const { mountCampaignRunSettings } = await import('./campaign-run-settings');
+  const { createCampaignRunSettings } = await import('./local-campaign-run-settings');
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const host = document.body.appendChild(document.createElement('main'));
+  const geometry = compactSettingsTitle(-1730);
+  const service = createCampaignRunSettings(async () => { throw 'platform_unsupported'; });
+  mounted.push(mountCampaignRunSettings(host, {
+    service, campaign: { campaignId: second.campaignId, revision: second.revision,
+      plan: { goalId: second.goal.id, query: second.query, expiresAt: second.expiresAt } },
+    back: vi.fn(), makeId: () => id(59),
+  }));
+  await flush();
+  expect(document.activeElement?.textContent).toBe('Campaign run settings');
+  expect(geometry.scroll).not.toHaveBeenCalled();
+  expect(geometry.position()).toBe(2005);
+});
