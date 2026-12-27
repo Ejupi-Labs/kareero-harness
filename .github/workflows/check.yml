@@ -9,12 +9,125 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      comparison_revision:
+        description: Exact verifier revision for the temporary document comparison
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  choice-controls:
+    name: Verify the two saved document choices
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.sha == inputs.comparison_revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHOICE_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare the bounded frame reader
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends python3-pil
+      - name: Check both revisions and synthetic controls
+        run: |
+          cd tests/browser-choice-return
+          bash -n scope.sh
+          bash -n display.sh
+          /usr/bin/python3 -Bs compare.py check
+          /usr/bin/python3 -Bs -m unittest -q
+          node --test test-peer.mjs
+          /usr/bin/python3 -Bs compare.py check
+
+  choice-analysis:
+    name: Analyze the comparison code
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.sha == inputs.comparison_revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: /browser-choice-return:${{ matrix.language }}
+
+  choice-window:
+    name: Inspect ${{ matrix.product }} choices in the ${{ matrix.size }} workspace
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-saved-cv-choice-on-return-from-settings' &&
+      github.sha == inputs.comparison_revision
+    needs: [choice-controls, choice-analysis]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        product: [original, changed]
+        size: [regular, compact]
+    env:
+      CHOICE_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare an isolated GTK and WebKit display
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends \
+            python3-pil python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+            acl bubblewrap xdg-dbus-proxy dbus dbus-x11 at-spi2-core xvfb xauth xdotool x11-utils \
+            x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
+      - name: Verify each Settings return on the pinned production renderer
+        run: /usr/bin/python3 -Bs tests/browser-choice-return/compare.py ${{ matrix.product }} ${{ matrix.size }}
+      - name: Retain the verified synthetic application views for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: document-choice-${{ matrix.product }}-${{ matrix.size }}
+          path: checked-frames/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
   linux-native:
+    if: github.ref != 'refs/heads/check-the-saved-cv-choice-on-return-from-settings'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
@@ -54,6 +167,7 @@ jobs:
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
   windows-arm64:
+    if: github.ref != 'refs/heads/check-the-saved-cv-choice-on-return-from-settings'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0

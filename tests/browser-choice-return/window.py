@@ -1,0 +1,518 @@
+"""Private GTK3 and WebKitGTK toolbar-independent renderer observer."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+import visit as journey
+
+
+APP = Path('/visit/app')
+RESULT = Path('/visit/result')
+ORIGIN = 'kareero-review://application'
+START = ORIGIN + '/index.html'
+VIEWPORTS = {'regular': (960, 700), 'compact': (600, 480)}
+FOCUS = ('resume-packet', 'cover-letter-heading', 'workspace-settings', 'open-connections', 'check-session')
+PHASES = ('startup', 'load-renderer', *journey.PHASES, 'capture', 'finished')
+REASONS = (
+    'pending', 'success', 'environment', 'assets', 'gtk', 'sandbox', 'load', 'ownership',
+    'javascript', 'wait-expired', 'input', 'snapshot', 'export', 'unexpected',
+    'invalid-visit-case', 'saved-goal-ready', 'open-saved-goal', 'original-goal-heading', 'open-original-agent',
+    'selected-original-version', 'reopen-original-packet', 'saved-version-available', 'open-saved-version',
+    'matching-saved-version', 'read-saved-document', 'saved-document-identity', 'choose-second-version',
+    'older-session-pending', 'settings-departure', 'pointer-settings-target', 'keyboard-settings-target',
+    'settings-arrival', 'settings-back', 'first-return-owner', 'new-focus-before-reply', 'release-current',
+    'current-reply-result', 'release-earlier', 'older-reply-no-effect', 'result-reading-control',
+    'warning-not-in-view', 'selected-version-in-view', 'selection-not-in-view', 'second-return-owner',
+)
+INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Page_Up', 'Page_Down')
+ASSET_TYPES = {
+    '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp',
+    '.woff': 'font/woff', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
+}
+MAX_ASSET = 16 * 1024 * 1024
+MAX_INPUT = 320
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refused(reason)
+
+
+def asset_path(uri):
+    value = urlsplit(uri)
+    require(value.scheme == 'kareero-review' and value.netloc == 'application'
+            and not value.query and not value.fragment, 'assets')
+    if value.path == '/index.html':
+        return 'index.html'
+    require(re.fullmatch(r'/assets/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', value.path) is not None
+            and Path(value.path).suffix in ASSET_TYPES and Path(value.path).suffix != '.html', 'assets')
+    return value.path[1:]
+
+
+def open_leaf(parent, name, flags):
+    return os.open(name, flags | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=parent)
+
+
+def asset_bytes(root_fd, relative):
+    parent = root_fd
+    if '/' in relative:
+        parent = open_leaf(root_fd, 'assets', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = open_leaf(parent, relative.rsplit('/', 1)[-1], os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as file:
+            original = os.fstat(file.fileno())
+            require(stat.S_ISREG(original.st_mode) and original.st_nlink == 1
+                    and 0 < original.st_size <= MAX_ASSET, 'assets')
+            value = file.read(MAX_ASSET + 1)
+            final = os.fstat(file.fileno())
+            require(len(value) == original.st_size == final.st_size
+                    and original.st_mtime_ns == final.st_mtime_ns, 'assets')
+            return value
+    finally:
+        if parent != root_fd:
+            os.close(parent)
+
+
+def json_line(value):
+    return (json.dumps(value, separators=(',', ':'), allow_nan=False) + '\n').encode('ascii')
+
+
+class Output:
+    def __init__(self):
+        self.fd = os.open(RESULT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        self.names = set()
+
+    def status(self, phase, reason):
+        require(phase in PHASES and reason in REASONS, 'unexpected')
+        fd = open_leaf(self.fd, 'status', os.O_WRONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, 'wb') as file:
+            item = os.fstat(file.fileno())
+            require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1 and item.st_uid == os.getuid(), 'export')
+            file.truncate(0)
+            file.write(json_line({'phase': phase, 'reason': reason}))
+
+    def put(self, name, data):
+        require(name in ('result.json', *(f'{name}.png' for name in journey.FRAMES))
+                and name not in self.names and type(data) is bytes and 0 < len(data) <= MAX_ASSET, 'export')
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o640, dir_fd=self.fd)
+        with os.fdopen(fd, 'wb') as file:
+            file.write(data)
+        self.names.add(name)
+
+    def close(self):
+        os.close(self.fd)
+
+
+# Enums bind the actual DOM focus on each approved frame to a closed value.
+FOCUS_FACTS = """
+const focusNodes = [
+  ['resume-packet', 'button[data-agent-focus="open-packet"]', 'Prepare or reopen CV and letter'],
+  ['cover-letter-heading', '.packet-document-heading', 'Cover letter'],
+  ['workspace-settings', 'header .workspace-nav button[data-focus="nav-settings"]', 'Settings'],
+  ['open-connections', 'button[data-agent-focus="connections"]', 'Open Connections'],
+  ['check-session', 'button[data-agent-focus="check-session"]', 'Check session'],
+];
+const active = document.activeElement;
+const item = focusNodes.find(([, selector, title]) => active?.matches(selector)
+  && active.textContent.trim() === title);
+if (!item || !document.hasFocus() || !document.querySelector('#app')?.contains(active)
+    || active.closest('[hidden],[inert],[aria-hidden="true"]')) return null;
+const rect = active.getBoundingClientRect();
+const inside = rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0
+  && rect.right <= innerWidth && rect.bottom <= innerHeight;
+const hit = inside && active.contains(document.elementFromPoint(
+  (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+return {width: innerWidth, height: innerHeight, dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  focus: item[0], focusWithin: inside, focusUnobscured: hit, scrollX: Math.round(scrollX), scrollY: Math.round(scrollY)};
+"""
+
+
+def gtk_modules():
+    import gi
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    gi.require_version('GdkX11', '3.0')
+    gi.require_version('WebKit2', '4.1')
+    gi.require_foreign('cairo')
+    from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk, WebKit2
+    return Gdk, GdkX11, Gio, GLib, Gtk, WebKit2
+
+
+class Window:
+    def __init__(self, modules, output, size, peer):
+        self.gdk, self.x11, self.gio, self.glib, self.gtk, self.webkit = modules
+        self.output = output
+        self.width, self.height = VIEWPORTS[size]
+        self.dark = size == 'compact'
+        self.zoom = 125 if self.dark else 100
+        self.keys = self.pointers = 0
+        self.frames = []
+        self.failure = None
+        self.loaded = False
+        self.step = 'startup'
+        self.deadline = time.monotonic() + 85
+        self.root = None
+        self.surface = None
+        require(isinstance(self.gdk.Display.get_default(), self.x11.X11Display), 'environment')
+
+        self.root = os.open(APP, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            self.setup(peer)
+        except Exception:
+            self.close()
+            raise
+
+    def setup(self, peer):
+        wk = self.webkit
+        self.context = wk.WebContext.new_ephemeral()
+        self.context.set_sandbox_enabled(True)
+        require(self.context.get_sandbox_enabled() is True, 'sandbox')
+        self.context.register_uri_scheme('kareero-review', self.serve)
+        security = self.context.get_security_manager()
+        security.register_uri_scheme_as_secure('kareero-review')
+        security.register_uri_scheme_as_cors_enabled('kareero-review')
+
+        self.view = wk.WebView.new_with_context(self.context)
+        # The policy admits only START in this context, including after the peer is installed.
+        self.view.get_user_content_manager().add_script(wk.UserScript.new(
+            peer, wk.UserContentInjectedFrames.TOP_FRAME, wk.UserScriptInjectionTime.START, None, None))
+        prefs = self.view.get_settings()
+        prefs.set_property('zoom-text-only', True)
+        prefs.set_property('enable-javascript-can-open-windows-automatically', False)
+        self.view.set_zoom_level(self.zoom / 100)
+        self.gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', self.dark)
+        self.view.connect('load-changed', self.load_changed)
+        self.view.connect('load-failed', self.load_failed)
+        self.view.connect('web-process-terminated', lambda *_: self.fail('load'))
+        self.view.connect('decide-policy', self.policy)
+        self.view.connect('permission-request', self.deny_permission)
+        self.view.connect('run-file-chooser', self.deny_chooser)
+        self.context.connect('download-started', self.deny_download)
+
+        self.surface = self.gtk.Window()
+        self.surface.set_decorated(False)
+        self.surface.set_resizable(False)
+        self.surface.set_default_size(self.width, self.height)
+        self.surface.move(0, 0)
+        self.surface.add(self.view)
+        self.surface.connect('delete-event', lambda *_: self.fail('ownership') or True)
+        self.surface.show_all()
+        self.surface.set_focus(self.view)
+        self.surface.present()
+        self.phase('load-renderer')
+        self.view.load_uri(START)
+        self.until(lambda: self.loaded, 'load', 12)
+        self.until(self.gtk_owner, 'ownership', 5)
+        self.owner()
+
+    def fail(self, reason):
+        if self.failure is None:
+            self.failure = reason
+
+    def policy(self, _view, decision, kind):
+        if kind == self.webkit.PolicyDecisionType.NAVIGATION_ACTION:
+            action = decision.get_navigation_action()
+            if action.get_request().get_uri() == START and not self.loaded:
+                decision.use()
+                return True
+            decision.ignore()
+            self.fail('load')
+            return True
+        if kind == self.webkit.PolicyDecisionType.NEW_WINDOW_ACTION:
+            decision.ignore()
+            self.fail('load')
+            return True
+        return False
+
+    def deny_permission(self, _view, request):
+        request.deny()
+        self.fail('load')
+        return True
+
+    def deny_chooser(self, _view, request):
+        request.cancel()
+        self.fail('load')
+        return True
+
+    def deny_download(self, _context, download):
+        download.cancel()
+        self.fail('load')
+
+    def load_changed(self, _view, load_event):
+        if load_event == self.webkit.LoadEvent.FINISHED:
+            if self.view.get_uri() == START:
+                self.loaded = True
+            else:
+                self.fail('load')
+
+    def load_failed(self, *_):
+        self.fail('load')
+        return True
+
+    def serve(self, request):
+        try:
+            relative = asset_path(request.get_uri())
+            data = asset_bytes(self.root, relative)
+            request.finish(self.gio.MemoryInputStream.new_from_bytes(self.glib.Bytes.new(data)), len(data),
+                           ASSET_TYPES[Path(relative).suffix])
+        except (OSError, ValueError, Refused):
+            self.fail('assets')
+            error = self.glib.Error.new_literal(self.gio.io_error_quark(), 'asset refused',
+                                                self.gio.IOErrorEnum.NOT_FOUND)
+            request.finish_error(error)
+
+    def phase(self, label):
+        require(label in PHASES, 'unexpected')
+        self.step = label
+        self.output.status(label, 'pending')
+
+    def require(self, value, label):
+        require(value, label if label in REASONS else 'unexpected')
+
+    def pump(self):
+        context = self.glib.MainContext.default()
+        for _ in range(64):
+            if not context.pending():
+                break
+            context.iteration(False)
+        require(self.failure is None, self.failure or 'unexpected')
+
+    def until(self, condition, reason, seconds):
+        end = min(self.deadline, time.monotonic() + seconds)
+        while time.monotonic() < end:
+            self.pump()
+            value = condition()
+            if value and time.monotonic() < end:
+                return value
+            time.sleep(.015)
+        raise Refused(reason)
+
+    def xdo(self, *args, reason):
+        end = self.deadline - time.monotonic()
+        require(end > 0, reason)
+        try:
+            value = subprocess.run(('/usr/bin/xdotool', *args), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   check=True, timeout=min(2, end)).stdout
+        except (OSError, subprocess.SubprocessError):
+            raise Refused(reason) from None
+        require(len(value) <= 400, reason)
+        return value
+
+    def gtk_owner(self):
+        native = self.surface.get_window()
+        return (native is not None and self.surface.get_mapped() and self.view.get_mapped()
+                and self.surface.is_active() and self.surface.get_focus() == self.view
+                and self.view.has_focus() and native.is_visible()
+                and self.view.get_allocated_width() == self.width
+                and self.view.get_allocated_height() == self.height
+                and self.view.get_uri() == START and not self.view.is_loading())
+
+    def owner(self):
+        self.pump()
+        require(self.gtk_owner(), 'ownership')
+        native = self.surface.get_window()
+        # Resolve GTK's internal focus child to its owning application window.
+        # The native GTK widget, X window and isolated process must all agree.
+        xid = native.get_xid()
+        result = self.xdo('getwindowfocus', reason='ownership')
+        require(result == f'{xid}\n'.encode('ascii'), 'ownership')
+        pid = self.xdo('getwindowpid', str(xid), reason='ownership')
+        require(pid == f'{os.getpid()}\n'.encode('ascii'), 'ownership')
+
+    def async_result(self, start, finish, reason):
+        result = []
+        cancel = self.gio.Cancellable()
+
+        def done(obj, operation, _data):
+            try:
+                result.append((True, finish(obj, operation)))
+            except (TypeError, ValueError, self.glib.Error):
+                result.append((False, None))
+
+        start(cancel, done)
+        try:
+            self.until(lambda: result, reason, 4)
+        except Refused:
+            cancel.cancel()
+            raise
+        require(result[0][0], reason)
+        return result[0][1]
+
+    def read(self, expression):
+        self.owner()
+        script = 'JSON.stringify((' + expression + ') ?? null)'
+        value = self.async_result(
+            lambda cancel, done: self.view.evaluate_javascript(script, -1, None, None, cancel, done, None),
+            lambda obj, operation: obj.evaluate_javascript_finish(operation).to_string(), 'javascript')
+        require(type(value) is str and len(value) <= 8192, 'javascript')
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise Refused('javascript') from None
+
+    def wait(self, expression, label):
+        return self.until(lambda: self.read(expression) is True, label, 7)
+
+    def key(self, key):
+        require(key in INPUTS and self.keys + self.pointers < MAX_INPUT, 'input')
+        self.owner()
+        self.xdo('key', key, reason='input')
+        self.keys += 1
+        self.owner()
+
+    def click(self, expression):
+        require(self.keys + self.pointers < MAX_INPUT and self.pointers < 2, 'input')
+        point_probe = """(() => {
+            const e = (%s);
+            if (!e || !e.isConnected || e === document.activeElement) return null;
+            const r = e.getBoundingClientRect();
+            const x = Math.floor((r.left + r.right) / 2), y = Math.floor((r.top + r.bottom) / 2);
+            return e.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+        })()""" % expression
+        point = self.read(point_probe)
+        require(valid_point(point, self.width, self.height), 'input')
+        origin = self.surface.get_window().get_origin()
+        require(len(origin) == 3 and origin[0], 'ownership')
+        self.xdo('mousemove', str(origin[1] + point[0]), str(origin[2] + point[1]), reason='input')
+        require(self.read(point_probe) == point, 'input')
+        self.owner()
+        require(self.surface.get_window().get_origin() == origin, 'ownership')
+        self.xdo('click', '1', reason='input')
+        self.pointers += 1
+        self.owner()
+
+    def frame_facts(self, predicate):
+        self.owner()
+        xid = str(self.surface.get_window().get_xid())
+        require(self.xdo('getwindowpid', xid, reason='ownership') == f'{os.getpid()}\n'.encode('ascii'),
+                'ownership')
+        geometry = self.xdo('getwindowgeometry', '--shell', xid, reason='ownership').splitlines()
+        require(f'WIDTH={self.width}'.encode('ascii') in geometry
+                and f'HEIGHT={self.height}'.encode('ascii') in geometry
+                and self.view.get_settings().get_property('zoom-text-only') is True
+                and self.view.get_zoom_level() == self.zoom / 100
+                and self.gtk.Settings.get_default().get_property('gtk-application-prefer-dark-theme') is self.dark,
+                'ownership')
+        observed = self.read('(() => { if ((' + predicate + ') !== true) return null;' + FOCUS_FACTS + '})()')
+        require(valid_frame(observed, self.width, self.height, self.dark), 'snapshot')
+        return observed
+
+    def frame(self, name, predicate):
+        from frames import clean, MAX_FILE
+        require(len(self.frames) < len(journey.FRAMES) and name == journey.FRAMES[len(self.frames)], 'snapshot')
+        before = self.frame_facts(predicate)
+        wk = self.webkit
+        surface = self.async_result(
+            lambda cancel, done: self.view.get_snapshot(wk.SnapshotRegion.VISIBLE, wk.SnapshotOptions.NONE,
+                                                        cancel, done, None),
+            lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot')
+        require(surface is not None and surface.get_width() == self.width and surface.get_height() == self.height,
+                'snapshot')
+        require(self.frame_facts(predicate) == before, 'snapshot')
+        out = io.BytesIO()
+        surface.write_to_png(out)
+        require(out.tell() <= MAX_FILE, 'snapshot')
+        try:
+            data = clean(out.getvalue(), self.width, self.height)
+        except (ValueError, OSError):
+            raise Refused('snapshot') from None
+        self.owner()
+        self.output.put(name + '.png', data)
+        self.frames.append({'name': name, **{key: before[key] for key in
+                            ('focus', 'focusWithin', 'focusUnobscured', 'scrollX', 'scrollY')}})
+
+    def close(self):
+        if self.surface is not None:
+            self.surface.destroy()
+            self.surface = None
+        if self.root is not None:
+            os.close(self.root)
+            self.root = None
+
+
+def valid_point(point, width, height):
+    return (type(point) is list and len(point) == 2 and all(type(value) is int for value in point)
+            and 0 <= point[0] < width and 0 <= point[1] < height)
+
+
+def valid_frame(value, width, height, dark):
+    return (type(value) is dict and value.keys() == {'width', 'height', 'dark', 'focus', 'focusWithin',
+                                                     'focusUnobscured', 'scrollX', 'scrollY'}
+            and type(value['width']) is int and value['width'] == width
+            and type(value['height']) is int and value['height'] == height and value['dark'] is dark
+            and value['focus'] in FOCUS and value['focusWithin'] is True and value['focusUnobscured'] is True
+            and all(type(value[key]) is int and 0 <= value[key] <= 100_000 for key in ('scrollX', 'scrollY')))
+
+
+def main(args):
+    stage, reason, output, window = 'startup', 'unexpected', None, None
+    complete = False
+    try:
+        require(len(args) == 4, 'environment')
+        product, size, method, reply = args
+        require(product in ('original', 'changed') and size in VIEWPORTS and method in ('keyboard', 'pointer')
+                and reply in ('same', 'changed') and os.getuid() != 0
+                and os.environ.get('GDK_BACKEND') in (None, 'x11')
+                and 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' not in os.environ, 'environment')
+        output = Output()
+        output.status(stage, 'pending')
+        stage = 'load-renderer'
+        with Path(__file__).with_name('peer.js').open('rb') as script:
+            text = script.read(128 * 1024 + 1)
+        require(0 < len(text) <= 128 * 1024, 'assets')
+        peer = 'window.compareChangedSummary = ' + json.dumps(reply == 'changed') + ';\n' + text.decode('utf-8')
+        try:
+            modules = gtk_modules()
+        except (ImportError, ValueError, RuntimeError):
+            raise Refused('gtk') from None
+        window = Window(modules, output, size, peer)
+        outcome = journey.visit(window, reply == 'changed', method == 'pointer', product == 'original')
+        require(outcome in journey.OUTCOMES and len(window.frames) == len(journey.FRAMES)
+                and window.pointers == (2 if method == 'pointer' else 0), 'export')
+        gtk, wk = window.gtk, window.webkit
+        version = lambda lib: '.'.join(str(part()) for part in
+                                      (lib.get_major_version, lib.get_minor_version, lib.get_micro_version))
+        value = {'schema': 'browser-choice-return-v1', 'product': product, 'size': size, 'method': method,
+                 'reply': reply, 'outcome': outcome, 'viewport': {'width': window.width, 'height': window.height},
+                 'dark': window.dark, 'zoomPercent': window.zoom, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
+                 'frames': window.frames, 'keyCount': window.keys, 'pointerCount': window.pointers}
+        window.close()
+        output.put('result.json', json_line(value))
+        output.status('finished', 'success')
+        complete = True
+        return 0
+    except Refused as failure:
+        if failure.args and failure.args[0] in REASONS:
+            reason = failure.args[0]
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
+    finally:
+        try:
+            if window is not None:
+                stage = window.step
+                window.close()
+            if output is not None:
+                if not complete:
+                    output.status(stage, reason)
+                output.close()
+        except (OSError, Refused):
+            pass
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

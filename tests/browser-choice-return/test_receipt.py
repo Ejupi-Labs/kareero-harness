@@ -1,0 +1,119 @@
+"""Offline tests for validating the complete retired viewer output."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from PIL import Image, PngImagePlugin
+
+import frames
+from receipt import ReceiptError, read_case, stop_label
+import visit
+from window import json_line
+
+
+def image(width, height, *, metadata=False):
+    png = Image.new('RGB', (width, height), 'white')
+    png.putpixel((width // 2, height // 2), (0, 0, 0))
+    buffer = io.BytesIO()
+    if metadata:
+        info = PngImagePlugin.PngInfo()
+        info.add_text('untrusted', 'metadata')
+        png.save(buffer, 'PNG', pnginfo=info)
+        return buffer.getvalue()
+    png.save(buffer, 'PNG')
+    return frames.clean(buffer.getvalue(), width, height)
+
+
+class ReceiptTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.arguments = ('changed', 'compact', 'keyboard', 'changed')
+        self.result = {
+            'schema': 'browser-choice-return-v1', 'product': 'changed', 'size': 'compact', 'method': 'keyboard',
+            'reply': 'changed', 'outcome': 'changed-refused', 'viewport': {'width': 600, 'height': 480},
+            'dark': True, 'zoomPercent': 125, 'versions': {'gtk': '3.24.41', 'webkit': '2.48.1'},
+            'keyCount': 64, 'pointerCount': 0,
+            'frames': [{'name': name, 'focus': focus, 'focusWithin': True, 'focusUnobscured': True,
+                        'scrollX': 0, 'scrollY': index * 36} for index, (name, focus) in enumerate(zip(
+                            visit.FRAMES, ('resume-packet', 'cover-letter-heading', 'cover-letter-heading',
+                                           'workspace-settings', 'check-session', 'workspace-settings'), strict=True))],
+        }
+        self.image = image(600, 480)
+        for name in visit.FRAMES:
+            (self.directory / (name + '.png')).write_bytes(self.image)
+        self.record()
+        self.status('finished', 'success')
+
+    def status(self, phase, reason):
+        (self.directory / 'status').write_bytes(json_line({'phase': phase, 'reason': reason}))
+
+    def record(self):
+        (self.directory / 'result.json').write_bytes(json_line(self.result))
+
+    def refuse(self):
+        with self.assertRaisesRegex(ReceiptError, '^unconfirmed$'):
+            read_case(self.directory, *self.arguments)
+
+    def test_exact_case_returns_canonical_pngs_in_order(self):
+        result, images = read_case(self.directory, *self.arguments)
+        self.assertEqual(result, self.result)
+        self.assertEqual(list(images), [name + '.png' for name in visit.FRAMES])
+        self.assertTrue(all(data == self.image for data in images.values()))
+        self.assertEqual(stop_label(self.directory), 'finished-success')
+
+    def test_crossed_case_and_outcome_refuse(self):
+        for changed in (
+            ('original', 'compact', 'keyboard', 'changed'), ('changed', 'regular', 'keyboard', 'changed'),
+            ('changed', 'compact', 'pointer', 'changed'), ('changed', 'compact', 'keyboard', 'same'),
+        ):
+            with self.subTest(case=changed), self.assertRaises(ReceiptError):
+                read_case(self.directory, *changed)
+        self.result['outcome'] = 'unchanged-selected'
+        self.record()
+        self.refuse()
+
+    def test_no_extra_or_linked_files(self):
+        extra = self.directory / 'unexpected'
+        extra.write_bytes(b'ignored data')
+        self.refuse()
+        extra.unlink()
+        filename = self.directory / 'version-one.png'
+        filename.unlink()
+        filename.symlink_to(self.directory / 'version-two.png')
+        self.refuse()
+
+    def test_noncanonical_invalid_and_wrong_size_pngs_refuse(self):
+        filename = self.directory / 'version-two.png'
+        for data in (image(600, 480, metadata=True), image(960, 700), self.image[:120], b''):
+            with self.subTest(length=len(data)):
+                filename.write_bytes(data)
+                self.refuse()
+
+    def test_report_rejects_duplicate_keys_and_invalid_values(self):
+        pathname = self.directory / 'result.json'
+        valid = pathname.read_bytes()
+        pathname.write_bytes(b'{"schema":"browser-choice-return-v1",' + valid[1:])
+        self.refuse()
+        for key, invalid in (('keyCount', True), ('pointerCount', False), ('other', None), ('zoomPercent', 125.0)):
+            with self.subTest(key=key):
+                self.result[key] = invalid
+                self.record()
+                self.refuse()
+                self.result = json.loads(valid)
+
+    def test_status_accepts_only_closed_pair_and_never_credits_failure(self):
+        self.status('current-reply', 'current-reply-result')
+        self.assertEqual(stop_label(self.directory), 'current-reply-current-reply-result')
+        self.refuse()
+        for phase, reason in (('finished', 'input'), ('startup', 'success'), ('private-value', 'input'),
+                              ('current-reply', 'private-value')):
+            self.status(phase, reason)
+            self.assertEqual(stop_label(self.directory), 'unconfirmed')
+        status = self.directory / 'status'
+        for data in (b'', b'\n', b'{missing', b'{"phase":"startup","reason":"pending","reason":"success"}\n'):
+            status.write_bytes(data)
+            self.assertEqual(stop_label(self.directory), 'unconfirmed')
