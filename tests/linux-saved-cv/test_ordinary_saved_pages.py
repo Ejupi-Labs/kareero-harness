@@ -33,7 +33,7 @@ class OrdinarySavedPageBuild(unittest.TestCase):
                        "actions/cache", "cache: npm", "cargo run", "cargo install", "tauri build", "--all-features"):
             self.assertNotIn(denied, self.job)
 
-    def test_optional_application_build_is_separate_from_the_seven_exact_controls(self):
+    def test_optional_application_build_is_separate_from_the_exact_native_controls(self):
         options = "--manifest-path src-tauri/Cargo.toml --locked --package kareero --lib"
         application = options + " --bin kareero --features cv-inspection-workspace"
         self.assertIn("cargo clippy " + application + " -- -D warnings", self.job)
@@ -42,8 +42,12 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         self.assertIn('-- --exact --test-threads=1 "${controls[@]}"', self.job)
         self.assertIn("set -euo pipefail", self.job)
         self.assertIn('grep -Fqx "test $control ... ok" "$report"', self.job)
-        self.assertIn('test "${#controls[@]}" = 7', self.job)
-        self.assertEqual(self.job.split("controls=(\n")[1].split("\n          )")[0].split(), [
+        self.assertIn('test "${#controls[@]}" = 17', self.job)
+        self.assertIn('(cd tests/linux-saved-cv && python3 -B -m unittest -v test_published_flowing_original test_ordinary_publication.PublishedSampleControls)', self.job)
+        self.assertEqual(self.job.count('python3 -B -m unittest'), 2)
+        selectors = self.job.split("controls=(\n")[1].split("\n          )")[0].split()
+        self.assertEqual(len(set(selectors)), 17)
+        self.assertEqual(selectors, [
             "campaign_materials_commands::inspection::pages::tests::closing_the_receipt_revokes_the_pending_check_and_a_returned_page_in_the_same_goal",
             "campaign_materials_commands::inspection::pages::tests::a_cancelled_or_replayed_check_cannot_replace_the_newer_receipt",
             "campaign_materials_commands::inspection::pages::tests::retiring_the_window_does_not_consume_a_write_permission",
@@ -51,6 +55,16 @@ class OrdinarySavedPageBuild(unittest.TestCase):
             "campaign_materials_commands::inspection::pages::tests::a_view_is_bound_only_once_to_the_original_file_and_reservation",
             "campaign_materials_commands::inspection::pages::tests::both_page_envelopes_are_closed_and_never_admit_setup_or_a_path",
             "campaign_materials::draft_order::tests::section_restore::section_files::saved_binding_tests::bundled_binding_command_only_serves_the_local_main_window",
+            "applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary_inspection_actor::tests::the_installed_word_exercise_never_replaces_the_controlled_worker_by_default",
+            "saved_cv_inspection::installed_toolchain::a_valid_synthetic_selection_cannot_supply_an_installed_worker",
+            "saved_cv_inspection::installed_toolchain_tests::passive_selection_binds_all_roles_and_the_conversion_policy",
+            "saved_cv_inspection::installed_toolchain_tests::a_live_selection_rejects_replaced_names_ancestors_and_changed_held_bytes",
+            "saved_cv_inspection::installed_toolchain_tests::passive_open_refuses_malformed_members_and_unsafe_names",
+            "saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_writer_requires_the_exact_executable_and_all_libraries_from_one_process",
+            "saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_decoder_rejects_an_unqualified_library_alias_or_other_decoder",
+            "saved_cv_inspection::controlled_render::process::installed_runtime_tests::held_staged_fonts_reject_added_or_substituted_members_without_crediting_a_read",
+            "campaign_materials::draft_order::tests::original_processes::only_the_disposable_flowing_campaign_has_a_distinct_issue_and_recovery",
+            "campaign_materials::draft_order::tests::original_export_journeys::the_flowing_original_is_reviewed_before_reordering_whole_contributions",
         ])
         self.assertIn('test -z "$(git status --porcelain --ignored)"', self.job)
         command, = [line for line in self.job.splitlines() if line.strip().startswith("cargo test ")]
