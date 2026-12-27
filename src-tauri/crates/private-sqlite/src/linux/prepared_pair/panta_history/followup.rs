@@ -43,6 +43,12 @@ pub(super) fn validate(db: &Connection, last: i64) -> Result<(), PrivateStoreUna
                        WHERE removed=0 LIMIT 1 OFFSET 64)
          OR EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
                    WHERE removed=0 GROUP BY goal HAVING count(*)>16)
+         OR EXISTS(SELECT 1 FROM retained_outcomes
+                   WHERE format<>1 OR typeof(outcome)<>'blob' OR length(outcome) NOT BETWEEN 1 AND 65536
+                      OR typeof(digest)<>'blob' OR length(digest)<>32)
+         OR EXISTS(SELECT 1 FROM retained_followup_outcomes
+                   WHERE format<>2 OR typeof(outcome)<>'blob' OR length(outcome) NOT BETWEEN 1 AND 65536
+                      OR typeof(digest)<>'blob' OR length(digest)<>32)
          OR EXISTS(
            SELECT 1 FROM collection_attempts l
            JOIN retained_collections c ON c.collection=l.collection
