@@ -521,7 +521,8 @@ FIREFOX_PREPARE_STAGES = {
     'firefox-listing-return': 'firefox-original-editor-opened',
     **{f'goal-reopen-{stage}-{condition}': 'newer-goal-empty'
        for stage in ('initial', 'final')
-       for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts')},
+       for condition in ('goal-group', 'button', 'collapsed', 'prepare', 'facts',
+                         'title', 'employer', 'address', 'excerpt', 'capture', 'source')},
     **{f'goal-reopen-{stage}': 'newer-goal-empty' for stage in (
         'ready', 'focus', 'activate', 'opened', 'title', 'employer', 'address', 'excerpt', 'capture', 'source',
     )},

@@ -235,8 +235,13 @@ def odoo_listing_issue(rows, stamp):
         return "goal-group"
     if len(actions) != 1 or controls(rows, odoo_saved_action(), BUTTONS) != actions:
         return "prepare"
-    if headings.count(TITLE) != 1 or not {EMPLOYER, ADDRESS, EXCERPT, stamp, ODOO_SOURCE} <= set(visible_values(rows)):
-        return "facts"
+    if headings.count(TITLE) != 1:
+        return "title"
+    values = set(visible_values(rows))
+    for field, expected in (("employer", EMPLOYER), ("address", ADDRESS), ("excerpt", EXCERPT),
+                            ("capture", stamp), ("source", ODOO_SOURCE)):
+        if expected not in values:
+            return field
     return None
 
 
