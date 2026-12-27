@@ -33,9 +33,10 @@ function peer(phase) {
 async function start(fixture) {
   const { call, evaluate, inspect } = fixture;
   const { recentGoal } = await call('get_today');
-  assert.equal(recentGoal.id, goalId);
-  assert.deepEqual(await call('open_saved_goal_entry', { input: { id: goalId } }),
-    { goal: { ...recentGoal, aim: null }, entry: null });
+  assert.deepEqual(recentGoal, { id: goalId, title: 'Review my application', createdAt: '2026-12-01T10:20:30.000Z' });
+  const opened = await call('open_saved_goal_entry', { input: { id: goalId } });
+  assert.deepEqual(opened, { goal: { id: goalId, title: 'Review my application', aim: null,
+    createdAt: '2026-12-01T10:20:30.000Z' }, entry: null });
   const shortlist = await call('list_goal_campaign_shortlist', { goalId, includeRetainedPanta: true });
   assert.equal(shortlist.eligible[0].assessmentId, assessmentId);
   await call('get_goal_browser_listings', { goalId });

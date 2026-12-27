@@ -260,9 +260,13 @@ def identity(ui):
 def visit(ui, phase, pointer):
     ui.require(phase in FRAMES and type(pointer) is bool, 'invalid-case')
     ui.phase('today')
-    activate(ui, node('[data-action="open-recent"]'), 'goal')
+    recent = node('#main-content button[data-action="open-recent"][data-goal-id="00000000-0000-4000-8000-000000000203"]', 'Open goal')
+    entry = both(exact('#main-content h1', 'Today'), f'ready({recent})',
+                 f'{recent}?.getAttribute("aria-label") === {json.dumps("Open goal, " + GOAL + ", Most recent goal")}')
+    wait(ui, entry, 'goal')
+    activate(ui, recent, 'goal', guard=entry)
     ui.phase('goal')
-    wait(ui, exact('h1', GOAL), 'goal')
+    wait(ui, exact('#main-content h1', GOAL), 'goal')
     ui.phase('route')
     if phase == 'agent':
         activate(ui, node('[data-action="open-agent"]'), 'route')

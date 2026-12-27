@@ -12,7 +12,7 @@
   const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
   const hash = digit => digit.repeat(64);
   const title = 'Warehouse role';
-  const goal = { id: uuid(203), title: 'Review my application', aim: null, createdAt: '2026-12-01T10:20:30Z' };
+  const goal = { id: uuid(203), title: 'Review my application', aim: null, createdAt: '2026-12-01T10:20:30.000Z' };
   const { id: goalId } = goal;
   const goalInput = { input: { goalId } };
   const campaignId = uuid(201), assessmentId = uuid(202), draftId = uuid(209);
