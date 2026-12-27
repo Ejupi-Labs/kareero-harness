@@ -12,6 +12,7 @@ from installed_inbox_check import CheckFailure
 # The pure observations use the original desktop module, without a desktop bus.
 with patch.dict(sys.modules, {"pyatspi": ModuleType("pyatspi"),
                               "gi.repository": SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))}):
+    import installed_desktop_window as desktop
     import today_journey as journey
 
 
@@ -25,6 +26,7 @@ def row(name, role, states=VISIBLE, **fields):
             "rect": (10, 10, 80, 20), **fields}
 
 
+@patch.dict(sys.modules, {"installed_desktop_window": desktop})
 class TodayControls(unittest.TestCase):
     def today(self, focused=True):
         return [
