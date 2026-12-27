@@ -1,3 +1,10 @@
+#[cfg(unix)]
+#[path = "../src/sqlite_header.rs"]
+mod sqlite_header;
+#[cfg_attr(unix, path = "../src/store_file_unix.rs")]
+#[cfg_attr(not(unix), path = "../src/store_file.rs")]
+mod store_file;
+
 #[path = "../src/vacancy_source_trial.rs"]
 mod vacancy_source_trial;
 
@@ -82,6 +89,58 @@ fn bundled_vacancy_source_command_accepts_only_the_local_main_caller() {
     assert!(invoke(&main, local, InvokeBody::Raw(vec![1, 2, 3])).is_err());
     assert!(invoke(&other, local, InvokeBody::Json(request.clone())).is_err());
     assert!(invoke(&main, "https://example.test/", InvokeBody::Json(request)).is_err());
+}
+
+#[test]
+fn saved_source_library_command_has_a_closed_local_main_envelope() {
+    let _test = COMMAND_TEST.lock().unwrap();
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![
+            vacancy_source_trial::library::visit_saved_vacancy_sources
+        ])
+        .build(tauri::generate_context!())
+        .unwrap();
+    let window = |label| {
+        WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
+            .build()
+            .unwrap()
+    };
+    let main = window("main");
+    let other = window("other");
+    let invoke = |window: &WebviewWindow<MockRuntime>, url: &str, body| {
+        get_ipc_response(
+            window,
+            InvokeRequest {
+                cmd: "visit_saved_vacancy_sources".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body,
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let local = if cfg!(target_os = "windows") {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    let list = || InvokeBody::Json(json!({"input":{"operation":"list"}}));
+    assert!(invoke(&other, local, list()).is_err());
+    assert!(invoke(&main, "https://example.test/", list()).is_err());
+    for body in [
+        InvokeBody::Json(json!({"input":{"operation":"list","extra":null}})),
+        InvokeBody::Json(json!({"input":{"operation":"list"},"extra":null})),
+        InvokeBody::Json(json!({"input":[{"operation":"list"}]})),
+        InvokeBody::Raw(vec![1, 2, 3]),
+    ] {
+        assert_eq!(
+            invoke(&main, local, body).unwrap(),
+            json!({"state":"invalid"})
+        );
+    }
 }
 
 #[test]

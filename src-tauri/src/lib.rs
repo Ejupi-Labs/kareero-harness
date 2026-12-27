@@ -415,6 +415,7 @@ pub fn run() {
             career_document_commands::list_history_drafts,
             goal_agent::history::manage_history_draft,
             vacancy_source_trial::preview_vacancy_source,
+            vacancy_source_trial::library::visit_saved_vacancy_sources,
             career_document_commands::preview_history_kind_revision,
             career_document_commands::save_history_kind_revision,
             career_document_commands::check_history_kind_revision,

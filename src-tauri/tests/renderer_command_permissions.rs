@@ -470,3 +470,28 @@ fn vacancy_source_trial_permission_grants_only_the_bundled_preview() {
         }
     }
 }
+
+#[test]
+fn source_library_has_its_own_local_main_only_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let command = "visit_saved_vacancy_sources";
+    let permission = "allow-saved-vacancy-sources";
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    assert!(registered_main_commands().contains(command));
+    for (id, capability) in capabilities.as_object().unwrap() {
+        let grants = capability["permissions"].as_array().unwrap();
+        assert_eq!(
+            grants.iter().any(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) == Some(permission)
+            }),
+            id == "main-window"
+        );
+        if id == "main-window" {
+            assert!(
+                capability
+                    .get("remote")
+                    .is_none_or(serde_json::Value::is_null)
+            );
+        }
+    }
+}
