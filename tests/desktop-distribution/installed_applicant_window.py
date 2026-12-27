@@ -139,23 +139,35 @@ def process_record(pid):
 
 
 def retirement_children(pid):
+    process = Path("/proc") / str(pid)
     children = set()
     try:
-        for thread in (Path("/proc") / str(pid) / "task").iterdir():
+        for thread in (process / "task").iterdir():
             if not thread.name.isdecimal():
                 continue
             try:
                 with (thread / "children").open("rb") as stream:
                     data = stream.read(32_769)
             except FileNotFoundError:
-                continue
+                # A retired thread can race its directory entry. A named
+                # thread with unreadable child evidence remains unqualified.
+                try:
+                    thread.stat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("process children") from None
             if len(data) > 32_768 or any(not item.isdigit() or int(item) <= 1 for item in data.split()):
                 raise ValueError("process children")
             children.update(map(int, data.split()))
             if len(children) > 2048:
                 raise ValueError("process children")
     except FileNotFoundError:
-        pass
+        if pid != os.getpid():
+            try:
+                process.stat()
+            except FileNotFoundError:
+                return children
+        raise ValueError("process children") from None
     return children
 
 
@@ -898,11 +910,12 @@ class Window:
             # still keeps the original process group present.
             while True:
                 descendants_retired = original_descendants_gone()
-                if original_group_gone() and descendants_retired:
+                group_retired = original_group_gone()
+                if group_retired and descendants_retired:
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    break
+                    raise CheckFailure("window-close-descendants" if group_retired else "window-close-group")
                 time.sleep(min(0.1, remaining))
         require(original_group_gone(), "window-close-group")
         require(original_descendants_gone(), "window-close-descendants")
