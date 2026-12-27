@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountOpenApplication } from './open-application';
 import { createOpenApplicationNative } from './open-application-native';
@@ -27,7 +28,16 @@ function button(name: string | RegExp) {
   return found!;
 }
 function click(name: string | RegExp) { const control = button(name); control.focus(); control.click(); return control; }
-async function flush() { for (let n = 0; n < 8; n++) await Promise.resolve(); }
+async function openSavedDrafts() {
+  click('Saved drafts');
+  await vi.waitFor(() => expect(button(/My application history/i)).toBeTruthy());
+}
+async function waitForHistory() {
+  await vi.waitFor(() => {
+    const panel = root.querySelector('[data-open-stage="personal"][aria-busy="false"]');
+    expect(panel && visible(panel) && panel.querySelector('h5')).toBeTruthy();
+  });
+}
 function setup(handler?: (request: Record<string, unknown>) => unknown) {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   abort = new AbortController(); root = document.createElement('main'); document.body.append(root);
@@ -44,8 +54,8 @@ function setup(handler?: (request: Record<string, unknown>) => unknown) {
   return invoke;
 }
 async function openDraft(revision: number) {
-  click('Saved drafts'); await flush();
-  const trigger = click(new RegExp(`My application history.*${revision}`, 'i')); await flush();
+  await openSavedDrafts();
+  const trigger = click(new RegExp(`My application history.*${revision}`, 'i')); await waitForHistory();
   return trigger;
 }
 function unknownDate() {
@@ -62,16 +72,16 @@ afterEach(() => { abort?.abort(); root?.remove(); vi.restoreAllMocks(); });
 
 it('requires explicit revision selection, preserves the original and returns focus to its exact trigger', async () => {
   const invoke = setup();
-  click('Saved drafts'); await flush();
+  await openSavedDrafts();
   expect(requests(invoke, 'read')).toHaveLength(0);
   expect(root.textContent).toContain('Original introduction 2');
   expect(root.textContent).toContain('Original introduction 1');
-  const chosen = click(/My application history.*1/i); await flush();
+  const chosen = click(/My application history.*1/i); await waitForHistory();
   expect(requests(invoke, 'read')).toHaveLength(1);
   expect(requests(invoke, 'read')[0].draft).toEqual(drafts[1]);
   expect(root.textContent).toContain('Rail engineer');
   expect(root.textContent).toContain('Alder');
-  click('Back to saved drafts'); await flush();
+  click('Back to saved drafts');
   expect(document.activeElement).toBe(chosen);
   expect(root.textContent).toContain('Original introduction 1');
   expect(root.textContent).toContain('Original introduction 2');
@@ -88,7 +98,7 @@ it('records an unknown application date only after review, then rereads the same
   click('Review');
   expect(root.textContent).toMatch(/private|device/i);
   expect(requests(invoke, 'save')).toHaveLength(0);
-  click('Save record'); await flush();
+  click('Save record'); await waitForHistory();
   expect(requests(invoke, 'save')).toHaveLength(1);
   expect(requests(invoke, 'save')[0]).toMatchObject({ kind: 'applied', date: null, report: 1 });
   expect(requests(invoke, 'read')).toHaveLength(2);
@@ -105,9 +115,9 @@ it('keeps the original request for Check and rereads only after a confirmed resu
     if (request.operation === 'check') return { status: 'saved', requestId: request.requestId, event: applied };
     return history(requests(invoke, 'check').length ? [applied] : []);
   });
-  await openDraft(2); click('I applied outside Kareero'); unknownDate(); click('Review'); click('Save record'); await flush();
+  await openDraft(2); click('I applied outside Kareero'); unknownDate(); click('Review'); click('Save record'); await waitForHistory();
   expect(requests(invoke, 'read')).toHaveLength(1);
-  click('Check'); await flush();
+  click('Check'); await waitForHistory();
   const save = requests(invoke, 'save')[0]; const check = requests(invoke, 'check')[0];
   expect(check).toMatchObject({ requestId: save.requestId, kind: save.kind, date: save.date, report: save.report });
   expect(requests(invoke, 'save')).toHaveLength(1);
@@ -118,10 +128,11 @@ it('keeps the original request for Check and rereads only after a confirmed resu
 it('does not expose a late private read after foreground ownership changes', async () => {
   let resolve!: (value: unknown) => void;
   const invoke = setup(request => request.operation === 'read' ? new Promise(done => { resolve = done; }) : history());
-  click('Saved drafts'); await flush(); click(/My application history.*1/i); await flush();
+  await openSavedDrafts(); click(/My application history.*1/i);
+  await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
   expect(requests(invoke, 'read')).toHaveLength(1);
   window.dispatchEvent(new Event('blur'));
-  resolve(history([applied])); await flush();
+  resolve(history([applied])); await waitForHistory();
   expect(root.textContent).not.toMatch(/reported by you/i);
   expect(requests(invoke, 'save')).toHaveLength(0);
 });
@@ -145,4 +156,41 @@ it('reviews a withdrawal without requiring a date', async () => {
   click('Withdraw report'); click('Review');
   expect(root.textContent).toMatch(/record|history/i);
   expect(requests(invoke, 'save')).toHaveLength(0);
+});
+
+it('retains the focused return action while the saved record and its reread arrive', async () => {
+  let complete!: () => void;
+  let stored = false;
+  const invoke = setup(request => request.operation === 'save' ? new Promise(done => {
+    complete = () => {
+      stored = true;
+      done({ status: 'saved', requestId: request.requestId, event: applied });
+    };
+  }) : history(stored ? [applied] : []));
+  const original = await openDraft(1);
+  click('I applied outside Kareero'); unknownDate(); click('Review');
+  const save = click('Save record');
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  const back = button('Back to saved drafts');
+  expect(button('Edit').disabled).toBe(true);
+  back.focus();
+  back.click(); save.click();
+  expect(requests(invoke, 'save')).toHaveLength(1);
+  complete();
+  await waitForHistory();
+  expect(requests(invoke, 'read')).toHaveLength(2);
+  expect(root.textContent).toMatch(/reported by you/i);
+  expect(document.activeElement).toBe(back);
+  back.click();
+  expect(document.activeElement).toBe(original);
+});
+
+it('does not save a review after another window took the foreground', async () => {
+  const invoke = setup();
+  await openDraft(1);
+  click('I applied outside Kareero'); unknownDate(); click('Review');
+  window.dispatchEvent(new Event('blur'));
+  click('Save record');
+  expect(requests(invoke, 'save')).toHaveLength(0);
+  expect(button('Review')).toBeTruthy();
 });

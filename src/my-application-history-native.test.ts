@@ -12,7 +12,7 @@ const source = { name: 'Alder', officialDomain: 'alder.example', qualifier: 'Rai
   publisherDate: null, excerpt: 'Open applications welcome.', channel: { destination: 'rail@alder.example',
     scope: 'Rail', instructions: 'Tell us about your interest.', excerpt: 'Open applications welcome.' } };
 const draft = { revision: 1, savedAt: 2, introduction: 'Hello',
-  document: { fileVersionId: id(4), filename: 'CV.docx', format: 'docx', contentDigest: 'f'.repeat(64) }, source };
+  document: { fileVersionId: id(4), filename: 'CV.docx', format: 'docx' as const, contentDigest: 'f'.repeat(64) }, source };
 const applied = { position: 1, report: 1, kind: 'applied', date: '2024-01-02', recordedAt: 2 };
 const offer = { position: 2, report: 1, kind: 'offer', date: '2024-01-03', recordedAt: 3 };
 const intent = { requestId: id(3), kind: 'applied' as const, date: '2024-01-02', report: 1 };
