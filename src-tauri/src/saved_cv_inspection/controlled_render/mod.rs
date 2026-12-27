@@ -750,6 +750,7 @@ impl Worker<'_> {
         work.cleanup_wait = cleanup_wait;
         work.write("saved.docx", source.bytes)?;
         work.write("fonts.conf", process::FONT_CONFIG.as_bytes())?;
+        let font_config = file_identity(&work.path.join("fonts.conf"))?;
         let staged_path = work.path.join("saved.docx");
         let staged_identity = file_identity(&staged_path)?;
         let staged = || {
@@ -761,9 +762,17 @@ impl Worker<'_> {
         if staged()? != ordered.input_digest() {
             return Err(Failure::custody());
         }
-        let fonts = process::FontOpens::stage_and_watch(&work)?;
+        let fonts = process::StagedFonts::stage(&work, font_config)?;
         let start = Instant::now();
         authorize()?;
+        let fonts = fonts.arm()?;
+        if fonts.observed()?.into_iter().any(|opened| opened) {
+            return Err(Failure::evidence());
+        }
+        if staged().map_err(|_| Failure::custody())? != ordered.input_digest() {
+            return Err(Failure::custody());
+        }
+        fonts.current()?;
         process::run(
             &work,
             process::Tool::Writer,
@@ -774,6 +783,7 @@ impl Worker<'_> {
             None,
         )?;
         let opened = fonts.observed()?;
+        fonts.current()?;
         let out = work.path.join("render");
         if out.read_dir()?.count() != 1 {
             return Err(Failure::evidence());
@@ -1080,7 +1090,8 @@ impl RecordedRendering<'_> {
                         return Err(Failure::custody());
                     }
                     artifacts.check(true).map_err(|_| artifacts.failure())?;
-                    if !permit.current()
+                    if !live()
+                        || !permit.current()
                         || !reopened
                             .borrow()
                             .as_ref()
@@ -1088,7 +1099,11 @@ impl RecordedRendering<'_> {
                     {
                         return Err(Failure::custody());
                     }
-                    check_active(artifacts.deadline, self.interrupted)
+                    check_active(artifacts.deadline, self.interrupted)?;
+                    if !live() {
+                        return Err(Failure::custody());
+                    }
+                    Ok(())
                 };
                 publish_once(&check, |current| publish(&text, &rendered.pages, current))?;
                 Ok(rendered.pages)
