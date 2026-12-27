@@ -1,4 +1,5 @@
 import './agent-session.css';
+import { changedBrowserChoiceWarning, watchChangedChoiceWarning } from './agent-session-warning';
 import { visibleResultText } from './visible-result-text';
 import {
   agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
@@ -423,6 +424,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   title.focus();
 
   const searchKeys = new AbortController();
+  const cancelWarningReveal = watchChangedChoiceWarning(panel, check, status, searchKeys.signal);
+  let heldWarningStatus: { message: string; besideSearch: boolean } | undefined;
+  doc.addEventListener('selectionchange', () => {
+    if (!heldWarningStatus || readingMessage(status)) return;
+    const { message, besideSearch } = heldWarningStatus;
+    heldWarningStatus = undefined;
+    setStatus(message, besideSearch);
+  }, { signal: searchKeys.signal });
   const keyOptions = { capture: true, signal: searchKeys.signal };
   const retryPresses = new Map<string, ListingEnterPress>();
   const heldRetryEvents = new WeakSet<Event>();
@@ -485,6 +494,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function setStatus(message: string, besideSearch = false) {
     // Search feedback is visible beside the query. This single live region
     // announces it in the same sequence as the rest of the session.
+    heldWarningStatus = undefined;
+    if (status.textContent === message && status.classList.contains('visually-hidden') === besideSearch) return;
+    cancelWarningReveal();
+    if ((message === changedBrowserChoiceWarning || status.textContent === changedBrowserChoiceWarning)
+        && readingMessage(status)) {
+      heldWarningStatus = { message, besideSearch };
+      return;
+    }
     status.classList.toggle('visually-hidden', besideSearch);
     if (status.textContent !== message) status.textContent = message;
   }
@@ -1820,7 +1837,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const matches = !returnedPacket || !!currentChoice && sameSummary(returnedPacket, currentChoice);
       if (!matches) {
         if (view.handback?.kind === 'use_reviewed_packet') delete view.handback;
-        setStatus('The previously selected Browser listing is no longer the current choice for this session.');
+        setStatus(changedBrowserChoiceWarning);
       } else if (view.returnFocus && doc.activeElement === title) focusKey(view.returnFocus);
       delete view.returnPacketVacancy;
       delete view.returnFocus;
