@@ -1289,6 +1289,53 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
                 app.key.assert_not_called()
 
+    def test_goal_detail_attributes_only_the_failed_native_operation(self):
+        for visit in ('writer', 'reader'):
+            for stage, operation in (
+                ('settle', 'desktop'), ('settle', 'role-state'), ('settle', 'children'),
+                ('settle', 'inventory'), ('traverse', 'cache-owner'), ('traverse', 'label'),
+                ('traverse', 'content'), ('traverse', 'geometry'), ('traverse', 'inventory'),
+                ('traverse', 'unattributed'),
+            ):
+                with self.subTest(visit=visit, stage=stage, operation=operation):
+                    app, desktop, display, root, leaf, _ = self.native_tree()
+                    desktop.pyatspi.STATE_VISIBLE = 1
+                    desktop.pyatspi.STATE_BUSY = 2
+                    root.getRoleName.return_value = 'application'
+                    leaf.getRoleName.return_value = 'heading'
+                    error = RuntimeError('private native diagnostic')
+                    if operation == 'desktop':
+                        desktop.pyatspi.Registry.getDesktop.side_effect = error
+                    elif operation == 'role-state':
+                        leaf.getState.side_effect = error
+                    elif operation == 'children':
+                        root.getChildAtIndex.side_effect = error
+                    elif operation == 'cache-owner':
+                        leaf.clear_cache.side_effect = error
+                    elif operation == 'inventory':
+                        display.getChildAtIndex.side_effect = [root, error]
+                    elif operation != 'unattributed':
+                        def describe(item, *, strict=False, observe_read=None):
+                            if item is leaf:
+                                if observe_read is not None:
+                                    observe_read(operation)
+                                raise error
+                            return row((), 'section')
+                        desktop.describe.side_effect = describe
+                    else:
+                        desktop.describe.side_effect = error
+                    reason = f'^company-draft-tree-{visit}-goal-detail-{stage}-read-{operation}$'
+                    with patch.dict(sys.modules, {'installed_applicant_window': desktop}), \
+                            self.assertRaisesRegex(CheckFailure, reason):
+                        if stage == 'settle':
+                            driver.await_destination(app, driver.GOAL, visit=visit, surface='goal-detail')
+                        else:
+                            driver.focus(app, driver.GOAL, 'Followed companies', visit=visit, surface='goal-detail')
+                    desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
+                    app.key.assert_not_called()
+                    if operation == 'inventory':
+                        self.assertEqual(display.getChildAtIndex.call_count, 2)
+
     def test_initial_note_reports_only_the_first_tree_failure_and_stops(self):
         for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):
             with self.subTest(fault=fault):
