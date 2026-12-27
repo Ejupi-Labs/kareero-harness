@@ -30,6 +30,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       <button type="button" class="button button-secondary" data-action="refresh-saved-sources">Refresh</button>
     </div>
     <p class="saved-source-notice" hidden></p>
+    <p class="saved-source-notice saved-source-update" hidden></p>
     <div class="saved-source-items"></div>`;
   section.querySelector('.source-trial-modes')!.before(panel);
   const recovery = doc.createElement('p');
@@ -39,6 +40,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
   const search = panel.querySelector<HTMLInputElement>('input')!;
   const refresh = panel.querySelector('button')!;
   const notice = panel.querySelector<HTMLElement>('.saved-source-notice')!;
+  const update = panel.querySelector<HTMLElement>('.saved-source-update')!;
   const items = panel.querySelector<HTMLElement>('.saved-source-items')!;
   let entries: SavedSource[] | undefined;
   const displayed = new Map<string, { key: string; article: HTMLElement; position: (index: number) => void }>();
@@ -181,6 +183,7 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
       displayed.delete(id);
     }
     if (!matches.length) {
+      if (savedOutsideList) return;
       items.append(node('p', entries.length ? 'No matching definitions. Try another name, platform or role.'
         : 'No definitions saved yet. Check a sample below, then choose Save definition.', 'hint'));
       return;
@@ -248,6 +251,8 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
     }
     entries = result.entries;
     savedOutsideList = false;
+    update.hidden = true;
+    update.textContent = '';
     needsRefresh = false;
     listWarning = '';
     recovery.hidden = true;
@@ -379,7 +384,9 @@ export function mountSavedSources(section: HTMLElement, trial: TrialControls, si
         // A save confirms the entry, but only a list reply gives its position.
         // Leave the current rows in place until the reader asks for that list.
         savedOutsideList = true;
-        if (panel.open) announce(notice, 'A definition was saved. Refresh to see the current list.');
+        items.querySelector(':scope > .hint')?.remove();
+        notice.hidden = true;
+        announce(update, 'A definition was saved. Refresh to see the current list.');
       }
       const current = revision === generation && status.isConnected && role.value.trim() === value;
       const message = result.state === 'saved' ? (result.created ? 'Definition saved on this device.' : 'This definition is already saved.') : explanation(result);
