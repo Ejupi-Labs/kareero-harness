@@ -724,6 +724,19 @@ class ReaderConfirmation:
         self.application, self.app_pid, *_ = self.path[-1]
         self.window = journey.app.window
         self.owner = journey.app.process.pid
+        self.reader_button = chosen['id']
+        self.reader_name = chosen['name']
+        self.need(chosen['native_role'] in cv.BUTTON_ROLES and bool(self.reader_name), 'evidence')
+        index = cv.index_nodes(tree)
+        self.reader_path = []
+        current = chosen
+        while current['id'] != self.document:
+            parent = index.get(current['parent'])
+            self.need(len(self.reader_path) < 55 and parent is not None
+                      and current['actual_parent'] == parent['id']
+                      and current['pid'] == self.document_pid, 'evidence')
+            self.reader_path.append((current['id'], current['native_role'], parent['id'], current['position']))
+            current = parent
         self.prior_confirmations = {row['id'] for row in tree if CONFIRMED in cv.values(row)}
         self.prior_confirmations.add(chosen['id'])
         self.queue = deque()
@@ -761,6 +774,35 @@ class ReaderConfirmation:
                   and self.event_application.get_process_id() == self.event_app_pid
                   and cv.belongs(self.event_app_pid, self.owner), 'owner')
         self.need(self.document.getApplication() == self.event_application, 'document')
+
+    def arm_at_dispatch(self):
+        self.budget()
+        try:
+            self.current()
+            # Prove the existing slots still lead to this exact focused button.
+            # Do not walk siblings, project a new tree, or choose another control.
+            for node, role, parent, position in reversed(self.reader_path):
+                node.clear_cache()
+                count = parent.childCount
+                self.need(type(count) is int and 0 <= position < count <= cv.MAX_NODES
+                          and parent.getChildAtIndex(position) == node
+                          and node.get_parent() == parent and node.get_index_in_parent() == position
+                          and node.get_process_id() == self.document_pid
+                          and node.getApplication() == self.event_application
+                          and node.getRoleName() == role, 'evidence')
+            button = self.reader_button
+            state = button.getState()
+            self.need(button.name == self.reader_name and state is not None
+                      and not state.contains(self.at.STATE_DEFUNCT)
+                      and not state.contains(self.at.STATE_EDITABLE)
+                      and all(state.contains(getattr(self.at, 'STATE_' + flag))
+                              for flag in cv.AVAILABLE | {'FOCUSED'}), 'evidence')
+        except WindowFailure:
+            raise
+        except Exception:
+            raise cv.WordConfirmationFailure('evidence') from None
+        self.budget()
+        self.armed = True
 
     def receive(self, event, _):
         if not self.armed:
@@ -856,14 +898,12 @@ class ReaderConfirmation:
                 registered = bool(listener.register_with_app(self.EVENT, None, self.event_application))
                 self.need(registered, 'setup')
                 self.dispatch('setup')  # Empty the event loop while receipt is disarmed.
-                self.current()
                 self.budget('setup')
             except WindowFailure:
                 raise
             except Exception:
                 raise cv.WordConfirmationFailure('setup') from None
-            self.armed = True
-            self.journey.key('Return')
+            self.journey.key('Return', before_dispatch=self.arm_at_dispatch)
             try:
                 source = self.wait()
             except WindowFailure:

@@ -1630,9 +1630,11 @@ class Journey:
         focused = command('xdotool', 'getwindowfocus', reason='campaign-keyboard').strip()
         require(focused.isdecimal() and int(focused) == int(self.app.window, 16), 'campaign-keyboard')
 
-    def key(self, key):
+    def key(self, key, *, before_dispatch=None):
         require(key in ('Tab', 'shift+Tab', 'Return', 'space', 'End', 'ctrl+a'), 'campaign-input')
         self.owned_keyboard()
+        if before_dispatch is not None:
+            before_dispatch()
         command('xdotool', 'key', '--clearmodifiers', key, reason='campaign-input')
 
     def focus(self, selector, reason, reverse=False, *, verified=False, input_budget=None):
@@ -1653,9 +1655,12 @@ class Journey:
                     return node
                 time.sleep(.08)
                 continue
-            if input_budget is not None:
+            navigation = 'shift+Tab' if reverse else 'Tab'
+            if input_budget is None:
+                self.key(navigation)
+            else:
                 input_budget()
-            self.key('shift+Tab' if reverse else 'Tab')
+                self.key(navigation, before_dispatch=input_budget)
             time.sleep(.06)
         raise campaign_failure(reason)
 
@@ -1731,9 +1736,13 @@ class Journey:
                 require(verified and not retain and arrival is None, 'campaign-input')
                 return guarded_return(tree, view, chosen)
             if arrival is None:
-                self.key('Return')
+                if input_budget is None:
+                    self.key('Return')
+                else:
+                    self.key('Return', before_dispatch=input_budget)
             else:
-                require((arrival, name) in (('review', 'Review CV file'), ('save', REVIEWED_SAVE)), 'campaign-input')
+                require(input_budget is None and (arrival, name) in (('review', 'Review CV file'),
+                                                                     ('save', REVIEWED_SAVE)), 'campaign-input')
                 observed = DraftArrival(self, tree, chosen, arrival)
                 with observed.observe():
                     self.key('Return')
