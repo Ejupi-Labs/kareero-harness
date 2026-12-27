@@ -50,6 +50,7 @@ export function mountCompanyPriorities(options: Options) {
   let request = 0;
   let active: Operation | null = null;
   let view: PriorityView | undefined;
+  let rereadForDraft: PriorityView | undefined;
   let pending: string | null = null;
   const submitted = new Set<string>();
   let editor: PriorityEditor | undefined;
@@ -289,6 +290,7 @@ export function mountCompanyPriorities(options: Options) {
           return;
         }
         needsRead = false;
+        rereadForDraft = undefined;
         view = result;
         if (trigger && doc.activeElement === trigger) trigger.setAttribute('aria-disabled', 'true');
         else draftRecovery.replaceChildren();
@@ -316,7 +318,12 @@ export function mountCompanyPriorities(options: Options) {
     needsRead = false;
     editor = createEditor(doc, next, view.official, {
       review(change, initiator) { void review(change, initiator); },
-      cancel() { requestDeparture(() => showCurrent(true)); },
+      cancel() {
+        requestDeparture(() => {
+          tell('');
+          showCurrent(true);
+        });
+      },
       invalid(message) { tell(message); },
     });
     editor.onChange(() => {
@@ -383,6 +390,7 @@ export function mountCompanyPriorities(options: Options) {
   }
 
   function showReconciliation(current: PriorityView) {
+    rereadForDraft = current;
     needsRead = true;
     const original = editor;
     const previous = view;
@@ -400,12 +408,13 @@ export function mountCompanyPriorities(options: Options) {
       else block.append(el(doc, 'p', 'The original official source is unavailable.'));
     }
     const action = button(doc, 'Reconcile draft with current priorities', () => {
-      if (!live() || original !== editor || !editor || pending || active) return;
+      if (!live() || original !== editor || !editor || rereadForDraft !== current || pending || active) return;
       if (!editor.reconcile(current)) {
         tell('The original statement is no longer active. Your draft is still here. Cancel editing to start from the current statement.');
         return;
       }
       view = current;
+      rereadForDraft = undefined;
       needsRead = false;
       draft++;
       reviewSlot.replaceChildren();
@@ -523,6 +532,7 @@ export function mountCompanyPriorities(options: Options) {
     pending = null;
     if (outcome.kind === 'saved') {
       view = outcome.view;
+      rereadForDraft = undefined;
       dirty = false;
       needsRead = false;
       intent = undefined;
@@ -557,6 +567,10 @@ export function mountCompanyPriorities(options: Options) {
   }
 
   function clearDraft() {
+    // The verified reread is already the native basis. The old view only
+    // remains authoritative for displaying the draft until its decision.
+    if (rereadForDraft) view = rereadForDraft;
+    rereadForDraft = undefined;
     editor = undefined;
     intent = undefined;
     draft = 0;
