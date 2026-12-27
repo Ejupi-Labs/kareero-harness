@@ -29,6 +29,15 @@ ALL = (applicant.START + applicant.ENROLLMENT + DRAFTS + ("history-window",) + R
        + draft.READ_STEPS[1:] + ("reader-closed", "unchanged-after-read"))
 
 
+MAIN = "registry/applicant-writing-" + "7" * 32 + "/followed-companies-" + "8" * 32 + "/followed-companies.sqlite3"
+JOURNAL = MAIN + "-journal"
+
+
+def inventory(content):
+    return {MAIN: [10, 11, 0o600, 1, content], JOURNAL: [10, 12, 0o600, 1, "b" * 64],
+            "control/owner": [10, 13, 0o600, 1, "c" * 64]}
+
+
 def envelope():
     return dict(applicant.new_receipt(ROUTE, PINS), outcome="PASS", reason="complete", viewports=[VIEW] * 4,
                 observations=list(ALL), evidence=dict(SAVED, afterRead=SAVED["saved"]))
@@ -96,6 +105,26 @@ class ApplicationHistoryCheck(TestCase):
             with self.assertRaisesRegex(applicant.CheckFailure, "fixture-input"):
                 actor.actor(Path("/closed/home"), PINS, READ, raw)
 
+
+    def test_only_the_original_company_pair_can_change_between_windows(self):
+        before, after = inventory("d" * 64), inventory("e" * 64)
+        self.assertTrue(actor.only_company_changed(before, after))
+        changed = dict(after, **{JOURNAL: [10, 12, 0o600, 1, "a" * 64]})
+        self.assertTrue(actor.only_company_changed(before, changed))
+        for corrupted in (before, dict(before, **{JOURNAL: changed[JOURNAL]}),
+                          dict(after, added=before["control/owner"]),
+                          {MAIN: after[MAIN], JOURNAL: after[JOURNAL]},
+                          {**after, "control/owner": [10, 13, 0o600, 1, "a" * 64]},
+                          {**after, MAIN: [10, 14, 0o600, 1, after[MAIN][4]]},
+                          {**after, JOURNAL: [10, 15, 0o600, 1, after[JOURNAL][4]]},
+                          {**after, JOURNAL: [10, 12, 0o644, 1, after[JOURNAL][4]]}):
+            self.assertFalse(actor.only_company_changed(before, corrupted))
+        for damaged in (lambda obj: {key: obj[key] for key in (MAIN, "control/owner")},
+                        lambda obj: {**obj, MAIN.replace("8" * 32, "9" * 32): [10, 16, 0o600, 1, "a" * 64]},
+                        lambda obj: {key.replace("applicant-writing-", "wrong-"): record
+                                     for key, record in obj.items()}):
+            self.assertFalse(actor.only_company_changed(damaged(before), damaged(after)))
+
     def test_only_the_two_bound_drafts_move_to_a_separate_report_and_reader(self):
         seed = b"company-fixture"
         bound = seed + b"\n" + DIGEST.encode()
@@ -154,8 +183,7 @@ class ApplicationHistoryCheck(TestCase):
             expected = self.assertRaisesRegex(applicant.CheckFailure, refusal) if refusal else nullcontext()
             with (self.subTest(snapshots=snapshots, refusal=refusal), patch.object(actor, "actor", side_effect=closed),
                   patch.object(actor, "handoff", return_value="both-versions"),
-                  patch.object(actor, "protected", return_value={}),
-                  patch.object(actor, "snapshot_digest", side_effect=snapshots),
+                  patch.object(actor, "protected", side_effect=[inventory(value) for value in snapshots]),
                   patch.object(draft, "write_drafts", follow(draft.WRITE_STEPS)),
                   patch.object(draft, "read_drafts", reader),
                   patch("installed_application_history_window.write_history", follow(RECORD)),
@@ -173,7 +201,7 @@ class ApplicationHistoryCheck(TestCase):
                 self.assertEqual(receipt["outcome"], "PASS")
                 self.assertEqual(tuple(receipt["observations"]), ALL)
                 self.assertEqual(receipt["viewports"], [VIEW] * 4)
-                self.assertEqual(receipt["evidence"]["drafts"], before)
-                self.assertEqual(receipt["evidence"]["afterRead"], after)
+                self.assertEqual(receipt["evidence"]["drafts"], actor.snapshot_digest(inventory(before)))
+                self.assertEqual(receipt["evidence"]["afterRead"], actor.snapshot_digest(inventory(after)))
                 self.assertEqual(order, [actor.SEED, "open", "closed", "retired", BIND,
                                          "open", "closed", "retired", READ, "open", "closed", "retired", READ])
