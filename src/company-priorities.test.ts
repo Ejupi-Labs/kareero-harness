@@ -139,8 +139,8 @@ function view(assessment = empty): PriorityView {
   return {
     assessment, official: { passage: official, outcome: 'confirmed', observedAt: at },
     comparison: [
-      { label: 'Alder Works', authorityUrl: 'https://alder.example/working-here', assessment },
-      { label: 'Alder Works', authorityUrl: 'https://other-alder.example', assessment: empty },
+      { label: 'Alder Works', authorityUrl: 'https://alder.example/working-here', attention: assessment.attention, components: assessment.components },
+      { label: 'Alder Works', authorityUrl: 'https://other-alder.example', attention: null, components: empty.components },
     ],
   };
 }
@@ -224,7 +224,7 @@ it('preserves edits on failed review and asks the original departure to keep or 
 it('shows exact scoped accounts and wider context, and treats namesakes and zero balances separately', async () => {
   const original = view(assessed);
   original.comparison.splice(1, 0,
-    { label: 'Alder Lab', authorityUrl: 'https://alder-lab.example', assessment: { ...assessed, attention: 0 } });
+    { label: 'Alder Lab', authorityUrl: 'https://alder-lab.example', attention: 0, components: assessed.components } });
   const api = port(async () => original);
   await opened(api);
   expect(host.textContent).toContain('Attention balance +1');
@@ -276,7 +276,7 @@ it('requires explicit team attribution instead of promoting the official excerpt
 
 it('keeps historical passages dated and read-only and can resume the exact pending operation after remount', async () => {
   const api = port(async () => ({ ...view(assessed), pendingRequestId: requestId }));
-  api.history.mockResolvedValue({ before: null, entries: [{
+  api.history.mockResolvedValue({ after: null, entries: [{
     position: 2, at, kind: 'withdraw', assessment: assessed,
     evidence: [{ ...support, status: 'withdrawn', statusAt: at }],
   }] });
