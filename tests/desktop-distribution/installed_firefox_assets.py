@@ -23,10 +23,10 @@ from linux_package_smoke import git
 
 # Revisit these together when the reviewed companion revision changes.
 REVIEWED = {
-    'extensionRevision': '404e88f8a337a01f96660f40023ce29679185070',
-    'extensionTree': '88d3969e03661c763cf335928b0911155a9c3929',
-    'xpiContentsSha256': 'a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961',
-    'xpiSourceSha256': 'd76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb',
+    'extensionRevision': '3ccdd54e631a89442c4601f999b59ea28ff693dc',
+    'extensionTree': '6ab963d9530c9f3ca3464a1cf261f7f8958109c4',
+    'xpiContentsSha256': '09fbaeea6ff104139c113dd1a0cd12ada91053a9e7293220cb7c5d7adf7d5f01',
+    'xpiSourceSha256': '9b32584f4a9d3755095dc53282aaeaa5a31212b4406a1cdb4cd68567e3d68261',
     'fixtureSha256': '994ba8925cbd3b64d8c1a32304b0c4acdea0319e3744a395edd473ee933cffff',
     'fixtureListingSha256': '68875238e1f549e3bd0a0e79288e827b352980e3941c384170c74c17f589beef',
 }

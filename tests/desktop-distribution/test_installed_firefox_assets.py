@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -17,16 +18,20 @@ import installed_firefox_assets as assets
 from installed_inbox_check import CheckFailure
 
 
-# The approved compact companion must replace all four previous pins together.
+# Reject both earlier companions and any mix of source and package identities.
 PAIRED_PINS = (
     ("extensionRevision", "f29029f66b5759607118e8c46eedb8758c67cca4",
-     "404e88f8a337a01f96660f40023ce29679185070"),
+     "404e88f8a337a01f96660f40023ce29679185070",
+     "3ccdd54e631a89442c4601f999b59ea28ff693dc"),
     ("extensionTree", "5763f4b00ac4c2bfe9316fac82afe8064181459a",
-     "88d3969e03661c763cf335928b0911155a9c3929"),
+     "88d3969e03661c763cf335928b0911155a9c3929",
+     "6ab963d9530c9f3ca3464a1cf261f7f8958109c4"),
     ("xpiContentsSha256", "25c1bc86c9b0bc1c976ebe7e56623e964b2aa017f23998d6380e466b9b88a38f",
-     "a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961"),
+     "a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961",
+     "09fbaeea6ff104139c113dd1a0cd12ada91053a9e7293220cb7c5d7adf7d5f01"),
     ("xpiSourceSha256", "c9783f458d9dfb458fe3cd8bf0c170bd352d8221374dd4e15eaa9911a5e2d1ca",
-     "d76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb"),
+     "d76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb",
+     "9b32584f4a9d3755095dc53282aaeaa5a31212b4406a1cdb4cd68567e3d68261"),
 )
 PAIRED_MEMBERS = {
     "manifest.json", "popup.html", "popup.css", "popup.mjs", "listing.mjs",
@@ -61,7 +66,7 @@ class FirefoxAssetControls(unittest.TestCase):
         return self.assertRaisesRegex(CheckFailure, '^firefox-assets$')
 
     def test_reviewed_paired_companion_moves_all_pins_together_and_keeps_fixture_and_members(self):
-        current = {key: value for key, _, value in PAIRED_PINS}
+        current = {key: value for key, _, _, value in PAIRED_PINS}
         unchanged = {
             "fixtureSha256": "994ba8925cbd3b64d8c1a32304b0c4acdea0319e3744a395edd473ee933cffff",
             "fixtureListingSha256": "68875238e1f549e3bd0a0e79288e827b352980e3941c384170c74c17f589beef",
@@ -70,11 +75,13 @@ class FirefoxAssetControls(unittest.TestCase):
         self.assertEqual(assets.PACKAGE_MEMBERS, PAIRED_MEMBERS)
         pins = expected_pins() | current
         self.assertEqual(assets.parse_assets(json.dumps(pins)), pins)
-        for key, earlier, _ in PAIRED_PINS:
-            with self.subTest(key=key), self.failure():
-                assets.parse_assets(json.dumps(pins | {key: earlier}))
-        with self.failure():
-            assets.parse_assets(json.dumps(pins | {key: earlier for key, earlier, _ in PAIRED_PINS}))
+        names = [entry[0] for entry in PAIRED_PINS]
+        for values in product(*(entry[1:] for entry in PAIRED_PINS)):
+            proposed = dict(zip(names, values, strict=True))
+            if proposed == current:
+                continue
+            with self.subTest(proposed=proposed), self.failure():
+                assets.parse_assets(json.dumps(pins | proposed))
 
     def test_identity_schema_refuses_other_companions_extra_metadata_and_duplicate_keys(self):
         pins = expected_pins()
@@ -166,9 +173,10 @@ class FirefoxAssetControls(unittest.TestCase):
                     with self.failure():
                         assets.checked_xpi(xpi)
             xpi.write_bytes(payload)
-            for key, earlier, _ in PAIRED_PINS[2:]:
-                with self.subTest(key=key), patch.dict(assets.REVIEWED, approved | {key: earlier}), self.failure():
-                    assets.checked_xpi(xpi)
+            for key, first, previous, _ in PAIRED_PINS[2:]:
+                for earlier in (first, previous):
+                    with self.subTest(key=key, earlier=earlier), patch.dict(assets.REVIEWED, approved | {key: earlier}), self.failure():
+                        assets.checked_xpi(xpi)
 
     def test_fixture_requires_both_original_files(self):
         with tempfile.TemporaryDirectory() as name:

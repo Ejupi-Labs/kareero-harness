@@ -260,8 +260,8 @@ jobs:
               harness_status=$(git status --porcelain --untracked-files=all)
               test -z "$harness_status"
 
-              extension_revision=404e88f8a337a01f96660f40023ce29679185070
-              extension_tree=88d3969e03661c763cf335928b0911155a9c3929
+              extension_revision=3ccdd54e631a89442c4601f999b59ea28ff693dc
+              extension_tree=6ab963d9530c9f3ca3464a1cf261f7f8958109c4
               mkdir "$output/anonymous-home"
               anonymous_git() {
                 env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
