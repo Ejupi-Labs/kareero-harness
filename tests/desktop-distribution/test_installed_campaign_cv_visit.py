@@ -234,6 +234,79 @@ class VisitControls(unittest.TestCase):
                     if phase != 'close':
                         app.close.assert_not_called()
 
+    def test_session_routes_only_initial_today_and_input_tree_failures_to_their_receipts(self):
+        for mode, prefix, schema in (
+            (None, 'campaign', visit.SCHEMA), ('word-copy', 'word-copy', visit.WORD_SCHEMA),
+        ):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for initial in (False, True):
+                for phase in ('acquisition', 'today', 'inputs', 'close'):
+                    with self.subTest(mode=mode, initial=initial, phase=phase):
+                        desktop, app, action = MagicMock(), Mock(), Mock()
+                        desktop.__enter__.return_value = desktop
+                        launch = desktop.launch.return_value.__enter__
+                        launch.return_value = app
+                        failing = {'acquisition': launch, 'today': app.ready_ordinary,
+                                   'inputs': action, 'close': app.close}[phase]
+                        failure = visit.windows.WindowFailure('campaign-tree')
+                        failing.side_effect = failure
+                        with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                                self.assertRaises(visit.windows.WindowFailure) as stopped:
+                            visit.app_session('launcher', 'digest', Mock(), action,
+                                              empty_today=initial, word_inputs=mode == 'word-copy')
+                        failing.assert_called_once()
+                        if phase in ('acquisition', 'today'):
+                            action.assert_not_called()
+                        if phase != 'close':
+                            app.close.assert_not_called()
+                        if not initial or phase not in ('today', 'inputs'):
+                            self.assertIs(stopped.exception, failure)
+                            continue
+                        label = 'startup' if phase == 'today' else 'input'
+                        expected = f'{prefix}-{label}-tree'
+                        self.assertEqual(stopped.exception.reason, expected)
+                        self.assertIsNone(stopped.exception.identity_guard)
+                        progress = visit.Progress(mode)
+                        progress.phases = ['birth-verified']
+                        progress.reason = stopped.exception.reason
+                        report = visit.result(pins, progress, passed=False)
+                        self.assertEqual((report['schema'], report['reason'], report['observations']),
+                                         (schema, expected, ['birth-verified']))
+                        self.assertEqual(report['outcome'], 'INCOMPLETE')
+                        visit.validate_result(report, pins, 1)
+                        for wrong in ([], list(progress.expected[:2])):
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, observations=wrong), pins, 1)
+                        crossed = SimpleNamespace(variant=None if mode else 'word-copy', fields=pins.fields)
+                        opposite = visit.Progress(crossed.variant)
+                        opposite.phases = ['birth-verified']
+                        opposite.reason = expected
+                        wrong = visit.result(crossed, opposite, passed=False)
+                        self.assertEqual(wrong['reason'], 'receipt')
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(wrong, reason=expected), crossed, 1)
+
+    def test_initial_tree_classification_does_not_replace_terminal_identity_or_retirement_failure(self):
+        for word_inputs in (False, True):
+            for phase in ('today', 'inputs'):
+                for reason in ('window-identity', 'application-retirement', 'window-manager-retirement'):
+                    with self.subTest(word_inputs=word_inputs, phase=phase, reason=reason):
+                        desktop, app, action = MagicMock(), Mock(), Mock()
+                        desktop.__enter__.return_value = desktop
+                        desktop.launch.return_value.__enter__.return_value = app
+                        failed = app.ready_ordinary if phase == 'today' else action
+                        failed.side_effect = visit.windows.WindowFailure('campaign-tree')
+                        terminal = visit.windows.WindowFailure(reason)
+                        desktop.__exit__.side_effect = terminal
+                        with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                                self.assertRaises(visit.windows.WindowFailure) as stopped:
+                            visit.app_session('launcher', 'digest', Mock(), action,
+                                              empty_today=True, word_inputs=word_inputs)
+                        self.assertIs(stopped.exception, terminal)
+                        failed.assert_called_once()
+                        desktop.__exit__.assert_called_once()
+                        app.close.assert_not_called()
+
     def test_native_reply_requires_the_exact_successful_filtered_entry(self):
         value = {'schema': 'installed-campaign-source-input-v1', 'goalId': 'synthetic'}
         lines = ['running 1 test', f'test {visit.SELECTOR} ... ', json.dumps(value), 'ok',
