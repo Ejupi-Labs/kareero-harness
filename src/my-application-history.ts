@@ -68,13 +68,13 @@ export function openMyApplicationHistory(options: Options) {
   host.replaceChildren(title, context, revision, details, area);
   host.setAttribute('aria-labelledby', title.id);
 
-  function button(label: string, handler: (source: HTMLButtonElement) => void, primary = false) {
+  function button(label: string, handler: (source: HTMLButtonElement) => void, primary = false, stable = false) {
     const node = element('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     node.type = 'button';
     const version = page;
     controls.add(node);
     node.addEventListener('click', event => {
-      if (event.detail > 1 || page !== version || !canAct() || pending || !host.contains(node) ||
+      if (event.detail > 1 || (!stable && page !== version) || !canAct() || pending || !host.contains(node) ||
           node.closest('[hidden], [inert], [aria-disabled="true"]') ||
           (leavePrompt && !leavePrompt.contains(node))) return;
       handler(node);
@@ -91,6 +91,7 @@ export function openMyApplicationHistory(options: Options) {
   function begin(heading: string) {
     ++page;
     controls.clear();
+    controls.add(back);
     editing = false;
     options.announce('');
     const next = element('h5', heading);
@@ -103,7 +104,11 @@ export function openMyApplicationHistory(options: Options) {
     pending = value;
     options.busy(value);
     host.setAttribute('aria-busy', String(value));
-    for (const control of host.querySelectorAll('button')) control.setAttribute('aria-disabled', String(value));
+    for (const control of host.querySelectorAll('button')) {
+      // Keep Tab on stable controls if the pending reply replaces the work area.
+      control.disabled = value && control !== back && control !== doc.activeElement;
+      control.setAttribute('aria-disabled', String(value));
+    }
   }
 
   function goBack() {
@@ -143,13 +148,14 @@ export function openMyApplicationHistory(options: Options) {
     return false;
   }
 
-  const back = () => button('Back to saved drafts', () => { if (mayLeave()) goBack(); });
+  const back = button('Back to saved drafts', () => { if (mayLeave()) goBack(); }, false, true);
+  host.append(actionsRow(back));
 
   function failure(message: string, move: boolean) {
     const heading = begin('History unavailable');
     area.append(element('p', message), actionsRow(button('Read history again', trigger => {
       void read(trigger);
-    }, true), back()));
+    }, true)));
     options.announce('History could not be confirmed.');
     if (move && canAct()) heading.focus();
   }
@@ -201,7 +207,7 @@ export function openMyApplicationHistory(options: Options) {
       }
       area.append(earlier);
     }
-    area.append(element('p', 'Private on this device. Recording an outcome sends nothing to the company.', 'supporting'), actionsRow(back()));
+    area.append(element('p', 'Private on this device. Recording an outcome sends nothing to the company.', 'supporting'));
     options.announce(justSaved ? 'Record saved on this device.' : 'History ready.');
     if (move && canAct()) heading.focus();
   }
@@ -293,7 +299,7 @@ export function openMyApplicationHistory(options: Options) {
     area.append(element('p', 'The save could not be confirmed. Check this exact record without saving again.'),
       actionsRow(button('Check', source => {
         if (submitted) void settle(source, submitted, 'check');
-      }, true), back()));
+      }, true)));
     options.announce('Save uncertain. Check the original record.');
     if (move && canAct()) heading.focus();
   }
