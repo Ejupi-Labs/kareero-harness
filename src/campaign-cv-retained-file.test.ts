@@ -885,3 +885,107 @@ it.each(['order redraw', 'wording', 'exit'] as const)(
     }
     expect(f.save).not.toHaveBeenCalled();
   });
+
+it.each(['before review', 'during review', 'between review and save', 'held and restored before save', 'during save'] as const)(
+  'fences the graphical decision when the original is held %s', async boundary => {
+    const f = fixture('Direct', 'authored');
+    const source = structuredClone(f.view);
+    source.review = { ...source.review, state: 'saved', document: structuredClone(f.receipt.document) };
+    const receipts = originalFileHistory(f);
+    const original = structuredClone(source);
+    const history = vi.fn();
+    let nextId = 960;
+    let releaseReview!: (value: GraphicalReview) => void;
+    let releaseSave!: (value: GraphicalReview) => void;
+    let review!: GraphicalReview;
+    const graphical = vi.fn(async (input: Record<string, unknown>) => {
+      if (input.kind === 'review') {
+        review = { composition: input.composition as GraphicalReview['composition'],
+          operation: { operationId: input.requestId as string, reviewDigest: '4'.repeat(64) },
+          paragraphs: structuredClone(source.review.draft.paragraphs), photo: 'off', state: 'reviewed',
+          byteLength: 4157, contentDigest: '8'.repeat(64), origin: null, document: null };
+        if (boundary === 'during review') return new Promise<GraphicalReview>(resolve => { releaseReview = resolve; });
+        return review;
+      }
+      if (input.kind === 'save') return new Promise<GraphicalReview>(resolve => { releaseSave = resolve; });
+      if (input.kind === 'check') throw Error('still unconfirmed');
+      throw Error('Unexpected graphical command');
+    });
+    const service = createNativeCvDraftService(async (name, args) => {
+      if (name === previewCommand) return { ...args!.input as object,
+        paragraphs: structuredClone(source.review.draft.paragraphs), byteLength: 4157, contentDigest: '8'.repeat(64) };
+      if (name === graphicalCommand) return graphical(args!.input as Record<string, unknown>);
+      throw Error('Unexpected command ' + name);
+    });
+    const host = document.body.appendChild(document.createElement('main'));
+    const editor = mountCampaignCvDraft(host, { initial: source, service, receipts, documentIsValid: validDocument,
+      reviewIsValid: value => validHistoricalMaterial(value, source.binding.scope.context.selection.goalId),
+      makeId: () => fixtureId(nextId++), onBack: vi.fn(), onGraphicalHistory: history });
+    closes.push(() => { editor.dispose(); host.remove(); });
+    const panel = () => host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+    const button = (label: string) => [...panel().querySelectorAll<HTMLButtonElement>('button')]
+      .find(node => node.textContent === label && !node.closest('[hidden]'))!;
+    const press = async (label: string) => { const node = button(label); expect(node).toBeTruthy(); node.focus(); node.click(); await flushRestore(); return node; };
+    const actions = (kind: string) => graphical.mock.calls.map(([input]) => input).filter(input => input.kind === kind);
+    cvControl(host, 'compare-layouts').click();
+    const graphicalChoice = [...panel().querySelectorAll<HTMLInputElement>('input[type=radio]')]
+      .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!;
+    graphicalChoice.click(); await press('Preview layout');
+    const hold = () => receipts.hold(source.review.operation.operationId);
+    const restore = () => expect(receipts.observe(source.review, { receipt: f.receipt, view: source })).toBe(true);
+
+    if (boundary === 'before review') {
+      const stale = button('Review graphical CV'); hold(); stale.focus(); stale.click(); await flushRestore();
+      expect(actions('review')).toHaveLength(0);
+      expect(panel().textContent).toContain('Check the original Word file');
+    } else {
+      if (boundary === 'during review') {
+        const stale = await press('Review graphical CV'); hold(); releaseReview(review); await flushRestore();
+        expect(panel().textContent).toContain('Check the original Word file');
+        expect(panel().textContent).toContain(review.operation.operationId);
+        restore(); stale.click(); await flushRestore();
+        expect(actions('review')).toHaveLength(1);
+        expect(actions('save')).toHaveLength(0);
+      } else {
+        await press('Review graphical CV');
+        const staleSave = button('Save this document');
+        if (boundary === 'between review and save' || boundary === 'held and restored before save') {
+          hold();
+          if (boundary === 'held and restored before save') restore();
+          staleSave.focus(); staleSave.click(); await flushRestore();
+          expect(panel().textContent).toContain('Check the original Word file');
+          expect(panel().textContent).toContain(review.operation.operationId);
+          restore(); staleSave.click(); await flushRestore();
+          expect(actions('save')).toHaveLength(0);
+        } else {
+          staleSave.focus(); staleSave.click(); await flushRestore();
+          expect(actions('save')).toEqual([{ kind: 'save', goalId: source.binding.scope.context.selection.goalId,
+            operation: review.operation }]);
+          hold();
+          releaseSave({ ...review, state: 'saved', origin: { kind: 'generated', review: review.operation },
+            document: { ...f.receipt.document, fileVersionId: fixtureId(990), contentDigest: review.contentDigest,
+              byteLength: review.byteLength } });
+          await flushRestore();
+          expect(panel().textContent).toContain('Check the original Word file');
+          expect(panel().textContent).toContain(review.operation.operationId);
+          expect(button('Check saved file')).toBeTruthy();
+          restore(); staleSave.click(); await flushRestore();
+          expect(actions('save')).toHaveLength(1);
+          await press('Check saved file');
+          expect(actions('check')).toEqual([{ kind: 'check', goalId: source.binding.scope.context.selection.goalId,
+            requestId: review.operation.operationId, reviewDigest: review.operation.reviewDigest }]);
+          expect(actions('save')).toHaveLength(1);
+          expect(panel().textContent).not.toContain('Two-column CV saved locally');
+        }
+      }
+      await press('Document review history');
+      expect(history).toHaveBeenCalledExactlyOnceWith({
+        goalId: source.binding.scope.context.selection.goalId,
+        requestId: review.operation.operationId, reviewDigest: review.operation.reviewDigest,
+      });
+    }
+    await press('Back to CV');
+    expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
+    expect(source).toEqual(original);
+    expect(f.save).not.toHaveBeenCalled();
+  });

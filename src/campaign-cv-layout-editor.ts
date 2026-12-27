@@ -11,6 +11,7 @@ type Options = {
   preview: NonNullable<CvDraftService['previewLayout']>;
   graphicalFile?: CvDraftService['graphicalFile'];
   originalFile?: SavedDocument | null;
+  originalCurrent(): boolean;
   makeId?: () => string;
   onHistory?: (file: GraphicalFileReference) => void;
   active(): boolean;
@@ -201,6 +202,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       content.prepend(area);
       releaseDecision = mountGraphicalFileDecision(area, {
         source, preview: data, service: options.graphicalFile, originalFile: options.originalFile,
+        originalCurrent: options.originalCurrent,
         makeId: options.makeId, onHistory: options.onHistory,
         active: () => current() && generation === request && graphical.checked && area.parentElement === content,
       });

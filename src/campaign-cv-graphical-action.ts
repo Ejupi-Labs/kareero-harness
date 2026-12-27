@@ -11,6 +11,7 @@ type Options = {
   preview: CvLayoutPreview;
   service: GraphicalFileService;
   originalFile?: SavedDocument | null;
+  originalCurrent(): boolean;
   makeId(): string;
   active(): boolean;
   onHistory?(file: GraphicalFileReference): void;
@@ -98,7 +99,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       control = undefined;
     }
     action = next;
-    if (requestId && (next === 'check-review' || next === 'check-file') && !receipt.hasChildNodes()) {
+    if (requestId && (next === null || next === 'check-review' || next === 'check-file') && !receipt.hasChildNodes()) {
       const reference = doc.createElement('p');
       reference.textContent = 'Review ID ' + requestId;
       receipt.append(reference);
@@ -143,7 +144,21 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     }
   }
 
+  function recheckOriginal(saveRequested: boolean) {
+    presented = undefined;
+    service.retire();
+    available(saveRequested ? 'check-file' : null);
+    notice.textContent = saveRequested
+      ? 'Check the original Word file in Document review history. Check this separate save before continuing.'
+      : 'Check the original Word file in Document review history. Return to the CV for a fresh comparison.';
+  }
+
   async function decide(which: Action) {
+    const authorizing = which === 'review' || which === 'save';
+    if (authorizing && !options.originalCurrent()) {
+      recheckOriginal(false);
+      return;
+    }
     busy = true;
     control?.setAttribute('aria-disabled', 'true');
     const writing = which === 'save' || which === 'check-file';
@@ -164,11 +179,26 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         throw Error('Missing document review');
       }
       if (!owns()) return;
+      const current = options.originalCurrent();
       if (result.ok && result.value && matchesGraphicalPreview(result.value, preview) &&
         result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest) &&
         (result.value.state !== 'saved' || !originalFile ||
           distinctGeneratedVersion(result.value.document, [{ document: originalFile }]))) {
+        if (!current) {
+          digest = result.value.operation.reviewDigest;
+          if (!authorizing && result.value.state === 'saved') {
+            publish(result.value, which);
+            notice.textContent += ' Check the original Word file separately in Document review history.';
+          } else {
+            recheckOriginal(writing || result.value.state === 'save_pending');
+          }
+          return;
+        }
         publish(result.value, which);
+        return;
+      }
+      if (!current) {
+        recheckOriginal(writing);
         return;
       }
       if (which === 'check-review' && result.ok && result.value === null && digest === null) {
@@ -184,6 +214,10 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     } catch { /* Native details and local paths stay outside the workspace. */ }
     finally { busy = false; }
     if (!owns()) return;
+    if (!options.originalCurrent()) {
+      recheckOriginal(writing);
+      return;
+    }
     if (!requestId) {
       available('review');
       notice.textContent = 'Could not start this review. Try again.';

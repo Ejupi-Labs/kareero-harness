@@ -245,6 +245,14 @@ export class SavedCvReceipts {
     return true;
   }
 
+  // A held receipt must invalidate the open decision even if a later
+  // deliberate check confirms the same bytes before the next click.
+  watchOriginal(id: string) {
+    const original = this.records.get(id);
+    const revision = original?.revision;
+    return () => this.records.get(id) === original && original?.revision === revision && !original?.held;
+  }
+
   // Comparison reads the current projection without admitting it as a new
   // receipt or changing a hold established by a separate reader.
   agreesForComparison(review: MaterialReview): boolean {

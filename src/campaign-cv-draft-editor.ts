@@ -453,15 +453,17 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const revision = view;
     original.hidden = true;
     original.inert = true;
+    const unchanged = options.receipts?.watchOriginal(revision.review.operation.operationId);
+    const originalCurrent = () => originalFileAgrees() && (!unchanged || unchanged());
     const visit = mountCvLayoutComparison(host, {
       draft: revision,
       async preview(source, layout) {
         const unavailable = { ok: false, reason: 'unavailable' } as const;
-        if (!originalFileAgrees()) return unavailable;
+        if (!originalCurrent()) return unavailable;
         const result = await preview(source, layout);
-        return originalFileAgrees() ? result : unavailable;
+        return originalCurrent() ? result : unavailable;
       },
-      graphicalFile: service.graphicalFile, originalFile: savedFile && structuredClone(savedFile),
+      graphicalFile: service.graphicalFile, originalFile: savedFile && structuredClone(savedFile), originalCurrent,
       makeId: options.makeId, onHistory: options.onGraphicalHistory,
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
