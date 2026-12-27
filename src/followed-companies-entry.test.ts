@@ -45,14 +45,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, officialCompanyWebsites?: boolean, openApplicationInvoke?: Invoke) {
+async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, officialCompanyWebsites?: boolean, openApplicationInvoke?: Invoke, companyPrioritiesInvoke?: Invoke) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: vi.fn(),
   };
-  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks, officialCompanyWebsites, openApplicationInvoke }).dispose;
+  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks, officialCompanyWebsites, openApplicationInvoke, companyPrioritiesInvoke }).dispose;
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-recent"]')).toBeTruthy());
   action('open-recent').click();
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-agent"]')).toBeTruthy());
@@ -1611,8 +1611,8 @@ const sourceInput = (company: typeof railCompany, evidence: string) => ({
   input: { entry: id(3), company: company.company, evidence },
 });
 
-async function openCompanyDetail(call: Invoke, company = railCompany, checks = true, websites = false, openApplicationInvoke?: Invoke) {
-  await openSavedGoal(call, checks, websites, openApplicationInvoke);
+async function openCompanyDetail(call: Invoke, company = railCompany, checks = true, websites = false, openApplicationInvoke?: Invoke, companyPrioritiesInvoke?: Invoke) {
+  await openSavedGoal(call, checks, websites, openApplicationInvoke, companyPrioritiesInvoke);
   action('open-followed-companies').click();
   const selector = `[data-company-row="${company.company}"]`;
   await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
@@ -4279,4 +4279,83 @@ it('cancels the original private read when preparing an introduction and allows 
   expect(outward.mock.calls).toEqual([['visit_open_application', {
     request: { operation: 'prepare', entry: id(3), evidence: beforeOfficialCheck.evidence },
   }]]);
+});
+
+const emptyPriorityAssessment = {
+  criteriaRevision: 0, criteriaEffectiveAt: null, evidenceRevision: 0,
+  components: { favorable: 0, contrary: 0, conflicting: 0, unknown: 0 },
+  attention: null, criteria: [],
+};
+const emptyPriorityView = { assessment: emptyPriorityAssessment, comparison: [], official: null };
+
+it('reads priorities only after deliberate entry and returns to the original company control', async () => {
+  const priorities = vi.fn<Invoke>().mockResolvedValue(emptyPriorityView);
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false, false, undefined, priorities);
+  const opener = await vi.waitFor(() => companyButton('Priorities for this goal'));
+  const detailNode = root.querySelector('[data-company-detail]');
+  expect(priorities).not.toHaveBeenCalled();
+  opener.focus();
+  opener.click();
+  const panel = root.querySelector('.company-priorities')!;
+  expect(document.activeElement).toBe(panel.querySelector('h3'));
+  expect(panel.textContent).toContain(goal.title);
+  expect(panel.textContent).toContain(railCompany.qualifier);
+  expect(panel.textContent).toContain(beforeOfficialCheck.original.sourceUrl);
+  await vi.waitFor(() => expect(priorities.mock.calls).toEqual([
+    ['visit_company_priorities', { request: { operation: 'read', entry: id(3), evidence: beforeOfficialCheck.evidence } }],
+  ]));
+  companyButton('Back to company').click();
+  expect(root.querySelector('.company-priorities')).toBeNull();
+  expect(root.querySelector('[data-company-detail]')).toBe(detailNode);
+  expect(companyButton('Priorities for this goal')).toBe(opener);
+  expect(document.activeElement).toBe(opener);
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_company')).toHaveLength(1);
+});
+
+it.each(['unavailable', 'stale_parent'])('keeps company context only for recoverable comparison error %s', async error => {
+  const priorities = vi.fn<Invoke>().mockRejectedValue(error);
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false, false, undefined, priorities);
+  const opener = await vi.waitFor(() => companyButton('Priorities for this goal'));
+  opener.click();
+  await vi.waitFor(() => expect(priorities).toHaveBeenCalledTimes(1));
+  if (error === 'stale_parent') {
+    await vi.waitFor(() => expect(opener.isConnected).toBe(false));
+    expect(root.querySelector('.company-priorities')).toBeNull();
+  } else {
+    await vi.waitFor(() => expect(root.querySelector('.company-priorities [role="status"]')?.textContent).toMatch(/unavailable/i));
+    companyButton('Back to company').click();
+    expect(opener.isConnected).toBe(true);
+  }
+});
+
+it('does not request priorities while an unsaved private note still needs a decision', async () => {
+  enableCompanyNotes();
+  const priorities = vi.fn<Invoke>().mockResolvedValue(emptyPriorityView);
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') return { status: 'ready', editor: id(470), text: null };
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false, false, undefined, priorities);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  const field = companyField<HTMLTextAreaElement>('Your private note', 'Local unsaved words');
+  companyButton('Priorities for this goal').click();
+  expect(priorities).not.toHaveBeenCalled();
+  expect(root.querySelector('.company-priorities')).toBeNull();
+  pressPrivateNote('Keep editing');
+  expect(field.value).toBe('Local unsaved words');
 });
