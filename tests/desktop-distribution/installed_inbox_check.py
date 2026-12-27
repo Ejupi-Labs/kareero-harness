@@ -464,6 +464,12 @@ FIREFOX_TERMINAL_CLOSE_REFUSALS = FIREFOX_CLOSE_ACTOR_REFUSALS | {
     "firefox-close-input", "firefox-close-deadline", "firefox-close-exit", "firefox-retirement",
 }
 
+FIREFOX_PICKER_FOCUS_DIAGNOSES = frozenset(
+    f"firefox-file-picker-focus-{phase}-{predicate}"
+    for phase in ("dialog", "location", "readback", "dismissal")
+    for predicate in ("missing", "competing", "outside", "hidden", "initial", "partial", "chooser")
+)
+
 FIREFOX_PICKER_INCOMPLETE = frozenset(
     f"firefox-file-picker-{phase}-incomplete" for phase in ("opening", "location", "readback", "dismissal")
 )
@@ -479,7 +485,7 @@ FIREFOX_FAILURES = {
     "firefox-file-picker-location-owner", "firefox-file-picker-readback-owner",
     "firefox-file-picker-dismissal-owner",
     "firefox-file-picker-accessible", "firefox-file-picker-shape", "firefox-file-picker-focus",
-    *FIREFOX_PICKER_INCOMPLETE,
+    *FIREFOX_PICKER_INCOMPLETE, *FIREFOX_PICKER_FOCUS_DIAGNOSES,
     "firefox-file-picker-registry", "firefox-file-picker-roots", "firefox-file-picker-incomplete",
     "firefox-file-picker-caption",
     "firefox-file-picker-caption-x-property", "firefox-file-picker-caption-x-conflict",
@@ -887,7 +893,7 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_RETURN_MENU
                 and (not steps or steps[-1] != 'firefox-native-grant-observed')):
             return None
-        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PICKER_INCOMPLETE
+        if (isinstance(data['reason'], str) and data['reason'] in (FIREFOX_PICKER_INCOMPLETE | FIREFOX_PICKER_FOCUS_DIAGNOSES)
                 and steps[-1:] != ['firefox-opened']):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE

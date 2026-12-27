@@ -138,6 +138,18 @@ CAPTION_EXTENDED = PICKER_CAPTION + "-extended"
 CAPTION_CHANGED = PICKER_CAPTION + "-changed"
 PICKER_SHAPE = "firefox-file-picker-shape"
 PICKER_FOCUS = "firefox-file-picker-focus"
+
+
+class PickerFocusFailure(CheckFailure):
+    def __init__(self, predicate):
+        super().__init__(PICKER_FOCUS)
+        self.predicate = predicate
+
+
+def require_picker_focus(condition, predicate):
+    if not condition:
+        raise PickerFocusFailure(predicate)
+
 PICKER_LOCATION = "firefox-file-picker-location"
 PICKER_READBACK = "firefox-file-picker-readback"
 PICKER_DISMISSAL = "firefox-file-picker-dismissal"
@@ -1035,7 +1047,7 @@ def bound_identity(identity):
 def require_picker(chooser, identity):
     # Separate shape loss from a momentary lack of a usable location. A nested
     # observation must not silently become the older single-chooser shape.
-    require(chooser is not None, PICKER_FOCUS)
+    require_picker_focus(chooser is not None, "chooser")
     current = picker_identity(chooser)
     require(current[0] == identity[0] and current[2:] == identity[2:], PICKER_SHAPE)
     require(current[1] == identity[1], CAPTION_CHANGED)
@@ -1141,13 +1153,13 @@ def accessible_picker(rows, captions, viewport, identity=None, *, bound_titles=N
         if not {"Open", "Cancel"} <= buttons or not lists:
             return None
     focused = [row for row in (root, *subtree) if "FOCUSED" in row["states"]]
-    require(len(focused) <= 1, PICKER_FOCUS)
+    require_picker_focus(len(focused) <= 1, "competing")
     if bound:
-        require(not any("FOCUSED" in row["states"] and row["path"] != root["path"]
-                        and not descends(row, root) for row in native_rows), PICKER_FOCUS)
+        require_picker_focus(not any("FOCUSED" in row["states"] and row["path"] != root["path"]
+                                     and not descends(row, root) for row in native_rows), "outside")
     if focused:
-        require(VISIBLE <= focused[0]["states"] and
-                (inner is None or picker_descendant(focused[0], inner)), PICKER_FOCUS)
+        require_picker_focus(VISIBLE <= focused[0]["states"], "hidden")
+        require_picker_focus(inner is None or picker_descendant(focused[0], inner), "outside")
     return root, content, focused[0] if focused else None, inner, title
 
 
@@ -1157,9 +1169,9 @@ def location_identity(location):
 
 def bound_initial_focus(chooser, viewport):
     focused = chooser[2]
-    require(focused is not None and focused["role"] in ("table", "tree table")
-            and ENABLED | {"FOCUSED", "FOCUSABLE"} <= focused["states"] and in_view(focused, viewport)
-            and focused.get("native_path"), PICKER_FOCUS)
+    require_picker_focus(focused is not None and focused["role"] in ("table", "tree table")
+                         and ENABLED | {"FOCUSED", "FOCUSABLE"} <= focused["states"] and in_view(focused, viewport)
+                         and focused.get("native_path"), "initial")
 
 
 def picker_location(chooser, viewport):
@@ -3840,13 +3852,13 @@ class FirefoxSession:
             require(not any(item["path"] == inner_path and "ACTIVE" in item["states"] for item in windows),
                     PICKER_SHAPE)
             focused = [row for row in rows if "FOCUSED" in row["states"]]
-            require(len(focused) <= 1 and all(len(row["path"]) > len(inner_path)
-                    and row["path"][:len(inner_path)] == inner_path for row in focused), PICKER_FOCUS)
+            require_picker_focus(len(focused) <= 1 and all(len(row["path"]) > len(inner_path)
+                    and row["path"][:len(inner_path)] == inner_path for row in focused), "partial")
         elif identity is not None and windows:
             outer = windows[0]
             focused = [row for row in rows if "FOCUSED" in row["states"]]
-            require(len(focused) <= 1 and all(descends(row, outer) or row is outer for row in focused),
-                    PICKER_FOCUS)
+            require_picker_focus(len(focused) <= 1 and all(descends(row, outer) or row is outer for row in focused),
+                                 "partial")
 
     def observe_picker(self, target, identity=None, until=None):
         deadline = time.monotonic() + 15 if until is None else until
@@ -4080,7 +4092,9 @@ class FirefoxSession:
                         break
                 time.sleep(0.12)
             else:
-                raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
+                if identity is not None:
+                    raise PickerFocusFailure("missing")
+                raise CheckFailure(PICKER_ACCESSIBLE)
             if bound_identity(identity):
                 bound_initial_focus(chooser, viewport)
             require(time.monotonic() < deadline, PICKER_INCOMPLETE)
@@ -4091,7 +4105,7 @@ class FirefoxSession:
             self.wait_for_location(target, identity, until=deadline)
             chooser, viewport = self.observe_picker(target, identity, until=deadline)
             require_picker(chooser, identity)
-            require(chooser[2] is not None, PICKER_FOCUS)
+            require_picker_focus(chooser[2] is not None, "missing")
             location = picker_location(chooser, viewport)
             require(location is not None, PICKER_LOCATION)
             location_pin = location_identity(location) if bound_identity(identity) else None
@@ -4104,7 +4118,7 @@ class FirefoxSession:
             self.wait_for_location(target, identity, str(self.xpi), location_pin=location_pin, until=deadline)
             chooser, viewport = self.observe_picker(target, identity, until=deadline)
             require_picker(chooser, identity)
-            require(chooser[2] is not None, PICKER_FOCUS)
+            require_picker_focus(chooser[2] is not None, "missing")
             location = picker_location(chooser, viewport)
             require(location is not None and location.get("raw_text") == str(self.xpi)
                     and (location_pin is None or location_identity(location) == location_pin), PICKER_READBACK)
@@ -4113,6 +4127,8 @@ class FirefoxSession:
             stage = "dismissal"
             self.wait_for_dismissal(target, identity)
         except CheckFailure as failed:
+            if isinstance(failed, PickerFocusFailure):
+                raise CheckFailure(f"{PICKER_FOCUS}-{stage}-{failed.predicate}") from None
             if failed.reason == PICKER_INCOMPLETE:
                 phase = "opening" if stage in ("presentation", "dialog") else stage
                 raise CheckFailure("firefox-file-picker-" + phase + "-incomplete") from None
