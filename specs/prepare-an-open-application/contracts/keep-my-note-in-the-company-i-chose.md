@@ -19,3 +19,11 @@ Distinguish a failed role read from a state read on arrival and identify which r
 - Reproduce the missing named group on the ordinary screen, then cover immediate and held saves, keyboard departure, unconfirmed outcomes and correct group lifetime.
 - Exercise the native group identity before and after the key, wrong membership, false confirmations, failed reads and duplicate groups. Assert the exact key count on each side of the activation boundary.
 - Run the existing mounted and installed observer suites, type check and inspect an installation separately. The focused checks cannot certify either a native write or a later restart.
+
+## Find the exact note container before Save
+
+An installed visit reached the right company, the entered text and Save, then stopped at the form owner’s role. It did not issue the key. Retain all the existing group, form, name, state, membership, position and identity checks. Before changing the supported group roles, establish which role and native name the desktop actually exposes.
+
+If the checked parent has an unsupported role, distinguish only a panel, section, filler or other role and whether this same row’s original native name and resolved name both exactly match Note content. Use the existing observation and no new bridge call. A name from descendants, a sibling group or a matching form label is insufficient. Every such result is a refusal, with no Return. Preserve the old undifferentiated result on historical evidence. Restrict these reasons to the original company note before Save. Do not retain native values, personal text, process information or identifiers.
+
+Verify each case with the real route guard, matched and missing or conflicting names, an unchanged supported group and an exact key count. Exercise receipt rejection at a different point. Keep positive Save, recovery and both company histories separate. Do not expand any action or permission.
