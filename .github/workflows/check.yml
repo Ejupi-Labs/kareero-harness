@@ -86,7 +86,7 @@ jobs:
           category: /browser-choice-return:${{ matrix.language }}
 
   choice-window:
-    name: Inspect ${{ matrix.product }} choices in the ${{ matrix.size }} workspace
+    name: Inspect ${{ matrix.product }} choices by ${{ matrix.method }} in the ${{ matrix.size }} workspace
     if: >-
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
@@ -101,6 +101,7 @@ jobs:
       matrix:
         product: [original, changed]
         size: [regular, compact]
+        method: [keyboard, pointer]
     env:
       CHOICE_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
     steps:
@@ -124,11 +125,11 @@ jobs:
             acl bubblewrap xdg-dbus-proxy dbus dbus-x11 at-spi2-core xvfb xauth xdotool x11-utils \
             x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
       - name: Verify each Settings return on the pinned production renderer
-        run: /usr/bin/python3 -Bs tests/browser-choice-return/compare.py ${{ matrix.product }} ${{ matrix.size }}
+        run: /usr/bin/python3 -Bs tests/browser-choice-return/compare.py ${{ matrix.product }} ${{ matrix.size }} ${{ matrix.method }}
       - name: Retain the verified synthetic application views for one day
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: document-choice-${{ matrix.product }}-${{ matrix.size }}
+          name: document-choice-${{ matrix.product }}-${{ matrix.size }}-${{ matrix.method }}
           path: checked-frames/
           retention-days: 1
           if-no-files-found: error

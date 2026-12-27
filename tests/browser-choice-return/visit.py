@@ -41,6 +41,13 @@ const unobscured = e => {
   const r = e.getBoundingClientRect();
   return e.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
 };
+const identify = e => e ? window.choiceNodes(e) : null;
+const geometry = e => {
+  const box = e.getBoundingClientRect();
+  return [box.left, box.top, box.right, box.bottom];
+};
+const viewport = () => [innerWidth, innerHeight, scrollX, scrollY];
+const edge = e => !inView(e) ? 'settle-hidden-edge' : !unobscured(e) ? 'settle-obscured-center' : 'ready';
 const active = document.activeElement;
 const ownedFocus = document.hasFocus() && (active === document.body || shown(active));
 const peer = window.choiceVisit.inspect();
@@ -77,26 +84,56 @@ def require(ui, condition, label):
     ui.require(ui.read(expression(both('!peer.failed', condition))) is True, label)
 
 
-def frame(ui, name, *conditions):
-    ui.frame(name, expression(both('!peer.failed', *conditions)))
+def frame(ui, name, *conditions, layout=None):
+    ui.frame(name, expression(both('!peer.failed', *conditions)), layout=layout)
 
 
-def focus(ui, button, label, *, reverse=False, limit=64):
-    """Traverse the original tab order and stop before sending an action key."""
-    wait(ui, f'ready({button}) && ownedFocus', label)
+def control_probe(button, guard, *, identity=None, owner=None, focused_only=False):
+    return expression(f"""(() => {{
+      const button = {button};
+      if (!({both('!peer.failed', guard)})) return {{state:'settle-session-changed'}};
+      if (!ownedFocus) return {{state:'settle-focus-lost'}};
+      if (!button) return {{state:'settle-target-missing'}};
+      const identity = identify(button), owner = identify(active);
+      if ({str(identity is not None).lower()} && identity !== {json.dumps(identity)})
+        return {{state:'settle-target-changed'}};
+      if (!ready(button)) return {{state:'settle-target-disabled'}};
+      if ({str(owner is not None).lower()} && owner !== {json.dumps(owner)})
+        return {{state:'settle-focus-lost'}};
+      const isFocused = focused(button);
+      if ({str(focused_only).lower()} && !isFocused) return {{state:'settle-focus-lost'}};
+      return {{state: isFocused || {str(owner is not None).lower()} ? edge(button) : 'traverse',
+               identity, owner, box:geometry(button), viewport:viewport()}};
+    }})()""")
+
+
+def control(ui, probe):
+    observed = ui.read(probe)
+    ui.require(type(observed) is dict and type(observed.get('state')) is str, 'settle-target-changed')
+    return observed
+
+
+def focus(ui, button, label, *, reverse=False, limit=64, guard='true'):
+    """Traverse once, then settle the exact focused control without another Tab."""
+    wait(ui, f'({guard}) && ready({button}) && ownedFocus', label)
+    identity = None
     for count in range(limit + 1):
-        guarded = both('!peer.failed', 'ownedFocus', f'ready({button})')
-        state = ui.read(expression(f'({guarded}) ? '
-                                   f'(focused({button}) ? (inView({button}) ? 2 : 0) : 1) : 0'))
-        if type(state) is int and state == 2:
-            return
-        ui.require(type(state) is int and state == 1 and count < limit, label)
+        observed = control(ui, control_probe(button, guard, identity=identity))
+        state = observed['state']
+        ui.require(state in ('traverse', 'ready', 'settle-hidden-edge', 'settle-obscured-center'), state)
+        identity = observed['identity']
+        if state != 'traverse':
+            held = control_probe(button, guard, identity=identity, focused_only=True)
+            ui.settle(held)
+            return identity
+        ui.require(count < limit, 'settle-tab-exhausted')
         ui.key('shift+Tab' if reverse else 'Tab')
 
 
-def activate(ui, button, label, *, reverse=False, limit=64):
-    focus(ui, button, label, reverse=reverse, limit=limit)
-    require(ui, both(f'focused({button})', f'inView({button})', f'ready({button})'), label)
+def activate(ui, button, label, *, reverse=False, limit=64, guard='true'):
+    identity = focus(ui, button, label, reverse=reverse, limit=limit, guard=guard)
+    held = control(ui, control_probe(button, guard, identity=identity, focused_only=True))
+    ui.require(held['state'] == 'ready', held['state'])
     ui.key('Return')
 
 
@@ -132,7 +169,8 @@ def packet_version(version):
                 exact(PACKET + ' .packet-listing > h3', TITLE),
                 exact(PACKET + ' .packet-listing > p:first-child', GOAL + ' · Browser'),
                 exact(PACKET + ' .packet-listing > p:last-of-type', 'Receipt ' + REFERENCE),
-                f'peer.openedVersion === {version}')
+                f'peer.openedVersion === {version}', 'peer.sessionReads === 1', 'peer.updateCount === 0',
+                '!peer.currentPending', '!peer.earlierPending', '!peer.currentReleased', '!peer.earlierReleased')
 
 
 def read_documents(ui, version):
@@ -148,37 +186,87 @@ def read_documents(ui, version):
             content = both(exact('h4', 'Application for ' + TITLE, section), exact('p', 'Dear hiring team,', section),
                            exact('p', MOTIVATIONS[version], section), absent('p', MOTIVATIONS[3 - version], section))
         proof = both(receipt, f'focused({heading})', f'inView({heading})', content)
-        activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28)
+        activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28, guard=receipt)
         wait(ui, proof, 'saved-document-identity')
-    return proof
+    identity = ui.read(expression(f'({both("!peer.failed", proof)}) ? identify({heading}) : null'))
+    ui.require(type(identity) is int and identity > 0, 'settle-target-changed')
+    return both(proof, f'identify({heading}) === {identity}')
 
 
-def enter_settings(ui, *, pointer, waiting):
-    pending = 'peer.earlierPending && !peer.currentPending' if waiting else 'peer.earlierReleased && peer.currentReleased'
-    require(ui, both(AGENT, pending), 'settings-departure')
-    if pointer:
-        if ui.read(expression(f'inView({SETTINGS})')) is not True:
-            ui.key('Home')
-        allowed = both(AGENT, pending, 'ownedFocus', f'!focused({SETTINGS})',
-                       '!!active?.closest("#main-content .agent-session")',
-                       f'ready({SETTINGS})', f'unobscured({SETTINGS})')
-        require(ui, allowed, 'pointer-settings-target')
-        ui.click(expression(f'{allowed} ? {SETTINGS} : null'))
+def enter_settings(ui, *, pointer, waiting, settled=None, updates=0):
+    if waiting:
+        pending = both('peer.sessionReads === 2', 'peer.earlierPending', '!peer.currentPending',
+                       '!peer.currentReleased', '!peer.earlierReleased', 'peer.updateCount === 0')
+        guard = both(AGENT, pending)
     else:
-        activate(ui, SETTINGS, 'keyboard-settings-target', reverse=True)
-    wait(ui, both(f'focused({SETTINGS_HEADING})', f'ready({SETTINGS_BACK})', pending), 'settings-arrival')
-    activate(ui, SETTINGS_BACK, 'settings-back', limit=12)
+        pending = both('peer.sessionReads === 3', '!peer.currentPending', '!peer.earlierPending',
+                       'peer.earlierReleased', 'peer.currentReleased', f'peer.updateCount === {updates}')
+        guard = both(AGENT, pending, settled)
+    require(ui, guard, 'settings-departure')
+    if pointer:
+        guard = both(guard, f'!focused({SETTINGS})', '!!active?.closest("#main-content .agent-session")')
+        ui.require(ui.read(expression(both('!peer.failed', guard))) is True, 'pointer-settings-target')
+        seed = control(ui, control_probe(SETTINGS, guard))
+        ui.require(seed['state'] == 'traverse', seed['state'])
+        identity, owner = seed['identity'], seed['owner']
+        pinned = control_probe(SETTINGS, guard, identity=identity, owner=owner)
+        first = control(ui, pinned)
+        if first['state'] == 'settle-hidden-edge':
+            ui.key('Home')
+        else:
+            ui.require(first['state'] in ('ready', 'settle-obscured-center'), first['state'])
+        stable = ui.settle(pinned)
+        allowed = both('!peer.failed', guard, f'identify({SETTINGS}) === {identity}', f'identify(active) === {owner}',
+                       f'ready({SETTINGS})', f'unobscured({SETTINGS})')
+        ui.click(expression(f'{allowed} ? {SETTINGS} : null'), pinned, stable)
+    else:
+        activate(ui, SETTINGS, 'keyboard-settings-target', reverse=True, guard=guard)
+    arrival = both(f'focused({SETTINGS_HEADING})', f'ready({SETTINGS_BACK})', pending)
+    wait(ui, arrival, 'settings-arrival')
+    activate(ui, SETTINGS_BACK, 'settings-back', limit=12,
+             guard=both(f'!!{SETTINGS_HEADING}', pending))
 
 
-def reveal_result(ui, target, label):
+def result_probe(button, target, correct, control_id, result_id=None):
+    return expression(f"""(() => {{
+      const button = {button}, result = {target};
+      if (!({both('!peer.failed', correct)})) return {{state:'settle-session-changed'}};
+      if (!button || identify(button) !== {control_id}) return {{state:'settle-target-changed'}};
+      if (!focused(button) || !ready(button)) return {{state:'settle-focus-lost'}};
+      if (!result || ({str(result_id is not None).lower()} && identify(result) !== {json.dumps(result_id)}))
+        return {{state:'settle-result-changed'}};
+      const state = edge(button);
+      if (state !== 'ready') return {{state}};
+      const box = geometry(button), resultBox = geometry(result);
+      const top = Math.min(box[1], resultBox[1]), bottom = Math.max(box[3], resultBox[3]);
+      if (resultBox[0] < 0 || resultBox[2] > innerWidth || bottom - top > innerHeight)
+        return {{state:'settle-result-unreachable'}};
+      const together = top >= 0 && bottom <= innerHeight;
+      if (together && !unobscured(result)) return {{state:'settle-obscured-center'}};
+      const arrow = !together && top < 0 ? 'Up' : !together ? 'Down' : null;
+      const room = arrow === 'Up' ? innerHeight - box[3] : box[1];
+      if (arrow && (room < 64 || button.tagName !== 'BUTTON' || button.isContentEditable ||
+          button.getAttribute('aria-haspopup') || document.getSelection()?.isCollapsed !== true))
+        return {{state:'settle-result-unreachable'}};
+      return {{state:'ready', identity:identify(result), owner:identify(button), box, resultBox,
+               viewport:viewport(), arrow}};
+    }})()""")
+
+
+def reveal_result(ui, button, target, correct, control_id):
+    first = ui.settle(result_probe(button, target, correct, control_id))
+    result_id = first['identity']
+    probe = result_probe(button, target, correct, control_id, result_id)
+    current = first
     for count in range(5):
-        position = ui.read(expression(
-            f'!peer.failed && ownedFocus && shown({target}) ? '
-            f'(inView({target}) ? 2 : ({target}.getBoundingClientRect().top < 0 ? -1 : 1)) : 0'))
-        if type(position) is int and position == 2:
-            return
-        ui.require(type(position) is int and position in (-1, 1) and count < 4, label)
-        ui.key('Page_Up' if position < 0 else 'Page_Down')
+        arrow = current['arrow']
+        if arrow is None:
+            visible = both(f'identify({button}) === {control_id}', f'identify({target}) === {result_id}',
+                           f'focused({button})', f'unobscured({button})', f'unobscured({target})')
+            return visible, probe
+        ui.require(count < 4 and arrow in ('Up', 'Down'), 'settle-result-unreachable')
+        ui.key(arrow)
+        current = ui.settle(probe, after=current, direction=arrow)
 
 
 def visit(ui, changed, pointer, original):
@@ -205,21 +293,24 @@ def visit(ui, changed, pointer, original):
     ui.phase('agent-original')
     initial = both(AGENT, material(1), MATERIAL_REFERENCE, 'peer.sessionReads === 1', 'peer.updateCount === 0')
     wait(ui, initial, 'selected-original-version')
-    focus(ui, RESUME, 'reopen-original-packet')
-    frame(ui, 'agent-original', initial, f'focused({RESUME}) && inView({RESUME})')
-    activate(ui, RESUME, 'reopen-original-packet')
+    resume_id = focus(ui, RESUME, 'reopen-original-packet', guard=initial)
+    resume = both(initial, f'focused({RESUME})', f'identify({RESUME}) === {resume_id}')
+    frame(ui, 'agent-original', resume, f'unobscured({RESUME})')
+    activate(ui, RESUME, 'reopen-original-packet', guard=resume)
 
     for version, label in ((1, 'version-one'), (2, 'version-two')):
         ui.phase(label)
         select = node(PACKET + ' .packet-history button', f'Open saved version {version}')
         wait(ui, both(f'!!{PACKET_HEADING}', f'ready({select})'), 'saved-version-available')
-        activate(ui, select, 'open-saved-version')
+        opening = both(f'!!{PACKET_HEADING}', f'peer.openedVersion === {"null" if version == 1 else 1}',
+                       'peer.sessionReads === 1', 'peer.updateCount === 0')
+        activate(ui, select, 'open-saved-version', guard=opening)
         wait(ui, packet_version(version), 'matching-saved-version')
         proof = read_documents(ui, version)
         frame(ui, label, proof, f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}')
 
     ui.phase('pending-handback')
-    activate(ui, USE, 'choose-second-version')
+    activate(ui, USE, 'choose-second-version', guard=both(packet_version(2), 'peer.sessionReads === 1', 'peer.updateCount === 0'))
     wait(ui, both(AGENT, 'peer.sessionReads === 2', 'peer.earlierPending', '!peer.currentPending',
                   'peer.updateCount === 0'), 'older-session-pending')
     ui.phase('settings-first')
@@ -227,33 +318,42 @@ def visit(ui, changed, pointer, original):
 
     ui.phase('returned-pending')
     pending = both(AGENT, 'peer.sessionReads === 3', 'peer.currentPending', 'peer.earlierPending',
-                   'peer.updateCount === 0', f'focused({expected_return})', f'inView({expected_return})')
+                   '!peer.currentReleased', '!peer.earlierReleased', 'peer.updateCount === 0',
+                   f'focused({expected_return})', f'inView({expected_return})')
     wait(ui, pending, 'first-return-owner')
     frame(ui, 'where-settings-returned', pending)
     ui.key('Tab')
-    wait(ui, both(AGENT, 'peer.currentPending', 'peer.earlierPending', f'focused({moved})'), 'new-focus-before-reply')
+    before_reply = both(AGENT, 'peer.sessionReads === 3', 'peer.currentPending', 'peer.earlierPending',
+                        '!peer.currentReleased', '!peer.earlierReleased', 'peer.updateCount === 0', f'focused({moved})')
+    wait(ui, before_reply, 'new-focus-before-reply')
+    moved_id = ui.read(expression(f'({both("!peer.failed", before_reply)}) ? identify({moved}) : null'))
+    ui.require(type(moved_id) is int and moved_id > 0, 'settle-focus-lost')
+    retained_focus = both(f'focused({moved})', f'identify({moved}) === {moved_id}')
 
     ui.phase('current-reply')
-    ui.require(ui.read('window.choiceVisit.releaseCurrent()') is True, 'release-current')
+    release_current = both('!peer.failed', before_reply, retained_focus, 'window.choiceVisit.releaseCurrent()')
+    ui.require(ui.read(expression(release_current)) is True, 'release-current')
     correct = both(AGENT, material(None if rejected else 2), MATERIAL_REFERENCE,
                    exact(WARNING_SELECTOR, WARNING) if rejected else absent(WARNING_SELECTOR, WARNING),
                    f'peer.updateCount === {updates}')
-    wait(ui, both(correct, f'focused({moved})', 'peer.currentReleased', 'peer.earlierPending'), 'current-reply-result')
+    before_earlier = both(correct, retained_focus, 'peer.sessionReads === 3', 'peer.currentReleased',
+                          '!peer.currentPending', 'peer.earlierPending', '!peer.earlierReleased')
+    wait(ui, before_earlier, 'current-reply-result')
 
     ui.phase('earlier-reply')
-    ui.require(ui.read('window.choiceVisit.releaseEarlier()') is True, 'release-earlier')
-    wait(ui, both(correct, f'focused({moved})', 'peer.currentReleased', 'peer.earlierReleased'), 'older-reply-no-effect')
-    if rejected:
-        focus(ui, CHECK_SESSION, 'result-reading-control')
-        reveal_result(ui, WARNING_NODE, 'warning-not-in-view')
-        frame(ui, 'current-result', correct, f'focused({CHECK_SESSION})', f'inView({WARNING_NODE})')
-    else:
-        focus(ui, RESUME, 'selected-version-in-view')
-        reveal_result(ui, node(MATERIAL), 'selection-not-in-view')
-        frame(ui, 'current-result', correct, f'focused({RESUME})', f'inView({node(MATERIAL)})')
+    release_earlier = both('!peer.failed', before_earlier, 'window.choiceVisit.releaseEarlier()')
+    ui.require(ui.read(expression(release_earlier)) is True, 'release-earlier')
+    wait(ui, both(correct, retained_focus, 'peer.currentReleased', 'peer.earlierReleased'), 'older-reply-no-effect')
+    settled = both(correct, 'peer.sessionReads === 3', 'peer.currentReleased', 'peer.earlierReleased',
+                   '!peer.currentPending', '!peer.earlierPending')
+    button = CHECK_SESSION if rejected else RESUME
+    result = WARNING_NODE if rejected else node(MATERIAL)
+    reader = focus(ui, button, 'result-reading-control', guard=settled)
+    visible, layout = reveal_result(ui, button, result, settled, reader)
+    frame(ui, 'current-result', settled, visible, layout=layout)
 
     ui.phase('settings-second')
-    enter_settings(ui, pointer=pointer, waiting=False)
+    enter_settings(ui, pointer=pointer, waiting=False, settled=settled, updates=updates)
     ui.phase('second-return')
     final = both(AGENT, material(None if rejected else 2), MATERIAL_REFERENCE,
                  absent(WARNING_SELECTOR, WARNING), f'focused({expected_return})', f'inView({expected_return})',

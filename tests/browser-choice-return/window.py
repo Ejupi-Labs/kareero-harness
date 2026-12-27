@@ -33,8 +33,28 @@ REASONS = (
     'settings-arrival', 'settings-back', 'first-return-owner', 'new-focus-before-reply', 'release-current',
     'current-reply-result', 'release-earlier', 'older-reply-no-effect', 'result-reading-control',
     'warning-not-in-view', 'selected-version-in-view', 'selection-not-in-view', 'second-return-owner',
+    'settle-target-missing', 'settle-target-disabled', 'settle-target-changed', 'settle-focus-lost',
+    'settle-session-changed', 'settle-tab-exhausted', 'settle-hidden-edge', 'settle-obscured-center',
+    'settle-result-changed', 'settle-result-unreachable', 'settle-viewport-changed', 'settle-frame-state',
+    'snapshot-image', 'pointer-gesture',
 )
-INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Page_Up', 'Page_Down')
+INPUTS = ('Tab', 'shift+Tab', 'Return', 'Home', 'Up', 'Down')
+PENDING_LAYOUT = ('settle-hidden-edge', 'settle-obscured-center', 'settle-viewport-changed')
+NODE_IDENTITIES = """
+(() => {
+  const identities = new Map();
+  let next = 0;
+  Object.defineProperty(window, 'choiceNodes', { value(node) {
+    if (!(node instanceof Node) || !node.isConnected) return null;
+    if (!identities.has(node)) {
+      if (next >= 4096) return null;
+      identities.set(node, ++next);
+    }
+    return identities.get(node);
+  }});
+})();
+"""
+
 ASSET_TYPES = {
     '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
     '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp',
@@ -54,8 +74,8 @@ ARM_POINTER = """
     .filter(button => button.isConnected && button.textContent.trim() === 'Settings'
       && !button.closest('[hidden], [inert], [aria-hidden="true"]'));
   if (name in window || matches.length !== 1 || !document.hasFocus()) return false;
-  const target = matches[0];
-  if (target.disabled || target.contains(document.activeElement)) return false;
+  const target = matches[0], owner = document.activeElement;
+  if (!owner || target.disabled || target.contains(document.activeElement)) return false;
   const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
   const events = [...sequence, 'focus', 'focusin'];
   let position = 0, invalid = false, consumed = false;
@@ -68,7 +88,7 @@ ARM_POINTER = """
       return;
     }
     if (!event.isTrusted || !target.isConnected || !target.contains(event.target) ||
-        target.contains(document.activeElement) || !document.hasFocus() ||
+        target.contains(document.activeElement) || document.activeElement !== owner || !document.hasFocus() ||
         event.type !== sequence[position] || event.button !== 0 ||
         (event.type === 'click' && event.detail !== 1)) invalid = true;
     position++;
@@ -352,8 +372,10 @@ class Window:
 
         self.view = wk.WebView.new_with_context(self.context)
         # The policy admits only START in this context, including after the peer is installed.
-        self.view.get_user_content_manager().add_script(wk.UserScript.new(
-            peer, wk.UserContentInjectedFrames.TOP_FRAME, wk.UserScriptInjectionTime.START, None, None))
+        manager = self.view.get_user_content_manager()
+        for script in (peer, NODE_IDENTITIES):
+            manager.add_script(wk.UserScript.new(
+                script, wk.UserContentInjectedFrames.TOP_FRAME, wk.UserScriptInjectionTime.START, None, None))
         configure_view(self.view.get_settings())
         self.view.set_zoom_level(self.zoom / 100)
         self.gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', self.dark)
@@ -558,7 +580,36 @@ class Window:
         self.keys += 1
         self.owner()
 
-    def click(self, expression):
+    def settle(self, expression, *, after=None, direction=None):
+        return self.settle_observations(lambda: self.read(expression), after=after, direction=direction)
+
+    def settle_observations(self, observe, *, after=None, direction=None):
+        deadline = min(self.deadline, time.monotonic() + 7)
+        previous = None
+        reason = 'settle-viewport-changed'
+        while time.monotonic() < deadline:
+            value = observe()
+            require(type(value) is dict and type(value.get('state')) is str, 'settle-target-changed')
+            state = value['state']
+            if state != 'ready':
+                if after is not None and state == 'settle-hidden-edge':
+                    raise Refused(state)
+                require(state in PENDING_LAYOUT, state if state in REASONS else 'unexpected')
+                previous, reason = None, state
+            elif after is not None and not arrow_progress(after, value, direction):
+                previous, reason = None, 'settle-viewport-changed'
+            elif value == previous:
+                require(time.monotonic() < deadline, 'settle-viewport-changed')
+                return value
+            else:
+                previous, reason = value, 'settle-viewport-changed'
+            self.pump()
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(.025, remaining))
+        raise Refused(reason)
+
+    def click(self, expression, pinned, before):
         require(self.keys + self.pointers < MAX_INPUT and self.pointers < 2, 'input')
         point_probe = """(() => {
             const e = (%s);
@@ -567,21 +618,31 @@ class Window:
             const x = Math.floor((r.left + r.right) / 2), y = Math.floor((r.top + r.bottom) / 2);
             return e.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
         })()""" % expression
+        def check_pinned():
+            current = self.read(pinned)
+            require(type(current) is dict and type(current.get('state')) is str, 'settle-target-changed')
+            state = current['state']
+            require(state == 'ready', state if state in REASONS else 'unexpected')
+            require(current == before, 'settle-viewport-changed')
+
+        check_pinned()
         point = self.read(point_probe)
-        require(valid_point(point, self.width, self.height), 'input')
+        require(valid_point(point, self.width, self.height), 'pointer-settings-target')
         origin = self.surface.get_window().get_origin()
         require(len(origin) == 3 and origin[0], 'ownership')
         self.xdo('mousemove', str(origin[1] + point[0]), str(origin[2] + point[1]), reason='input')
-        require(self.read(point_probe) == point, 'input')
+        require(self.settle(pinned) == before and self.read(point_probe) == point, 'settle-viewport-changed')
+        require(self.read(ARM_POINTER, POINTER_WORLD) is True, 'pointer-gesture')
+        check_pinned()
+        require(self.read(point_probe) == point, 'settle-viewport-changed')
         self.owner()
         require(self.surface.get_window().get_origin() == origin, 'ownership')
-        require(self.read(ARM_POINTER, POINTER_WORLD) is True, 'pointer-settings-target')
         self.xdo('click', '1', reason='input')
         self.pointers += 1
         self.owner()
-        require(self.read(FINISH_POINTER, POINTER_WORLD) is True, 'pointer-settings-target')
+        require(self.read(FINISH_POINTER, POINTER_WORLD) is True, 'pointer-gesture')
 
-    def frame_facts(self, predicate):
+    def frame_facts(self, predicate, layout):
         self.owner()
         xid = str(self.surface.get_window().get_xid())
         require(self.xdo('getwindowpid', xid, reason='ownership') == f'{os.getpid()}\n'.encode('ascii'),
@@ -593,32 +654,59 @@ class Window:
                 and self.view.get_zoom_level() == self.zoom / 100
                 and self.gtk.Settings.get_default().get_property('gtk-application-prefer-dark-theme') is self.dark,
                 'ownership')
-        observed = self.read('(() => { if ((' + predicate + ') !== true) return null;' + FOCUS_FACTS + '})()')
-        require(valid_frame(observed, self.width, self.height, self.dark), 'snapshot')
-        return observed
+        observed = self.read('(() => { const facts = (() => {' + FOCUS_FACTS + '})();'
+                             'const active = document.activeElement, rect = active?.getBoundingClientRect();'
+                             'const edges = rect ? [rect.left, rect.top, rect.right, rect.bottom, scrollX, scrollY] : null;'
+                             'return [facts, window.choiceNodes(active), (' + predicate + '), edges, ('
+                             + (layout or 'null') + ')]; })()')
+        require(type(observed) is list and len(observed) == 5, 'settle-frame-state')
+        facts, identity, precise, edges, details = observed
+        require(facts is not None and type(identity) is int and identity > 0, 'settle-focus-lost')
+        if not facts['focusWithin']:
+            return {'state': 'settle-hidden-edge', 'identity': identity}
+        if not facts['focusUnobscured']:
+            return {'state': 'settle-obscured-center', 'identity': identity}
+        if layout is not None:
+            require(type(details) is dict and type(details.get('state')) is str, 'settle-frame-state')
+            kind = details['state']
+            if kind != 'ready':
+                require(kind in PENDING_LAYOUT, kind if kind in REASONS else 'settle-frame-state')
+                return {'state': kind, 'identity': identity}
+            require(details.get('arrow') is None, 'settle-hidden-edge')
+        require(precise is True and valid_frame(facts, self.width, self.height, self.dark), 'settle-frame-state')
+        return {'state': 'ready', 'identity': identity, 'facts': facts, 'edges': edges, 'details': details}
 
-    def frame(self, name, predicate):
+    def frame(self, name, predicate, *, layout=None):
         from frames import clean, MAX_FILE
         require(len(self.frames) < len(journey.FRAMES) and name == journey.FRAMES[len(self.frames)], 'snapshot')
-        before = self.frame_facts(predicate)
+        identity = None
+
+        def observe():
+            nonlocal identity
+            value = self.frame_facts(predicate, layout)
+            require(identity in (None, value['identity']), 'settle-target-changed')
+            identity = value['identity']
+            return value
+
+        before = self.settle_observations(observe)
         wk = self.webkit
         surface = self.async_result(
             lambda cancel, done: self.view.get_snapshot(wk.SnapshotRegion.VISIBLE, wk.SnapshotOptions.NONE,
                                                         cancel, done, None),
-            lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot')
+            lambda obj, operation: obj.get_snapshot_finish(operation), 'snapshot-image')
         require(surface is not None and surface.get_width() == self.width and surface.get_height() == self.height,
-                'snapshot')
-        require(self.frame_facts(predicate) == before, 'snapshot')
+                'snapshot-image')
+        require(observe() == before, 'settle-viewport-changed')
         out = io.BytesIO()
-        surface.write_to_png(out)
-        require(out.tell() <= MAX_FILE, 'snapshot')
         try:
+            surface.write_to_png(out)
+            require(out.tell() <= MAX_FILE, 'snapshot-image')
             data = clean(out.getvalue(), self.width, self.height)
-        except (ValueError, OSError):
-            raise Refused('snapshot') from None
+        except Exception:
+            raise Refused('snapshot-image') from None
         self.owner()
         self.output.put(name + '.png', data)
-        self.frames.append({'name': name, **{key: before[key] for key in
+        self.frames.append({'name': name, **{key: before['facts'][key] for key in
                             ('focus', 'focusWithin', 'focusUnobscured', 'scrollX', 'scrollY')}})
 
     def close(self):
@@ -628,6 +716,24 @@ class Window:
         if self.root is not None:
             os.close(self.root)
             self.root = None
+
+
+def arrow_progress(before, after, direction):
+    prior, current = before.get('viewport'), after.get('viewport')
+    require(type(prior) is list and type(current) is list and len(prior) == len(current) == 4
+            and prior[:3] == current[:3] and direction in ('Up', 'Down'), 'settle-viewport-changed')
+    change = current[3] - prior[3]
+    if change == 0:
+        require(before == after, 'settle-viewport-changed')
+        return False
+    require(0 < abs(change) <= 64 and (change > 0) == (direction == 'Down'), 'settle-viewport-changed')
+    for key in ('box', 'resultBox'):
+        old, new = before.get(key), after.get(key)
+        require(type(old) is list and type(new) is list and len(old) == len(new) == 4
+                and abs(old[0] - new[0]) <= 1 and abs(old[2] - new[2]) <= 1
+                and abs(old[1] - new[1] - change) <= 1 and abs(old[3] - new[3] - change) <= 1,
+                'settle-viewport-changed')
+    return True
 
 
 def valid_point(point, width, height):

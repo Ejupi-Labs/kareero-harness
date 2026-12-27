@@ -269,3 +269,61 @@ class RendererEntryTests(unittest.TestCase):
                 self.assertEqual(stopped.exception.code, expected)
                 self.assertEqual(run.call_args.args[0],
                                  ('/usr/bin/python3', '-Bs', '/visit/check/window.py', 'original'))
+
+
+class ScrollSettlementTests(unittest.TestCase):
+    def test_waits_for_stable_viewport_without_rescuing_with_an_input(self):
+        from unittest.mock import Mock, patch
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.deadline, viewer.pump, viewer.key = 8, Mock(), Mock()
+        ready = {'state': 'ready', 'identity': 4, 'viewport': [600, 480, 0, 40]}
+        shifted = dict(ready, viewport=[600, 480, 0, 22])
+        observations = Mock(side_effect=[{'state': 'settle-hidden-edge'}, shifted, ready, ready])
+        with patch('window.time.monotonic', return_value=0), patch('window.time.sleep'):
+            self.assertEqual(viewer.settle_observations(observations), ready)
+        self.assertEqual(observations.call_count, 4)
+        viewer.key.assert_not_called()
+
+    def test_replaced_or_unowned_control_ends_settlement_without_a_later_read(self):
+        from unittest.mock import Mock, patch
+        from window import Window
+        viewer = Window.__new__(Window)
+        viewer.deadline, viewer.pump = 8, Mock()
+        for state in ('settle-target-changed', 'settle-focus-lost', 'settle-session-changed'):
+            with self.subTest(state=state), patch('window.time.monotonic', return_value=0):
+                observations = Mock(side_effect=[{'state': state}, {'state': 'ready'}])
+                with self.assertRaisesRegex(Refused, '^' + state + '$'):
+                    viewer.settle_observations(observations)
+                observations.assert_called_once_with()
+
+    def test_only_exact_small_native_arrow_progress_is_accepted(self):
+        from window import arrow_progress
+        start = {'viewport': [600, 480, 0, 10], 'box': [40, 100, 200, 150],
+                 'resultBox': [40, 440, 500, 530]}
+        good = {'viewport': [600, 480, 0, 50], 'box': [40, 60, 200, 110],
+                'resultBox': [40, 400, 500, 490]}
+        self.assertTrue(arrow_progress(start, good, 'Down'))
+        self.assertFalse(arrow_progress(start, start, 'Down'))
+        for data, direction in ((good, 'Up'), ({**good, 'viewport': [600, 480, 1, 50]}, 'Down'),
+                                ({**good, 'viewport': [600, 480, 0, 100]}, 'Down'),
+                                ({**good, 'resultBox': [42, 400, 500, 490]}, 'Down')):
+            with self.subTest(data=data, direction=direction), self.assertRaisesRegex(
+                    Refused, '^settle-viewport-changed$'):
+                arrow_progress(start, data, direction)
+
+    def test_exact_dom_identity_survives_reobservation_and_refuses_detached_nodes(self):
+        from window import NODE_IDENTITIES
+        stub = """
+const assert = require('node:assert/strict');
+const window = {};
+class Node { constructor() { this.isConnected = true; } }
+IDENTITY
+const original = new Node(), replacement = new Node();
+assert.equal(window.choiceNodes(original), window.choiceNodes(original));
+assert.notEqual(window.choiceNodes(original), window.choiceNodes(replacement));
+original.isConnected = false;
+assert.equal(window.choiceNodes(original), null);
+assert.equal(window.choiceNodes({isConnected:true}), null);
+""".replace('IDENTITY', NODE_IDENTITIES)
+        subprocess.run(['node', '-'], input=stub, text=True, capture_output=True, check=True, timeout=5)

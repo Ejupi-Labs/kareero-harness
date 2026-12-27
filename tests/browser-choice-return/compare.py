@@ -35,7 +35,8 @@ SUBJECTS = {
 LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
 BRANCH = 'check-the-saved-cv-choice-on-return-from-settings'
 JOBS = ('regular', 'compact')
-VISITS = (('keyboard', 'changed'), ('keyboard', 'same'), ('pointer', 'changed'), ('pointer', 'same'))
+METHODS = ('keyboard', 'pointer')
+REPLIES = ('changed', 'same')
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -147,21 +148,23 @@ def run_private(root, app, args):
     return receipt.read_case(result, *args)
 
 
-def verify_run(product, size, folder, revision):
-    require(product in SUBJECTS and size in JOBS)
+def verify_run(product, size, method, folder, revision):
+    require(product in SUBJECTS and size in JOBS and method in METHODS)
     app = folder / 'renderer'
     source, tree, inventory = SUBJECTS[product]
     check_app(app, inventory)
     outcome = {}
     files = {}
     versions = None
-    for method, reply in VISITS:
+    for reply in REPLIES:
         args = product, size, method, reply
         with tempfile.TemporaryDirectory(dir=folder) as case:
             try:
                 report, clean = run_private(Path(case), app, args)
             except Stopped as error:
                 raise Stopped(method + '-' + reply + '-' + str(error)) from None
+            require(tuple(report.get(key) for key in ('product', 'size', 'method', 'reply')) == args)
+            require(clean.keys() == receipt.FILES - {'status', 'result.json'})
             if versions is None:
                 versions = report['versions']
             require(report['versions'] == versions)
@@ -173,11 +176,12 @@ def verify_run(product, size, folder, revision):
                 files[target] = data
             check_app(app, inventory)
     proof = {
-        'schema': 'settings-return-display-v1', 'subject': source, 'tree': tree, 'verifier': revision,
+        'schema': 'settings-return-input-v1', 'subject': source, 'tree': tree, 'verifier': revision,
+        'product': product, 'method': method,
         'size': size, 'renderer': inventory, 'lock': LOCK, 'visits': outcome,
         'frames': {name: sha256(data).hexdigest() for name, data in files.items()},
     }
-    require(len(files) == 24 and len(outcome) == len(VISITS))
+    require(len(files) == 12 and tuple(outcome) == tuple(method + '-' + reply for reply in REPLIES))
     files['report.json'] = (json.dumps(proof, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
     return files
 
@@ -202,7 +206,7 @@ def main(args):
         if args == ['check']:
             print('Pinned input identities verified')
             return 0
-        require(len(args) == 2 and args[0] in SUBJECTS and args[1] in JOBS)
+        require(len(args) == 3 and args[0] in SUBJECTS and args[1] in JOBS and args[2] in METHODS)
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
         stage = 'renderer'
@@ -215,7 +219,7 @@ def main(args):
         stage = 'export'
         require(identity() == revision)
         publish(destination, files)
-        print('Four isolated Settings visits verified')
+        print('Both isolated Settings replies verified for ' + args[2] + ' input')
         return 0
     except Stopped as error:
         stage = str(error) if stage == 'window' else stage

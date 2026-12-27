@@ -120,35 +120,54 @@ class ComparisonTests(unittest.TestCase):
                 with patch.object(compare, 'REPO', root), patch.object(compare, 'identity', return_value='a' * 40), \
                      patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure), \
                      patch('builtins.print'):
-                    self.assertEqual(compare.main(['changed', 'regular']), 1)
+                    self.assertEqual(compare.main(['changed', 'regular', 'keyboard']), 1)
                 self.assertFalse((root / 'checked-frames').exists())
 
-    def test_all_four_cases_aggregate_only_matching_versions_and_frames(self):
+    def test_require_both_replies_for_the_same_method_and_fresh_frames(self):
         versions = {'gtk': '3.24.0', 'webkit': '2.46.0'}
+
         def run(_root, _app, args):
             product, size, method, reply = args
             return ({'versions': versions, 'product': product, 'size': size, 'method': method, 'reply': reply},
-                    {f'frame-{n}.png': (method + reply + str(n)).encode() for n in range(6)})
-        with tempfile.TemporaryDirectory() as temporary, patch.object(compare, 'check_app') as check, \
-             patch.object(compare, 'run_private', side_effect=run) as private:
-            files = compare.verify_run('changed', 'compact', Path(temporary), 'a' * 40)
-            self.assertEqual(private.call_count, 4)
-            self.assertEqual(check.call_count, 5)
-            self.assertEqual(len(files), 25)
-            report = json.loads(files['report.json'])
-            self.assertEqual(report['subject'], compare.SUBJECTS['changed'][0])
-            self.assertEqual(report['size'], 'compact')
-            self.assertEqual(set(report['visits']), {'keyboard-changed', 'keyboard-same', 'pointer-changed', 'pointer-same'})
-            self.assertEqual(report['frames'], {name: digest(raw) for name, raw in files.items() if name != 'report.json'})
-        calls = 0
-        def crossed(root, app, args):
-            nonlocal calls
-            report, files = run(root, app, args)
-            calls += 1
-            if calls == 3:
-                report['versions'] = {'gtk': '3.25.0', 'webkit': '2.46.0'}
+                    {name: (method + reply + name).encode()
+                     for name in compare.receipt.FILES if name.endswith('.png')})
+
+        for method in ('keyboard', 'pointer'):
+            with (self.subTest(method=method), tempfile.TemporaryDirectory() as temporary,
+                  patch.object(compare, 'check_app') as check,
+                  patch.object(compare, 'run_private', side_effect=run) as private):
+                files = compare.verify_run('changed', 'compact', method, Path(temporary), 'a' * 40)
+                self.assertEqual(private.call_count, 2)
+                self.assertEqual([call.args[-1] for call in private.call_args_list],
+                                 [('changed', 'compact', method, reply) for reply in ('changed', 'same')])
+                self.assertNotEqual(private.call_args_list[0].args[0], private.call_args_list[1].args[0])
+                self.assertEqual(check.call_count, 3)
+                self.assertEqual(len(files), 13)
+                report = json.loads(files['report.json'])
+                self.assertEqual(report['schema'], 'settings-return-input-v1')
+                self.assertEqual(report['subject'], compare.SUBJECTS['changed'][0])
+                self.assertEqual((report['product'], report['size'], report['method']), ('changed', 'compact', method))
+                self.assertEqual(set(report['visits']), {method + '-changed', method + '-same'})
+                self.assertEqual(report['frames'],
+                                 {name: digest(raw) for name, raw in files.items() if name != 'report.json'})
+
+        def crossed(*args):
+            report, files = run(*args)
+            if report['reply'] == 'same':
+                if field == 'frame':
+                    files['other.png'] = files.pop(next(iter(files)))
+                else:
+                    report[field] = replacement
             return report, files
-        with tempfile.TemporaryDirectory() as temporary, patch.object(compare, 'check_app'), \
-             patch.object(compare, 'run_private', side_effect=crossed):
-            with self.assertRaises(compare.Stopped):
-                compare.verify_run('changed', 'regular', Path(temporary), 'a' * 40)
+
+        for field, replacement in (('method', 'pointer'), ('size', 'compact'), ('product', 'original'),
+                                   ('reply', 'changed'), ('frame', None),
+                                   ('versions', {'gtk': '3.25.0', 'webkit': '2.46.0'})):
+            with (self.subTest(field=field), tempfile.TemporaryDirectory() as temporary,
+                  patch.object(compare, 'check_app'), patch.object(compare, 'run_private', side_effect=crossed),
+                  self.assertRaises(compare.Stopped)):
+                compare.verify_run('changed', 'regular', 'keyboard', Path(temporary), 'a' * 40)
+
+        with patch.object(compare, 'run_private') as private, self.assertRaises(compare.Stopped):
+            compare.verify_run('changed', 'regular', 'unknown', Path('.'), 'a' * 40)
+        private.assert_not_called()

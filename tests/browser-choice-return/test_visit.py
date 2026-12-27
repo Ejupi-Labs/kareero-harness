@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from visit import (FRAMES, PHASES, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
-                   absent, activate, enter_settings, exact, expression, visit)
+                   absent, activate, control_probe, enter_settings, exact, expression, reveal_result, visit)
 
 
 class Refused(Exception):
@@ -12,7 +12,7 @@ class Refused(Exception):
 
 
 class RecordingWindow:
-    def __init__(self, *, stop=None, focus_state=2):
+    def __init__(self, *, stop=None, focus_state='ready'):
         self.stop = stop
         self.focus_state = focus_state
         self.calls = []
@@ -27,11 +27,18 @@ class RecordingWindow:
 
     def read(self, expression):
         self.calls.append(expression)
-        if '? 2 : 0' in expression:
-            return self.focus_state
-        if 'getBoundingClientRect().top < 0' in expression:
-            return 2
+        if 'const identity = identify(button), owner' in expression:
+            state = self.focus_state
+            if '!!active?.closest' in expression and 'if (false && owner' in expression:
+                state = 'traverse'
+            return {'state': state, 'identity': 19, 'owner': 17}
+        if ' ? identify(' in expression:
+            return 19
         return True
+
+    def settle(self, expression, *, after=None, direction=None):
+        self.calls.append(expression)
+        return {'state': 'ready', 'identity': 21, 'owner': 19, 'arrow': None}
 
     def wait(self, expression, label):
         self.calls.append(expression)
@@ -44,10 +51,10 @@ class RecordingWindow:
     def phase(self, phase):
         self.phases.append(phase)
 
-    def click(self, expression):
+    def click(self, expression, pinned, before):
         self.clicks.append(expression)
 
-    def frame(self, name, expression):
+    def frame(self, name, expression, *, layout=None):
         self.frames.append(name)
         self.calls.append(expression)
 
@@ -97,8 +104,12 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
                 self.assertEqual(visit(ui, changed, False, original), expected)
                 self.assertEqual(tuple(ui.frames), FRAMES)
                 self.assertEqual(tuple(ui.phases), PHASES)
-                releases = [call for call in ui.calls if call.startswith('window.choiceVisit.release')]
-                self.assertEqual(releases, ['window.choiceVisit.releaseCurrent()', 'window.choiceVisit.releaseEarlier()'])
+                releases = [call for call in ui.calls if 'window.choiceVisit.release' in call]
+                self.assertEqual(len(releases), 2)
+                self.assertIn('window.choiceVisit.releaseCurrent()', releases[0])
+                self.assertIn('peer.updateCount === 0', releases[0])
+                self.assertIn('window.choiceVisit.releaseEarlier()', releases[1])
+                self.assertIn('identify(', releases[1])
                 self.assertFalse(ui.clicks)
 
     def test_pointer_requires_own_unobscured_settings_before_click(self):
@@ -114,16 +125,17 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
         ui = RecordingWindow(stop='current-reply-result')
         with self.assertRaisesRegex(Refused, '^current-reply-result$'):
             visit(ui, True, False, False)
-        self.assertIn('window.choiceVisit.releaseCurrent()', ui.calls)
-        self.assertNotIn('window.choiceVisit.releaseEarlier()', ui.calls)
+        self.assertTrue(any('window.choiceVisit.releaseCurrent()' in call for call in ui.calls))
+        self.assertFalse(any('window.choiceVisit.releaseEarlier()' in call for call in ui.calls))
         self.assertNotIn('current-result', ui.frames)
         self.assertNotIn('settings-second', ui.phases)
 
     def test_focus_loss_and_exhaustion_never_send_return(self):
-        for state, keys in ((0, []), (1, ['Tab', 'Tab'])):
+        for state, keys, reason in (('settle-focus-lost', [], 'settle-focus-lost'),
+                                    ('traverse', ['Tab', 'Tab'], 'settle-tab-exhausted')):
             with self.subTest(state=state):
                 ui = RecordingWindow(focus_state=state)
-                with self.assertRaisesRegex(Refused, '^guarded-action$'):
+                with self.assertRaisesRegex(Refused, '^' + reason + '$'):
                     activate(ui, 'someControl', 'guarded-action', limit=2)
                 self.assertEqual(ui.keys, keys)
 
@@ -132,3 +144,62 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
         with self.assertRaisesRegex(Refused, '^invalid-visit-case$'):
             visit(ui, 1, False, False)
         self.assertFalse(ui.calls or ui.keys or ui.phases)
+
+
+    def test_exact_focused_node_remains_required_during_tab_settlement(self):
+        class Replaced(RecordingWindow):
+            def settle(self, expression, **kwargs):
+                self.calls.append(expression)
+                self.assert_pinned = 'identity !== 19' in expression
+                raise Refused('settle-target-changed')
+
+        ui = Replaced(focus_state='settle-hidden-edge')
+        with self.assertRaisesRegex(Refused, '^settle-target-changed$'):
+            activate(ui, 'someControl', 'bound-action')
+        self.assertTrue(ui.assert_pinned)
+        self.assertEqual(ui.keys, [])
+
+    def test_result_arrows_stop_on_unreachable_direction_or_a_changed_reply(self):
+        class Scroll(RecordingWindow):
+            def settle(self, expression, *, after=None, direction=None):
+                self.calls.append(expression)
+                if after is not None:
+                    raise Refused(self.stop)
+                return {'identity': 31, 'arrow': 'Down'}
+
+        for reason in ('settle-result-unreachable', 'settle-session-changed', 'settle-focus-lost'):
+            with self.subTest(reason=reason):
+                ui = Scroll(stop=reason)
+                with self.assertRaisesRegex(Refused, '^' + reason + '$'):
+                    reveal_result(ui, 'control', 'result', 'peer.updateCount === 0 && peer.earlierReleased', 19)
+                self.assertEqual(ui.keys, ['Down'])
+                self.assertIn('identify(result) !== 31', ui.calls[-1])
+                self.assertIn('peer.updateCount === 0 && peer.earlierReleased', ui.calls[-1])
+
+    def test_live_probe_distinguishes_replaced_control_prior_focus_and_state(self):
+        probe = control_probe('target', 'peer.earlierPending', identity=4, owner=5)
+        stub = '''
+const bound = {isConnected:true, disabled:false, closest:() => null, getAttribute:() => null,
+  getClientRects:() => [1], getBoundingClientRect:() => ({left:10,top:10,right:80,bottom:40,width:70,height:30}),
+  contains: e => e === bound};
+const substitute = {...bound};
+const original = {...bound};
+let target = bound;
+let activeElement = original;
+let pending = true;
+const document = { querySelector:() => ({contains:() => true}), get activeElement() { return activeElement; },
+  body:{}, hasFocus:() => true, elementFromPoint:() => bound};
+const window = {choiceVisit:{inspect:() => ({failed:false,earlierPending:pending})},
+  choiceNodes:node => node === bound ? 4 : node === original ? 5 : 6};
+const getComputedStyle = () => ({visibility:'visible',display:'block'});
+const innerWidth=600, innerHeight=480, scrollX=0, scrollY=0;
+const observe=() => EXPRESSION;
+const results = [observe().state];
+target = substitute; results.push(observe().state);
+target = bound; activeElement = substitute; results.push(observe().state);
+activeElement = original; pending = false; results.push(observe().state);
+process.stdout.write(JSON.stringify(results));
+'''.replace('EXPRESSION', probe)
+        outcome = subprocess.run(['node'], input=stub, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(outcome.stdout),
+                         ['ready', 'settle-target-changed', 'settle-focus-lost', 'settle-session-changed'])
