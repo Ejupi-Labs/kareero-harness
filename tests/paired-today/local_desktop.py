@@ -146,6 +146,28 @@ def descends(path, parent):
     return path is not None and len(path) > len(parent) and path[:len(parent)] == parent
 
 
+def action_binding(node, journey):
+    path = journey.indexed_path(node)
+    owner = node.get("native_owner")
+    if (path is not None and owner is not None and node["role"] in journey.BUTTONS
+            and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]):
+        return path, owner, node["role"], node["name"]
+    return None
+
+
+def press_local_action(window, name, reason, ready, journey):
+    chosen = action_binding(window.focus(name, journey.BUTTONS, reason), journey)
+    require(chosen is not None and chosen[3] == name, reason)
+
+    def guard():
+        rows = window.snapshot()
+        current = ready(rows)
+        require(journey.focused_owner(rows, current, window.client())
+                and action_binding(current, journey) == chosen, reason)
+
+    window.key("Return", reason, before_dispatch=guard)
+
+
 def destination(rows, browser, stamp, receipt_id, route, journey):
     """Bind the loaded child reader, provenance and Back to one indexed Browser owner."""
     title, back_name = (("Assess for this goal", "Back to vacancy") if route == "assessment"
@@ -155,7 +177,8 @@ def destination(rows, browser, stamp, receipt_id, route, journey):
     if len(headings) != 1 or len(actions) != 1:
         return None
     heading, back = headings[0], actions[0]
-    if not {"VISIBLE", "ENABLED", "SENSITIVE"} <= back["states"]:
+    back_binding = action_binding(back, journey)
+    if back_binding is None:
         return None
     browser_path = journey.indexed_path(browser)
     paths = [journey.indexed_path(node) for node in (heading, back)]
@@ -169,7 +192,7 @@ def destination(rows, browser, stamp, receipt_id, route, journey):
         return None
     owners = [row for row in rows if journey.indexed_path(row) == common]
     if (len(owners) != 1 or "VISIBLE" not in owners[0]["states"] or
-            owners[0].get("native_owner") is None or back.get("native_button") is None):
+            owners[0].get("native_owner") is None):
         return None
     owned = [row for row in rows if descends(journey.indexed_path(row), common)]
     owned_paths = [journey.indexed_path(row) for row in owned]
@@ -212,7 +235,7 @@ def destination(rows, browser, stamp, receipt_id, route, journey):
                      or shows(journey.EMPLOYER + " · Captured") and shows(stamp))
                 and (shows("Receipt " + receipt_id) or shows("Receipt") and shows(receipt_id))):
             return None
-    return back, (common, owners[0]["native_owner"], journey.binding(back))
+    return back, (common, owners[0]["native_owner"], back_binding)
 
 
 def open_saved_readers(window, delivery, mark, journey):
@@ -257,7 +280,7 @@ def open_saved_readers(window, delivery, mark, journey):
         opening = "today-" + route + "-open"
         returning = "today-" + route + "-return"
         pinned_article = initial_article
-        journey.press(window, template, journey.BUTTONS, opening, lambda rows: opener(rows, pinned=pinned_article))
+        press_local_action(window, template, opening, lambda rows: opener(rows, pinned=pinned_article), journey)
 
         def loaded(rows):
             pair = current_shelves(rows)
@@ -277,7 +300,7 @@ def open_saved_readers(window, delivery, mark, journey):
             ready = loaded(rows)
             return ready[0] if ready and ready[1] == back_binding else None
 
-        journey.press(window, name, journey.BUTTONS, returning, back_control)
+        press_local_action(window, name, returning, back_control, journey)
         returned = window.wait(lambda rows: journey.focused_owner(rows, opener(rows), window.client()), returning)
         initial_article = article(returned)
         require(initial_article is not None, returning)

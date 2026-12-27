@@ -13,7 +13,7 @@ from paired_observer import (
 
 ADDITIONS = {
     "today_journey.py": JOURNEY,
-    "local_desktop.py": "606b56ad20cad93e0e0b5a24441c6418bdd776b7be59087340dab6889778627d",
+    "local_desktop.py": "b828233a03fcdbf62880e3141ea43785200fe4789743641a0a9de032503525cc",
     "local_listing.py": "7194578d04876d3c5ca35638166f13a2ff6bd9cf928855b03bb2fe688ab9cc6c",
 }
 RUNNER = "run_installed_inbox.sh"

@@ -186,7 +186,7 @@ class ReaderControls(unittest.TestCase):
         rows = [self.browser, row("", "section", path=(0, 1), native_owner=route),
                 row("Assess for this goal" if assess else "Application packet", "heading", path=(0, 1, 0)),
                 row("Back to vacancy" if assess else "Back to listing", "push button",
-                    ACTION, path=(0, 1, 1), native_button=route)]
+                    ACTION, path=(0, 1, 1), native_owner=(route, "back"))]
         if assess:
             rows.extend([row("Original posting for this assessment", "heading", path=(0, 1, 2)),
                          row("", "description list", path=(0, 1, 3))])
@@ -215,19 +215,22 @@ class ReaderControls(unittest.TestCase):
                 changed = {"text": "Other original"} if route == "assessment" else {"name": "Receipt wrong"}
                 self.assertIsNone(prove([*rows[:-1], {**rows[-1], **changed}]))
 
-    def test_both_returns_reacquire_exact_action_and_stop_on_wrong_focus(self):
+    def test_staged_action_rows_bind_both_returns_and_refuse_replacement_or_wrong_focus(self):
+        # The staged reader gives ordinary action rows native_owner and path.
+        # Only Inbox and the approved disclosures also have native_button.
         def listing(generation, focused=None):
             return [self.browser, *(row(
                 label + " for fixture", "push button",
                 ACTION | ({"FOCUSED"} if label == focused else set()),
-                path=(0, 2, i), native_button=(generation, i), native_owner=(generation, i))
+                path=(0, 2, i), native_owner=(generation, i))
                 for i, label in enumerate((journey.ASSESS, journey.PREPARE)))]
 
         def evidence(rows, *_args, **_kwargs):
             return ((0, 2), tuple((node["path"], node["native_owner"], node["role"], node["name"])
                                   for node in rows[1:])) if len(rows) == 3 else None
 
-        for wrong in ("", "assessment", "packet"):
+        for wrong in ("", "assessment", "packet", "assessment-open", "assessment-return",
+                      "packet-open", "packet-return"):
             with self.subTest(wrong=wrong), ExitStack() as stack:
                 frames = [listing(0), self.destination("assessment"),
                           listing(1, journey.PREPARE if wrong == "assessment" else journey.ASSESS),
@@ -247,6 +250,9 @@ class ReaderControls(unittest.TestCase):
                 def key(name, reason, *, before_dispatch):
                     nonlocal progress
                     self.assertEqual(name, "Return")
+                    if reason == "today-" + wrong:
+                        control, = [node for node in frames[progress] if "FOCUSED" in node["states"]]
+                        control["native_owner"] = object()
                     before_dispatch()
                     progress += 1
 
@@ -268,8 +274,13 @@ class ReaderControls(unittest.TestCase):
                 if wrong:
                     with self.assertRaises(installed.CheckFailure) as failure:
                         invoke()
-                    self.assertEqual(failure.exception.reason, f"today-{wrong}-return")
-                    self.assertEqual(progress, 2 if wrong == "assessment" else 4)
+                    boundary = {"assessment": (2, "assessment-return"), "packet": (4, "packet-return"),
+                                "assessment-open": (0, "assessment-open"),
+                                "assessment-return": (1, "assessment-return"),
+                                "packet-open": (2, "packet-open"), "packet-return": (3, "packet-return")}
+                    count, stage = boundary[wrong]
+                    self.assertEqual(failure.exception.reason, "today-" + stage)
+                    self.assertEqual(progress, count)
                 else:
                     invoke()
                     self.assertEqual(progress, 4)
