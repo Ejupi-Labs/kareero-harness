@@ -460,8 +460,8 @@ describe('the empty manual instruction on a saved goal', () => {
     const f = fixture(); f.browser.mockResolvedValueOnce([browserListing]);
     const app = f.mount(); await settle();
     if (route === 'retry') f.native.mockRejectedValueOnce('synthetic unavailable');
-    let complete!: (result: unknown) => void;
-    f.native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    let complete!: (result: ManualListingPage) => void;
+    f.native.mockImplementationOnce(() => new Promise<ManualListingPage>(resolve => { complete = resolve; }));
     await app.click('Open goal');
     const manual = app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
     const browser = app.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
