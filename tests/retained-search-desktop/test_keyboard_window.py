@@ -55,8 +55,20 @@ class Driver:
 
 
 class NativeKeyboardTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+
+        # Give an immediate, complete observation time to finish. A missing
+        # target consumes the single remaining interval without a wall clock.
+        self.now = 0.0
+        self.enterContext(patch("keyboard_window.monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch("keyboard_window.sleep", side_effect=self.advance))
+
+    def advance(self, seconds):
+        self.now += seconds
+
     def window(self, driver, boundary=lambda: None):
-        return KeyboardWindow(driver, boundary, observation_timeout=0, tab_limit=4)
+        return KeyboardWindow(driver, boundary, observation_timeout=0.01, tab_limit=4)
 
     def test_nested_document_follows_settings_and_reaches_the_original_goal_button(self):
         target = Target("button", "Create a goal")
@@ -453,6 +465,25 @@ class TransitionEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(JourneyFailure, "^native-change$"):
                 window.observe(Target("button", "Create a goal"))
         self.assertEqual(clock[0], 2)
+        self.assertEqual(sample.call_count, 2)
+        self.assertEqual(driver.keys, [])
+
+    def test_missing_target_uses_only_the_time_left_before_another_observation(self):
+        from unittest.mock import patch
+
+        driver = Driver(row((0,), "button", "Other goal", focused=True))
+        window = KeyboardWindow(driver, lambda: self.fail("unexpected confirmation"), observation_timeout=1.5)
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with patch("keyboard_window.monotonic", side_effect=lambda: clock[0]), \
+                patch("keyboard_window.sleep", side_effect=advance), patch("keyboard_window._POLL_INTERVAL", 1), \
+                patch.object(driver, "snapshot", wraps=driver.snapshot) as sample:
+            with self.assertRaises(JourneyFailure):
+                window.observe(Target("button", "Create a goal"))
+        self.assertEqual(clock[0], 1.5)
         self.assertEqual(sample.call_count, 2)
         self.assertEqual(driver.keys, [])
 
