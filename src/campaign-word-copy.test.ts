@@ -481,11 +481,13 @@ it('ignores a timed-out original review even if it arrives during the explicit r
   retry.focus(); retry.click(); retry.click();
   expect(releases).toHaveLength(2);
   releases[0]({ state: 'ready', reference, letterIndex: 1 });
-  await Promise.resolve(); await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
   expect(f.button(save)?.getAttribute('aria-disabled')).toBe('true');
   expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
   releases[1]({ state: 'ready', reference, letterIndex: 1 });
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('false');
   expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false');
   expect(document.activeElement).toBe(retry);
   expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, review]);
