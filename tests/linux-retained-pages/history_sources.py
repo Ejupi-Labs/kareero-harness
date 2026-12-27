@@ -38,7 +38,7 @@ _ADAPTER_SHA256 = {
     "lib.rs": "989181a31ff7a7b062918479515fe21e33a66a4944dfbfd40df072423e29603e",
     "linux/prepared_pair.rs": "1fab63ade68904330f064bf13e65d3a83172177c87ac045882f411f8a090c1a2",
     "linux/prepared_pair/panta_history.rs": "7bd27e977ba60b224a6f1b02539a53927646406725bb98bdc40837d43688b1b5",
-    "linux/prepared_pair/panta_history/followup.rs": "11a81d4ffd178993b803578f5c2fbd7c83f3d91e3e3b37eb8b8447f4a512cfe1",
+    "linux/prepared_pair/panta_history/followup.rs": "d4ed6edcc419505c44072f741406a98da10e43b567e4e1d949a64393100d9641",
     "linux/prepared_pair/panta_history/removal.rs": "5789596dfaf3c1feb0bcd6ab3f1c584af1b039c91032c79d0d7f5261389d28a3",
 }
 
