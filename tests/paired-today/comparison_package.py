@@ -15,7 +15,7 @@ import types
 PRODUCT_REVISION = '68b67a1b28b5b8fd290140325d3bf48920d6f43e'
 PRODUCT_TREE = 'c9a5b61aca6f84efa80c7e3a01c5f7b5f0be98f5'
 BRANCH = 'feature/follow-the-original-browser-disclosure-in-the-selected-goal'
-LOCAL_BRANCH = 'feature/check-the-earlier-goal-with-a-local-receiver'
+LOCAL_BRANCH = 'feature/verify-guidance-in-the-earlier-manual-group'
 REPOSITORY = 'Ejupi-Labs/kareero-harness'
 SHA = re.compile(r'[a-f0-9]{40}')
 MAX_ARCHIVE = 1024 * 1024 * 1024

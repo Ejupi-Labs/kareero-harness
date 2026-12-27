@@ -20,7 +20,7 @@ RUNNER = "run_installed_inbox.sh"
 EXPECTED = {
     **ORIGINAL, **ADDITIONS,
     "installed_desktop_window.py": REVISED["installed_desktop_window.py"],
-    RUNNER: "f815639ccc82661e07e29c1b2efb3e810851b977aa5e01ede522ff40d7ccb737",
+    RUNNER: "076867149ebdd89eace1e84ee3133dcf9fcf07d3a1c07ee40803ea106ce6ceed",
 }
 
 
@@ -37,7 +37,7 @@ def local_runner(raw):
     section("if [[ $# != 4", "readonly visit_limit", r'''[[ $# == 4 ]]
 test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
 test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
-test "${GITHUB_REF:-}" = refs/heads/feature/check-the-earlier-goal-with-a-local-receiver
+test "${GITHUB_REF:-}" = refs/heads/feature/verify-guidance-in-the-earlier-manual-group
 test "${GITHUB_RUN_ATTEMPT:-}" = 1
 visit_limit=480s
 task_limit=256

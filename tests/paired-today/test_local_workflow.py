@@ -13,7 +13,7 @@ import local_observer as local
 
 class LocalComparison(unittest.TestCase):
     def test_only_the_original_manual_event_can_run_this_comparison(self):
-        ref = "refs/heads/feature/check-the-earlier-goal-with-a-local-receiver"
+        ref = "refs/heads/feature/verify-guidance-in-the-earlier-manual-group"
         revision = "9" * 40
         event = {"ref": ref, "repository": {"full_name": package.REPOSITORY}}
         env = dict(GITHUB_SHA=revision, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref,
