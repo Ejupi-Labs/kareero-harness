@@ -4326,7 +4326,7 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
 it.each(['same bytes', 'another claim', 'private details', 'only status', 'unknown state'] as const)(
   'cannot infer a recorded first request from %s', async fault => {
     let response: unknown;
-    const { host, receipt, call, file } = inspectionReceipt('Panta', 'history', async () => response);
+    const { host, receipt, call, file, reference } = inspectionReceipt('Panta', 'history', async () => response);
     await click(receipt.action);
     const binding = structuredClone(file.binding);
     expect(binding.lineage.kind).toBe('draft');
@@ -4339,7 +4339,7 @@ it.each(['same bytes', 'another claim', 'private details', 'only status', 'unkno
     expect(host.textContent).toContain('Unconfirmed');
     expect(host.textContent).not.toContain(recordedInspection);
     expect(host.textContent).not.toContain(confirmationId);
-    expect(call).toHaveBeenCalledTimes(2);
+    expectRetiredPageCheck(call, reference);
   });
 
 it('keeps later reading focus when a recorded first request arrives', async () => {
@@ -4369,7 +4369,7 @@ it.each(['wrong version', 'extra evidence', 'no binding'] as const)(
     expect(entry.host.textContent).toContain('Unconfirmed');
     expect(entry.host.textContent).not.toContain('Inspection reserved');
     expect(button(entry.host, setUpRecords)).toBeUndefined();
-    expect(entry.call).toHaveBeenCalledTimes(2);
+    expectRetiredPageCheck(entry.call, entry.reference);
   });
 
 it('keeps a late reservation out of the next receipt after leaving History', async () => {
@@ -5105,6 +5105,15 @@ const readPageCommand = 'read_saved_campaign_cv_pages';
 const pageRequestId = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const checkForPages = (reference: { kind: string }) => reference.kind === 'material_receipt'
   ? reference : { action: 'check_pages', requestId: pageRequestId, reference };
+function expectRetiredPageCheck(call: ReturnType<typeof inspectionReceipt>['call'],
+  reference: ReturnType<typeof inspectionReceipt>['reference']) {
+  const request = call.mock.calls[1][1]!.input as { requestId: string };
+  expect(call.mock.calls).toEqual([
+    [command, { input: reference }],
+    [checkInspection, { input: checkForPages(reference) }],
+    [readPageCommand, { input: { action: 'retire', requestId: request.requestId } }],
+  ]);
+}
 const pageOffer = (binding: SavedBinding) => ({
   state: 'pages_available', binding, viewId: fixtureId(983), reservationDigest: 'b'.repeat(64),
 });
