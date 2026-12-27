@@ -59,7 +59,10 @@ class FirstWordingHandoff(unittest.TestCase):
         ticks = [0.0]
         events = []
 
-        def snapshot(_):
+        def snapshot(app, *, visit=None, surface=None):
+            self.assertIs(app, self.app)
+            self.assertIsNone(visit)
+            self.assertIsNone(surface)
             events.append('observe')
             return next(stream)
 
