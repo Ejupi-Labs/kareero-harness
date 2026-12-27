@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import type { MaterialReview } from './campaign-reviewed-material';
-import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
+import { createNativeSavedPacketCvService, type ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import { bindingFor } from './saved-packet-cv-mounted.test-fixture';
 import { bindInspectionNavigation } from './saved-cv-receipt';
@@ -21,7 +21,8 @@ afterEach(() => {
   Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
 });
 
-function fixture(enabled = true, initial = savedPacketCvFixture().confirmed, catalogue: MaterialReview[] = [initial.review]) {
+function fixture(enabled = true, initial: ConfirmedPacketCv = savedPacketCvFixture().confirmed,
+  catalogue: MaterialReview[] = [initial.review]) {
   const original = structuredClone(initial);
   const goal = original.reference.entry.goalId;
   const root = original.review.draft.packetSections?.root;
