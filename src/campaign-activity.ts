@@ -1,0 +1,239 @@
+import { attemptStates } from './local-online-discovery';
+import { mountCampaignRunSettings } from './campaign-run-settings';
+import type { CampaignSettingsService } from './local-campaign-run-settings';
+import { sameActivityPlan, type ActivityCursor, type ActivityPage, type ActivityRow, type createLocalCampaignActivity } from './local-campaign-activity';
+import { focusWorkspaceControl } from './workspace-focus';
+
+type Options = {
+  activity: ReturnType<typeof createLocalCampaignActivity>;
+  settings: CampaignSettingsService;
+  makeId: () => string;
+  back: () => void;
+};
+const first: ActivityCursor = { action: 'first' };
+const formatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
+const seconds = (value: number) => formatter.format(value * 1000);
+const reference = (value: string) => value.slice(0, 8) + '…' + value.slice(-8);
+
+function blockers(row: ActivityRow, checkedAt: number) {
+  const items = [];
+  if (row.unresolvedCurrent) items.push('A search on this revision is unconfirmed');
+  if (row.unresolvedEarlier) items.push('An earlier search is unconfirmed');
+  if (row.revoked) items.push('Authorization revoked');
+  if (row.paused) items.push('Paused');
+  if (row.expiresAt <= checkedAt) items.push('Expired');
+  if (row.used >= row.maxRuns) items.push('Run limit reached');
+  return items;
+}
+
+export function mountCampaignActivity(host: HTMLElement, options: Options) {
+  const doc = host.ownerDocument;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
+    const node = doc.createElement(tag); if (text !== undefined) node.textContent = text; return node;
+  };
+  const root = el('section');
+  root.className = 'detail campaign-activity';
+  const heading = el('h1', 'Campaign activity');
+  heading.id = 'campaign-activity-heading'; heading.tabIndex = -1;
+  root.setAttribute('aria-labelledby', heading.id);
+  const announce = el('p'), checked = el('p');
+  announce.setAttribute('role', 'status'); announce.setAttribute('aria-atomic', 'true');
+  const collection = el('div'), actions = el('div');
+  actions.className = 'actions';
+  const lifetime = new AbortController();
+  let live = true, read = 0, focusVersion = 0, busy = false, confirmed = false;
+  let cursor: ActivityCursor = first;
+  let page: ActivityPage | undefined, closeSettings: (() => void) | undefined;
+  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; row: ActivityRow }>();
+  const active = () => live && root.isConnected && !root.hidden;
+  doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
+  const button = (label: string, handler: (target: HTMLButtonElement) => void) => {
+    const control = el('button', label); control.type = 'button'; control.className = 'button button-secondary';
+    control.onkeydown = event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    };
+    control.onclick = () => {
+      if (active() && root.contains(control) && !control.hidden && control.getAttribute('aria-disabled') !== 'true') handler(control);
+    };
+    return control;
+  };
+  function ownsFocus(target: HTMLElement) {
+    const version = focusVersion;
+    return () => doc.hasFocus() && doc.activeElement === target && focusVersion === version;
+  }
+  const refresh = button('Refresh', control => void load(cursor, control));
+  const restart = button('First page', control => void load(first, control));
+  const previous = button('Previous', control => {
+    if (page?.hasPrevious) void load({ action: 'before', campaignId: page.rows[0].campaignId }, control);
+  });
+  const next = button('Next', control => {
+    if (page?.hasNext) void load({ action: 'after', campaignId: page.rows[page.rows.length - 1].campaignId }, control);
+  });
+  refresh.dataset.focus = 'campaign-activity-refresh';
+  const back = button('Back to Today', options.back);
+  actions.append(refresh, restart, previous, next);
+  root.append(heading, el('p', 'Saved online searches. An eligible time does not establish worker or connection readiness. Each goal’s Local search schedule is managed separately.'),
+    back, announce, checked, actions, collection);
+  host.replaceChildren(root);
+  focusWorkspaceControl(heading);
+
+  function updateControls() {
+    refresh.setAttribute('aria-disabled', String(busy));
+    restart.hidden = cursor.action === 'first' && confirmed;
+    restart.setAttribute('aria-disabled', String(busy));
+    previous.hidden = !page?.hasPrevious;
+    next.hidden = !page?.hasNext;
+    for (const action of [previous, next]) action.setAttribute('aria-disabled', String(busy || !confirmed));
+    for (const view of cards.values()) view.settings.setAttribute('aria-disabled', String(busy || !confirmed));
+  }
+
+  function draw(data: ActivityPage) {
+    const incoming = new Map(data.rows.map(row => [row.campaignId, row]));
+    for (const [id, card] of cards) {
+      const row = incoming.get(id);
+      if (!row || !sameActivityPlan(row, card.row)) {
+        card.section.remove();
+        cards.delete(id);
+      }
+    }
+    data.rows.forEach((row, index) => {
+      let card = cards.get(row.campaignId);
+      if (!card) {
+        const section = el('section'), facts = el('div');
+        section.className = 'agent-section';
+        const settings = button('Run settings', control => {
+          const current = cards.get(row.campaignId);
+          if (current?.settings === control) void openSettings(current.row, control);
+        });
+        section.append(facts, settings);
+        card = { section, facts, settings, row };
+        cards.set(row.campaignId, card);
+      }
+      card.row = row;
+      const { section, facts, settings } = card;
+      const goalReference = data.rows.some(other => other.goal.id !== row.goal.id &&
+        reference(other.goal.id) === reference(row.goal.id)) ? row.goal.id : reference(row.goal.id);
+      const campaignReference = data.rows.some(other => other.campaignId !== row.campaignId &&
+        reference(other.campaignId) === reference(row.campaignId)) ? row.campaignId : reference(row.campaignId);
+      const title = el('h2', row.goal.title);
+      title.id = 'campaign-activity-' + row.campaignId;
+      section.setAttribute('aria-labelledby', title.id);
+      settings.dataset.focus = title.id + '-settings';
+      settings.setAttribute('aria-label', `Run settings · ${row.goal.title} · ${row.query} · ${campaignReference}`);
+      const blocked = blockers(row, data.checkedAt);
+      const state = el('p', blocked.length ? blocked.join(' · ') : row.nextDue <= data.checkedAt ? 'Eligible time reached' : 'Authorized');
+      const refs = el('details');
+      refs.className = 'campaign-activity-references';
+      refs.append(el('summary', 'Full goal and campaign references'), el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
+      const identity = el('p', `Goal saved ${formatter.format(new Date(row.goal.createdAt))} · Goal ${goalReference} · Campaign ${campaignReference}`);
+      const values = el('dl');
+      for (const [term, value] of [
+        ['Plan revision', String(row.revision)], ['Background search', row.backgroundEnabled ? 'Allowed' : 'Off'],
+        ['Interval', `${row.intervalMinutes} ${row.intervalMinutes === 1 ? 'minute' : 'minutes'}`],
+        ['Next scheduled time', seconds(row.nextDue)], ['Expires', seconds(row.expiresAt)],
+        ['Runs used', `${row.used} of ${row.maxRuns}`],
+        ['Last attempt', row.last.kind === 'attempt'
+          ? `${attemptStates[row.last.outcome]} · Revision ${row.last.revision} · ${seconds(row.last.startedAt)}`
+          : row.last.kind === 'none' ? 'No attempts recorded' : 'Attempt summary unavailable'],
+      ]) values.append(el('dt', term), el('dd', value));
+      if (facts.querySelector('details')?.open) refs.open = true;
+      const focusedReferences = facts.querySelector('summary') === doc.activeElement;
+      if (focusedReferences) {
+        const existing = facts.querySelector('details')!;
+        existing.querySelectorAll('p').forEach(node => node.remove());
+        existing.append(el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
+        facts.querySelectorAll(':scope > :not(details)').forEach(node => node.remove());
+        existing.before(title, el('p', row.query), state, identity);
+        existing.after(values);
+      } else {
+        facts.replaceChildren(title, el('p', row.query), state, identity, refs, values);
+      }
+      const position = collection.children[index] ?? null;
+      if (position !== section) collection.insertBefore(section, position);
+    });
+  }
+
+  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow) {
+    if (!active()) return;
+    const token = ++read, stillFocused = trigger ? ownsFocus(trigger) : () => false;
+    busy = true;
+    announce.textContent = 'Checking saved campaign activity…';
+    updateControls();
+    const result = await options.activity.page(requested);
+    if (!active() || token !== read) return;
+    const move = stillFocused();
+    busy = false;
+    if (result.status !== 'page') {
+      confirmed = false;
+      checked.textContent = page ? 'Earlier check · ' + seconds(page.checkedAt) : '';
+      announce.textContent = result.status === 'stale'
+        ? 'This campaign activity page has changed. Check again or return to the first page.'
+        : 'Kareero could not check campaign activity. Choose Refresh to try again.';
+      updateControls();
+      return;
+    }
+    const focusedCard = [...cards.values()].find(card => card.section.contains(doc.activeElement));
+    cursor = requested; page = result; confirmed = true;
+    draw(result);
+    checked.textContent = 'Checked ' + seconds(result.checkedAt);
+    const removed = focusedCard && !focusedCard.section.isConnected;
+    const returned = returning && cards.get(returning.campaignId);
+    const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
+    announce.textContent = returning && !matchingReturn
+      ? returned ? 'The selected campaign changed while settings were open.' : 'The selected campaign is no longer on this page.'
+      : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
+    updateControls();
+    if (move && matchingReturn) focusWorkspaceControl(matchingReturn.settings);
+    else if (removed || (move && trigger?.hidden)) focusWorkspaceControl(heading);
+  }
+
+  async function openSettings(row: ActivityRow, trigger: HTMLButtonElement) {
+    // A deliberate pointer activation does not always focus a button in WebKit.
+    if (doc.activeElement !== trigger) trigger.focus({ preventScroll: true });
+    const token = ++read, canMove = ownsFocus(trigger);
+    busy = true;
+    announce.textContent = 'Checking the selected campaign…';
+    updateControls();
+    const result = await options.activity.select(row);
+    if (!active() || token !== read) return;
+    busy = false;
+    if (result.status !== 'selection') {
+      confirmed = false;
+      checked.textContent = page ? 'Earlier check · ' + seconds(page.checkedAt) : '';
+      announce.textContent = 'The selected campaign could not be confirmed. Refresh campaign activity to check again.';
+      updateControls();
+      return;
+    }
+    if (!canMove()) {
+      announce.textContent = 'Campaign checked. Choose Run settings again to open it.';
+      updateControls();
+      return;
+    }
+    announce.textContent = '';
+    updateControls();
+    const selected = result.row;
+    const panel = el('div');
+    root.hidden = true;
+    host.append(panel);
+    const close = mountCampaignRunSettings(panel, {
+      campaign: { campaignId: selected.campaignId, revision: selected.revision, plan: {
+        goalId: selected.goal.id, query: selected.query, expiresAt: selected.expiresAt, maxRuns: selected.maxRuns,
+      } },
+      activityGoal: selected.goal,
+      service: options.settings, makeId: options.makeId, backLabel: 'Back to campaign activity',
+      back: () => {
+        closeSettings?.();
+        closeSettings = undefined;
+        root.hidden = false;
+        focusWorkspaceControl(heading);
+        void load(cursor, heading, selected);
+      },
+    });
+    closeSettings = () => { close(); panel.remove(); };
+  }
+
+  void load(first);
+  return { dispose() { live = false; read++; lifetime.abort(); closeSettings?.(); root.remove(); } };
+}

@@ -6,7 +6,8 @@ import {
 type CampaignSummary = { campaignId: string; revision: number; plan: {
   goalId: string; query: string; expiresAt: number; maxRuns?: number;
 } };
-type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string };
+type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string;
+  activityGoal?: { id: string; title: string; createdAt: string } };
 
 export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const { campaign, service } = options;
@@ -43,8 +44,21 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const refresh = button('Check run settings', reload);
   const back = button(options.backLabel ?? 'Back to search', options.back);
   const runLimit = campaign.plan.maxRuns === undefined ? '' : ` · ${campaign.plan.maxRuns} maximum runs`;
-  root.append(heading, element('p', campaign.plan.query),
-    element('p', `Revision ${scope.revision}${runLimit} · expires ${new Date(campaign.plan.expiresAt * 1000).toLocaleString()}`),
+  let expires = new Date(campaign.plan.expiresAt * 1000).toLocaleString();
+  root.append(heading);
+  if (options.activityGoal) {
+    const goal = options.activityGoal;
+    const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+    expires = date.format(campaign.plan.expiresAt * 1000);
+    const identity = element('div');
+    identity.className = 'campaign-activity-references';
+    identity.append(element('p', `${goal.title} · Goal saved ${date.format(new Date(goal.createdAt))}`),
+      element('p', 'Goal ' + scope.goalId), element('p', 'Campaign ' + scope.campaignId));
+    root.append(identity);
+  }
+  root.append(element('p', campaign.plan.query),
+    element('p', `Revision ${scope.revision}${runLimit} · expires ${expires}`),
     notice, refresh, body, back);
   host.replaceChildren(root);
   heading.focus();

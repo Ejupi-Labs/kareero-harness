@@ -734,3 +734,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-wording .campaign-cv-actions button { white-space: normal; }
 .campaign-cv-wording-result { margin-block: .5rem; }
 .campaign-cv-wording-result .feedback { margin-top: .75rem; padding: .6rem .8rem; text-wrap: balance; }
+.campaign-activity-references, .campaign-activity .agent-section, .campaign-activity dd {
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}

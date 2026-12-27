@@ -12,6 +12,9 @@ import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
+import { mountCampaignActivity } from './campaign-activity';
+import { createLocalCampaignActivity } from './local-campaign-activity';
+import { createCampaignRunSettings } from './local-campaign-run-settings';
 import { mountApplicationPacket } from './application-packet';
 import type { CapturedPacketEntry } from './captured-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
@@ -74,7 +77,7 @@ type FollowedCompaniesRoute = {
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
 };
-type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -98,6 +101,7 @@ type Options = {
   applicationFollowupAdapter?: ApplicationFollowupAdapter;
   agentAdapter?: AgentAdapter;
   onlineDiscovery?: OnlineDiscovery;
+  campaignActivityInvoke?: Invoke;
   readAgentChoices?: ReadAgentChoices;
   connectionInvoke?: Invoke;
   careerDocumentsInvoke?: Invoke;
@@ -112,6 +116,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const makeId = options.makeId ?? newGoalId;
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
+  const activity = createLocalCampaignActivity(options.campaignActivityInvoke);
+  const activitySettings = createCampaignRunSettings(options.campaignActivityInvoke);
+  let campaignActivity: Mounted | null = null;
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
   const doc = root.ownerDocument;
   let materialHistory: Mounted | null = null;
@@ -400,6 +407,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
     if (applications && route.kind !== 'applications') { applications.dispose(); applications = null; }
+    if (campaignActivity && route.kind !== 'campaign-activity') { campaignActivity.dispose(); campaignActivity = null; }
     if (route.kind !== 'goal-draft' && draftReview) {
       draftReview.dispose();
       draftReview = null;
@@ -519,6 +527,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'applications') {
       if (!applications) applications = mountApplications(content, () => showToday('applications'));
+      return;
+    }
+    if (route.kind === 'campaign-activity') {
+      campaignActivity ??= mountCampaignActivity(content, {
+        activity, settings: activitySettings, makeId, back: () => showToday('campaign-activity'),
+      });
       return;
     }
     if (route.kind === 'goal-draft') {
@@ -939,7 +953,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     leaveCurrentGoal(() => showToday(origin));
   }
 
-  function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
+  function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications' | 'campaign-activity') {
     const previous = route;
     epoch++;
     refreshAfterToday = false;
@@ -955,11 +969,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const destinations = {
       detail: detailFocus, directions: 'compare-directions', inbox: 'browser-inbox',
-      listings: 'listings', applications: 'applications', 'goal-draft': 'open-goal-draft', profile: 'open-profile',
+      listings: 'listings', applications: 'applications', 'campaign-activity': 'campaign-activity', 'goal-draft': 'open-goal-draft', profile: 'open-profile',
       editor: draft ? 'resume' : saved ? (recent?.id === saved.id ? 'open-recent' : 'open-confirmed') : 'create',
       nav: draft ? 'resume' : null,
     };
-    render(destinations[origin], { top: origin === 'detail' ? todayPosition : 0 });
+    const activityTop = origin === 'campaign-activity' && previous.kind === 'campaign-activity' ? previous.todayTop : undefined;
+    render(destinations[origin], { top: activityTop ?? (origin === 'detail' ? todayPosition : 0), preserve: activityTop !== undefined });
+    if (activityTop !== undefined) (doc.scrollingElement ?? doc.documentElement).scrollTop = activityTop;
     void loadToday();
   }
 
@@ -1187,6 +1203,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'applications':
         if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
         break;
+      case 'campaign-activity':
+        if (route.kind === 'today') {
+          epoch++;
+          refreshAfterToday = false;
+          route = { kind: 'campaign-activity', todayTop: (doc.scrollingElement ?? doc.documentElement).scrollTop };
+          render();
+        }
+        break;
       case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
       case 'today': if (route.kind !== 'today') goToday('nav'); break;
       case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
@@ -1343,6 +1367,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     inbox?.dispose();
     manualListings?.dispose();
     applications?.dispose();
+    campaignActivity?.dispose();
     agentSession?.dispose();
     materialHistory?.dispose();
     verifiedOpenings?.dispose();
