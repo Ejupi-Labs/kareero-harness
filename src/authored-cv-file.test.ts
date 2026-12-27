@@ -29,6 +29,12 @@ async function openAuthoredDraft(route: Route) {
     : { authority: 'greenhouse', tenant: 'sample', postingId: '42' };
   const original = draftFixture(context, identity);
   const draft = draftFixture(context, identity, 2, original.head.order, original.head);
+  const publication = { ...draft.binding.scope.publication, sourceUrl: 'https://example.test/position',
+    apiUrl: 'https://example.test/observation', title: 'Warehouse role', observedAt: 123, organization: null, location: null };
+  for (const view of [original, draft]) {
+    view.binding.scope.publication = publication;
+    view.review.draft.eligibility.observationRevision = publication;
+  }
   const fact = draft.review.draft.facts[0];
   const wording = 'Recorded each delivery before dispatch.';
   draft.head.authoredWordingDigest = '9'.repeat(64);
@@ -377,6 +383,8 @@ it.each(routes)('withholds file Save on a crossed review and requires refresh af
   expect(document.activeElement).toBe(app.find('Refresh saved CV draft'));
   const next = draftFixture(app.draft.binding.scope.context, app.draft.binding.scope.publication.identity,
     3, app.draft.head.order, app.draft.head);
+  next.binding.scope.publication = app.draft.binding.scope.publication;
+  next.review.draft.eligibility.observationRevision = app.draft.binding.scope.publication;
   app.readDraft.mockResolvedValueOnce(next);
   await app.click('Refresh saved CV draft');
   expect(app.root.textContent).toContain('Saved revision 3.');

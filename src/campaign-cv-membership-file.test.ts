@@ -14,6 +14,13 @@ function files(entry: typeof entries[number], restored = false) {
   const context = entry === 'Direct' ? draftContext : { assessmentId: draftContext.assessmentId,
     selection: draftContext.selection, pantaContextId: fixtureId(938) };
   const { before, after, root, target } = sectionRestoreFixture(context);
+  const publication = { ...before.binding.scope.publication, sourceUrl: 'https://example.test/position',
+    apiUrl: 'https://example.test/observation', title: 'Warehouse role', observedAt: 123, organization: null, location: null };
+  root.draft.eligibility.observationRevision = publication;
+  for (const view of [before, after]) {
+    view.binding.scope.publication = publication;
+    view.review.draft.eligibility.observationRevision = publication;
+  }
   const view = restored ? after : before, { binding, head, review } = view;
   const input = { ...binding, revision: head.operation };
   const reference = { binding, revision: head.operation };

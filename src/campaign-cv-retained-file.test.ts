@@ -204,6 +204,92 @@ it('holds a reply for the right file when shared history records another parent 
   expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input)]);
 });
 
+function partialReply(f: ReturnType<typeof fixture>) {
+  const reported = structuredClone(f.receipt);
+  delete reported.document.duplicateOf;
+  return reported;
+}
+
+it.each(['Save', 'Check'] as const)('reports an older description without confirming a file after %s', async action => {
+  const f = fixture(action === 'Save' ? 'Direct' : 'Agent', 'authored');
+  const receipts = new SavedCvReceipts(f.view.binding.scope.context.selection.goalId, async () => {
+    throw Error('A reported version cannot start an inspection');
+  });
+  const reply = partialReply(f);
+  const { host, editor, announce } = mountFileQuestion(f, receipts);
+  if (action === 'Save') f.save.mockResolvedValueOnce(reply);
+  else {
+    f.save.mockRejectedValueOnce(Error('No response'));
+    f.check.mockResolvedValueOnce(reply);
+  }
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  if (action === 'Check') await click(host, 'file-check');
+  const group = cvControl(host, 'file-saved');
+  expect(group).toBe(document.activeElement);
+  expect(group?.getAttribute('aria-label')).toContain(reply.document.fileVersionId);
+  expect(group?.getAttribute('aria-label')).toContain('Unconfirmed. Recheck this saved file in Document review history.');
+  expect(editor.confirmedFileReceipt()).toBeNull();
+  expect(receipts.last(f.input.revision.operationId)).toBeUndefined();
+  expect(cvControl(host, 'inspect-file')).toBeNull();
+  expect(cvControl(host, 'save-file')).toBeNull();
+  expect(announce.mock.calls.flat()).not.toContain('CV file saved on this device.');
+  expect(host.textContent).not.toContain('CV file saved on this device.');
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input],
+    ...(action === 'Check' ? [exactCheck(f.input)] : [])]);
+  expect(receipts.observe({ ...f.view.review, state: 'saved', document: f.receipt.document },
+    { receipt: f.receipt, view: f.view })).toBe(true);
+});
+
+it.each(['extra property', 'explicit undefined', 'crossed publication', 'crossed origin',
+  'known operation', 'known version'] as const)('keeps the original question for an incomplete reply with %s', async fault => {
+  const f = fixture('Direct', 'authored');
+  const receipts = fault === 'known operation' ? originalFileHistory(f)
+    : new SavedCvReceipts(f.view.binding.scope.context.selection.goalId, async () => {
+      throw Error('A conflicting description cannot start an inspection');
+    });
+  const reply = partialReply(f);
+  if (fault === 'extra property') Object.assign(reply.document, { unrelated: true });
+  if (fault === 'explicit undefined') Object.assign(reply.document, { duplicateOf: undefined });
+  if (fault === 'crossed publication') Object.assign(reply.binding.scope.publication, { sourceUrl: 'https://example.test/other' });
+  if (fault === 'crossed origin') reply.origin = { kind: 'generated', review: f.view.root };
+  if (fault === 'known version') {
+    const earlier = { ...f.receipt.document, fileVersionId: fixtureId(949) };
+    expect(receipts.observe({ ...f.root.review, state: 'saved', document: earlier })).toBe(true);
+    reply.document.fileVersionId = earlier.fileVersionId;
+  }
+  const { host, editor, announce } = mountFileQuestion(f, receipts);
+  f.save.mockResolvedValueOnce(reply);
+  f.check.mockResolvedValueOnce(reply);
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  for (const phase of ['Save', 'Check']) {
+    if (phase === 'Check') await click(host, 'file-check');
+    expect(cvControl(host, 'file-check')).toBeTruthy();
+    expect(cvControl(host, 'file-saved')).toBeNull();
+    expect(cvControl(host, 'inspect-file')).toBeNull();
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    expect(announce.mock.calls.flat()).not.toContain('CV file saved on this device.');
+  }
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input), exactCheck(f.input)]);
+});
+
+it('keeps Check when a standalone reader cannot verify a partial description', async () => {
+  const f = fixture('Direct', 'plain');
+  const { host, editor } = mountFileQuestion(f);
+  f.save.mockResolvedValueOnce(partialReply(f));
+  await click(host, 'present-file');
+  await click(host, 'save-file');
+  expect(cvControl(host, 'file-check')).toBeTruthy();
+  expect(cvControl(host, 'file-saved')).toBeNull();
+  expect(editor.confirmedFileReceipt()).toBeNull();
+  await click(host, 'file-check');
+  expect(editor.confirmedFileReceipt()).toEqual(f.receipt);
+  expect(f.requests).toEqual([[reviewCommand, f.input], [saveCommand, f.input], exactCheck(f.input)]);
+});
+
 it('confirms the original Save in a standalone editor', async () => {
   const f = fixture('Direct', 'plain');
   const { host, editor } = mountFileQuestion(f);
