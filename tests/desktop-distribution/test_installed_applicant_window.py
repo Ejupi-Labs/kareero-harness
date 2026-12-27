@@ -7,6 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 from types import ModuleType, SimpleNamespace
 import unittest
@@ -377,6 +378,27 @@ class ApplicantRetirementTests(unittest.TestCase):
             call.retirement.sweep(20), call.image(),
         ])
 
+    def test_qualified_close_cannot_recover_when_an_observed_actor_survives_the_deadline(self):
+        for group_gone, descendants_gone, reason in (
+            (False, True, "window-close-group"),
+            (False, False, "window-close-group"),
+            (True, False, "window-close-descendants"),
+        ):
+            with self.subTest(group_gone=group_gone, descendants_gone=descendants_gone):
+                window, trace = self.close_controls()
+                window.retirement = trace.retirement
+                trace.retirement.sweep.side_effect = (descendants_gone, True)
+                trace.group.side_effect = (group_gone, True)
+                trace.clock.side_effect = (12, 20)
+                with self.assertRaises(CheckFailure) as failure:
+                    self.close(window, trace)
+                self.assertEqual(failure.exception.reason, reason)
+                trace.retirement.sweep.assert_called_once_with(20)
+                trace.group.assert_called_once_with(101)
+                trace.sleep.assert_not_called()
+                trace.image.assert_not_called()
+                self.assertFalse(window.closed)
+
     def test_retirement_distinguishes_an_original_descendant_from_a_reused_process_id(self):
         for generation, gone in (("19", False), ("20", True)):
             with self.subTest(generation=generation), patch.object(driver, "process_start", return_value=generation):
@@ -410,6 +432,38 @@ class AdoptedWindowChildTests(unittest.TestCase):
         uid = os.geteuid()
         own_pid = os.getpid()
         return driver.WindowRetirement(driver.ProcessRecord(101, "17", uid, own_pid, 101, 101, "S"), {})
+
+    def test_missing_children_is_empty_only_when_the_named_thread_has_vanished(self):
+        with TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            task = proc / "200" / "task"
+            sibling = task / "200"
+            thread = task / "201"
+            sibling.mkdir(parents=True)
+            thread.mkdir()
+            (sibling / "children").write_bytes(b"301 ")
+            with patch.object(driver, "Path", return_value=proc):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    driver.retirement_children(200)
+                original_open = Path.open
+
+                def open_after_thread_exit(path, *args, **kwargs):
+                    if path == thread / "children":
+                        thread.rmdir()
+                    return original_open(path, *args, **kwargs)
+
+                with patch.object(Path, "open", open_after_thread_exit):
+                    self.assertEqual(driver.retirement_children(200), {301})
+
+    def test_missing_task_directory_does_not_hide_a_live_process_or_our_own_scan(self):
+        with TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            (proc / "200").mkdir()
+            with patch.object(driver, "Path", return_value=proc), patch.object(driver.os, "getpid", return_value=201):
+                for pid in (200, 201):
+                    with self.subTest(pid=pid), self.assertRaises((ValueError, FileNotFoundError)):
+                        driver.retirement_children(pid)
+                self.assertEqual(driver.retirement_children(202), set())
 
     def test_only_exact_exited_adopted_originals_are_reaped(self):
         own_pid = os.getpid()
