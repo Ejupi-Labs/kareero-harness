@@ -88,7 +88,7 @@ async function visit(phase: Phase) {
       if (current.failed) throw new Error(phase + ' ' + current.firstRefusal + ' after ' + current.calls.join(', '));
       const matches = Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(node =>
         !node.closest('[hidden]') && (!label || node.textContent?.trim() === label));
-      if (matches.length === 1 && !matches[0].matches(':disabled')) return matches[0];
+      if (matches.length === 1 && !matches[0].matches(':disabled, [aria-disabled="true"]')) return matches[0];
       await new Promise(resolve => setTimeout(resolve, 5));
     }
     throw new Error([phase, selector, label, state().calls.join(', '),
@@ -129,9 +129,11 @@ async function visit(phase: Phase) {
       expect(submit.getAttribute('aria-labelledby')).toBe(submit.id + ' ' + note.id);
       expect(submit.parentElement).toBe(note.parentElement);
       await press('Save this document', cv('save-file'));
+      const message = 'This file save is unconfirmed. Check this file save for its receipt.';
+      const feedback = await read('#campaign-cv-file-recovery-status', message);
       const check = await read(cv('file-check'), 'Check this file save');
-      expect(check.getAttribute('aria-describedby')).toBe('campaign-cv-file-recovery-status');
-      expect(root.textContent).toContain('This file save is unconfirmed. Check this file save for its receipt.');
+      expect(check.getAttribute('aria-describedby')).toBe(feedback.id);
+      expect(feedback.parentElement).toBe(check.parentElement);
       expect(state()).toMatchObject({ failed: false, reviews: 1, saves: 1, checks: 0, outcome: 'save-unknown' });
     } else {
       await read(cv('file-held'), 'CV file save unconfirmed');
