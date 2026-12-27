@@ -3,6 +3,39 @@ use crate::saved_cv_inspection::contract::ReservationResult;
 use serde_json::json;
 use std::{cell::RefCell, panic::AssertUnwindSafe};
 
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_installed_word_exercise_never_replaces_the_controlled_worker_by_default() {
+    use super::recorded_worker::{Case, Profile};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    for (selector, profile, flowing) in [
+        ("short", Profile::Controlled, false),
+        ("multipage", Profile::Controlled, true),
+        ("installed-short", Profile::Installed, false),
+        ("installed-multipage", Profile::Installed, true),
+    ] {
+        assert_eq!(
+            Case::parse(OsStr::new(selector)),
+            Some(Case { profile, flowing })
+        );
+    }
+    for selector in [
+        "",
+        "installed",
+        "installed-short ",
+        "short,installed-short",
+        "installed-Short",
+        "installed/short",
+        "controlled",
+        "installed-multipage\n",
+        "multipage:installed",
+    ] {
+        assert!(Case::parse(OsStr::new(selector)).is_none());
+    }
+    assert!(Case::parse(OsStr::from_bytes(b"installed-short\xff")).is_none());
+}
+
 #[test]
 fn same_words_at_two_body_positions_can_hold_separate_confirmed_roles() {
     let repeated = json!({"style":"body","text":"Maintained systems","source":{"kind":"fact"}});
