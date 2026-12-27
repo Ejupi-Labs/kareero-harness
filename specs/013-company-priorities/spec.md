@@ -1,6 +1,6 @@
 # Compare a followed company against this goal’s priorities
 
-**Feature branch** `compare-a-followed-company-against-this-goal` · **Created** 2026-12-27 · **Status** Proposed
+**Feature branch** `compare-a-followed-company-against-this-goal` · **Created** 2026-12-27 · **Status** Approved
 **Input** [Compare a followed company against each saved goal’s priorities](https://github.com/Ejupi-Labs/kareero-harness/issues/137)
 
 A company may be a good place to investigate software work while its field-service hours conflict with another goal. Show the person which observations support that conclusion, which point the other way and which questions remain open.

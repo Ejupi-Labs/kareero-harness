@@ -9,4 +9,4 @@
 - [x] Review, recovery and return keep the existing employer, goal and permissions.
 - [x] The success criteria include numerical examples, an ordinary restart and actual keyboard use.
 - [x] External research, contact, mandate effects and Agent writes are excluded.
-- [ ] Independent acceptance of the specification and its implementation plan is recorded before coding.
+- [x] Independent review approved the revised specification at 951625f0. It covers the independent history head, dated source eligibility, attribution, prior-client refusal and the original goal owner. Implementation and installed verification remain open.

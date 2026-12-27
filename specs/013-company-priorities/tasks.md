@@ -5,7 +5,7 @@ Use [the specification](spec.md), [plan](plan.md), [records](data-model.md), [co
 ## Phase 1 · Setup and review
 
 - [x] T001 Check the existing company entry, official excerpt, optional draft storage and authority. Record compatibility and attribution choices in research.md.
-- [ ] T002 Independently approve the complete specification and map the exact evidence needed for SC-001 through SC-004.
+- [x] T002 Independently approve the complete specification and map the exact evidence needed for SC-001 through SC-004. Approved at 951625f0.
 
 ## Phase 2 · Owner and shared rules
 
