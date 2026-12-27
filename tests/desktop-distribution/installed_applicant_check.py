@@ -43,6 +43,12 @@ WINDOW_CLOSE_REFUSALS = {
     "window-close-already-closed", "window-close-timeout", "window-close-exit", "window-close-group",
     "window-close-descendants", "window-close-image", "window-close-unclosed",
 }
+RETIREMENT_READY = "window-retirement-ready"
+RETIREMENT_CLOSE_REFUSALS = {
+    "window-close-preclose", "window-close-adoption", "window-close-adopted-owner",
+    "window-close-adopted-unknown", "window-close-wait", "window-close-expiry",
+}
+WINDOW_CLOSE_REFUSALS |= RETIREMENT_CLOSE_REFUSALS | {RETIREMENT_READY}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
@@ -161,6 +167,13 @@ def valid_receipt(receipt, route, pins, returncode):
         return None
     if reason in WINDOW_CLOSE_REFUSALS and outcome != "FAIL":
         return None
+    if reason == RETIREMENT_READY or reason in RETIREMENT_CLOSE_REFUSALS:
+        boundaries = ({"first-window", "writing-window", "reader-window"} if reason == RETIREMENT_READY else
+                      {"first-window-closed", "writer-closed", "reader-closed"})
+        prefixes = (expected, FIRST_USE_HELD) if route == "first-launch" else (expected,)
+        if not any(len(events) < len(prefix) and tuple(events) == prefix[:len(events)]
+                   and prefix[len(events)] in boundaries for prefix in prefixes):
+            return None
     if reason in WRITING_FORM_REFUSALS:
         at_review = expected[:expected.index("empty-visible") + 1]
         originals = set(required_evidence(route)) - {"saved", "afterRead"}
