@@ -1419,6 +1419,53 @@ class FirefoxPopupControls(unittest.TestCase):
         iface.characterCount = 14001
         self.assertIsNone(firefox.raw_field_text(node))
 
+    def test_picker_focus_diagnoses_stop_the_actual_load_before_next_input(self):
+        good = firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW)
+        for phase, observations, expected_inputs in (
+                ("dialog", [], []), ("location", [good], ["key"]),
+                ("readback", [good, good], ["key", "type"]),
+                ("dismissal", [good, good, good], ["key", "type", "key"])):
+            for predicate in ("competing", "outside", "hidden"):
+                with self.subTest(phase=phase, predicate=predicate):
+                    session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+                    session.wait_for_picker = Mock(return_value=PICKER)
+                    bad = picker_rows()
+                    if predicate == "competing":
+                        bad[0]["states"].add("FOCUSED")
+                    elif predicate == "hidden":
+                        bad[-1]["states"].discard("SHOWING")
+                    else:
+                        bad = nested_picker(location=True)
+                        bad[-1]["states"].discard("FOCUSED")
+                        bad[0]["states"].add("FOCUSED")
+                    def observe(*args, **kwargs):
+                        if observations_copy:
+                            return observations_copy.pop(0), VIEW
+                        return firefox.accessible_picker(bad, (FILE_TITLE,), VIEW), VIEW
+                    observations_copy = list(observations)
+                    session.observe_picker = Mock(side_effect=observe)
+                    session.wait_for_location = Mock()
+                    session.wait_for_dismissal = Mock(side_effect=observe if phase == "dismissal" else None)
+                    with patch.object(firefox, "input_command") as inputs:
+                        with self.failure(f"firefox-file-picker-focus-{phase}-{predicate}"):
+                            session.load_file()
+                    self.assertEqual([item.args[1] for item in inputs.call_args_list], expected_inputs)
+
+    def test_picker_focus_missing_on_repeated_location_read_stops_input(self):
+        good = firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW)
+        missing = (good[0], good[1], None, good[3], good[4])
+        for phase, observations, inputs_expected in (
+                ("location", [good, missing], ["key"]),
+                ("readback", [good, good, missing], ["key", "type"])):
+            session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
+            session.wait_for_picker = Mock(return_value=PICKER)
+            session.observe_picker = Mock(side_effect=[(choice, VIEW) for choice in observations])
+            session.wait_for_location = Mock()
+            with self.subTest(phase=phase), patch.object(firefox, "input_command") as inputs:
+                with self.failure(f"firefox-file-picker-focus-{phase}-missing"):
+                    session.load_file()
+                self.assertEqual([item.args[1] for item in inputs.call_args_list], inputs_expected)
+
     def test_chooser_typing_and_return_each_require_a_fresh_owned_observation(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.wait_for_picker = Mock(return_value=PICKER)

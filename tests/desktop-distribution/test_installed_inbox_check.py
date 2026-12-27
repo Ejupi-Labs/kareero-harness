@@ -158,6 +158,30 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                     self.assertEqual(check.checked_result(receipt, self.pins, 0, **options),
                                      receipt if size == stop and reason in allowed else None)
 
+    def test_picker_focus_diagnoses_are_closed_at_the_firefox_opened_prefix(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('firefox-opened') + 1
+        reasons = {f'firefox-file-picker-focus-{phase}-{predicate}'
+                   for phase in ('dialog', 'location', 'readback', 'dismissal')
+                   for predicate in ('missing', 'competing', 'outside', 'hidden', 'initial', 'partial', 'chooser')}
+        self.assertEqual(check.FIREFOX_PICKER_FOCUS_DIAGNOSES, reasons)
+        receipt = check.new_receipt(self.pins, **options)
+        receipt.update(viewports=[{'width': 960, 'height': 700}] * 2)
+        for reason in reasons | {'firefox-file-picker-focus-dialog-secret'}:
+            for size in (stop - 1, stop, stop + 1):
+                receipt.update(reason=reason, observations=list(check.FIREFOX_VISIT[:size]))
+                self.assertEqual(check.checked_result(receipt, self.pins, 0, **options),
+                                 receipt if size == stop and reason in reasons else None)
+        receipt.update(reason='firefox-file-picker-focus', observations=list(check.FIREFOX_VISIT[:stop]))
+        self.assertEqual(check.checked_result(receipt, self.pins, 0, **options), receipt)
+        receipt.update(reason=next(iter(reasons)), outcome='PASS', observations=list(check.FIREFOX_VISIT))
+        self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
+        desktop = check.new_receipt(self.pins)
+        desktop.update(reason=next(iter(reasons)), observations=list(check.STEPS[:stop]))
+        self.assertIsNone(check.checked_result(desktop, self.pins, 0))
+
     def test_incomplete_picker_reasons_are_only_allowed_before_addon_confirmation(self):
         from test_installed_firefox_assets import expected_pins
 
