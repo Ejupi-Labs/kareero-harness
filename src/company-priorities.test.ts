@@ -814,13 +814,16 @@ it('attaches one named complete review with its parent status ready and preserve
   api.save.mockReturnValue(saving.promise);
   await opened(api);
   button('Set priorities').click();
-  const wording = change('Priority 1 wording', 'Company information');
+  change('Priority 1 wording', 'Company information');
   change('Importance 1', '3');
   button('Add priority').click();
   change('Priority 2 wording', 'Predictable shifts');
   change('Scope 2', 'team');
   change('Team name 2', 'Platform');
   change('Importance 2', '2');
+  // Adding a row rebuilds the list. Review must preserve the controls that submit both rows.
+  const wording = field('Priority 1 wording');
+  expect(wording.value).toBe('Company information');
   const form = host.querySelector<HTMLFormElement>('form.company-priority-editor')!;
   const slot = form.nextElementSibling!.nextElementSibling!;
   const replace = slot.replaceChildren.bind(slot);
