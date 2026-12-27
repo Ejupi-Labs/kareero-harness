@@ -219,7 +219,22 @@ def packet_version(version):
                 '!peer.currentPending', '!peer.earlierPending', '!peer.currentReleased', '!peer.earlierReleased')
 
 
-def read_documents(ui, version, phase):
+def described_copy(heading, version):
+    label = f'Version {version} · ' + ('Earlier copy' if version == 1 else 'Latest saved')
+    return """((title, expected) => {
+        if (!focused(title) || !unobscured(title)) return false;
+        const section = title.parentElement;
+        const tags = section.querySelectorAll(':scope > .packet-document-version');
+        const tag = title.previousElementSibling;
+        return tags.length === 1 && tags[0] === tag && unobscured(tag)
+          && tag.textContent.trim() === expected && !!tag.id
+          && title.getAttribute('aria-describedby') === tag.id
+          && document.getElementById(tag.id) === tag
+          && [...document.querySelectorAll('[id]')].filter(e => e.id === tag.id).length === 1;
+    })(""" + heading + ', ' + json.dumps(label) + ')'
+
+
+def read_documents(ui, version, phase, *, original):
     receipt = packet_version(version)
     for name, step in (('CV', 'read-cv'), ('Cover letter', 'read-letter')):
         ui.phase(f'{phase}-{step}')
@@ -233,6 +248,8 @@ def read_documents(ui, version, phase):
             content = both(exact('h4', 'Application for ' + TITLE, section), exact('p', 'Dear hiring team,', section),
                            exact('p', MOTIVATIONS[version], section), absent('p', MOTIVATIONS[3 - version], section))
         proof = both(receipt, f'focused({heading})', f'inView({heading})', content)
+        if not original:
+            proof = both(proof, described_copy(heading, version))
         activate(ui, read, 'read-saved-document', reverse=name != 'CV', limit=28, guard=receipt, exact_edges=True)
         wait(ui, proof, 'saved-document-identity')
     identity = ui.read(expression(f'({both("!peer.failed", proof)}) ? identify({heading}) : null'))
@@ -416,7 +433,7 @@ def visit(ui, changed, pointer, original):
                   f'unobscured({select})', f'JSON.stringify(selectionProof()) === {json.dumps(json.dumps(selection, separators=(",", ":")))}')
             ui.key('Return', pinned=pinned)
         wait(ui, packet_version(version), 'matching-saved-version')
-        proof = read_documents(ui, version, label)
+        proof = read_documents(ui, version, label, original=original)
         ui.phase(f'{label}-frame')
         frame(ui, label, proof, f'peer.openedVersions.join(",") === {json.dumps("1" if version == 1 else "1,2")}')
 

@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from visit import (FRAMES, VERSION_STEPS, OUTCOMES, MOTIVATIONS, WARNING, WARNING_SELECTOR,
-                   absent, activate, control_probe, enter_settings, exact, expression, result_context, result_probe, reveal_result,
+                   absent, activate, control_probe, described_copy, enter_settings, exact, expression, result_context, result_probe, reveal_result,
                    saved_version_context, visit)
 
 
@@ -91,6 +91,66 @@ const getComputedStyle = () => ({visibility:'visible',display:'block'});
         self.assertEqual(json.loads(result.stdout), [[False, True, False, True],
                                                     [True, False, True, False],
                                                     [False, False, False, False]])
+
+    def test_focused_document_names_one_visible_version_in_the_same_section(self):
+        stub = """
+const base = {isConnected:true, closest:() => null, getClientRects:() => [1],
+  contains(e) { return e === this; },
+  getBoundingClientRect:() => ({left:0,top:0,right:12,bottom:12,width:12,height:12})};
+const tag = {...base, id:'current-copy', textContent:'Version 2 · Latest saved'};
+let entries = [tag];
+const title = {...base, previousElementSibling:tag,
+  parentElement:{querySelectorAll:() => entries},
+  getAttribute:k => k === 'aria-describedby' ? tag.id : null,
+  getBoundingClientRect:() => ({left:0,top:14,right:12,bottom:26,width:12,height:12})};
+const root = {contains:() => true};
+const document = {querySelector:() => root, hasFocus:() => true, activeElement:title, body:{},
+  elementFromPoint:(x,y) => y < 14 ? tag : title, getElementById:() => tag,
+  querySelectorAll:() => entries};
+const getComputedStyle = () => ({visibility:'visible',display:'block'});
+const window = {choiceVisit:{inspect:() => ({failed:false})}};
+const innerWidth = 100;
+let innerHeight = 100;
+"""
+        source = stub + 'const check = () => ' + expression(described_copy('title', 2)) + ';' + """
+const rows = [check()];
+tag.textContent = 'Version 1 · Earlier copy';
+rows.push(check());
+tag.textContent = 'Version 2 · Latest saved';
+entries = [tag, {...tag}];
+rows.push(check());
+entries = [tag];
+const original = title.getAttribute;
+title.getAttribute = () => 'previous-copy';
+rows.push(check());
+title.getAttribute = original;
+const hit = document.elementFromPoint;
+document.elementFromPoint = () => title;
+rows.push(check());
+document.elementFromPoint = hit;
+title.previousElementSibling = {...tag};
+rows.push(check());
+title.previousElementSibling = tag;
+document.activeElement = tag;
+rows.push(check());
+document.activeElement = title;
+rows.push(check());
+process.stdout.write(JSON.stringify(rows));
+"""
+        result = subprocess.run(['node'], input=source, capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(result.stdout), [True, False, False, False, False, False, False, True])
+
+    def test_only_the_revised_renderer_requires_described_copies(self):
+        for original in (False, True):
+            ui = RecordingWindow()
+            visit(ui, False, False, original)
+            checks = [line for line in ui.calls if 'title.previousElementSibling' in line]
+            self.assertEqual(bool(checks), not original)
+            if not original:
+                for version in ('Version 1 · Earlier copy', 'Version 2 · Latest saved'):
+                    for name in ('CV', 'Cover letter'):
+                        self.assertTrue(any(json.dumps(version) in line and json.dumps(name) in line
+                                            for line in checks))
 
     def test_recorded_journey_uses_zero_count_for_absence_and_single_warning_for_refusal(self):
         for changed in (False, True):

@@ -36,7 +36,7 @@ class ReceiptTests(unittest.TestCase):
             'schema': 'browser-choice-return-v1', 'product': 'changed', 'size': 'compact', 'method': 'keyboard',
             'reply': 'changed', 'outcome': 'changed-refused', 'viewport': {'width': 600, 'height': 480},
             'dark': True, 'zoomPercent': 125, 'versions': {'gtk': '3.24.41', 'webkit': '2.48.1'},
-            'keyCount': 64, 'pointerCount': 0,
+            'keyCount': 64, 'pointerCount': 0, 'pointerPaths': [],
             'frames': [{'name': name, 'focus': focus, 'focusWithin': True, 'focusUnobscured': True,
                         'scrollX': 0, 'scrollY': index * 36} for index, (name, focus) in enumerate(zip(
                             visit.FRAMES, ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading',
@@ -64,6 +64,25 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(list(images), [name + '.png' for name in visit.FRAMES])
         self.assertTrue(all(data == self.image for data in images.values()))
         self.assertEqual(stop_label(self.directory), 'finished-success')
+
+    def test_pointer_paths_are_two_ordered_closed_observations(self):
+        from receipt import checked_report
+        self.result['method'] = 'pointer'
+        self.result['pointerCount'] = 2
+        for paths in (['no-focus', 'opener-transfer'], ['opener-transfer', 'no-focus'],
+                      ['no-focus', 'no-focus'], ['opener-transfer', 'opener-transfer']):
+            self.result['pointerPaths'] = paths
+            checked_report(self.result, 'changed', 'compact', 'pointer', 'changed')
+        for paths in ([], ['no-focus'], ['no-focus', 'no-focus', 'no-focus'],
+                      ['no-focus', 'complete'], ['no-focus', None], 'no-focus', [True, 'no-focus']):
+            self.result['pointerPaths'] = paths
+            with self.subTest(paths=paths), self.assertRaises(ReceiptError):
+                checked_report(self.result, 'changed', 'compact', 'pointer', 'changed')
+        self.result['method'] = 'keyboard'
+        self.result['pointerCount'] = 0
+        self.result['pointerPaths'] = ['no-focus']
+        with self.assertRaises(ReceiptError):
+            checked_report(self.result, 'changed', 'compact', 'keyboard', 'changed')
 
     def test_crossed_case_and_outcome_refuse(self):
         for changed in (

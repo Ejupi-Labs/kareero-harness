@@ -17,7 +17,7 @@ import window
 
 FILES = frozenset({'status', 'result.json', *(name + '.png' for name in visit.FRAMES)})
 CASE_FIELDS = frozenset({'schema', 'product', 'size', 'method', 'reply', 'outcome', 'viewport', 'dark',
-                         'zoomPercent', 'versions', 'frames', 'keyCount', 'pointerCount'})
+                         'zoomPercent', 'versions', 'frames', 'keyCount', 'pointerCount', 'pointerPaths'})
 FRAME_FIELDS = frozenset({'name', 'focus', 'focusWithin', 'focusUnobscured', 'scrollX', 'scrollY'})
 OUTCOME = {
     ('original', 'same'): 'original-unchanged-selected',
@@ -145,6 +145,9 @@ def checked_report(value, product, size, method, reply):
     keys, pointers = value['keyCount'], value['pointerCount']
     insist(type(keys) is int and type(pointers) is int and pointers == (2 if method == 'pointer' else 0)
            and (13 if pointers else 15) <= keys <= window.MAX_INPUT - pointers)
+    paths = value['pointerPaths']
+    insist(type(paths) is list and len(paths) == pointers
+           and all(type(path) is str and path in ('no-focus', 'opener-transfer') for path in paths))
     rows = value['frames']
     return_focus = 'open-connections' if product == 'original' else 'workspace-settings'
     focus = ('resume-packet', 'cover-letter-heading', 'saved-version-two', 'cover-letter-heading', return_focus,

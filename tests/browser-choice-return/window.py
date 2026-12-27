@@ -118,7 +118,8 @@ ARM_POINTER = """
   if (name in window || matches.length !== 1 || !document.hasFocus()
       || !owner?.closest('#main-content .agent-session')) return false;
   const target = matches[0], savedSelection = selection();
-  if (target.disabled || target.contains(owner) || !savedSelection) return false;
+  if (target.disabled || target.contains(owner) || !savedSelection
+      || target.ownerDocument !== document || owner.ownerDocument !== document) return false;
   const bounds = target.getBoundingClientRect();
   const x = Math.floor((bounds.left + bounds.right) / 2);
   const y = Math.floor((bounds.top + bounds.bottom) / 2);
@@ -132,22 +133,46 @@ ARM_POINTER = """
   if (!sameHit()) return false;
   const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
   const events = [...sequence, 'pointercancel', 'dblclick', 'auxclick', 'focus', 'focusin', 'blur'];
-  let position = 0, failure = null, blurred = false;
+  let position = 0, failure = null, blurred = false, transfer = 0, released = false;
   const fail = reason => { failure ??= reason; };
   function observe(event) {
     const kind = event.type;
     const active = document.activeElement;
     if (kind === 'focus' || kind === 'focusin' || kind === 'blur') {
       if (!document.hasFocus()) fail('pointer-document-focus');
-      if (event.target === target) fail('pointer-opener-focus');
-      if (position === sequence.length) return;
+      if (position === sequence.length) {
+        if (event.target === target) {
+          if (transfer === 2 && !released && kind === 'blur' && event.isTrusted) released = true;
+          else fail('pointer-opener-focus');
+        }
+        return;
+      }
       if (kind === 'blur' && event.isTrusted && event.target === owner
           && (position === 1 || position === 2) && !blurred
           && (active === owner || active === document.body)) {
         blurred = true;
         return;
       }
-      if (!(blurred && event.isTrusted && event.target === document.body
+      if (event.target === target) {
+        const chosen = selection();
+        if (!event.isTrusted || !blurred || (position !== 1 && position !== 2) || active !== target) {
+          fail('pointer-opener-focus');
+        } else if (!owner.isConnected || owner.ownerDocument !== document) {
+          fail('pointer-owner-lost');
+        } else if (!sameHit() || target.ownerDocument !== document) {
+          fail('pointer-target-changed');
+        } else if (!chosen || !chosen.every((part, i) => part === savedSelection[i])) {
+          fail('pointer-selection');
+        } else if (kind === 'focus' && transfer === 0) {
+          transfer = 1;
+        } else if (kind === 'focusin' && transfer === 1) {
+          transfer = 2;
+        } else {
+          fail('pointer-opener-focus');
+        }
+        return;
+      }
+      if (!(blurred && transfer === 0 && event.isTrusted && event.target === document.body
             && (position === 1 || position === 2))) fail(event.target === document.body || (kind === 'blur' && event.target === owner)
               ? 'pointer-body-transition' : 'pointer-other-focus');
       return;
@@ -158,8 +183,8 @@ ARM_POINTER = """
     const chosen = selection();
     if (!document.hasFocus()) fail('pointer-document-focus');
     if (!owner.isConnected || (position === 0 && active !== owner)) fail('pointer-owner-lost');
-    if (active === target) fail('pointer-opener-focus');
-    else if (active !== (position === 0 || !blurred ? owner : document.body))
+    if (active === target && transfer !== 2) fail('pointer-opener-focus');
+    else if (active !== target && (transfer !== 0 || active !== (position === 0 || !blurred ? owner : document.body)))
       fail(active === document.body ? 'pointer-body-transition' : 'pointer-other-focus');
     if (!chosen || !chosen.every((part, i) => part === savedSelection[i])) fail('pointer-selection');
     if (!event.isTrusted || kind !== sequence[position] || event.button !== 0
@@ -173,10 +198,11 @@ ARM_POINTER = """
     delete window[name];
     if (failure) return failure;
     if (!document.hasFocus()) return 'pointer-document-focus';
-    if (target.contains(document.activeElement)) return 'pointer-opener-focus';
+    if (transfer === 1 || (target.contains(document.activeElement) && (transfer !== 2 || released)))
+      return 'pointer-opener-focus';
     const chosen = selection();
     if (!chosen || !chosen.every((part, i) => part === savedSelection[i])) return 'pointer-selection';
-    return position === sequence.length ? 'complete' : 'pointer-incomplete';
+    return position === sequence.length ? (transfer === 2 ? 'opener-transfer' : 'no-focus') : 'pointer-incomplete';
   };
   return true;
 })()
@@ -417,6 +443,7 @@ class Window:
         self.dark = size == 'compact'
         self.zoom = 125 if self.dark else 100
         self.keys = self.pointers = 0
+        self.pointer_paths = []
         self.frames = []
         self.failure = None
         self.loaded = False
@@ -778,11 +805,12 @@ class Window:
         self.pointers += 1
         self.owner()
         result = self.read(FINISH_POINTER, POINTER_WORLD)
-        require(result == 'complete', result if result in (
+        require(type(result) is str and result in ('no-focus', 'opener-transfer'), result if result in (
             'pointer-target-changed', 'pointer-sequence', 'pointer-focus',
             'pointer-incomplete', 'pointer-extra-activation', 'pointer-document-focus', 'pointer-opener-focus',
             'pointer-other-focus', 'pointer-owner-lost', 'pointer-body-transition', 'pointer-selection',
         ) else 'pointer-incomplete')
+        self.pointer_paths.append(result)
 
     def frame_facts(self, predicate, layout, *, version_frame=False):
         self.owner()
@@ -933,14 +961,16 @@ def main(args):
         window = Window(modules, output, size, peer)
         outcome = journey.visit(window, reply == 'changed', method == 'pointer', product == 'original')
         require(outcome in journey.OUTCOMES and len(window.frames) == len(journey.FRAMES)
-                and window.pointers == (2 if method == 'pointer' else 0), 'export')
+                and window.pointers == (2 if method == 'pointer' else 0)
+                and len(window.pointer_paths) == window.pointers, 'export')
         gtk, wk = window.gtk, window.webkit
         version = lambda lib: '.'.join(str(part()) for part in
                                       (lib.get_major_version, lib.get_minor_version, lib.get_micro_version))
         value = {'schema': 'browser-choice-return-v1', 'product': product, 'size': size, 'method': method,
                  'reply': reply, 'outcome': outcome, 'viewport': {'width': window.width, 'height': window.height},
                  'dark': window.dark, 'zoomPercent': window.zoom, 'versions': {'gtk': version(gtk), 'webkit': version(wk)},
-                 'frames': window.frames, 'keyCount': window.keys, 'pointerCount': window.pointers}
+                 'frames': window.frames, 'keyCount': window.keys, 'pointerCount': window.pointers,
+                 'pointerPaths': window.pointer_paths}
         window.close()
         output.put('result.json', json_line(value))
         output.status('finished', 'success')

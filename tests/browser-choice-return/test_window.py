@@ -60,10 +60,12 @@ function check(fault, expected) {
   const document = { hasFocus:() => here, querySelectorAll:() => [target], activeElement:owner,
     getSelection:() => ({isCollapsed:true,anchorNode:selection,anchorOffset:0,focusNode:selection,focusOffset:0}),
     elementFromPoint:() => target, body };
+  button.ownerDocument = document; owner.ownerDocument = document;
   const arm = () => (ARM);
   const finish = () => (FINISH);
   for (let visit = 0; visit < 2; visit++) {
     target = button; document.activeElement = owner; owner.isConnected = true; here = true; selection = anchor;
+    button.ownerDocument = document;
     assert.equal(arm(), true);
     assert.equal(arm(), false);
     const send = type => handlers.get(type)({type, target:fault === 'other' ? {} : button,
@@ -78,6 +80,24 @@ function check(fault, expected) {
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
       if (type === 'pointerup') {
         if (fault === 'body-blur') blur(body);
+        if (['transfer', 'transfer-leave', 'transfer-leave-twice', 'transfer-reenter',
+             'transfer-missing', 'transfer-reversed', 'transfer-repeat',
+             'transfer-synthetic', 'transfer-other', 'transfer-selection', 'transfer-document'].includes(fault)) {
+          blur(body);
+          document.activeElement = button;
+          if (fault === 'transfer-selection') selection = {};
+          if (fault === 'transfer-document') button.ownerDocument = {};
+          const focus = (type, target = button) => handlers.get(type)({type, target,
+            isTrusted:fault !== 'transfer-synthetic'});
+          if (fault === 'transfer-reversed') focus('focusin');
+          else focus('focus');
+          if (fault !== 'transfer-missing' && fault !== 'transfer-reversed') focus('focusin');
+          if (fault === 'transfer-repeat') focus('focusin');
+          if (fault === 'transfer-other') {
+            document.activeElement = {};
+            focus('focusin', document.activeElement);
+          }
+        }
         if (fault === 'focus') {
           document.activeElement = button;
           handlers.get('focus')({type:'focus',target:button,isTrusted:true});
@@ -94,6 +114,13 @@ function check(fault, expected) {
       if (type === 'click' && fault === 'incomplete') break;
       send(type);
     }
+    if (['transfer-leave', 'transfer-leave-twice', 'transfer-reenter'].includes(fault)) {
+      document.activeElement = body;
+      const notify = type => handlers.get(type)({type, target:button, isTrusted:true});
+      notify('blur');
+      if (fault === 'transfer-leave-twice') notify('blur');
+      if (fault === 'transfer-reenter') notify('focus');
+    }
     if (fault === 'extra') send('click');
     assert.equal(finish(), expected);
     assert.equal(finish(), 'pointer-incomplete');
@@ -101,7 +128,13 @@ function check(fault, expected) {
   }
 }
 for (const [fault, expected] of [
-  ['none','complete'], ['body-blur','complete'], ['early-blur','pointer-body-transition'],
+  ['none','no-focus'], ['body-blur','no-focus'], ['transfer','opener-transfer'],
+  ['transfer-leave','opener-transfer'], ['transfer-leave-twice','pointer-opener-focus'],
+  ['transfer-reenter','pointer-opener-focus'],
+  ['transfer-missing','pointer-opener-focus'], ['transfer-reversed','pointer-opener-focus'],
+  ['transfer-repeat','pointer-opener-focus'], ['transfer-synthetic','pointer-opener-focus'],
+  ['transfer-other','pointer-other-focus'], ['transfer-selection','pointer-selection'],
+  ['transfer-document','pointer-target-changed'], ['early-blur','pointer-body-transition'],
   ['focus','pointer-opener-focus'], ['peer-focus','pointer-other-focus'], ['new-document','pointer-document-focus'],
   ['selection','pointer-selection'], ['lost-owner','pointer-owner-lost'],
   ['missed','pointer-sequence'], ['synthetic','pointer-sequence'],
