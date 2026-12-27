@@ -2026,16 +2026,165 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
     # Bind the whole native notification for both presentations. Even a
     # harmless non-overlapping link must survive the independent reread.
     retained = sorted(scope, key=lambda row: row["path"])
-    evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
-                      row["text"], row["description"], row.get("permission_marks"), row.get("permission_attributes"),
-                      row.get("permission_choice_text"))
-                     for row in (root, *retained))
+    evidence = tuple(permission_row_evidence(row) for row in (root, *retained))
     choices = tuple((native_identity(row), row["permission_choice_name"], row["permission_choice_action"])
                     for row in panel_choices)
     notification = native_identity(root)
     if any(not name for _, name, _ in choices):
         return PERMISSION_NAMES_PENDING, PendingPermissionNames(context, notification, evidence, pair, choices)
     return "live", PermissionOffer(context, notification, evidence, observed[-1], pair, choices)
+
+
+def permission_row_evidence(row):
+    return (native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
+            row["text"], row["description"], row.get("permission_marks"), row.get("permission_attributes"),
+            row.get("permission_choice_text"))
+
+
+def complete_offer_parts(offer):
+    """Compare only the known representations already held by a live offer."""
+    parts = {}
+
+    def known(condition):
+        if not condition:
+            raise ValueError("unclassified native permission evidence")
+
+    def index(path):
+        return isinstance(path, tuple) and bool(path) and all(type(item) is int and item >= 0 for item in path)
+
+    def identity(item):
+        path, address, owner = item
+        known(index(path) and isinstance(address, str) and address.startswith("/") and type(owner) is int and owner > 0)
+
+    def states(item):
+        known(isinstance(item, (set, frozenset)) and item <= set(STATES))
+        return item - {"FOCUSED"}, "FOCUSED" in item
+
+    def bounds(rect):
+        known(rect is None or typed_bounds(rect) or no_layout_bounds(rect))
+        return rect
+
+    def ancestry(items):
+        known(isinstance(items, tuple))
+        roles, names = [], []
+        for role, name in items:
+            known(isinstance(role, str) and bool(role) and isinstance(name, str))
+            roles.append(role)
+            names.append(name)
+        return tuple(roles), tuple(names)
+
+    def put(key, *, topology=(), wording=(), eligibility=(), focus=(), geometry=(), evidence=()):
+        known(key not in parts)
+        parts[key] = (topology, wording, eligibility, focus, geometry, evidence)
+
+    known(isinstance(offer, PermissionOffer))
+    registration, application, frame, caption = offer.context
+    for item in (application, frame, offer.notification):
+        identity(item)
+    known(isinstance(caption, str))
+    put("context", topology=(registration, application, frame, offer.notification), wording=caption)
+
+    rows = {}
+    seen_identities = set()
+    known(isinstance(offer.evidence, tuple) and bool(offer.evidence))
+    known(offer.evidence[0][0] == offer.notification)
+    for row in offer.evidence:
+        node, role, name, flags, rect, text, description, marks, attributes, choice_text = row
+        identity(node)
+        path, _, owner = node
+        known(isinstance(row, tuple) and path not in rows and node[1:] not in seen_identities
+              and owner == frame[2] and all(isinstance(value, str) for value in (role, name, text, description)))
+        known(path[:len(offer.notification[0])] == offer.notification[0])
+        rows[path] = row
+        seen_identities.add(node[1:])
+        eligibility, focused = states(flags)
+        interfaces, raw_choice = None, None
+        if choice_text is not None:
+            interfaces, raw_choice = choice_text
+            known(isinstance(choice_text, tuple) and isinstance(interfaces, frozenset)
+                  and (raw_choice is None or isinstance(raw_choice, str)))
+        put(("row", path), topology=(node, role), wording=(name, text, description, raw_choice),
+            eligibility=eligibility, focus=focused, geometry=bounds(rect), evidence=(marks, attributes, interfaces))
+    known(list(rows) == sorted(rows))
+
+    target = offer.target
+    required = {"path", "native_path", "owner", "role", "name", "ancestors", "states", "rect", "text", "description"}
+    optional = {"permission_marks", "permission_attributes", "permission_marks_complete",
+                "permission_choice_name", "permission_choice_action", "permission_choice_text"}
+    known(isinstance(target, dict) and required <= target.keys() <= required | optional)
+    path = target["path"]
+    repeated = permission_row_evidence(target)
+    known(path in rows and rows[path] == repeated and target["role"] in BUTTONS)
+    roles, names = ancestry(target["ancestors"])
+    known(len(roles) == len(path) - 1)
+    for length in range(1, len(path)):
+        if path[:length] in rows:
+            known(rows[path[:length]][1:3] == (roles[length - 1], names[length - 1]))
+    put("target", topology=(repeated[0], roles), wording=(names, target.get("permission_choice_name"),
+        target.get("permission_choice_action")), evidence=(target.keys() & optional, target.get("permission_marks_complete")))
+
+    known(isinstance(offer.choices, tuple))
+    known(not offer.choices or tuple(choice[1] for choice in offer.choices) == PERMISSION_ACTIONS)
+    for node, name, action in offer.choices:
+        identity(node)
+        row = rows.get(node[0])
+        known(row is not None and row[0] == node and row[1] in BUTTONS
+              and name in PERMISSION_ACTIONS and action in ("press", "click"))
+        if node[0] == path:
+            known((name, action) == (target.get("permission_choice_name"), target.get("permission_choice_action")))
+        put(("choice", node[0]), topology=node, wording=(name, action))
+
+    if offer.pair is not None:
+        known(isinstance(offer.pair, PermissionPair))
+        empty, tree, panel, menu = offer.pair
+        known(isinstance(empty, EmptyNotification) and isinstance(tree, NativeMenuTree))
+        if panel is not None:
+            identity(panel)
+        identity(empty.identity)
+        empty_frame, frame_ancestors, frame_rect = empty.frame
+        known(empty_frame == frame)
+        empty_roles, empty_names = ancestry(empty.ancestors)
+        frame_roles, frame_names = ancestry(frame_ancestors)
+        eligibility, focused = states(empty.states)
+        put("pair", topology=(empty.identity, empty_roles, frame_roles, panel, tree.selected),
+            wording=(empty_names, frame_names), eligibility=eligibility, focus=focused,
+            geometry=(bounds(empty.rect), bounds(frame_rect)), evidence=(empty.interfaces, empty.action, empty.layout))
+        by_path = {}
+        for node_path, vertex, visible in tree.nodes:
+            address, owner, role = vertex
+            identity((node_path, address, owner))
+            known(isinstance(role, str) and bool(role) and type(visible) is bool and node_path not in by_path)
+            by_path[node_path] = (vertex, visible)
+            put(("pair-tree", node_path), topology=vertex, eligibility=visible)
+        known(list(by_path) == sorted(by_path))
+        for node, role, _, flags, *_ in rows.values():
+            known(by_path.get(node[0]) == ((node[1], node[2], role), VISIBLE <= flags))
+        known(by_path.get(empty.identity[0]) == ((empty.identity[1], empty.identity[2], "notification"),
+                                                VISIBLE <= empty.states))
+        if menu is not None:
+            known(isinstance(menu, PermissionMenu))
+            identity(menu.identity)
+            eligibility, focused = states(menu.states)
+            known(by_path.get(menu.identity[0]) == ((menu.identity[1], menu.identity[2], menu.role),
+                                                   VISIBLE <= menu.states))
+            put("pair-menu", topology=(menu.identity, menu.role), wording=menu.action,
+                eligibility=eligibility, focus=focused, evidence=menu.interfaces)
+    return parts
+
+
+def complete_offer_mismatch(first, second):
+    """Return one closed refusal dimension, never the differing values."""
+    interruption = FirefoxPermissionInterruption
+    dimensions = (interruption.COMPLETE_TOPOLOGY, interruption.COMPLETE_WORDING, interruption.COMPLETE_ELIGIBILITY,
+                  interruption.COMPLETE_FOCUS, interruption.COMPLETE_GEOMETRY, interruption.COMPLETE_EVIDENCE)
+    try:
+        left, right = complete_offer_parts(first), complete_offer_parts(second)
+        changes = {interruption.COMPLETE_TOPOLOGY} if left.keys() != right.keys() else set()
+        for key in left.keys() & right.keys():
+            changes.update(dimension for dimension, a, b in zip(dimensions, left[key], right[key], strict=True) if a != b)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return interruption.COMPLETE_MIXED
+    return next(iter(changes)) if len(changes) == 1 else interruption.COMPLETE_MIXED
 
 
 class _PermissionOfferInterruption(CheckFailure):
@@ -4694,7 +4843,7 @@ class FirefoxSession:
                     initial = offer
                 else:
                     if offer != initial:
-                        raise _PermissionOfferInterruption(FirefoxPermissionInterruption.COMPLETE_MISMATCH)
+                        raise _PermissionOfferInterruption(complete_offer_mismatch(initial, offer))
                     if consecutive:
                         return offer
                 reason = "firefox-permission-offer-unconfirmed"

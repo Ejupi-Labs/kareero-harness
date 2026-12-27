@@ -135,6 +135,13 @@ class FirefoxPermissionInterruption(Enum):
     PENDING_CONFLICT = "firefox-permission-request-pending-conflict"
     FIRST_COMPLETION_CONFLICT = "firefox-permission-request-first-completion-conflict"
     COMPLETE_MISMATCH = "firefox-permission-request-complete-mismatch"
+    COMPLETE_TOPOLOGY = "firefox-permission-request-complete-mismatch-topology"
+    COMPLETE_WORDING = "firefox-permission-request-complete-mismatch-wording"
+    COMPLETE_ELIGIBILITY = "firefox-permission-request-complete-mismatch-eligibility"
+    COMPLETE_FOCUS = "firefox-permission-request-complete-mismatch-focus"
+    COMPLETE_GEOMETRY = "firefox-permission-request-complete-mismatch-geometry"
+    COMPLETE_EVIDENCE = "firefox-permission-request-complete-mismatch-evidence"
+    COMPLETE_MIXED = "firefox-permission-request-complete-mismatch-mixed"
     DISAPPEARED = "firefox-permission-request-offer-disappeared"
     CLASSIFIED_CHANGED = "firefox-permission-request-offer-classified-changed"
 
