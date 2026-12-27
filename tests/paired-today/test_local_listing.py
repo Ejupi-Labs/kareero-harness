@@ -1,5 +1,5 @@
 """Offline controls for the single local receiver and cold listing witness."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -47,7 +47,7 @@ def database(delivery, owner=None):
     db.executemany('INSERT INTO exchanges VALUES (?,?,?,?)', [
         (delivery.submit_exchange_id, local.ORIGIN, delivery.operation_id, 'SUBMIT'),
         (delivery.status_exchange_id, local.ORIGIN, delivery.operation_id, 'STATUS')])
-    return db
+    return closing(db)
 
 
 class LocalListingControls(unittest.TestCase):
