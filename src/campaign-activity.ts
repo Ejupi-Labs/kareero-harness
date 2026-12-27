@@ -2,7 +2,8 @@ import { attemptStates } from './local-online-discovery';
 import { mountCampaignRunSettings } from './campaign-run-settings';
 import type { CampaignSettingsService } from './local-campaign-run-settings';
 import { sameActivityPlan, type ActivityCursor, type ActivityPage, type ActivityRow, type createLocalCampaignActivity } from './local-campaign-activity';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { mountRecordedRuns } from './campaign-recorded-runs';
 
 type Options = {
   activity: ReturnType<typeof createLocalCampaignActivity>;
@@ -45,10 +46,11 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
   actions.className = 'actions campaign-pages';
   checked.className = 'campaign-checked';
   const lifetime = new AbortController();
+  const reading = watchReadingPosition(doc);
   let live = true, read = 0, focusVersion = 0, busy = false, confirmed = false;
   let cursor: ActivityCursor = first;
-  let page: ActivityPage | undefined, closeSettings: (() => void) | undefined;
-  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; values: HTMLDListElement; row: ActivityRow }>();
+  let page: ActivityPage | undefined, closeDetail: (() => void) | undefined;
+  const cards = new Map<string, { section: HTMLElement; facts: HTMLElement; settings: HTMLButtonElement; runs: HTMLButtonElement; values: HTMLDListElement; row: ActivityRow }>();
   const active = () => live && root.isConnected && !root.hidden;
   doc.addEventListener('focusin', () => { focusVersion++; }, { signal: lifetime.signal });
   const button = (label: string, handler: (target: HTMLButtonElement) => void) => {
@@ -93,7 +95,10 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     previous.hidden = !page?.hasPrevious;
     next.hidden = !page?.hasNext;
     for (const action of [previous, next]) action.setAttribute('aria-disabled', String(busy || !confirmed));
-    for (const view of cards.values()) view.settings.setAttribute('aria-disabled', String(busy || !confirmed));
+    for (const view of cards.values()) {
+      view.settings.setAttribute('aria-disabled', String(busy || !confirmed));
+      view.runs.setAttribute('aria-disabled', String(busy || !confirmed));
+    }
   }
 
   function draw(data: ActivityPage) {
@@ -114,6 +119,13 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
           const current = cards.get(row.campaignId);
           if (current?.settings === control) void openSettings(current.row, control);
         });
+        const runs = button('Review recorded runs', () => {
+          const selected = cards.get(row.campaignId);
+          if (selected?.runs === runs) openRuns(selected.row);
+        });
+        const choices = el('div');
+        choices.className = 'campaign-activity-actions';
+        choices.append(settings, runs);
         facts.className = 'campaign-summary';
         settings.classList.add('campaign-settings-action');
         const values = el('dl');
@@ -122,12 +134,12 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
         refs.append(el('summary', 'Full goal and campaign references'),
           el('p', 'Goal ' + row.goal.id), el('p', 'Campaign ' + row.campaignId));
         // A refresh of this same plan keeps the original opener and open disclosure in place.
-        section.append(facts, settings, values, refs);
-        card = { section, facts, settings, values, row };
+        section.append(facts, choices, values, refs);
+        card = { section, facts, settings, runs, values, row };
         cards.set(row.campaignId, card);
       }
       card.row = row;
-      const { section, facts, settings, values } = card;
+      const { section, facts, settings, runs, values } = card;
       const goalReference = data.rows.some(other => other.goal.id !== row.goal.id &&
         reference(other.goal.id) === reference(row.goal.id)) ? row.goal.id : reference(row.goal.id);
       const campaignReference = data.rows.some(other => other.campaignId !== row.campaignId &&
@@ -137,6 +149,8 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       section.setAttribute('aria-labelledby', title.id);
       settings.dataset.focus = title.id + '-settings';
       settings.setAttribute('aria-label', `Run settings · ${row.goal.title} · ${row.query} · ${campaignReference}`);
+      runs.dataset.focus = title.id + '-runs';
+      runs.setAttribute('aria-label', `Review recorded runs · ${row.goal.title} · ${row.query} · ${campaignReference}`);
       const blocked = blockers(row, data.checkedAt);
       const state = el('p', blocked.length ? blocked.join(' · ') : row.nextDue <= data.checkedAt ? 'Eligible time reached' : 'Authorized');
       state.className = blocked.length ? 'campaign-state needs-attention' : 'campaign-state';
@@ -165,15 +179,16 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     });
   }
 
-  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow) {
+  async function load(requested: ActivityCursor, trigger?: HTMLElement, returning?: ActivityRow, destination: 'settings' | 'runs' = 'settings') {
     if (!active()) return;
     const token = ++read, stillFocused = trigger ? ownsFocus(trigger) : () => false;
+    const samePosition = destination === 'runs' ? reading.capture() : () => true;
     busy = true;
     announce.textContent = 'Checking saved campaign activity…';
     updateControls();
     const result = await options.activity.page(requested);
     if (!active() || token !== read) return;
-    const move = stillFocused();
+    const move = stillFocused() && samePosition();
     busy = false;
     if (result.status !== 'page') {
       confirmed = false;
@@ -192,11 +207,29 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
     const returned = returning && cards.get(returning.campaignId);
     const matchingReturn = returning && returned && sameActivityPlan(returned.row, returning) ? returned : undefined;
     announce.textContent = returning && !matchingReturn
-      ? returned ? 'The selected campaign changed while settings were open.' : 'The selected campaign is no longer on this page.'
+      ? returned
+        ? destination === 'runs' ? 'The selected campaign changed while its history was open.' : 'The selected campaign changed while settings were open.'
+        : 'The selected campaign is no longer on this page.'
       : result.rows.length ? 'Saved campaign activity checked.' : 'No saved campaign searches';
     updateControls();
-    if (move && matchingReturn) focusWorkspaceControl(matchingReturn.settings);
+    if (move && matchingReturn) focusWorkspaceControl(matchingReturn[destination]);
     else if (removed || (move && trigger?.hidden)) focusWorkspaceControl(heading);
+  }
+
+  function openRuns(row: ActivityRow) {
+    if (!active() || busy || !confirmed) return;
+    const panel = el('div');
+    root.hidden = true;
+    host.append(panel);
+    const close = mountRecordedRuns(panel, row, options.activity, () => {
+      closeDetail?.();
+      closeDetail = undefined;
+      root.hidden = false;
+      focusWorkspaceControl(heading);
+      reading.revealed();
+      void load(cursor, heading, row, 'runs');
+    });
+    closeDetail = () => { close(); panel.remove(); };
   }
 
   async function openSettings(row: ActivityRow, trigger: HTMLButtonElement) {
@@ -234,16 +267,16 @@ export function mountCampaignActivity(host: HTMLElement, options: Options) {
       activityGoal: selected.goal,
       service: options.settings, makeId: options.makeId, backLabel: 'Back to campaign activity',
       back: () => {
-        closeSettings?.();
-        closeSettings = undefined;
+        closeDetail?.();
+        closeDetail = undefined;
         root.hidden = false;
         focusWorkspaceControl(heading);
         void load(cursor, heading, selected);
       },
     });
-    closeSettings = () => { close(); panel.remove(); };
+    closeDetail = () => { close(); panel.remove(); };
   }
 
   void load(first);
-  return { dispose() { live = false; read++; lifetime.abort(); closeSettings?.(); root.remove(); } };
+  return { dispose() { live = false; read++; lifetime.abort(); reading.dispose(); closeDetail?.(); root.remove(); } };
 }

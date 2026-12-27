@@ -783,6 +783,70 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-state.needs-attention { color: var(--action); }
 .campaign-identity { margin-top: .45rem; }
 .campaign-settings-action { justify-self: start; text-align: start; }
+.campaign-activity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  align-items: flex-start;
+}
+.campaign-activity-actions .button { min-block-size: 2.75rem; text-align: start; }
+.campaign-run-history .intro > p:first-child { font-weight: 650; }
+.campaign-run-history .campaign-run-warning {
+  grid-column: 1 / -1;
+  max-inline-size: 64ch;
+  margin-block: 1.25rem 0;
+  padding-inline-start: .85rem;
+  border-inline-start: .25rem solid var(--action);
+}
+.campaign-run-history .campaign-pages {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.campaign-run-history .button { min-block-size: 2.75rem; text-align: start; }
+.campaign-run-history .button[aria-pressed="true"] {
+  color: var(--action-ink);
+  background: var(--action);
+  border-color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.campaign-run-list {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  margin-block-start: 1.5rem;
+}
+.campaign-run-list h2 { margin-block-end: 1rem; scroll-margin-block: .75rem; }
+.campaign-run-list article {
+  display: grid;
+  gap: .5rem;
+  padding-block: 1.15rem;
+  border-top: 1px solid var(--border);
+}
+.campaign-run-list article > * { min-inline-size: 0; }
+.campaign-run-list article > .button { justify-self: start; }
+.campaign-run-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.campaign-run-title h3 { margin: 0; font-size: 1.125rem; }
+.campaign-run-list ol { padding-inline-start: 1.75rem; }
+.campaign-run-list li { margin-block: .75rem; }
+.campaign-run-list li span { display: block; color: var(--muted); }
+@media (min-width: 48rem) {
+  .campaign-activity-actions {
+    flex-direction: column;
+    align-items: stretch;
+    max-inline-size: min(17rem, 33vw);
+  }
+  .campaign-activity-actions .button { text-align: center; }
+}
+@media (forced-colors: active) {
+  .campaign-run-history .button[aria-pressed="true"] { border-color: Highlight; }
+  .campaign-run-history .campaign-run-warning { border-color: CanvasText; }
+}
 .campaign-schedules dl {
   margin: 0;
   display: grid;
