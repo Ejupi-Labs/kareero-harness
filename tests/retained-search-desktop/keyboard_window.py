@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic, sleep
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 from journey_protocol import JourneyFailure, KeyboardFailure, NativeReadFailure, Target
 
@@ -17,6 +17,7 @@ class AccessibleRow(TypedDict):
     identity: object
     rect: tuple[int, int, int, int] | None
     labelled_by: str | None
+    label_path: NotRequired[tuple[int, ...]]
     xml_roles: str
 
 
@@ -277,9 +278,23 @@ class _Frame:
             return False
         return sum(self._match(node, target.anchor) for node in group) == 1
 
+    def _inside_article(self, path: tuple[int, ...], article: tuple[int, ...]) -> bool:
+        return _descends(path, article) and not any(
+            _role(ancestor, "article")
+            for depth in range(len(article) + 1, len(path))
+            if (ancestor := self.rows.get(path[:depth])) is not None
+        )
+
     def _match(self, row: AccessibleRow, target: Target, unavailable: Callable[[], None] | None = None) -> bool:
         if not _role(row, target.role) or not self.visible(row):
             return False
+        if target.own_title:
+            assert target.anchor is not None
+            headings = self.find(target.anchor, row["path"])
+            if len(headings) != 1 or not self._inside_article(headings[0]["path"], row["path"]):
+                return False
+            if row.get("label_path", headings[0]["path"]) != headings[0]["path"]:
+                return False
         name = self._value(row, target)
         if name is None:
             if unavailable is not None:
@@ -289,7 +304,7 @@ class _Frame:
             return False
         if target.role == "definition":
             return self._definition(row, target, unavailable)
-        if target.anchor is not None:
+        if target.anchor is not None and not target.own_title:
             return len(self.find(target.anchor, row["path"])) == 1
         return True
 
@@ -297,16 +312,21 @@ class _Frame:
         self, target: Target, scope: tuple[int, ...] | None = None, *,
         unavailable: Callable[[], None] | None = None,
     ) -> list[AccessibleRow]:
+        article = None
         for owner in target.within:
-            owners = self.find(owner, scope)
+            owners = self.find(owner, scope, unavailable=unavailable if owner.own_title else None)
             if not owners:
                 raise _OwnerUnavailable()
             if len(owners) != 1:
                 raise KeyboardFailure("scope", "ambiguous")
             scope = owners[0]["path"]
+            if owner.own_title:
+                article = scope
         candidates = [
             row for path, row in self.rows.items()
-            if (scope is None or _descends(path, scope)) and self._match(row, target, unavailable)
+            if (scope is None or _descends(path, scope))
+            and (article is None or self._inside_article(path, article))
+            and self._match(row, target, unavailable)
         ]
         if target.role == "text":
             # A native paragraph and its single immediate leaf can echo one
@@ -318,6 +338,21 @@ class _Frame:
                 )
             ]
         return candidates
+
+    def missing_result(self, target: Target) -> str:
+        # Classify only the completed frame already used for the row lookup.
+        assert target.result_context is not None
+        search, terminal = target.result_context
+        heading = Target(target.role, target.name)
+        if self.find(heading):
+            return "article-owner"
+        searches = self.find(search)
+        pages = self.find(Target("heading", "Page 1 result"))
+        outcomes = self.find(terminal)
+        if len(searches) == len(pages) == len(outcomes) == 1:
+            if searches[0]["path"][:-1] == pages[0]["path"][:-1] == outcomes[0]["path"][:-1]:
+                return "non-page"
+        return "title-missing"
 
     def value(self, row: AccessibleRow, target: Target) -> str:
         value = self._value(row, target)
@@ -395,7 +430,12 @@ class KeyboardWindow:
                 sleep(min(_POLL_INTERVAL, remaining))
                 if monotonic() < deadline:
                     continue
-            detail = "unavailable" if value_unavailable else "no-match"
+            if value_unavailable:
+                detail = "unavailable"
+            elif target.result_context is not None:
+                detail = frame.missing_result(target)
+            else:
+                detail = "no-match"
             raise KeyboardFailure("observation", detail)
 
     def _inside(self, row: AccessibleRow) -> bool:

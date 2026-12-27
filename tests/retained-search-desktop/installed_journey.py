@@ -17,8 +17,17 @@ _SHELF_CARD = Target("article", "", anchor=Target("heading", _TERMS))
 _SHELF_OPEN_NAME = re.compile(r"Open search for .+")
 _SHELF_EMPTY = re.compile(r"No searches kept for this goal yet\.|Kareero could not check the retained searches for this goal\.")
 _CHECK_PANEL = Target("region", f"Saved item checks for {_TITLE}")
-_SAVED_ROW = Target("article", "", anchor=Target("heading", "Synthetic role"))
-_SOURCE_ROW = Target("article", "", anchor=Target("heading", "Synthetic lead"))
+_SAVED_ROW = Target("article", "Synthetic role", anchor=Target("heading", "Synthetic role"), own_title=True)
+_SOURCE_ROW = Target("article", "Synthetic lead", anchor=Target("heading", "Synthetic lead"), own_title=True)
+
+_TERMINAL_RESULT = Target("status", re.compile(
+    rf"{_TERMS} · Search {_UUID} · (?:"
+    r"Page 1 attempt recorded\. Whether it was sent is unknown\.|"
+    r"Page 1 request withdrawn before sending\. The attempt still counts\.|"
+    r"Page 1 request handed off for sending\. The result is unconfirmed\.|"
+    r"Panta reported a rate limit on page 1\. This attempt still counts\.|"
+    r"Page 1 returned a response without a usable result\. This attempt still counts\.)"
+))
 
 
 def _button(name: str, *within: Target) -> Target:
@@ -94,7 +103,9 @@ def _page(window: Window, *, kept_visit: str | None = None) -> None:
         if kept_visit is None:
             _observe(window, role, name, *within)
         else:
-            checked_task(f"kept-{kept_visit}-{task}", _observe, window, role, name, *within)
+            context = (Target("heading", _TERMS), _TERMINAL_RESULT) if within else None
+            checked_task(f"kept-{kept_visit}-{task}", window.observe,
+                         Target(role, name, within, result_context=context))
 
 
 def _destination_note(window: Window, row: Target, note: str, task: str) -> str:

@@ -338,7 +338,7 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
 
         require_label(value, "literal")
         require_label(not row["name"] or row["name"] == value, "conflict")
-        return value
+        return value, label["path"]
 
     def scan(node, path, ancestors):
         _require(len(path) <= 30 and len(rows) < 2400 and monotonic() < deadline, "native-limit")
@@ -378,7 +378,7 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
 
     scan(frame, (), ())
     for row, related in label_targets:
-        row["labelled_by"] = resolve_label(row, related)
+        row["labelled_by"], row["label_path"] = resolve_label(row, related)
     _require(monotonic() < deadline, "native-limit")
     return rows
 

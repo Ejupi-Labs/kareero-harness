@@ -14,6 +14,7 @@ _FAILURES = frozenset({
 
 # Fixed task names describe the script, never a native accessible name or value.
 _READ = frozenset(("inventory", "unavailable", "no-match", "ambiguous"))
+_RESULT_MISSING = frozenset(("title-missing", "article-owner", "non-page"))
 _ABSENCE = frozenset(("inventory", "present"))
 _ACTION = _READ | {"reach", "recheck"}
 _VALUE = _ACTION | {"changed"}
@@ -43,7 +44,9 @@ _TASKS = (
     (_KEPT, _ACTION, ("confirm-send",)),
     (_KEPT, _READ | {"recheck"}, ("confirm-focus",)),
     (_KEPT, _READ, tuple(f"kept-{visit}-{check}" for visit in ("first", "opened")
-                         for check in ("heading", "match", "source", "continuation"))),
+                         for check in ("heading", "continuation"))),
+    (_KEPT, _READ | _RESULT_MISSING, tuple(f"kept-{visit}-{check}" for visit in ("first", "opened")
+                                           for check in ("match", "source"))),
     (_KEPT, _ACTION, ("kept-open", "kept-save", "kept-keep")),
     (_KEPT, _READ, ("kept-save-reference", "kept-keep-reference")),
 )
@@ -114,7 +117,7 @@ _DIAGNOSTICS.update({
     for task, phases in (("goal-old-start", _PREVIEW), ("goal-open", _VISIT - _PREVIEW))
     for detail in _FIRST_REACH | _command_failures({"raw-focus"})
 })
-_DETAILS = _VALUE | _ABSENCE | _FIRST_REACH
+_DETAILS = _VALUE | _ABSENCE | _FIRST_REACH | _RESULT_MISSING
 
 
 def accepts_diagnostic(phase: str, reason: str, origin: str | None) -> bool:
@@ -185,6 +188,8 @@ class Target:
     name: str | Pattern[str]
     within: tuple["Target", ...] = ()
     anchor: "Target | None" = None
+    own_title: bool = False
+    result_context: "tuple[Target, Target] | None" = None
 
 
 class Window(Protocol):
