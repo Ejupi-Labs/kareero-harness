@@ -121,6 +121,7 @@ class ComparisonTests(unittest.TestCase):
                      patch('builtins.print'):
                     self.assertEqual(compare.main(['campaign', 'regular', 'keyboard']), 1)
                 self.assertFalse((root / 'checked-frames').exists())
+                self.assertFalse((root / 'checked-direct-only').exists())
 
     def test_require_both_replies_for_the_same_method_and_fresh_frames(self):
         versions = {'gtk': '3.24.0', 'webkit': '2.46.0'}
@@ -154,6 +155,32 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(set(report['visits']), {method + '-direct', method + '-agent'})
                 self.assertEqual(report['frames'],
                                  {name: digest(raw) for name, raw in files.items() if name != 'report.json'})
+
+        def refuse_agent(case, app, args):
+            if args[-1] == 'direct':
+                return run(case, app, args)
+            verified = case.parent / 'verified-direct'
+            self.assertTrue((verified / 'report.json').is_file())
+            raise compare.Stopped('refused')
+
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(compare, 'REPO', Path(temporary)),
+              patch.object(compare, 'identity', return_value='a' * 40),
+              patch.object(compare, 'build'), patch.object(compare, 'check_app'),
+              patch.object(compare, 'run_private', side_effect=refuse_agent),
+              patch('builtins.print') as output):
+            self.assertEqual(compare.main(['campaign', 'regular', 'keyboard']), 1)
+            output.assert_called_once_with('Word file check stopped at keyboard-agent-refused')
+            self.assertFalse((Path(temporary) / 'checked-frames').exists())
+            saved = Path(temporary) / 'checked-direct-only'
+            record = json.loads((saved / 'report.json').read_bytes())
+            self.assertEqual(record['schema'], 'word-file-direct-only-v1')
+            self.assertIs(record['complete'], False)
+            self.assertEqual((record['phase'], record['outcome']), ('direct', 'save-unknown'))
+            self.assertEqual(set(record['visits']), {'keyboard-direct'})
+            expected = {'keyboard-direct-' + n + '.png' for n in compare.receipt.visit.FRAMES['direct']}
+            self.assertEqual({p.name for p in saved.iterdir()}, expected | {'report.json'})
+            self.assertEqual(record['frames'], {n: digest((saved / n).read_bytes()) for n in expected})
 
         def crossed(*args):
             report, files = run(*args)

@@ -174,6 +174,17 @@ def verify_run(product, size, method, folder, revision):
                 require(target not in files)
                 files[target] = data
             check_app(app, inventory)
+            if reply == 'direct':
+                require(len(files) == 4 and tuple(outcome) == (method + '-direct',))
+                direct = {
+                    'schema': 'word-file-direct-only-v1', 'complete': False, 'phase': 'direct',
+                    'outcome': 'save-unknown', 'subject': source, 'tree': tree, 'verifier': revision,
+                    'product': product, 'method': method, 'size': size, 'renderer': inventory,
+                    'lock': LOCK, 'visits': outcome,
+                    'frames': {key: sha256(value).hexdigest() for key, value in files.items()},
+                }
+                encoded = (json.dumps(direct, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
+                publish(folder / 'verified-direct', {**files, 'report.json': encoded})
     proof = {
         'schema': 'word-file-return-input-v1', 'subject': source, 'tree': tree, 'verifier': revision,
         'product': product, 'method': method,
@@ -209,12 +220,22 @@ def main(args):
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
         stage = 'renderer'
-        with tempfile.TemporaryDirectory() as work:
+        partial = REPO / 'checked-direct-only'
+        require(not partial.exists() and not partial.is_symlink())
+        with tempfile.TemporaryDirectory(dir=REPO.parent) as work:
             folder = Path(work)
             build(folder, args[0])
             require(identity() == revision)
             stage = 'window'
-            files = verify_run(*args, folder, revision)
+            try:
+                files = verify_run(*args, folder, revision)
+            except (Stopped, OSError, KeyError, ValueError, UnicodeError, subprocess.SubprocessError):
+                producer = folder / 'verified-direct'
+                if producer.is_dir() and not producer.is_symlink():
+                    require(identity() == revision)
+                    require(not partial.exists() and not partial.is_symlink())
+                    producer.rename(partial)
+                raise
         stage = 'export'
         require(identity() == revision)
         publish(destination, files)

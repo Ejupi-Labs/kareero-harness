@@ -126,6 +126,15 @@ jobs:
             x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
       - name: Check the pending file across two fresh production renderers
         run: /usr/bin/python3 -Bs tests/word-file-return/compare.py ${{ matrix.product }} ${{ matrix.size }} ${{ matrix.method }}
+      - name: Retain only the verified Direct visit if the Agent visit stops
+        if: failure() && hashFiles('checked-direct-only/report.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: direct-only-${{ matrix.product }}-${{ matrix.size }}-${{ matrix.method }}
+          path: checked-direct-only/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
       - name: Retain the verified synthetic application views for one day
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
