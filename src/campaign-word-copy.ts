@@ -62,8 +62,15 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     const node = doc.createElement('button');
     node.type = 'button'; node.className = 'button button-secondary';
     node.dataset.packetCvAction = key; node.textContent = text;
+    const available = () => active() && node.getAttribute('aria-disabled') !== 'true';
+    let pressedWhileUnavailable = false;
+    node.addEventListener('pointerdown', event => {
+      if (event.button === 0) pressedWhileUnavailable = !available();
+    });
+    node.addEventListener('pointercancel', () => { pressedWhileUnavailable = false; });
     node.onclick = event => {
-      if (!active() || event.detail > 1 || node.getAttribute('aria-disabled') === 'true') return;
+      if (event.detail > 0 && pressedWhileUnavailable) return;
+      if (!available() || event.detail > 1) return;
       activate(node, event);
     };
     return node;
@@ -78,9 +85,6 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   retry.onkeydown = event => {
     if (event.repeat && physicalActivation(event)) event.preventDefault();
   };
-  doc.addEventListener('focusin', event => {
-    if (ready && retry.isConnected && event.target !== retry) retry.remove();
-  }, inputOptions);
 
   function close(restore: boolean) {
     const ownsFocus = restore && active() && doc.hasFocus() && doc.activeElement === back;
@@ -307,7 +311,8 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
       }
       ready = true;
       updateControls();
-      if (recovering && doc.activeElement !== retry) retry.remove();
+      // Keep the disabled action in place so the following controls do not move on focus.
+      if (recovering) retry.tabIndex = -1;
       status.textContent = recovering ? 'Original Word files verified. No copy was made.' : '';
     } catch {
       unavailableOriginals();
