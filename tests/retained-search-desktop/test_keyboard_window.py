@@ -127,6 +127,20 @@ class NativeKeyboardTests(unittest.TestCase):
             self.window(driver).activate(target, scope_guard=lambda: driver.rows.remove(document))
         self.assertEqual(driver.keys, [])
 
+    def test_final_read_cannot_rebind_the_focused_leaf_to_a_replacement_ancestor(self):
+        target = Target("button", "Create a goal")
+        for ancestor in ("frame", "document"):
+            with self.subTest(ancestor=ancestor):
+                root = row((), "frame")
+                document = row((0,), "document web", focused=True)
+                action = row((0, 0), "button", target.name, focused=True)
+                driver = Driver(root, document, action, complete=False)
+                def replace():
+                    (root if ancestor == "frame" else document)["identity"] = "replacement"
+                with self.assertRaises(JourneyFailure):
+                    self.window(driver).activate(target, scope_guard=replace)
+                self.assertEqual(driver.keys, [])
+
     def test_create_a_goal_accepts_either_native_button_role_exactly_once(self):
         target = Target("button", "Create a goal")
         for native in ("button", "push button"):
