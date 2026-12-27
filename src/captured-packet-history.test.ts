@@ -913,6 +913,14 @@ describe('Descriptions of saved Browser versions', () => {
     });
 
     const [date, selection] = targets;
+    const caption = action.nextElementSibling!;
+    expect(caption.tagName).toBe('DIV');
+    expect(caption.className).toBe('packet-version-caption');
+    expect(caption.parentElement).toBe(row);
+    expect([...row.children]).toEqual([action, caption]);
+    expect(date.tagName).toBe('P');
+    expect(date.parentElement).toBe(caption);
+    expect([...caption.children]).toEqual(selected ? [date, selection] : [date]);
     const time = date.querySelector('time')!;
     expect(time).toBeInstanceOf(HTMLTimeElement);
     expect(date.textContent).toBe(`${saved === latest ? 'Latest' : 'Saved'} · ${saved.savedAt}`);
@@ -921,6 +929,11 @@ describe('Descriptions of saved Browser versions', () => {
     expect(row.querySelectorAll('time')).toHaveLength(1);
     const marker = `Selected in Agent · Version ${saved.version}`;
     if (selected) {
+      expect(selection.tagName).toBe('P');
+      expect(selection.className).toBe('packet-version-selection');
+      expect(selection.parentElement).toBe(caption);
+      expect(selection.childNodes).toHaveLength(1);
+      expect(selection.firstChild?.nodeType).toBe(Node.TEXT_NODE);
       expect(selection.textContent).toBe(marker);
       expect(date.nextElementSibling).toBe(selection);
       expect(date.textContent).not.toContain('Selected in Agent');

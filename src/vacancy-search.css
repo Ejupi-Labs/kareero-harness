@@ -81,8 +81,14 @@
 .packet-history ol { margin: .5rem 0 1rem; padding: 0; list-style: none; }
 .packet-history li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1rem; padding-block: .65rem; }
 .packet-history li + li { border-block-start: 1px solid var(--border); }
-.packet-history li > span { color: var(--muted); font-variant-numeric: tabular-nums; }
-.packet-history strong { display: block; color: var(--ink); }
+.packet-version-caption {
+  min-inline-size: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.packet-version-caption > p { margin: 0; }
+.packet-version-caption > .packet-version-selection { color: var(--ink); font-weight: 700; }
 .packet-history .button { margin: 0; max-inline-size: 100%; }
 .packet-confirm { flex-basis: 100%; background: var(--soft); padding: .8rem; }
 .packet-confirm p { margin-block: 0 .65rem; }
