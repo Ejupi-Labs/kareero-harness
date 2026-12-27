@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { createRecordedSavedPages, type RecordedSavedPagesQuery } from '../tests/retained-cv/recorded-saved-pages';
+import { createRecordedSavedPages, type RecordedSavedPagesQuery } from './recorded-saved-pages';
 import { verifiedSavedPages } from '../tests/retained-cv/verified-saved-pages';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 
@@ -296,4 +296,22 @@ it.each(['navigation', 'revoked metadata'] as const)('drops a delayed original p
   resolve(data.reply(0));
   expect(await pending).toBeNull();
   expect(await source.service.check(data.query)).toMatchObject({ outcome: 'unconfirmed' });
+});
+
+
+it('pins every metadata read to the checked reservation and revokes an altered answer', async () => {
+  const data = recordedSpecimen();
+  const signal = new AbortController().signal;
+  const transport = vi.fn(async (query: RecordedSavedPagesQuery) =>
+    structuredClone(query.kind === 'metadata' ? data.metadata : data.reply(query.page.ordinal - 1)));
+  expect(await createRecordedSavedPages(transport, 'invalid')(data.binding, signal, data.reference)).toBeNull();
+  expect(transport).not.toHaveBeenCalled();
+  expect(await createRecordedSavedPages(transport, digest('a'))(data.binding, signal, data.reference)).toBeNull();
+  const originalReservation = data.metadata.reservationDigest;
+  const source = (await createRecordedSavedPages(transport, originalReservation)(data.binding, signal, data.reference))!;
+  expect(source).toBeTruthy();
+  data.metadata.reservationDigest = digest('b');
+  expect(await source.service.check(data.query)).toMatchObject({ outcome: 'unconfirmed' });
+  data.metadata.reservationDigest = originalReservation;
+  expect(await source.service.readPage(data.binding, { evidence: data.metadata.pages.key, page: data.displays[0].key })).toBeNull();
 });

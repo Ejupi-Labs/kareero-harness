@@ -5917,6 +5917,37 @@ it('does not withdraw a later prepared inspection setup when an earlier original
   expect(button(view.host, openCurrentDraft)).toBeTruthy();
 });
 
+it('keeps ordinary saved Word pages behind the current required-passage read', async () => {
+  const wait = delayed();
+  let compared: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name): Promise<unknown> => {
+    if (name === checkInspection) return pageOffer(entry.file.binding);
+    if (name === compareCommand) return compared;
+    if (name === 'saved_campaign_cv_passages') return wait.response;
+    return null;
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  const { host, receipt, call } = entry;
+  await click(receipt.action); await click(button(host, checkRecord));
+  const pages = button(host, viewSavedPages)!;
+  await click(button(host, 'Compare saved text'));
+  await click(button(host, 'Read my confirmed passages'));
+  expect(pages.getAttribute('aria-disabled')).toBe('true');
+  const before = call.mock.calls.length;
+  pages.focus(); pages.click(); await flush();
+  expect(call).toHaveBeenCalledTimes(before);
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  wait.deliver({ ...compared, state: 'read', confirmation: null }); await flush();
+  expect(document.activeElement).toBe(pages);
+  expect(pages.hasAttribute('aria-disabled')).toBe(false);
+  await click(pages);
+  expect(host.textContent).toContain('Choose Back to file check');
+  expect(call).toHaveBeenCalledTimes(before);
+  await click(button(host, 'Back to file check'));
+  await click(pages);
+  expect(call.mock.calls.at(-1)?.[0]).toBe(readPageCommand);
+});
+
 it('opens a fresh required-passage review only after explicitly reading the exact saved version', async () => {
   const operationId = fixtureId(983), passageCommand = 'saved_campaign_cv_passages';
   let compared: ReturnType<typeof matchingText>;
