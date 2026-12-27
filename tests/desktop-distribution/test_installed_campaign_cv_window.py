@@ -4202,7 +4202,11 @@ class InitialWordInputDiagnostics(unittest.TestCase):
     def test_returned_profile_refresh_is_pending_until_one_exact_complete_record(self):
         words, source = cv.FACTS[0]
         ready = self.saved_fact(words, source)
-        refreshing = [*ready, row('refresh', 'profile', 'paragraph', text='Refreshing confirmed facts…')]
+        refreshing = self.saved_fact(words, source)
+        refreshing[2]['parent'] = refreshing[2]['actual_parent'] = 'session-results'
+        refreshing[2:2] = [row('refresh', 'profile', 'paragraph', text=cv.FACT_REFRESHING),
+                           row('session-results', 'profile', 'section'),
+                           row('session-notice', 'session-results', 'paragraph', text=cv.FACT_SESSION_ONLY)]
         journey = cv.Journey(Mock(), Mock())
         journey.input_tree_step = 'fact-one-readback'
         journey.owned_keyboard = Mock()
@@ -4218,7 +4222,8 @@ class InitialWordInputDiagnostics(unittest.TestCase):
     def test_exact_fact_in_refused_refresh_is_never_a_durable_readback(self):
         words, source = cv.FACTS[0]
         for positioning in (False, True):
-            for notice in cv.FACT_READBACK_REFUSALS:
+            notices = (*cv.FACT_READBACK_REFUSALS, cv.FACT_REFRESHING) if positioning else cv.FACT_READBACK_REFUSALS
+            for notice in notices:
                 with self.subTest(positioning=positioning, notice=notice):
                     ready = self.saved_fact(words, source)
                     fallback = self.saved_fact(words, source)
@@ -4247,6 +4252,24 @@ class InitialWordInputDiagnostics(unittest.TestCase):
         for step in cv.FACT_READBACK_STEPS:
             with self.subTest(step=step):
                 self.assertEqual(cv.InputTreeFailure(step, 'document').reason, 'campaign-tree')
+
+
+    def test_conflicting_failed_refresh_precedes_a_loading_frame(self):
+        words, source = cv.FACTS[0]
+        contradictory = self.saved_fact(words, source)
+        contradictory.extend((row('loading', 'profile', 'paragraph', text=cv.FACT_REFRESHING),
+                              row('failure', 'profile', 'paragraph', text=cv.FACT_REFRESH_FAILED),
+                              row('notice', 'profile', 'paragraph', text=cv.FACT_SESSION_ONLY)))
+        journey = cv.Journey(Mock(), Mock())
+        journey.input_tree_step = 'fact-one-readback'
+        journey.owned_keyboard = Mock()
+        journey.snapshot = Mock(return_value=(contradictory, (0, 0, 100, 100)))
+        with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+              patch.object(cv, 'command') as command,
+              self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+            cv.read_saved_profile_fact(journey, words, source, 'Source:')
+        journey.snapshot.assert_called_once_with()
+        command.assert_not_called()
 
 
 if __name__ == '__main__':

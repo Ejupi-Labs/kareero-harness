@@ -89,8 +89,10 @@ INPUT_TREE_GUARDS = frozenset({
 })
 FACT_READBACK_STEPS = ('fact-two-readback', 'fact-one-readback')
 FACT_REDRAW_PAUSE = .24
-FACT_READBACK_REFUSALS = ('This fact was confirmed in this session. Other facts have not been refreshed.',
-                          'Career profile could not be refreshed. Your saved work has not been changed.')
+FACT_SESSION_ONLY = 'This fact was confirmed in this session. Other facts have not been refreshed.'
+FACT_REFRESH_FAILED = 'Career profile could not be refreshed. Your saved work has not been changed.'
+FACT_REFRESHING = 'Refreshing confirmed facts…'
+FACT_READBACK_REFUSALS = (FACT_SESSION_ONLY, FACT_REFRESH_FAILED)
 INPUT_TREE_REASONS = (frozenset(f'word-copy-input-{step}-{guard}'
                                 for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS
                                 if step == 'create' or guard not in ('document', 'binding'))
@@ -2111,19 +2113,31 @@ def read_profile_source(journey, words, source, caption):
     journey.scan(groups, reason)
 
 
-def saved_profile_refresh_failed(tree):
-    return any(phrase in value for row in tree if visible_readonly(row)
-               for value in values(row) for phrase in FACT_READBACK_REFUSALS)
+def saved_profile_notices(tree):
+    return {phrase for row in tree if visible_readonly(row)
+            for value in values(row) for phrase in FACT_READBACK_REFUSALS if phrase in value}
 
 
-def saved_fact_groups(tree, words, source):
-    reason = 'campaign-input'
-    require(not saved_profile_refresh_failed(tree), reason)
+def saved_profile_scope(tree, reason):
     index = index_nodes(tree)
     profile = leaf_projection(tree, 'Career profile', reason, {'heading'})
     owner = unique([index[key] for key in ancestors(index, profile)
                     if index[key]['role'] in REGION_ROLES and index[key]['name'] == 'Career profile'
                     and visible_readonly(index[key])], reason)
+    return index, profile, owner
+
+
+def saved_fact_groups(tree, words, source, *, refreshing=False):
+    reason = 'campaign-input'
+    notices = saved_profile_notices(tree)
+    require(FACT_REFRESH_FAILED not in notices and (refreshing or not notices), reason)
+    if not refreshing:
+        require(not any(FACT_REFRESHING in values(row) for row in tree if visible_readonly(row)), reason)
+    index, profile, owner = saved_profile_scope(tree, reason)
+    if refreshing:
+        scoped = children(tree, owner)
+        leaf_projection(tree, FACT_REFRESHING, reason, within=scoped)
+        leaf_projection(tree, FACT_SESSION_ONLY, reason, within=scoped)
     content = leaf_projection(tree, words, reason, within=children(tree, owner))
     record = unique([index[key] for key in ancestors(index, content)
                      if index[key]['role'] == index[key]['native_role'] == 'article'
@@ -2186,7 +2200,8 @@ def read_saved_profile_fact(journey, words, source, caption):
         first = journey.snapshot()
         budget()
         tree, _ = first
-        if saved_profile_refresh_failed(tree):
+        notices = saved_profile_notices(tree)
+        if FACT_REFRESH_FAILED in notices:
             raise InputTreeFailure(journey.input_tree_step, 'binding')
         headings = [row for row in tree if row['role'] == 'heading' and visible_readonly(row)]
         profile = any(values(row) == {'Career profile'} for row in headings)
@@ -2196,8 +2211,20 @@ def read_saved_profile_fact(journey, words, source, caption):
                    and visible_readonly(row)]
         original_review = ({words} in texts and ({f'Source reference: {source}'} in texts
                                                   or {'Source reference:'} in texts and {source} in texts))
-        waiting = (review and not profile and original_review and len(actions) == 1
-                   or profile and not review and {'Refreshing confirmed facts…'} in texts)
+        loading = profile and not review and {FACT_REFRESHING} in texts
+        if FACT_SESSION_ONLY in notices:
+            if not loading:
+                raise InputTreeFailure(journey.input_tree_step, 'binding')
+            try:
+                # The verified row shown during refresh only qualifies this wait.
+                saved_fact_groups(tree, words, source, refreshing=True)
+            except WindowFailure as error:
+                if error.reason == 'campaign-input':
+                    raise InputTreeFailure(journey.input_tree_step, 'binding') from None
+                if error.reason == 'campaign-tree':
+                    raise InputTreeFailure(journey.input_tree_step, 'projection') from None
+                raise
+        waiting = loading or review and not profile and original_review and len(actions) == 1
         if not waiting:
             break
         time.sleep(min(.12, budget()))
