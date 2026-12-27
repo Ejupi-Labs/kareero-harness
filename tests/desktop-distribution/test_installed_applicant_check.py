@@ -26,7 +26,11 @@ def result(route):
 
 class RouteReceiptTests(unittest.TestCase):
     def test_namesake_refusals_require_the_exact_reader_prefix(self):
-        route = check.DRAFT_ROUTE
+        for route, other in ((check.DRAFT_ROUTE, check.PRIORITY_ROUTE), (check.PRIORITY_ROUTE, check.DRAFT_ROUTE)):
+            with self.subTest(route=route):
+                self._check_namesake_refusals(route, check.required_observations(other))
+
+    def _check_namesake_refusals(self, route, other):
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
         expected = check.required_observations(route)
         end = expected.index('original-note-verified') + 1
@@ -44,6 +48,7 @@ class RouteReceiptTests(unittest.TestCase):
                 for change in (
                     {'observations': list(expected[:end - 1])},
                     {'observations': list(expected[:end + 1])},
+                    {'observations': list(other[:other.index('namesake-empty')])},
                     {'evidence': {**receipt['evidence'], 'afterRead': 'e' * 64}},
                     {'evidence': {key: value for key, value in receipt['evidence'].items() if key != 'saved'}},
                     {'reason': bounded['reason'] + '-other'},
