@@ -570,7 +570,7 @@ export function mountFollowedCompanies(
     const identity = companyIdentity(company);
     // Keep ownership of a held press when a local reread replaces the buttons.
     const sourceActions = new Set<EventTarget>();
-    if (priorities || native.officialCompanyChecks || native.officialCompanyWebsites) {
+    if (priorities || native.officialCompanyChecks || native.officialCompanyWebsites || openApplicationPort) {
       protectActivationKeys(sourceActions, signal, true);
     }
     let rendered: AbortController | undefined;
@@ -737,10 +737,11 @@ export function mountFollowedCompanies(
       }
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
-        attempted: CompanySourceCheck | 'website', deliberate = false) {
+        attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false) {
         if (!mayLeave()) { focus.release(); return; }
         refreshing = true;
         disable(button, true);
+        if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
         retainHistory();
         retireEvidence();
         const latest = await readDetail();
@@ -751,11 +752,16 @@ export function mountFollowedCompanies(
           return;
         }
         refreshing = false;
-        const matchingStatus = attempted === 'website' || attempted.status === 'unconfirmed'
+        const matchingStatus = attempted === 'website' || attempted === 'saved-draft' || attempted.status === 'unconfirmed'
           || latest?.checkStatus === attempted.status;
         if (!latest || latest.evidence === value.evidence || !matchingStatus || !canUpdate) {
           if (latest) void native.retireEvidence(company.company, latest.evidence);
-          if (attempted === 'website') {
+          if (attempted === 'saved-draft') {
+            note.textContent = latest && latest.evidence !== value.evidence
+              ? 'The dated evidence is still shown. Read it again when you’re ready.'
+              : 'Could not read the saved company evidence. You can try reading it again.';
+            disable(button, false);
+          } else if (attempted === 'website') {
             if (websiteNotice) websiteNotice.textContent = latest && latest.evidence !== value.evidence
               ? 'The dated evidence is still shown. Read it again when you’re ready.'
               : 'Could not read the saved evidence. You can try reading it again.';
@@ -769,19 +775,17 @@ export function mountFollowedCompanies(
             }
             offerRead(attempted);
           }
-          if (sourceRetired && button.dataset.companyAction === 'read-after-draft') {
-            disable(button, false);
-          }
           if (canUpdate) button.focus({ preventScroll: true });
           return;
         }
-        if (attempted !== 'website') {
+        if (attempted !== 'website' && attempted !== 'saved-draft') {
           sourceNotice.textContent = attempted.status === 'unconfirmed'
             ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
             : `${sourceCheckCopy[attempted.status]} ${identity}.`;
         }
         const wasHistoryOpen = history?.open ?? false;
         showDetail(latest, wasHistoryOpen);
+        if (attempted === 'saved-draft') note.textContent = `Saved company evidence refreshed for ${identity}.`;
         if (attempted === 'website') {
           const destination = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]')
             ?? detail.querySelector<HTMLElement>('#company-current-page');
@@ -791,7 +795,11 @@ export function mountFollowedCompanies(
           const more = earlier?.querySelector<HTMLButtonElement>('[data-company-action="history"]:not([hidden])');
           const destination = more ?? earlier?.querySelector<HTMLElement>('summary')
             ?? host.querySelector<HTMLElement>('#company-detail-heading');
-          destination?.focus({ preventScroll: true });
+          if (attempted === 'saved-draft' && !wasHistoryOpen && destination) {
+            focusWorkspaceControl(destination, note);
+          } else {
+            destination?.focus({ preventScroll: true });
+          }
         } else {
           control('check-official').focus({ preventScroll: true });
         }
@@ -861,7 +869,7 @@ export function mountFollowedCompanies(
       if (openApplicationPort) {
         const refreshAfterSave = listen('read-after-draft', detailSignal, trigger => {
           if (!sourceRetired || refreshing) return;
-          void reread(focusLease(trigger, detailSignal, true), trigger, { status: 'unconfirmed' }, true);
+          void reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true);
         });
         sourceActions.add(refreshAfterSave);
         const opened = mountOpenApplication({

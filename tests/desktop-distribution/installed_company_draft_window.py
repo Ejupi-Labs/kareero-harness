@@ -676,6 +676,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 text = retained_read('heading-text', lambda: desktop.get_text(node, writing=True)) if goal_detail else desktop.get_text(node, writing=True)
             visible = retained_read('state', lambda: state.contains(desktop.pyatspi.STATE_VISIBLE))
             row = {'role': role, 'name': name, 'text': text, 'states': {'VISIBLE'} if visible else set()}
+            if surface == 'company-refresh' and role == 'heading' and state.contains(desktop.pyatspi.STATE_FOCUSED):
+                row['states'].add('FOCUSED')
             if busy:
                 row['states'].add('BUSY')
             if save_observation and role in BUTTONS:
@@ -762,9 +764,13 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
                 row['states'].add('SELECTED')
         records.append(row)
-        if readiness and busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
-            # All three surfaces keep their heading as the first child.
-            # The changing body is deliberately outside this passive read.
+        if readiness and (
+            busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
+            or surface == 'company-refresh' and destination and name == COMPANY_REGION
+        ):
+            # These surfaces keep their heading as the first child. A local
+            # company refresh can replace the body without exposing BUSY.
+            # Leave that body for the final full inventory.
             heading_path = (*path, 0)
             if save_observation and path == note_route.note[1]:
                 check_tree(heading_path in note_route.pinned, 'pinned-slot')
@@ -2218,6 +2224,65 @@ def inspect_history(app, company, documents):
     press(app, history, 'Back to company')
 
 
+def refresh_company_after_draft(app, company):
+    stage = 'company'
+    label = 'Read saved company evidence'
+    prepare_label = 'Prepare an open application'
+
+    def closed_history(tree):
+        need(not any(row['role'] in NAMED_REGIONS and row['name'] == 'Saved drafts'
+                     and 'VISIBLE' in row['states'] for row in tree), stage)
+
+    def company_anchors(tree):
+        region = named_region(tree, company, stage, label=COMPANY_REGION)
+        heading = only((row for row in tree if inside(row, region['path']) and row['role'] == 'heading'
+                        and company in values(row) and 'VISIBLE' in row['states']), stage)
+        return region, heading
+
+    with exact_inventory(app):
+        action, before = focus(app, company, label)
+    prior = application_anchors(before, company, stage)
+    owner = anchor_bindings(prior[:2], stage)
+    action_identity, _ = native_binding(action, stage)
+    need(ENABLED | {'SHOWING', 'FOCUSED'} <= action['states']
+         and inside(action, prior[0]['path']) and 'FOCUSED' not in prior[1]['states'], stage)
+    closed_history(before)
+
+    deadline = time.monotonic() + 15
+    app.key('Return')
+    while time.monotonic() < deadline:
+        cues = destination_tree(app, visit=None, surface='company-refresh', deadline=deadline)
+        current = company_anchors(cues)
+        need(anchor_bindings(current, stage) == owner and time.monotonic() < deadline, stage)
+        if 'FOCUSED' in current[1]['states']:
+            break
+        time.sleep(.10)
+    else:
+        raise CheckFailure('company-draft-company')
+
+    with exact_inventory(app):
+        tree = snapshot(app)
+    need(time.monotonic() < deadline, stage)
+    region, heading, application, _ = application_anchors(tree, company, stage)
+    need(anchor_bindings((region, heading), stage) == owner
+         and VISIBLE | {'FOCUSED'} <= heading['states']
+         and not any(row is not heading and row['role'] in (*BUTTONS, *ENTRIES, 'heading')
+                     and 'FOCUSED' in row['states'] for row in tree), stage)
+    closed_history(tree)
+    need(not any(row.get('identity') == action_identity or
+                 row['role'] in BUTTONS and row['name'] == label and 'VISIBLE' in row['states']
+                 for row in tree), stage)
+    prepare = only((row for row in tree if row['role'] in BUTTONS and row['name'] == prepare_label
+                    and 'VISIBLE' in row['states']), stage)
+    need(inside(prepare, application['path']) and ENABLED <= prepare['states'], stage)
+    branch = scope(tree, company, stage)
+    need(all(present(branch, word) for word in (
+        REASON, ORIGINAL_SOURCE_CONFIRMED, f'Saved company evidence refreshed for {company}.',
+    )), stage)
+    keyboard(app, stage=stage)
+    need(time.monotonic() < deadline, stage)
+
+
 def write_drafts(app, documents, observe):
     validate_documents(documents)
     company = open_goal(app, visit='writer')
@@ -2230,8 +2295,7 @@ def write_drafts(app, documents, observe):
         observe(WRITE_STEPS[2])
     save_introduction(app, company, documents, documents[0], INTRODUCTIONS[0], 1)
     observe(WRITE_STEPS[3])
-    press(app, company, 'Read saved company evidence')
-    evidence(app, company, 'company', REASON, 'Original source confirmed.')
+    refresh_company_after_draft(app, company)
     save_introduction(app, company, documents, documents[1], INTRODUCTIONS[1], 2)
     observe(WRITE_STEPS[4])
     inspect_history(app, company, documents)
