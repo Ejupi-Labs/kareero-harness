@@ -292,8 +292,9 @@ class KeyboardJourney:
             _, branch = self.guard(tree)
             if section:
                 local = _branch(branch, section)
-                require(len([row for row in _visible(local) if row['role'] in roles and row['name'] == label]) == 1,
-                        CONTROL)
+                target = _one(row for row in _visible(local) if row['role'] in roles and row['name'] == label)
+                if section == REVIEW and self.first_review is not None:
+                    require((*_binding(target), target['role']) == self.first_review[2], CONTROL)
 
         target, _ = draft.focus(self.app, PRIORITIES, label, roles, inspect_tree=read)
         return target
@@ -321,7 +322,10 @@ class KeyboardJourney:
                         and self.review_status == _binding(_parent_review_status(panel, branch)[0]), CONTROL)
             if section == REVIEW and self.first_review is not None:
                 owner, title, proposal = review_branch(tree, branch)
-                require((_binding(owner), _binding(title)) == self.first_review, CONTROL)
+                save = _one(_exact(branch, 'Save reviewed change', draft.BUTTONS))
+                binding = (*_binding(save), save['role'])
+                require(save in proposal and (_binding(owner), _binding(title), binding) == self.first_review
+                        and (*_binding(original), original['role']) == binding, CONTROL)
                 require(first_review_projection(proposal, self.domain) is None, CONTROL)
             if prove:
                 require(prove(proposal), CONTROL)
@@ -562,7 +566,7 @@ class KeyboardJourney:
             if issue is not None:
                 raise FirstCriteriaRefusal(issue)
             self.review_status = status
-            self.first_review = _binding(owner), _binding(title)
+            self.first_review = _binding(owner), _binding(title), (*_binding(save), save['role'])
             return proposal
 
         with criteria_check('review-acquisition'):
@@ -782,12 +786,15 @@ def text_carriers(rows, literal):
             return []
         parent = next((item for item in visible if item['path'] == row['path'][:-1]
                        and item['role'] == 'paragraph'), None)
-        if parent is not None and row['role'] in ('text', 'static', 'section-text'):
-            children = [item for item in visible if item['path'][:-1] == parent['path']
-                        and item['role'] in SOURCE_TEXT and draft.values(item)]
-            if len(children) != 1 or draft.values(parent) - {literal}:
-                return []
+        leaf_roles = ('text', 'static', 'section-text')
+        if parent is not None and row['role'] in leaf_roles:
             row = parent
+        children = [item for item in visible if item is not row and draft.inside(item, row['path'])
+                    and item['role'] in SOURCE_TEXT and draft.values(item)]
+        if (draft.values(row) - {literal} or len(children) > 1
+                or any(row['role'] != 'paragraph' or child['path'][:-1] != row['path']
+                       or child['role'] not in leaf_roles or draft.values(child) != {literal} for child in children)):
+            return []
         if not any(item is row for item in matches):
             matches.append(row)
     return matches
@@ -832,9 +839,13 @@ def first_review_projection(rows, domain):
     for item, literal in zip(items, wording, strict=True):
         if draft.values(item) - {literal}:
             return 'review-questions'
-        local = [row for row in rows if draft.inside(row, item['path']) and row is not item]
+        local = [row for row in _visible(rows) if row is not item and draft.inside(row, item['path'])
+                 and row['role'] in SOURCE_TEXT]
+        if any(draft.values(row) - {literal} for row in local):
+            return 'review-questions'
         copies = text_carriers(local, literal)
-        if len(copies) > 1 or not (copies or draft.values(item) == {literal}):
+        if (any(draft.values(row) for row in local) and len(copies) != 1
+                or not (copies or draft.values(item))):
             return 'review-questions'
     return criteria_review_fault(rows)
 

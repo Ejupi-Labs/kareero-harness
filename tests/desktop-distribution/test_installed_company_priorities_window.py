@@ -324,14 +324,36 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
         warning = next(item for item in full if item['name'] == journey.FIRST_SAVE_NOTICE)
         echo = row((*warning['path'], 0), 'static', journey.FIRST_SAVE_NOTICE)
         self.assertEqual(run(full + [echo]), projection + [echo])
+        summary = next(item for item in projection if item['role'] == 'list item'
+                       and item['name'] == f'{journey.GENERAL} · General · Essential to investigate')
+        summary_echo = row((*summary['path'], 0), 'static', summary['name'])
+        self.assertEqual(run(full + [echo, summary_echo]), projection + [echo, summary_echo])
+        for owner_row, true_child, detail in ((warning, echo, 'first-save-notice'),
+                                               (summary, summary_echo, 'questions')):
+            conflicting = row((*owner_row['path'], 0), 'static', 'Contradictory projection')
+            duplicate_child = dict(true_child, path=(*owner_row['path'], 1), identity=object())
+            for children in ([conflicting], [true_child, duplicate_child]):
+                with self.subTest(detail=detail, count=len(children)):
+                    with self.assertRaises(journey.CheckFailure) as failure:
+                        run(full + children)
+                    self.assertEqual(failure.exception.reason, journey.CRITERIA_CONTROL + '-review-' + detail)
+
+        def activate(tree, acquired):
+            with (patch.object(driver, 'acquire', return_value=acquired), patch.object(driver, 'focused'),
+                  patch.object(driver, 'guard', return_value=(panel, tree)),
+                  patch.object(journey.draft, 'snapshot', return_value=tree)):
+                driver.press('Save reviewed change', section=journey.REVIEW, prove=journey.criteria_review)
+
         driver.app.key.assert_not_called()
-        replaced = [dict(item, identity=object()) if item is projection[0] else item for item in full]
-        with (patch.object(driver, 'acquire', return_value=save), patch.object(driver, 'focused'),
-              patch.object(driver, 'guard', return_value=(panel, replaced)),
-              patch.object(journey.draft, 'snapshot', return_value=replaced),
-              self.assertRaises(journey.CheckFailure)):
-            driver.press('Save reviewed change', section=journey.REVIEW, prove=journey.criteria_review)
-        driver.app.key.assert_not_called()
+        for old in (projection[0], save):
+            replaced = dict(old, identity=object())
+            tree = [replaced if item is old else item for item in full]
+            # With a replaced Save, acquisition and the final snapshot agree on the replacement.
+            with self.assertRaises(journey.CheckFailure):
+                activate(tree, replaced if old is save else save)
+            driver.app.key.assert_not_called()
+        activate(full, save)
+        driver.app.key.assert_called_once_with('Return')
 
     def test_review_requires_the_pending_status_on_its_original_panel_before_save(self):
         panel = row((0, 0), 'landmark', journey.PRIORITIES)
