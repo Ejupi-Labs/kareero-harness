@@ -1,10 +1,19 @@
 """Inert checks for the installed pending Word journey."""
 
 import contextlib
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-import installed_pending_cv_window as subject
+from test_installed_panta_cv_window import cv, driver, history, load
+
+
+# Use the same inert desktop surface as the confirmed Panta controls. Only
+# the installed comparison imports the real desktop and accessibility stack.
+with patch.dict(sys.modules, {'installed_sourced_cv_window': cv,
+                              'installed_panta_cv_history': history,
+                              'installed_panta_cv_window': driver}):
+    subject = load('installed_pending_cv_window')
 
 
 class PendingWindowTests(unittest.TestCase):
