@@ -243,7 +243,7 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed, canRead = captured) {
+  function exact(review: Reviewed, canRead = captured, savedLabel?: string) {
     const part = el('section');
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
@@ -262,6 +262,14 @@ export function mountApplicationPacket(
     ] as const) {
       const section = el('section');
       const heading = el('h3', name);
+      let version: HTMLSpanElement | undefined;
+      if (savedLabel) {
+        version = el('span', savedLabel);
+        version.className = 'packet-document-version';
+        version.id = 'application-packet-document-version-' + ++nextPacketLabel;
+        heading.setAttribute('aria-describedby', version.id);
+        section.append(version);
+      }
       section.append(heading);
       for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
       part.append(section);
@@ -272,7 +280,11 @@ export function mountApplicationPacket(
           const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
           if (!canJump()) return;
           heading.focus({ preventScroll: true });
-          if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
+          if (doc.activeElement === heading && canJump()) {
+            const paragraph = section.querySelector('p');
+            if (version) revealWorkspaceControl(heading, version, paragraph);
+            else revealWorkspaceControl(heading, paragraph);
+          }
         });
         read.setAttribute('data-packet-read-document', '');
         navigation.append(read);
@@ -751,7 +763,7 @@ export function mountApplicationPacket(
         ? 'A newer version is available. You can export this copy or revise it as a new version.'
         : 'The listing or selected facts have changed. Revise this version before using it again.'));
     }
-    panel.append(exact(value.reviewed));
+    panel.append(exact(value.reviewed, captured, captured ? version + ' · ' + label : undefined));
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured);
     if (captured) panel.append(reviseButton);
     panel.append(button('Export Word documents', () => {
