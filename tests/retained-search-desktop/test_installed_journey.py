@@ -1,9 +1,12 @@
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 from installed_journey import JourneyFailure, run_visit
 import journey_protocol
+from keyboard_window import KeyboardWindow as NativeKeyboardWindow
+from test_keyboard_window import Driver, row
 
 SAVED = "01234567-89ab-4cde-8fed-012345678901"
 SOURCE = "01234567-89ab-4cde-8fed-012345678902"
@@ -295,6 +298,163 @@ class KeptResultRefusals(unittest.TestCase):
                     self.assertEqual(window.events.count(("start-confirmation",)), 1)
                     self.assertEqual(any("Keep source to verify" in name for name in window.returns()),
                                      damage == "repeated")
+
+
+class ResultFrameWindow(KeyboardWindow):
+    titles = ("Synthetic role", "Synthetic lead")
+    actions = ("Save with this goal · Synthetic role · native-original",
+               "Keep source to verify · Synthetic lead · native-unresolved")
+    acknowledgements = (
+        f"Saved with this goal. Local reference {SAVED}",
+        f"Kept in Sources to verify. This is not a verified match. Local reference {SOURCE}",
+    )
+
+    def __init__(self, *, visit="first", title="Synthetic role", defect=None):
+        super().__init__()
+        self.visit = visit
+        self.title = title
+        self.defect = defect
+        self.frames = []
+        self.native_returns = []
+
+    def frame(self, target, action=None):
+        visit = "opened" if "Open retained search" in self.returns() else "first"
+        nodes = [row((), "frame"), row((0,), "document web"), row((0, 0), "section"),
+                 row((0, 0, 0), "heading", "synthetic engineer"),
+                 row((0, 0, 1), "heading", "Page 1 result")]
+        fault = self.defect if visit == self.visit else None
+        if fault in ("non-page", "foreign-terminal", "duplicate-terminal", "hidden-terminal") and target.name == self.title:
+            terminal = (0, 1, 0) if fault == "foreign-terminal" else (0, 0, 2)
+            result = f"synthetic engineer · Search {COLLECTION} · Page 1 attempt recorded. Whether it was sent is unknown."
+            visible = fault != "hidden-terminal"
+            nodes.append(row(terminal, "status bar", result, showing=visible, visible=visible))
+            if fault == "duplicate-terminal":
+                nodes.append(row((0, 0, 3), "status bar", result))
+        else:
+            nodes.append(row((0, 0, 2), "paragraph", "Panta reported another page. Only page 1 was requested."))
+            for index, (title, control, status) in enumerate(
+                zip(self.titles, self.actions, self.acknowledgements, strict=True), start=3
+            ):
+                path = (0, 0, index)
+                kind = fault if self.title == title else None
+                name = {"anonymous": "", "wrong-name": "Another listing"}.get(kind, title)
+                # The exact action and acknowledgment exist in every frame.
+                # A lookalike or neighbor's carrier cannot prove their ownership.
+                owner_role = "section" if kind == "wrong-role" else "article"
+                nodes.append(row(path, owner_role, name,
+                                 labelled_by="Another listing" if kind == "unavailable" else None))
+                if kind not in ("missing", "hidden-title"):
+                    nodes.append(row((0, 1, 2) if kind == "foreign-title" else (*path, 0), "heading", title))
+                if kind == "hidden-title":
+                    nodes.append(row((*path, 0), "heading", title, visible=False, showing=False))
+                if kind == "ambiguous":
+                    duplicate = (0, 0, 6)
+                    nodes.extend((row(duplicate, "article", title), row((*duplicate, 0), "heading", title)))
+                if kind == "foreign-action":
+                    nodes.append(row((0, 1, 3), "button", control, focused=control == action))
+                else:
+                    nodes.append(row((*path, 1), "button", control, focused=control == action))
+                nodes.append(row((0, 1, 4) if kind == "foreign-reference" else (*path, 2), "paragraph", status))
+        driver = Driver(*nodes)
+        now = 0.0
+
+        def advance(duration):
+            nonlocal now
+            now += duration
+
+        polls = 0
+        read = driver.snapshot
+
+        def snapshot():
+            nonlocal polls
+            polls += 1
+            return read()
+
+        driver.snapshot = snapshot
+        window = NativeKeyboardWindow(driver, self.before_confirm, observation_timeout=0.01)
+        try:
+            with patch("keyboard_window.monotonic", side_effect=lambda: now), patch("keyboard_window.sleep", side_effect=advance):
+                return window.activate(target) if action else window.observe(target)
+        finally:
+            self.frames.append((visit, target.name, polls))
+            self.native_returns.extend(driver.keys)
+
+    def observe(self, target, *, require_focus=False):
+        result = super().observe(target, require_focus=require_focus)
+        if target.name in (*self.titles, "Page 1 result") or any(
+            result == reference for reference in self.acknowledgements
+        ):
+            return self.frame(target)
+        return result
+
+    def activate(self, target, **kwargs):
+        if target.name in self.actions:
+            self.frame(target, action=target.name)
+        return super().activate(target, **kwargs)
+
+
+class NativeResultOwnership(unittest.TestCase):
+    def test_both_entry_routes_bind_each_named_article_on_first_and_reopened_result(self):
+        for origin in ("opportunities", "agent"):
+            with self.subTest(origin=origin):
+                window = ResultFrameWindow()
+                self.assertEqual(run_visit(window, "kept", origin, cut("preview", origin)), (SAVED, SOURCE))
+                self.assertEqual(window.events.count(("start-confirmation",)), 1)
+                self.assertEqual(window.returns().count("Search with Panta"), 1)
+                self.assertEqual(window.native_returns, ["Return", "Return"])
+                for visit in ("first", "opened"):
+                    self.assertEqual([frame for frame in window.frames
+                                      if frame[0] == visit and frame[1] in window.titles],
+                                     [(visit, title, 1) for title in window.titles])
+
+    def test_complete_frame_refusal_stops_at_the_first_missing_row(self):
+        for origin in ("opportunities", "agent"):
+            for visit in ("first", "opened"):
+                for title, task in zip(ResultFrameWindow.titles, ("match", "source"), strict=True):
+                    for defect, reason in (
+                        ("anonymous", "article-owner"), ("wrong-name", "article-owner"),
+                        ("wrong-role", "article-owner"), ("foreign-title", "article-owner"),
+                        ("missing", "title-missing"), ("hidden-title", "title-missing"),
+                        ("non-page", "non-page"), ("foreign-terminal", "title-missing"),
+                        ("duplicate-terminal", "title-missing"), ("hidden-terminal", "title-missing"),
+                        ("ambiguous", "ambiguous"), ("unavailable", "unavailable"),
+                    ):
+                        with self.subTest(origin=origin, visit=visit, task=task, defect=defect):
+                            window = ResultFrameWindow(visit=visit, title=title, defect=defect)
+                            with self.assertRaises(JourneyFailure) as failure:
+                                run_visit(window, "kept", origin, cut("preview", origin))
+                            self.assertEqual(failure.exception.reason, f"kept-{visit}-{task}-{reason}")
+                            self.assertEqual(window.events.count(("start-confirmation",)), 1)
+                            self.assertEqual(window.returns().count("Search with Panta"), 1)
+                            self.assertEqual(window.returns().count("Open retained search"), int(visit == "opened"))
+                            self.assertEqual(window.native_returns, [])
+                            self.assertEqual(window.frames[-1], (visit, title, 1))
+
+    def test_neighbor_action_and_acknowledgement_are_refused_under_the_original_owner(self):
+        for origin in ("opportunities", "agent"):
+            for title, task, action in zip(ResultFrameWindow.titles, ("save", "keep"),
+                                           ResultFrameWindow.actions, strict=True):
+                for defect, suffix in (("foreign-action", ""), ("foreign-reference", "-reference")):
+                    with self.subTest(origin=origin, task=task, defect=defect):
+                        window = ResultFrameWindow(visit="opened", title=title, defect=defect)
+                        with self.assertRaises(JourneyFailure) as failure:
+                            run_visit(window, "kept", origin, cut("preview", origin))
+                        self.assertEqual(failure.exception.reason, f"kept-{task}{suffix}-no-match")
+                        self.assertEqual(window.returns().count(action), int(defect == "foreign-reference"))
+                        self.assertEqual(window.returns().count("Search with Panta"), 1)
+
+    def test_new_refusals_are_closed_to_the_retained_row_tasks(self):
+        for origin in ("opportunities", "agent"):
+            for visit in ("first", "opened"):
+                for suffix in ("title-missing", "article-owner", "non-page"):
+                    for task in ("match", "source"):
+                        reason = f"kept-{visit}-{task}-{suffix}"
+                        self.assertTrue(journey_protocol.accepts_diagnostic("kept", reason, origin))
+                        for phase in ("preview", "forgotten", "acknowledged"):
+                            self.assertFalse(journey_protocol.accepts_diagnostic(phase, reason, origin))
+                    self.assertFalse(journey_protocol.accepts_diagnostic(
+                        "kept", f"kept-{visit}-heading-{suffix}", origin))
+                self.assertTrue(journey_protocol.accepts_diagnostic("kept", f"kept-{visit}-match-no-match", origin))
 
 if __name__ == "__main__":
     unittest.main()
