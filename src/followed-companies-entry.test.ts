@@ -3176,7 +3176,7 @@ it('keeps draft history available without a current channel and drops a late res
   expect(visit).toHaveBeenCalledTimes(1);
 });
 
-it('owns the empty Saved drafts announcement across repeat reads and namesakes', async () => {
+it('describes the empty Saved drafts heading across repeat reads and namesakes', async () => {
   const message = 'No drafts saved for this company and goal.';
   const railWords = 'Synthetic rail introduction kept in its own history.';
   const retiredWords = 'Synthetic private introduction from the retired reply.';
@@ -3194,32 +3194,36 @@ it('owns the empty Saved drafts announcement across repeat reads and namesakes',
   const saved = (introduction: string) => ({ status: 'history', drafts: [{ revision: 1,
     savedAt: 1_700_000_101, introduction, document: provided(31), source }], more: null });
   const emptyHistory = { status: 'history', drafts: [], more: null };
-  const replies = [emptyHistory, emptyHistory, saved(railWords), { status: 'unavailable' }, late.promise, emptyHistory];
+  const elsewhere = deferred<unknown>();
+  const replies = [emptyHistory, emptyHistory, elsewhere.promise, saved(railWords), { status: 'unavailable' }, late.promise, emptyHistory];
   const visit = vi.fn<Invoke>(async () => replies.shift());
   const history = () => root.querySelector<HTMLElement>('[data-open-stage="history"]:not([hidden])');
   const key = (control: HTMLButtonElement) => {
     activateCompanyControlWithReturn(control);
     companyReturn(control, {}, 'keyup');
   };
-  const scope = (domain: string) => {
+  const scope = (domain: string, focus?: HTMLElement) => {
     const region = history()!;
     expect(region.querySelector('h4')?.textContent).toBe('Saved drafts');
     expect(region.getAttribute('aria-labelledby')).toBe(region.querySelector('h4')?.id);
     expect(region.textContent).toContain(domain);
     expect(region.textContent).toContain(goal.title);
-    expect(document.activeElement).toBe(region.querySelector('h4'));
+    expect(document.activeElement).toBe(focus ?? region.querySelector('h4'));
     return region;
   };
-  const assertEmpty = async (domain: string) => {
+  const assertEmpty = async (domain: string, focus?: HTMLElement) => {
     await vi.waitFor(() => expect(history()).toBeTruthy());
-    const region = scope(domain);
-    const announcements = [...root.querySelectorAll<HTMLElement>('[role="status"], [aria-live]')]
-      .filter(node => node.textContent === message && !node.closest('[hidden], [inert]'));
-    expect(announcements).toHaveLength(1);
-    const status = announcements[0];
-    expect(region.contains(status)).toBe(true);
-    expect(status.getAttribute('role')).toBe('status');
-    expect(status.getAttribute('aria-atomic')).toBe('true');
+    const region = scope(domain, focus);
+    const heading = region.querySelector('h4')!;
+    const description = document.getElementById(heading.getAttribute('aria-describedby') ?? '')!;
+    expect(description?.matches('p')).toBe(true);
+    expect(region.contains(description)).toBe(true);
+    expect(description.textContent).toBe(message);
+    expect(description.closest('[aria-live], [role="status"], [hidden], [aria-hidden="true"]')).toBeNull();
+    const status = root.querySelector('[data-open-status]')!;
+    expect(status.textContent).toBe('');
+    expect(status.parentElement?.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(status.previousElementSibling?.id).toBe('open-application-heading');
     expect(root.textContent?.split(message)).toHaveLength(2);
     expect(region.querySelector('[data-open-history]')?.children).toHaveLength(0);
     return region;
@@ -3228,6 +3232,7 @@ it('owns the empty Saved drafts announcement across repeat reads and namesakes',
     const control = [...region.querySelectorAll('button')].find(item => item.textContent === 'Back to company')!;
     key(control);
     expect(history()).toBeNull();
+    expect(region.querySelector('h4')?.hasAttribute('aria-describedby')).toBe(false);
     expect(document.activeElement).toBe(companyButton('Saved drafts'));
     expect(root.textContent).not.toContain(message);
   };
@@ -3238,7 +3243,14 @@ it('owns the empty Saved drafts announcement across repeat reads and namesakes',
     back(await assertEmpty(railCompany.officialDomain));
   }
   key(companyButton('Saved drafts'));
+  expect(visit).toHaveBeenCalledTimes(3);
+  const laterFocus = companyButton('Go back to the list');
+  laterFocus.focus();
+  elsewhere.resolve(emptyHistory);
+  back(await assertEmpty(railCompany.officialDomain, laterFocus));
+  key(companyButton('Saved drafts'));
   await vi.waitFor(() => expect(history()?.textContent).toContain(railWords));
+  expect(history()?.querySelector('h4')?.hasAttribute('aria-describedby')).toBe(false);
   expect(root.textContent).not.toContain(message);
   back(scope(railCompany.officialDomain));
   key(companyButton('Saved drafts'));
@@ -3248,7 +3260,7 @@ it('owns the empty Saved drafts announcement across repeat reads and namesakes',
   expect(root.querySelector('[data-open-stage="history"]:not([hidden])')?.textContent ?? '').not.toContain(railWords);
 
   key(companyButton('Saved drafts'));
-  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(5));
+  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(6));
   expect(root.textContent).toContain('Reading saved drafts');
   expect(root.textContent).not.toContain(message);
   clickCompany('Go back to the list');
@@ -3262,7 +3274,7 @@ it('owns the empty Saved drafts announcement across repeat reads and namesakes',
   expect(history()).toBe(peer);
   await assertEmpty(hotelCompany.officialDomain);
   expect(root.textContent).not.toMatch(new RegExp(`${railWords}|${retiredWords}`));
-  expect(visit.mock.calls).toEqual([...Array(5).fill(detail.evidence), hotel.evidence].map(evidence => [
+  expect(visit.mock.calls).toEqual([...Array(6).fill(detail.evidence), hotel.evidence].map(evidence => [
     'visit_open_application', { request: { operation: 'history', entry: id(3), evidence, before: null } },
   ]));
 });
