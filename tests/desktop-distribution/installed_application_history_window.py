@@ -16,20 +16,35 @@ SAVE = 'Save record'
 PRIVACY = 'Private on this device. Recording an outcome sends nothing to the company.'
 EVENTS = ('Application · Date unknown', 'Interview · Date unknown')
 CHECKBOX = ('check box',)
-WRITE_STEPS = ('report-company-opened', 'newer-draft-empty', 'original-draft-empty',
+ORIGINAL_EMPTY = 'original-draft-empty'
+WRITE_STEPS = ('report-company-opened', 'newer-draft-empty', ORIGINAL_EMPTY,
                'application-reviewed', 'application-recorded', 'interview-reviewed', 'interview-recorded',
                'reported-draft-restored')
 READ_STEPS = ('original-report-reopened', 'newer-draft-still-empty')
-REASONS = {'application-history-' + step for step in WRITE_STEPS + READ_STEPS}
+ORIGINAL_OPEN_REFUSALS = frozenset('application-history-' + ORIGINAL_EMPTY + '-' + edge
+                                   for edge in ('bind', 'focus', 'activate', 'read'))
+REASONS = {'application-history-' + step for step in WRITE_STEPS + READ_STEPS} | ORIGINAL_OPEN_REFUSALS
 
 
 @contextmanager
 def stage(step, observe):
     try:
         yield
-    except CheckFailure:
+    except CheckFailure as failed:
+        if step == ORIGINAL_EMPTY and failed.reason in ORIGINAL_OPEN_REFUSALS:
+            raise
         raise CheckFailure('application-history-' + step) from None
     observe(step)
+
+
+@contextmanager
+def original_open_boundary(enabled, edge):
+    try:
+        yield
+    except CheckFailure:
+        if enabled:
+            raise CheckFailure('application-history-' + ORIGINAL_EMPTY + '-' + edge) from None
+        raise
 
 
 def check(condition):
@@ -140,19 +155,25 @@ class Report:
         self.panel = (company, TITLE)
         self.owner = None
 
-    def open(self, count):
+    def open(self, count, *, diagnose_original=False):
+        diagnostic = diagnose_original and self.revision == 1 and count == 0
+
         def available(tree):
             return original_item(tree, self.company, self.documents, self.revision) if draft.present(
                 tree, draft.INTRODUCTIONS[0]) and draft.present(tree, draft.INTRODUCTIONS[1]) else None
 
-        self.link = draft.wait(self.app, available, 'history')
+        with original_open_boundary(diagnostic, 'bind'):
+            self.link = draft.wait(self.app, available, 'history')
 
         def bound(tree):
             check(available(tree) == self.link)
 
-        focus_guard(self.app, self.saved, opener(self.revision), draft.BUTTONS, bound)
-        self.app.key('Return')
-        self.confirm(count)
+        with original_open_boundary(diagnostic, 'focus'):
+            focus_guard(self.app, self.saved, opener(self.revision), draft.BUTTONS, bound)
+        with original_open_boundary(diagnostic, 'activate'):
+            self.app.key('Return')
+        with original_open_boundary(diagnostic, 'read'):
+            self.confirm(count)
 
     def verify(self, tree, title, prove):
         panel = draft.scope(tree, self.panel, 'history')
@@ -248,7 +269,7 @@ def write_history(app, documents, observe):
             newer.back(0)
         with stage(WRITE_STEPS[2], observe):
             original = Report(app, company, documents, 1)
-            original.open(0)
+            original.open(0, diagnose_original=True)
         with stage(WRITE_STEPS[3], observe):
             original.prepare(APPLY, 0)
         with stage(WRITE_STEPS[4], observe):
