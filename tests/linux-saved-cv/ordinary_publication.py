@@ -828,9 +828,23 @@ class Actor:
         require(observe.exited(self.process.pid), "ORDINARY_RETIREMENT")
 
 
+PUBLISHED_SAMPLE_ACTIONS = {
+    ("campaign", "short"): ("issue-campaign", "recover"),
+    ("panta", "short"): ("issue-panta", "recover"),
+    ("campaign", "multipage"): ("issue-campaign-multipage", "recover-campaign-multipage"),
+}
+PUBLISHED_ACTIONS = frozenset(action for pair in PUBLISHED_SAMPLE_ACTIONS.values() for action in pair)
+
+
+def published_sample_actions(route, sample):
+    require(type(route) is str and type(sample) is str and (route, sample) in PUBLISHED_SAMPLE_ACTIONS,
+            "PUBLISHED_SAVE_SEQUENCE")
+    return PUBLISHED_SAMPLE_ACTIONS[route, sample]
+
+
 class PublishedActor(Actor):
     def __init__(self, run, case, action):
-        require(isinstance(case, PublishedCase) and action in ("issue-campaign", "issue-panta", "recover"),
+        require(isinstance(case, PublishedCase) and type(action) is str and action in PUBLISHED_ACTIONS,
                 "PUBLISHED_SAVE_ACTOR")
         super().__init__(run, case, action, ())
         self.command = PUBLISHED_ARGS
@@ -1224,10 +1238,10 @@ class Run:
         if not published_save:
             self.remember(case)
 
-    def published_save(self, route):
+    def published_save(self, route, *, sample="short"):
+        issue, recover = published_sample_actions(route, sample)
         import published_save_records
 
-        require(route in ("campaign", "panta"), "PUBLISHED_SAVE_SEQUENCE")
         case = self.specimen(published_save=True)
         self.native_choice("confirm", case)
         baseline = case.last
@@ -1238,7 +1252,7 @@ class Run:
             for name in ("", "configuration", CONFIG, CONTROL):
                 movement.add(case.root / name, WATCH_MASK | IN_MODIFY | IN_CLOSE_WRITE)
             movement.quiet()
-            with PublishedActor(self, case, "issue-" + route) as actor:
+            with PublishedActor(self, case, issue) as actor:
                 case.unchanged(baseline)
                 movement.quiet()
                 actor.reply()
@@ -1247,11 +1261,11 @@ class Run:
         self.no_actors()
         self.report["publishedSaveIssues"] += 1
         current = case.snapshot()
-        journey = published_save_records.verify(case, baseline, current, route)
+        journey = published_save_records.verify(case, baseline, current, route, sample=sample)
         case.unchanged(current)
         self.report["publishedSaveQualifiedClaims"] += 3
         self.report["publishedSaveOrdinaryClaims"] += 1
-        with Movement(case.root / DATA) as movement, PublishedActor(self, case, "recover") as actor:
+        with Movement(case.root / DATA) as movement, PublishedActor(self, case, recover) as actor:
             case.unchanged(current)
             movement.watch_passive(case.root, current)
             actor.reply()
@@ -1259,7 +1273,8 @@ class Run:
             movement.quiet()
         self.no_actors()
         case.unchanged(current)
-        require(published_save_records.verify(case, baseline, current, route) == journey, "PUBLISHED_SAVE_RECORDS")
+        require(published_save_records.verify(case, baseline, current, route, sample=sample) == journey,
+                "PUBLISHED_SAVE_RECORDS")
         case.unchanged(current)
         self.report["publishedSaveColdReads"] += 1
         case.last = current
@@ -1347,9 +1362,13 @@ class Run:
         case.last = current
         self.retained[case.root.name] = current
 
-    def prepare_inspection(self, route, earlier_journeys):
+    def prepare_inspection(self, route, earlier_journeys, *, sample="short"):
+        published_sample_actions(route, sample)
         self.report["case"] = "PUBLISHED_SAVE"
-        case, journey = self.published_save(route)
+        if sample == "short":
+            case, journey = self.published_save(route)
+        else:
+            case, journey = self.published_save(route, sample=sample)
         for earlier in earlier_journeys:
             observe.distinct_journeys((earlier, journey))
         earlier_journeys.append(journey)

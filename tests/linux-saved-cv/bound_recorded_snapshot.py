@@ -172,7 +172,9 @@ def verify_draft_stage(before, staged, route):
     return pending, scope, revision
 
 
-def verify_draft_commit(before, staged, committed, route):
+def verify_draft_commit(before, staged, committed, route, *, sample='short'):
+    saved.sample_facts(sample)
+    require(sample == 'short' or route == 'campaign')
     pending, scope, parent = verify_draft_stage(before, staged, route)
     require(set(before) == set(committed) and committed["cv_draft_file_claims"] == before["cv_draft_file_claims"])
     old_draft = before["cv_drafts"][0]
@@ -213,7 +215,9 @@ def verify_draft_commit(before, staged, committed, route):
             and current["request"] == {**earlier["request"], "operationId": operation,
                                        "facts": earlier["request"]["facts"][::-1]}
             and current["request"]["selection"] == scope["context"]["selection"])
-    words = saved.WORDS if ordinal % 2 else saved.REVERSED
+    require(tuple(fact['contribution'] for fact in current['facts']) ==
+            saved.sample_facts(sample, reverse=ordinal % 2 == 0))
+    words = saved.sample_words(sample, reverse=ordinal % 2 == 0)
     provenance = [{"kind": "opportunity"}]
     for fact in current["facts"]:
         provenance.extend([{"kind": "fact", "id": fact["id"], "revision": fact["revision"]}]
@@ -226,13 +230,15 @@ def verify_draft_commit(before, staged, committed, route):
     return operation, bytes_digest
 
 
-def verify_draft_updates(before, steps, original_digest, route):
+def verify_draft_updates(before, steps, original_digest, route, *, sample='short'):
+    saved.sample_facts(sample)
+    require(sample == 'short' or route == 'campaign')
     require(len(steps) == 2 and len(before["cv_draft_revisions"]) == 4 and valid_digest(original_digest))
     old_head = before["cv_drafts"][0][-1]
     require(any(row[0] == old_head and row[7] != original_digest for row in before["material_reviews"]))
     original = [row for row in before["material_reviews"] if row[0] == before["cv_drafts"][0][-2]]
     require(len(original) == 1 and original[0][7] == original_digest and observe.digest(original[0][6]) == original_digest)
-    first, intermediate = verify_draft_commit(before, *steps[0], route)
-    second, final = verify_draft_commit(steps[0][1], *steps[1], route)
+    first, intermediate = verify_draft_commit(before, *steps[0], route, sample=sample)
+    second, final = verify_draft_commit(steps[0][1], *steps[1], route, sample=sample)
     require(intermediate == original_digest and final != original_digest and first != second)
     return first, second

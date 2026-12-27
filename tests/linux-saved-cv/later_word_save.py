@@ -130,7 +130,9 @@ def verify_certificate_append(before, after, operation, actual):
                 and after[operation]['file']['operation'] == operation)
 
 
-def verify_preparation(before, prepared, operation, input_digest, route):
+def verify_preparation(before, prepared, operation, input_digest, route, *, sample='short'):
+    saved.sample_facts(sample)
+    require(sample == 'short' or route == 'campaign')
     require(set(before) == set(prepared) and before['cv_draft_file_claims'] == prepared['cv_draft_file_claims'])
     [prior_draft] = before['cv_drafts']
     [next_draft] = prepared['cv_drafts']
@@ -163,7 +165,9 @@ def verify_preparation(before, prepared, operation, input_digest, route):
     expected_context = 'campaignId' if route == 'campaign' else 'pantaContextId'
     require(value['request'][expected_context] == scope['context'][expected_context]
             and value['request']['selection'] == scope['context']['selection'])
-    words = saved.WORDS if (ordinal + 1) % 2 else saved.REVERSED
+    require(tuple(fact['contribution'] for fact in value['facts']) ==
+            saved.sample_facts(sample, reverse=(ordinal + 1) % 2 == 0))
+    words = saved.sample_words(sample, reverse=(ordinal + 1) % 2 == 0)
     require(tuple(paragraph['text'] for paragraph in value['paragraphs']) == words)
     provenance = [{'kind': 'opportunity'}]
     for fact in value['facts']:
@@ -290,7 +294,9 @@ def save_events(route, phase='whole'):
             DOCUMENTS + '-journal': first.SIDECAR}
 
 
-def prepare(run, case, movement, writer, inventory, route, proof_count):
+def prepare(run, case, movement, writer, inventory, route, proof_count, *, sample='short'):
+    saved.sample_facts(sample)
+    require(sample == 'short' or route == 'campaign')
     before_materials = first.materials_rows(case)
     old_documents, old_origins = documents_on_disk(case)
     old_proofs = certificates(case, inventory, proof_count)
@@ -301,7 +307,7 @@ def prepare(run, case, movement, writer, inventory, route, proof_count):
     require(current[ORIGINAL] != inventory[ORIGINAL])
     watch_events(movement, case, preparation_events(route))
     prepared = first.materials_rows(case)
-    draft = verify_preparation(before_materials, prepared, operation, input_digest, route)
+    draft = verify_preparation(before_materials, prepared, operation, input_digest, route, sample=sample)
     require(documents_on_disk(case) == (old_documents, old_origins)
             and certificates(case, current, proof_count) == old_proofs)
     run.report['laterSavePreparations'] += 1
