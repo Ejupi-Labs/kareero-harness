@@ -326,10 +326,10 @@ def _native_rows(frame, library, belongs: Callable[[int], bool]) -> list[Accessi
         if marker:
             before, after = (part.strip() for part in text.split("\ufffc"))
             if before or after:
-                # The marker represents the owned checkbox. The surrounding
-                # text can only corroborate an independently read static leaf.
-                require_label(others, "conflict")
-                child_before_control = others[0]["path"][-1] < row["path"][-1]
+                # The marker stands for the checkbox. The remaining text
+                # corroborates the static leaf or the wrapper's own Name.
+                require_label(value, "conflict")
+                child_before_control = bool(others and others[0]["path"][-1] < row["path"][-1])
                 expected = (value, "") if child_before_control else ("", value)
                 require_label((before, after) == expected, "conflict")
         count = target.childCount
