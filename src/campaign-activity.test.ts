@@ -28,9 +28,10 @@ afterEach(() => {
 });
 const flush = async () => { for (let count = 0; count < 48; count++) await Promise.resolve(); };
 
-function openApp(activity: Invoke) {
+function openApp(activity: Invoke, settings?: Invoke) {
   const native = vi.fn<Invoke>(async (name, args) => {
     if (name === command) return activity(name, args);
+    if (settings) return settings(name, args);
     if (name === 'list_goal_campaign_controls') {
       return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: second.campaignId,
         revision: second.revision, controlRevision: 1, backgroundEnabled: false, paused: false, revoked: false, unsettled: false }] };
@@ -237,4 +238,174 @@ it.each([
     allowed ? /saved campaign activity checked/i : /could not check campaign activity/i,
   );
   expect(view.native.mock.calls).toEqual([[command, envelope('first')]]);
+});
+
+function viewportAt960By700(control: HTMLElement, top: number) {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  Object.defineProperty(window, 'visualViewport', {
+    configurable: true, value: { offsetTop: 0, offsetLeft: 0, width: 960, height: 700 },
+  });
+  mounted.push(() => {
+    if (descriptor) Object.defineProperty(window, 'visualViewport', descriptor);
+    else Reflect.deleteProperty(window, 'visualViewport');
+  });
+  const originalY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+  const startingOffset = 100;
+  let offset = startingOffset;
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => offset });
+  mounted.push(() => {
+    if (originalY) Object.defineProperty(window, 'scrollY', originalY);
+    else Reflect.deleteProperty(window, 'scrollY');
+  });
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((position?: number | ScrollToOptions, y?: number) => {
+    offset = Math.max(0, typeof position === 'number' ? (y ?? offset) : (position?.top ?? offset));
+  });
+  vi.spyOn(control, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(32, top + startingOffset - offset, 236.2, 48),
+  );
+  return scroll;
+}
+
+it.each([
+  { edge: 'bottom', top: 651.7, clipped: true },
+  { edge: 'top', top: 2, clipped: true },
+  { edge: 'within the outline clearance', top: 646, clipped: false },
+])('keeps the existing settings return button focused and its outline visible at $edge', async ({ top, clipped }) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page([second]))
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second });
+  const view = openApp(activity);
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Run settings'));
+  const back = view.button('Back to campaign activity');
+  const scroll = viewportAt960By700(back, top);
+  const outline = 3 + 3;
+  const before = back.getBoundingClientRect();
+  expect(before.top - outline < 0 || before.bottom + outline > 700).toBe(clipped);
+  expect(scroll).not.toHaveBeenCalled();
+
+  back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: top < 6, bubbles: true }));
+  back.focus(); // jsdom does not move focus as the default action of Tab or Shift+Tab.
+  await flush();
+  const after = back.getBoundingClientRect();
+  expect(document.activeElement).toBe(back);
+  expect(after.top - outline).toBeGreaterThanOrEqual(0);
+  expect(after.bottom + outline).toBeLessThanOrEqual(700);
+  if (!clipped) expect(scroll).not.toHaveBeenCalled();
+  expect(view.native.mock.calls.map(([name]) => name)).toEqual([
+    command, command, 'list_goal_campaign_controls', 'manage_installed_campaign_worker',
+  ]);
+});
+
+it('orders the selected goal and single-search controls ahead of technical evidence and device-wide actions', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page())
+    .mockResolvedValueOnce({ version: 1, status: 'selection', checkedAt, row: second });
+  const view = openApp(activity, async (name) => {
+    if (name === 'list_goal_campaign_controls') {
+      return { version: 1, nextAfterCampaignId: null, campaigns: [{
+        campaignId: second.campaignId, revision: second.revision, controlRevision: 1,
+        backgroundEnabled: false, paused: false, revoked: false, unsettled: false,
+      }] };
+    }
+    if (name === 'manage_installed_campaign_worker') {
+      return { version: 1, status: 'state', launcher: {
+        revision: 1, intent: 'enabled', registration: 'owned', configured: true,
+        installedReleaseCurrent: true, running: true,
+      } };
+    }
+    throw Error('Unexpected settings operation ' + name);
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  const opener = view.buttons('Run settings')[1];
+  const card = opener.closest('section')!;
+  const precedes = (before: Node, after: Node) =>
+    expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const paragraph = (scope: ParentNode, literal: string) =>
+    [...scope.querySelectorAll('p')].find(item => item.textContent?.trim() === literal)!;
+  precedes(card.querySelector('h2')!, opener);
+  precedes(paragraph(card, second.query), opener);
+  precedes(paragraph(card, 'Eligible time reached'), opener);
+  precedes(opener, card.querySelector('summary')!);
+  precedes(opener, card.querySelector('dl')!);
+  expect(card.textContent).toContain(second.campaignId);
+  expect(view.buttons('Run settings')[0].getAttribute('aria-label')).not.toBe(opener.getAttribute('aria-label'));
+  expect(view.host.textContent).toContain('An earlier search is unconfirmed');
+
+  await view.key(opener);
+  const settings = (document.activeElement as HTMLElement).closest('section')!;
+  const selectedQuery = paragraph(settings, second.query);
+  const ownReference = paragraph(settings, 'Campaign ' + second.campaignId);
+  precedes(selectedQuery, ownReference);
+  expect(settings.textContent).toContain(second.goal.title);
+  expect(settings.textContent).not.toContain(first.campaignId);
+  const campaign = view.button('Pause campaign').closest('section')!;
+  const device = view.button('Pause worker on this device').closest('section')!;
+  expect(campaign.querySelector('h2')?.textContent).toBe('This campaign');
+  expect(device.querySelector('h2')?.textContent).toBe('Worker on this device');
+  precedes(campaign, device);
+  expect(campaign.contains(view.button('Revoke authorization'))).toBe(true);
+  expect(device.textContent).toContain('Device controls apply to all campaigns');
+  expect(view.buttons('Confirm revocation')).toEqual([]);
+});
+
+it.each([{ moved: false }, { moved: true }])('keeps the original search through one Pause and both returns when focus moved is $moved', async ({ moved }) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  let settlePause!: () => void;
+  const pause = new Promise<void>(resolve => { settlePause = resolve; });
+  let paused = false;
+  const state = () => ({ controlRevision: paused ? 2 : 1, backgroundEnabled: false, paused, revoked: false });
+  const selected = { version: 1, status: 'selection', checkedAt, row: second };
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(page([first], false, true))
+    .mockResolvedValueOnce(page([second], true))
+    .mockResolvedValueOnce(selected).mockResolvedValueOnce(page([{ ...second, paused: true }], true));
+  const view = openApp(activity, async (name, args) => {
+    if (name === 'list_goal_campaign_controls') {
+      expect(args).toEqual({ input: { goalId: second.goal.id, campaignId: second.campaignId } });
+      return { version: 1, nextAfterCampaignId: null, campaigns: [{
+        campaignId: second.campaignId, revision: second.revision, ...state(), unsettled: false,
+      }] };
+    }
+    if (name === 'manage_installed_campaign_worker') {
+      expect(args).toEqual({ input: { version: 1, action: 'status' } });
+      throw 'platform_unsupported';
+    }
+    if (name === 'update_goal_campaign_control') {
+      await pause;
+      paused = true;
+      return { version: 1, status: 'control_updated', campaignId: second.campaignId,
+        revision: second.revision, control: state() };
+    }
+    throw Error('Unexpected settings operation ' + name);
+  });
+  await flush();
+  await view.key(view.button('Campaign activity'));
+  await view.key(view.button('Next'));
+  const opener = view.button('Run settings');
+  await view.key(opener);
+
+  const heading = document.activeElement as HTMLElement;
+  expect(heading.textContent).toBe('Campaign run settings');
+  const pan = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  await view.key(view.button('Pause campaign'));
+  if (moved) heading.focus();
+  pan.mockClear();
+  settlePause();
+  await flush();
+  const resume = view.button('Resume campaign');
+  expect(resume).toBeTruthy();
+  expect(document.activeElement).toBe(moved ? heading : resume);
+  if (moved) expect(pan).not.toHaveBeenCalled();
+  const writes = view.native.mock.calls.filter(([name]) => name === 'update_goal_campaign_control');
+  expect(writes).toEqual([['update_goal_campaign_control', { input: {
+    version: 1, requestId: expect.any(String), goalId: second.goal.id, campaignId: second.campaignId,
+    expectedRevision: second.revision, expectedControlRevision: 1, action: 'pause',
+  } }]]);
+  await view.key(view.button('Back to campaign activity'));
+  expect(document.activeElement).toBe(opener);
+  expect(activity.mock.calls.at(-1)).toEqual([command, envelope('after', { campaignId: first.campaignId })]);
+  await view.key(view.button('Back to Today'));
+  expect(document.activeElement).toBe(view.button('Campaign activity'));
 });
