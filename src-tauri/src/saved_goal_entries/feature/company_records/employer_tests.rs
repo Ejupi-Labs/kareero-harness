@@ -879,7 +879,7 @@ impl Entries {
         [official_cue, other_cue]: [&str; 2],
         accepted_at: &str,
         unchanged: impl Fn(&dyn Fn()),
-        check_application: impl Fn(bool),
+        (check_application, checkpoint): (impl Fn(bool), impl Fn()),
     ) {
         let [selected, namesake] = follows;
         let goal = selected.goal;
@@ -972,6 +972,7 @@ impl Entries {
         };
         let original = exclude(selected, official_cue, "all-goals");
         check_application(true);
+        checkpoint();
         let peer = exclude(namesake, other_cue, "this-goal");
         let returned = enter();
         let page = history(returned);
@@ -992,6 +993,7 @@ impl Entries {
                 Value::Null
             );
         });
+        checkpoint();
         let restore = |entry, row: &Value, earlier: &Value| {
             let undo = visit(json!({
                 "entry":entry,"action":"review-reinstatement","decision":row["selector"]
@@ -1027,8 +1029,10 @@ impl Entries {
             );
             assert_earlier_fixture(&visit, fresh, row_fresh, Some(accepted_at));
         });
+        checkpoint();
         restore(fresh, row_fresh, &original);
         check_application(false);
+        checkpoint();
     }
 
     pub(crate) fn verify_returned_employer(
@@ -1037,7 +1041,7 @@ impl Entries {
         goal: Uuid,
         [selected, namesake]: [crate::saved_goal_entries::ProposalEmployer; 2],
         [official_cue, other_cue]: [&str; 2],
-        accepted_at: &str,
+        accepted_at: Option<&str>,
         unchanged: impl Fn(&dyn Fn()),
     ) {
         let (_app, entries, main, caller) = employer_window(profile);
@@ -1051,14 +1055,15 @@ impl Entries {
         assert_eq!(page["decisions"].as_array().unwrap().len(), 2);
         let originals = page["originals"].as_array().unwrap();
         assert_eq!(originals.len(), 4);
-        for (row, scope, expected) in [
-            (closed, "all-goals", Some(accepted_at)),
-            (other, "this-goal", None),
-        ] {
+        for (row, scope, selected) in [(closed, "all-goals", true), (other, "this-goal", false)] {
             assert_eq!(row["scope"], scope);
             assert!(row.get("selector").is_none());
             assert_eq!(row["applicableCoverage"], json!([]));
-            unchanged(&|| assert_earlier_fixture(&visit, entry, row, expected));
+            if let Some(accepted_at) = accepted_at {
+                unchanged(&|| {
+                    assert_earlier_fixture(&visit, entry, row, selected.then_some(accepted_at));
+                });
+            }
             let check = |kind: &str| {
                 let item = originals
                     .iter()

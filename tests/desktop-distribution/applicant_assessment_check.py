@@ -227,6 +227,12 @@ CASES["restored-writer"] = ACCEPTED_OWNER + "restore_the_selected_employer_after
 CASES["restored-reader"] = ACCEPTED_OWNER + "return_to_the_original_interview_after_restoring_the_employer"
 CHECKS["restored-writer"] = CHECKS["mail-writer"] + " restored=1"
 CHECKS["restored-reader"] = CHECKS["mail-reader"] + " restored=1"
+RESTORED_WRITER_STAGES = (
+    "accepted-original", "followed-publishers", "selected-excluded", "active-history",
+    "renewed-history", "reinstated", "closed-originals",
+)
+RESTORED_WRITER_MARKER = b"KAREERO_RESTORED_WRITER_STAGE "
+RESTORED_WRITER_LIMIT = 360
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
@@ -778,9 +784,14 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
                                 source, line = location
                                 stage = f"{label} native failed panic {source} line {line}"
                         raise CheckFailed() from None
-                    except subprocess.TimeoutExpired:
+                    except subprocess.TimeoutExpired as error:
                         timed = (*REPORT_RETURN, *EMPLOYER_RETURN)
                         stage = label + (" native timeout" if role in timed else " observation failed")
+                        if (role == "restored-writer" and isinstance(error, RestoredWriterTimeout)
+                                and error.cmd == [str(binary), *arguments]
+                                and exact_restored_writer(error.cmd, error.timeout)
+                                and error.stage in RESTORED_WRITER_STAGES):
+                            stage += " after " + error.stage
                         raise CheckFailed() from None
                     except UnicodeError:
                         stage = label + " observation failed"
@@ -857,14 +868,43 @@ class EmployerVisitFailed(subprocess.CalledProcessError):
             pass
 
 
+def exact_restored_writer(command, limit):
+    return (limit == RESTORED_WRITER_LIMIT and len(command) == 6
+            and Path(command[0]).name == "assessment-tests-protected-employer-discovery"
+            and command[1:] == [CASES["restored-writer"], "--ignored", "--exact",
+                                "--show-output", "--test-threads=1"])
+
+
+def restored_writer_progress(output, *, complete=False):
+    if type(output) is not bytes or not 0 < len(output) <= 512 or not output.endswith(b"\n"):
+        return None
+    lines = output[:-1].split(b"\n")
+    expected = [RESTORED_WRITER_MARKER + stage.encode("ascii") for stage in RESTORED_WRITER_STAGES]
+    if lines != expected[:len(lines)] or (complete and len(lines) != len(expected)):
+        return None
+    return RESTORED_WRITER_STAGES[len(lines) - 1]
+
+
+class RestoredWriterTimeout(subprocess.TimeoutExpired):
+    """Retain only a validated stage after the exact writer has retired."""
+
+    def __init__(self, command, limit, stage):
+        super().__init__(command, limit)
+        self.stage = stage
+
+
 def employer_visit(command, directory, environment, limit):
     # A fixture can own a fresh reader or writer. Retire its private process
     # group before disposing of the account directories.
+    restored_writer = exact_restored_writer(command, limit)
+    # Keep direct native milestones separate from the test harness transcript.
+    # No other role has an additional output channel or a new receipt shape.
+    errors = subprocess.PIPE if restored_writer else subprocess.STDOUT
     with subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors) as child:
         try:
-            output, _ = child.communicate(timeout=limit)
-        except subprocess.TimeoutExpired:
+            output, milestones = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as error:
             try:
                 # The unreaped leader still reserves this process-group ID.
                 if child.returncode is None:
@@ -876,11 +916,17 @@ def employer_visit(command, directory, environment, limit):
             except (OSError, subprocess.SubprocessError):
                 raise UnretiredVisit() from None
             require_retired_group(child.pid)
+            if restored_writer:
+                stage = restored_writer_progress(error.stderr)
+                if stage is not None:
+                    raise RestoredWriterTimeout(command, limit, stage) from None
             raise subprocess.TimeoutExpired(command, limit) from None
         require_retired_group(child.pid)
         if child.returncode:
             # The captured output can contain private child diagnostics.
             raise EmployerVisitFailed(child.returncode, command, output)
+        if restored_writer:
+            require(restored_writer_progress(milestones, complete=True) is not None)
         return output.decode("utf-8")
 
 
@@ -900,7 +946,7 @@ def invoke(binary, directory, environment, arguments):
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and
         # reopens the original application at each decision.
-        limit = 360 if arguments[0] == CASES["restored-writer"] else 120
+        limit = RESTORED_WRITER_LIMIT if arguments[0] == CASES["restored-writer"] else 120
         return employer_visit([str(binary), *arguments], directory, environment, limit)
     elif arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]:
         case = next((name for name in RETIRED_VISITS if CASES[name] == arguments[0]), None)

@@ -516,6 +516,27 @@ pub(crate) fn write_accepted_campaign_mail(
 
     #[cfg(feature = "protected-employer-discovery")]
     if let Some(applicant) = applicant {
+        use std::{cell::Cell, io::Write as _};
+        let stages = [
+            "accepted-original",
+            "followed-publishers",
+            "selected-excluded",
+            "active-history",
+            "renewed-history",
+            "reinstated",
+            "closed-originals",
+        ];
+        let stage = Cell::new(0);
+        let checkpoint = || {
+            writeln!(
+                std::io::stderr().lock(),
+                "KAREERO_RESTORED_WRITER_STAGE {}",
+                stages[stage.get()]
+            )
+            .expect("record fixed restored writer milestone");
+            stage.set(stage.get() + 1);
+        };
+        checkpoint();
         let authority = FirstApplicantAuthority::new(config.to_path_buf());
         let before = records(profile, config);
         let writing_root = original_writing_root(&before)
@@ -573,6 +594,7 @@ pub(crate) fn write_accepted_campaign_mail(
             publishers
         };
         check_publishers(false);
+        checkpoint();
         let confirm_original = |excluded| {
             assert!(
                 application_records(records(profile, config), &writing_root)
@@ -614,21 +636,25 @@ pub(crate) fn write_accepted_campaign_mail(
             publishing_employer::CUES,
             &accepted_at,
             unchanged,
-            confirm_original,
+            (confirm_original, &checkpoint),
         );
+        let publishers = check_publishers(false);
+        let closed_records = native_state(profile, config);
         Entries::verify_returned_employer(
             profile,
             &authority,
             goal,
-            check_publishers(false),
+            publishers,
             publishing_employer::CUES,
-            &accepted_at,
+            None,
             unchanged,
         );
+        assert!(native_state(profile, config) == closed_records);
         assert!(
             application_records(records(profile, config), &writing_root)
                 == application_with_companies
         );
+        checkpoint();
     }
     let state_digest = native_state(profile, config);
     AcceptedCampaignMailEvidence {
@@ -687,8 +713,9 @@ pub(crate) fn read_accepted_campaign_mail(
             evidence.goal,
             publishers,
             publishing_employer::CUES,
-            &accepted_at,
+            Some(&accepted_at),
             |read| {
+                assert!(native_state(profile, config) == evidence.state_digest);
                 read();
                 assert!(native_state(profile, config) == evidence.state_digest);
             },
