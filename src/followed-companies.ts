@@ -805,10 +805,15 @@ export function mountFollowedCompanies(
         }
       }
 
+      function setSourceReadPending(pending: boolean) {
+        sourceReadPending = pending;
+        if (priorities) disable(control('open-priorities'), pending || !admits());
+        openApplication?.refreshAvailability();
+      }
+
       const checkOfficial = listen('check-official', detailSignal, trigger => {
         if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayLeave()) return;
-        sourceReadPending = true;
-        openApplication?.refreshAvailability();
+        setSourceReadPending(true);
         retireExclusion();
         privateNote?.dispose();
         privateNote = undefined;
@@ -844,8 +849,7 @@ export function mountFollowedCompanies(
         });
         listen('open-source', detailSignal, trigger => {
           if (!admits() || openApplication?.busy() || !mayLeave()) return;
-          sourceReadPending = true;
-          openApplication?.refreshAvailability();
+          setSourceReadPending(true);
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';
@@ -857,8 +861,7 @@ export function mountFollowedCompanies(
               offerWebsiteRead(readWebsite);
               return;
             }
-            sourceReadPending = false;
-            openApplication?.refreshAvailability();
+            setSourceReadPending(false);
             disable(trigger, false);
             disable(checkOfficial, false);
           });

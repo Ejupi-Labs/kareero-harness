@@ -4,6 +4,8 @@ import type {
   Criterion, CriterionDraft, Direction, Importance, JudgmentView, OfficialView, PriorityChange, PrioritySource, PriorityView,
 } from './types';
 
+let sourceTypeHintSequence = 0;
+
 export type EditorIntent =
   | { kind: 'criteria'; criteria: Criterion[] }
   | { kind: 'add'; criteria: Criterion[]; scope: string }
@@ -191,6 +193,9 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   attribution.append(el(doc, 'legend', 'Personal attribution'));
   const description = field(doc, 'text', initial?.description ?? '');
   const sourceType = field(doc, 'text', initial?.sourceType ?? '');
+  const sourceTypeHint = el(doc, 'p', 'Use up to 80 characters.');
+  sourceTypeHint.id = `company-priority-source-type-hint-${++sourceTypeHintSequence}`;
+  sourceType.setAttribute('aria-describedby', sourceTypeHint.id);
   const url = field(doc, 'url', initial?.url ?? '');
   const quote = el(doc, 'textarea');
   quote.value = initial?.quote ?? '';
@@ -201,7 +206,7 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
   const teamLabel = label(doc, 'Attributed team', team);
   const eligibility = el(doc, 'p');
   attribution.append(el(doc, 'p', 'Enter a public HTTPS citation without private parameters. Kareero will keep the words as entered.'),
-    label(doc, 'Source description', description), label(doc, 'Source type', sourceType),
+    label(doc, 'Source description', description), label(doc, 'Source type', sourceType), sourceTypeHint,
     label(doc, 'Public HTTPS citation', url), label(doc, 'Quotation', quote),
     label(doc, 'Consulted on', accessed), label(doc, 'Published on (optional)', published), teamLabel);
   const observed = el(doc, 'div');
@@ -255,8 +260,9 @@ function statementFields(form: HTMLFormElement, intent: Exclude<EditorIntent, { 
         team: item.team === null ? null : team.value,
       };
       if (item.team !== passage.team) return `Attribute the quotation to the exact team, ${item.team}.`;
+      if (!scalarLimit(passage.sourceType, 80)) return 'Shorten the source type to 80 characters or fewer.';
       if (!passage.description.trim() || !passage.sourceType.trim() || !passage.quote.trim() || !passage.accessed
-        || !scalarLimit(passage.description, 160) || !scalarLimit(passage.sourceType, 160)
+        || !scalarLimit(passage.description, 160)
         || !scalarLimit(passage.quote, 2000) || !scalarLimit(passage.url, 2048)) {
         return 'Complete the attribution, consultation date and literal quotation within their limits.';
       }
