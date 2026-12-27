@@ -159,3 +159,7 @@ Change only the Today layout in [styles.css](../../src/styles.css) and the relat
 The empty setup currently puts the title-only prompt, example and action in three separate rows. In the compact installed view a person can see the first part of the inbox help but misses the end of the sentence about choosing a goal. A short saved goal already leaves sufficient room using adjacent text and action.
 
 Share that arrangement where the text and button have room. Keep natural text wrapping, a compact example and the original question together. Preserve the existing reading order, colors, button sizes, independent destination nodes and full inbox help. Stack naturally when they no longer fit. Keep existing drafts, recent goals and unavailable-state recovery distinct. Do not collapse status, truncate copy, shrink the type, force a scroll, hide controls or move focus to make this comparison pass.
+
+### Separate the package, Firefox build and observation
+
+Use a comparison-only job for the [paired listing visit](contracts/paired-listing-on-today.md). Build the reviewed desktop unchanged in a separate checkout. Bind the independent observer, the actual paired extension and the dispatch separately. Keep the existing ordinary workflows and product attestations independent. Retire the temporary reference only after reconciling its terminal evidence.

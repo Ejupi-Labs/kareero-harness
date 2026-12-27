@@ -148,3 +148,7 @@ Use [the handoff contract](contracts/desktop-interaction.md#return-from-the-exte
 When I first open Kareero, I can start with one goal title or check for a listing sent to this device. At 600 × 480 with the standard text size, I can read both the question and its example, the single create action, the saved-goal status and the complete Browser inbox explanation without having to scroll. The help must make clear that I choose whether to link the listing to a goal. A check must not imply a listing exists.
 
 On an enlarged screen I can scroll and move through the same decisions in the same order. Keep the existing requirements for selected text, truthful states, passive reading and complete focused explanations.
+
+### Return to Today after a real Firefox delivery
+
+When I send a listing to this device, I can put off choosing a goal and close Kareero. After reopening, I can choose my earlier goal, see which goal received the listing and find the original again. My newer goal stays empty. The [paired acceptance visit](contracts/paired-listing-on-today.md) checks these decisions on the exact desktop and extension under review.

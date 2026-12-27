@@ -123,3 +123,8 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## Keep the first goal prompt and inbox explanation readable
 
 - [ ] Compare the passive empty view and short saved goal before any focus movement. Implement the [compact decision layout](contracts/desktop-interaction.md#empty-compact-view-before-interaction) and repeat [the first-window checks](quickstart.md#inspect-the-blank-start-before-moving-focus). Verify both themes, enlarged layouts, title-only creation, the original help and the independent installed handoff.
+
+### Verify the paired decision on Today
+
+- [ ] Review the [pinned comparison](contracts/paired-listing-on-today.md) and its negative controls before publishing a verifier.
+- [ ] Check the original package, Firefox, listing and goal evidence across four retired desktop processes. Independently review source, interaction and receipt before crediting this combination.
