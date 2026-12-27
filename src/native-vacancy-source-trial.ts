@@ -56,7 +56,7 @@ function diagnostic(value: unknown, mode: SourceInput['mode']) {
     (value.page === undefined || number(value.page, 1, 9)) &&
     (value.item === undefined || (value.page !== undefined && number(value.item, 1, 12)));
 }
-function definition(value: unknown) {
+export function isSourceDefinition(value: unknown): value is SourceDefinition {
   return shape(value, ['schema', 'name', 'publisher', 'platform', 'version', 'capability', 'fields']) &&
     value.schema === 1 && value.capability === 'preview_examples' && number(value.version, 1, 65_535) &&
     text(value.name, 80) && text(value.publisher, 80) && text(value.platform, 80) &&
@@ -81,7 +81,7 @@ function isSourceResult(value: unknown, mode: SourceInput['mode']): value is Sou
     value.mode !== mode || value.state !== 'preview' || !allowed(value.coverage, ['complete', 'partial', 'unavailable'])) return false;
   if (value.coverage === 'complete' ? Object.hasOwn(value, 'diagnostic') : !diagnostic(value.diagnostic, mode)) return false;
   if (mode === 'supplied' || value.coverage !== 'unavailable') {
-    if (!definition(value.definition)) return false;
+    if (!isSourceDefinition(value.definition)) return false;
     if (mode === 'create' ? !text(value.generatedDefinition, 4096) : Object.hasOwn(value, 'generatedDefinition')) return false;
   } else if (Object.hasOwn(value, 'definition') || Object.hasOwn(value, 'generatedDefinition')) return false;
   const counts = value.counts;
