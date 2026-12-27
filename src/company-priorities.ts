@@ -1,0 +1,531 @@
+import './company-priorities.css';
+import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { createEditor, type EditorIntent, type PriorityEditor } from './company-priorities/editor';
+import {
+  button, describeAssessment, describeComparison, describeHistory, describeJudgment, describeOfficial, describePassage,
+  directionLabel, el, importanceLabel, label, option, scoped,
+} from './company-priorities/presentation';
+import type {
+  CompanyPrioritiesPort, PriorityChange, PriorityOutcome, PriorityReview, PriorityView,
+} from './company-priorities/types';
+
+export type * from './company-priorities/types';
+
+interface Options {
+  host: HTMLElement;
+  api: CompanyPrioritiesPort;
+  current(): boolean;
+  onBack(): void;
+  goalTitle: string;
+  goalDetail: string;
+  company: string;
+  authority: string;
+}
+
+type Screen = 'current' | 'compare' | 'history' | 'edit';
+type Operation = 'read' | 'review' | 'save' | 'check' | 'history';
+
+let headingNumber = 0;
+
+export function mountCompanyPriorities(options: Options) {
+  const { host, api } = options;
+  const doc = host.ownerDocument;
+  const reading = watchReadingPosition(doc, { trackBlur: false });
+  const listeners = new AbortController();
+  const panel = el(doc, 'section');
+  panel.className = 'company-priorities';
+  panel.dataset.focusContext = '';
+  const heading = el(doc, 'h3', 'Priorities for this goal');
+  heading.id = 'company-priorities-heading-' + ++headingNumber;
+  heading.tabIndex = -1;
+  panel.setAttribute('aria-labelledby', heading.id);
+  const identity = el(doc, 'div');
+  identity.dataset.focusIdentity = '';
+  identity.append(el(doc, 'p', options.goalTitle), el(doc, 'p', options.goalDetail),
+    el(doc, 'p', options.company), el(doc, 'p', options.authority));
+
+  let disposed = false;
+  let focusChanges = 0;
+  let screen: Screen = 'current';
+  let request = 0;
+  let active: Operation | null = null;
+  let view: PriorityView | undefined;
+  let pending: string | null = null;
+  const submitted = new Set<string>();
+  let editor: PriorityEditor | undefined;
+  let intent: EditorIntent | undefined;
+  let draft = 0;
+  let dirty = false;
+  let needsRead = false;
+  let restoreEditor = () => {};
+  let scope = 'all';
+  const reviewSlot = el(doc, 'div');
+  const decision = el(doc, 'div');
+  const status = el(doc, 'p');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  status.className = 'company-priority-status';
+  const content = el(doc, 'div');
+  const recovery = el(doc, 'div');
+  const back = button(doc, 'Back to company', () => leave(options.onBack));
+  panel.append(heading, identity, back, status, decision, recovery, content);
+  host.append(panel);
+  const signal = listeners.signal;
+  doc.addEventListener('focusin', () => { focusChanges++; }, { signal });
+  doc.defaultView?.addEventListener('blur', () => { focusChanges++; }, { signal });
+
+  function live() {
+    return !disposed && panel.isConnected && options.current();
+  }
+
+  function focus(target: HTMLElement) {
+    if (!live()) return;
+    focusWorkspaceControl(target, panel);
+    reading.revealed();
+  }
+
+  function captureFocus(target: HTMLElement) {
+    const serial = focusChanges;
+    const wasFocused = doc.activeElement === target;
+    const unmoved = reading.capture();
+    return () => live() && wasFocused && focusChanges === serial && doc.activeElement === target && unmoved();
+  }
+
+  function tell(message: string) {
+    if (live()) status.textContent = message;
+  }
+
+  function start(action: Operation) {
+    active = action;
+    return ++request;
+  }
+
+  function taking(token: number) {
+    return live() && token === request;
+  }
+
+  function stop(token: number) {
+    if (!taking(token)) return false;
+    active = null;
+    return true;
+  }
+
+  function changeScreen(next: Screen) {
+    if (active === 'history') {
+      request++;
+      active = null;
+    }
+    screen = next;
+    content.replaceChildren();
+    reviewSlot.replaceChildren();
+    decision.replaceChildren();
+  }
+
+  function title(text: string) {
+    const node = el(doc, 'h4', text);
+    node.tabIndex = -1;
+    return node;
+  }
+
+  function toolbar(...items: HTMLElement[]) {
+    const node = el(doc, 'div');
+    node.className = 'actions company-priority-actions';
+    node.append(...items);
+    return node;
+  }
+
+  function showCurrent(move = false) {
+    changeScreen('current');
+    let destination: HTMLElement = heading;
+    if (view) {
+      const currentView = view;
+      const titleNode = title('Current priorities and evidence');
+      destination = titleNode;
+      const select = el(doc, 'select');
+      const teams = new Set(currentView.assessment.criteria.map(result => result.criterion.team)
+        .filter((team): team is string => team !== null));
+      select.append(option(doc, 'All priorities', 'all'), option(doc, 'General', 'general'));
+      for (const team of teams) select.append(option(doc, team, 'team:' + team));
+      if (scope.startsWith('team:') && !teams.has(scope.slice(5))) {
+        select.append(option(doc, scope.slice(5) + ' (no current priorities)', scope));
+      }
+      select.value = scope;
+
+      const tools = toolbar(button(doc, 'Compare followed companies', showComparison),
+        button(doc, 'View history', showHistory));
+      if (!pending) {
+        tools.prepend(button(doc, 'Set priorities', () => {
+          edit({ kind: 'criteria', criteria: currentView.assessment.criteria.map(item => item.criterion) });
+        }));
+        if (currentView.assessment.criteria.length > 0) tools.append(button(doc, 'Record evidence', () => {
+          edit({ kind: 'add', criteria: currentView.assessment.criteria.map(item => item.criterion) });
+        }));
+      }
+
+      const details = el(doc, 'div');
+      function draw() {
+        details.replaceChildren(describeAssessment(doc, currentView.assessment, {
+          scope, actions: pending ? undefined : (judgment, result, index) => {
+            const correct = button(doc, 'Correct statement', () => edit({ kind: 'correct', judgment, criterion: result.criterion }));
+            correct.setAttribute('aria-label', `Correct statement ${index + 1} for ${result.criterion.text}`);
+            const withdraw = button(doc, 'Withdraw statement', () => edit({ kind: 'withdraw', judgment, criterion: result.criterion }));
+            withdraw.setAttribute('aria-label', `Withdraw statement ${index + 1} for ${result.criterion.text}`);
+            return toolbar(correct, withdraw);
+          },
+        }));
+      }
+      select.addEventListener('change', () => {
+        if (!live()) return;
+        scope = select.value;
+        draw();
+      });
+      draw();
+      content.append(titleNode, tools, label(doc, 'View priorities', select), details);
+      if (currentView.official) content.append(describeOfficial(doc, currentView.official));
+    } else if (!active) {
+      const retry = button(doc, 'Read current priorities', () => { void read(retry); });
+      content.append(retry);
+    }
+    if (move) focus(destination);
+  }
+
+  function showComparison() {
+    if (!live() || !view || active) return;
+    changeScreen('compare');
+    tell('');
+    const destination = title('Compare followed companies');
+    content.append(destination, button(doc, 'Back to current priorities', () => showCurrent(true)),
+      describeComparison(doc, view.comparison));
+    focus(destination);
+  }
+
+  function showHistory() {
+    if (!live() || !view || active) return;
+    changeScreen('history');
+    const destination = title('Priority and assessment history');
+    const pages = el(doc, 'div');
+    let after: number | null = null;
+    const more = button(doc, 'More history', () => { void load(); });
+    content.append(destination, button(doc, 'Back to current priorities', () => {
+      tell('');
+      showCurrent(true);
+    }), pages, more);
+    more.hidden = true;
+    focus(destination);
+    void load();
+
+    async function load() {
+      if (!live() || screen !== 'history' || active) return;
+      const token = start('history');
+      more.disabled = true;
+      tell('Reading history…');
+      try {
+        const page = await api.history(after);
+        if (!stop(token)) return;
+        const empty = pages.childElementCount === 0;
+        if (page.entries.length) pages.append(describeHistory(doc, page.entries));
+        else if (empty) pages.append(el(doc, 'p', 'No saved priority or assessment history.'));
+        after = page.after;
+        more.hidden = after === null && doc.activeElement !== more;
+        more.disabled = false;
+        more.textContent = after === null ? 'All history shown' : 'More history';
+        if (after === null) more.setAttribute('aria-disabled', 'true');
+        else more.removeAttribute('aria-disabled');
+        tell('');
+      } catch {
+        if (!stop(token)) return;
+        more.hidden = false;
+        more.disabled = false;
+        more.textContent = 'Read history again';
+        tell('History is unavailable. The current priorities have not been replaced.');
+      }
+    }
+  }
+
+  function showRecovery() {
+    recovery.replaceChildren();
+    if (!pending) return;
+    recovery.append(el(doc, 'p', 'A save needs confirmation. Check the original operation before starting another change.'));
+    recovery.append(button(doc, 'Check save', () => { void check(); }, true));
+  }
+
+  async function read(trigger?: HTMLButtonElement) {
+    if (!live() || active) return;
+    const token = start('read');
+    const restore = trigger && captureFocus(trigger);
+    trigger?.setAttribute('aria-disabled', 'true');
+    tell('Reading current priorities…');
+    try {
+      const result = await api.read();
+      if (!stop(token)) return;
+      trigger?.removeAttribute('aria-disabled');
+      view = result;
+      pending = result.pendingRequestId ?? pending;
+      if (pending) submitted.add(pending);
+      needsRead = false;
+      tell(pending ? 'The save is unconfirmed.' : '');
+      showRecovery();
+      if (screen !== 'edit') showCurrent(restore?.());
+      else if (editor) editor.submit.disabled = !!pending;
+    } catch {
+      if (!stop(token)) return;
+      trigger?.removeAttribute('aria-disabled');
+      if (!view && screen === 'current' && !trigger) showCurrent();
+      tell('Current priorities are unavailable. Read the original again or return to the company.');
+    }
+  }
+
+  function edit(next: EditorIntent) {
+    if (!live() || !view || active || pending) return;
+    changeScreen('edit');
+    intent = next;
+    draft = 0;
+    dirty = next.kind === 'withdraw';
+    needsRead = false;
+    editor = createEditor(doc, next, view.official, {
+      review(change, initiator) { void review(change, initiator); },
+      cancel() { requestDeparture(() => showCurrent(true)); },
+      invalid(message) { tell(message); },
+    });
+    editor.onChange(() => {
+      if (pending || active === 'save') return;
+      draft++;
+      dirty = true;
+      if (reviewSlot.childElementCount) {
+        reviewSlot.replaceChildren();
+        tell('The draft changed. Review it again before saving.');
+      }
+    });
+    content.append(editor.element, reviewSlot);
+    tell('');
+    focus(editor.heading);
+  }
+
+  async function review(change: PriorityChange, initiator: HTMLButtonElement) {
+    if (!live() || active || pending || screen !== 'edit' || !editor || decision.childElementCount) return;
+    if (needsRead) {
+      tell('Read the current priorities before trying a new review.');
+      return;
+    }
+    const original = editor;
+    const version = draft;
+    const authority = captureFocus(initiator);
+    const token = start('review');
+    reviewSlot.replaceChildren();
+    initiator.setAttribute('aria-disabled', 'true');
+    dirty = true;
+    tell('Reading the proposed changes…');
+    try {
+      const result = await api.review(change);
+      if (!stop(token)) return;
+      initiator.removeAttribute('aria-disabled');
+      if (original !== editor || version !== draft || screen !== 'edit') {
+        tell('The draft changed. Review it again before saving.');
+        return;
+      }
+      if (submitted.has(result.requestId)) {
+        tell('This review refers to an earlier submission. Read the current priorities before reviewing again.');
+        needsRead = true;
+        ensureReread();
+        return;
+      }
+      renderReview(change, result, version, authority());
+    } catch {
+      if (!stop(token)) return;
+      initiator.removeAttribute('aria-disabled');
+      tell('Kareero could not review these changes. Your draft is still here.');
+      ensureReread();
+    }
+  }
+
+  function ensureReread() {
+    if (reviewSlot.querySelector('[data-priorities-reread]')) return;
+    const trigger = button(doc, 'Read current priorities', () => { void read(trigger); });
+    trigger.dataset.prioritiesReread = '';
+    reviewSlot.append(trigger);
+  }
+
+  function renderReview(change: PriorityChange, reviewResult: PriorityReview, version: number, move: boolean) {
+    if (!view || !editor) return;
+    const currentEditor = editor;
+    const block = el(doc, 'section');
+    block.className = 'company-priority-review';
+    const destination = title('Review priority changes');
+    block.append(destination, el(doc, 'p', options.goalTitle + ' · ' + options.company));
+    if (reviewResult.firstSave) {
+      block.append(el(doc, 'p', 'Earlier builds cannot open this company shelf after the first save.'));
+    }
+    if (change.kind === 'criteria') {
+      block.append(el(doc, 'p', 'These changes affect all followed companies in this goal.'));
+      const list = el(doc, 'ol');
+      for (const row of change.criteria) {
+        list.append(el(doc, 'li', [row.text, scoped(row.team), importanceLabel[row.importance]].join(' · ')));
+      }
+      block.append(list);
+    } else if (change.kind === 'withdraw') {
+      block.append(el(doc, 'p', 'Withdraw this statement. Its original attribution remains in history.'));
+      if (intent?.kind === 'withdraw') block.append(describeJudgment(doc, intent.judgment));
+    } else {
+      block.append(el(doc, 'p', (change.kind === 'correct' ? 'Correct statement · ' : 'Record evidence · ')
+        + directionLabel[change.direction]));
+      if (change.source.kind === 'personal') block.append(describePassage(doc, change.source, false));
+      else if (view.official) block.append(describePassage(doc, view.official.passage, true));
+    }
+    block.append(describeAssessment(doc, reviewResult.assessment));
+    if (change.kind === 'criteria') block.append(describeComparison(doc, reviewResult.comparison));
+    const submit = button(doc, 'Save reviewed change', () => {
+      if (draft === version && block.parentElement === reviewSlot) void save(reviewResult.requestId, submit);
+    }, true);
+    const editAgain = button(doc, 'Back to editing', () => {
+      if (active === 'save' || pending) return;
+      reviewSlot.replaceChildren();
+      tell('');
+      focus(currentEditor.submit);
+    });
+    block.append(toolbar(editAgain, submit));
+    reviewSlot.replaceChildren(block);
+    tell('The reviewed change is ready.');
+    if (move) focus(destination);
+  }
+
+  async function save(requestId: string, trigger: HTMLButtonElement) {
+    if (!live() || active || pending || !editor || decision.childElementCount) return;
+    if (submitted.has(requestId)) return;
+    submitted.add(requestId);
+    pending = requestId;
+    const token = start('save');
+    trigger.disabled = true;
+    trigger.previousElementSibling?.setAttribute('aria-disabled', 'true');
+    const locked = [...editor.element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>(
+      'input, textarea, select, button',
+    )].filter(node => !node.disabled);
+    for (const field of locked) field.disabled = true;
+    restoreEditor = () => { for (const field of locked) field.disabled = false; };
+    tell('Saving the reviewed change…');
+    let outcome: PriorityOutcome;
+    try {
+      outcome = await api.save(requestId);
+    } catch {
+      outcome = { kind: 'unresolved' };
+    }
+    if (stop(token)) resolveOutcome(outcome);
+  }
+
+  async function check() {
+    if (!live() || active || !pending || decision.childElementCount) return;
+    const token = start('check');
+    const checking = recovery.querySelector('button');
+    const restore = checking ? captureFocus(checking) : () => false;
+    checking?.setAttribute('aria-disabled', 'true');
+    tell('Checking the original save…');
+    let result: PriorityOutcome;
+    try {
+      result = await api.check(pending);
+    } catch {
+      result = { kind: 'unresolved' };
+    }
+    if (stop(token)) resolveOutcome(result, restore());
+  }
+
+  function resolveOutcome(outcome: PriorityOutcome, restoreFocus = false) {
+    if (outcome.kind === 'unresolved') {
+      tell('The original save is still unconfirmed. Check save to read its outcome.');
+      if (!recovery.childElementCount) showRecovery();
+      else recovery.querySelector('button')?.removeAttribute('aria-disabled');
+      return;
+    }
+    pending = null;
+    if (outcome.kind === 'saved') {
+      view = outcome.view;
+      dirty = false;
+      needsRead = false;
+      intent = undefined;
+      // Preserve the review or earlier viewport when somebody has moved on
+      // while the result was pending. Show the current result on request.
+      if (screen === 'edit' || recovery.childElementCount) {
+        const continuation = button(doc, 'View saved priorities', () => {
+          clearDraft();
+          recovery.replaceChildren();
+          showCurrent(true);
+        });
+        recovery.replaceChildren(continuation);
+        if (restoreFocus) focus(continuation);
+      } else {
+        showCurrent();
+      }
+      tell('Change saved.');
+      return;
+    }
+    needsRead = outcome.kind === 'stale';
+    if (screen === 'edit' && editor) {
+      restoreEditor();
+      reviewSlot.replaceChildren();
+      if (needsRead) ensureReread();
+      if (restoreFocus) focus(editor.submit);
+    } else {
+      showCurrent();
+    }
+    showRecovery();
+    tell(needsRead ? 'The original review is stale. Read the current priorities before reviewing again.'
+      : 'No change was saved. You can review a new change deliberately.');
+  }
+
+  function clearDraft() {
+    editor = undefined;
+    intent = undefined;
+    draft = 0;
+    dirty = false;
+    needsRead = false;
+    restoreEditor = () => {};
+  }
+
+  function mayLeave() {
+    return !live() || (!dirty && !pending && active !== 'save' && active !== 'check');
+  }
+
+  function requestDeparture(continuation: () => void) {
+    if (!live() || active === 'save' || active === 'check') return;
+    if (mayLeave()) {
+      request++;
+      active = null;
+      clearDraft();
+      continuation();
+      return;
+    }
+    if (decision.childElementCount) return;
+    const returnFocus = doc.activeElement instanceof HTMLElement ? doc.activeElement : back;
+    const keep = button(doc, pending ? 'Keep checking' : 'Keep editing', () => {
+      decision.replaceChildren();
+      if (returnFocus.isConnected) focus(returnFocus);
+    }, true);
+    const discard = button(doc, pending ? 'Leave without checking' : 'Discard changes', () => {
+      request++;
+      active = null;
+      decision.replaceChildren();
+      clearDraft();
+      continuation();
+    });
+    const text = pending ? 'Leave without checking the unconfirmed save?' : 'Discard your unsaved priority changes?';
+    decision.className = 'discard-panel company-priority-decision';
+    decision.append(title(text), toolbar(keep, discard));
+    focus(keep);
+  }
+
+  function leave(continuation: () => void) {
+    requestDeparture(continuation);
+  }
+
+  focus(heading);
+  void read();
+  return {
+    mayLeave,
+    leave,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.abort();
+      reading.dispose();
+      panel.remove();
+    },
+  };
+}

@@ -1,0 +1,131 @@
+.company-priorities {
+  max-inline-size: 64rem;
+  min-inline-size: 0;
+  margin-block: 1rem 2rem;
+  overflow-wrap: anywhere;
+}
+
+.company-priorities [data-focus-identity] > p,
+.company-priorities li > p {
+  margin-block: .35rem;
+}
+
+.company-priorities [data-focus-identity] > p:first-child,
+.company-priorities [data-focus-identity] > p:nth-child(3),
+.company-priority-assessment > div > p:first-child {
+  font-weight: 650;
+}
+
+.company-priority-status:empty,
+.company-priority-decision:empty {
+  display: none;
+}
+
+.company-priorities [hidden] {
+  display: none !important;
+}
+
+.company-priorities h4 {
+  margin-block: 1.15rem .5rem;
+}
+
+.company-priority-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  align-items: flex-start;
+  margin-block: .75rem;
+}
+
+.company-priorities .button {
+  max-inline-size: 100%;
+  min-block-size: 2.75rem;
+  white-space: normal;
+  text-align: start;
+  line-height: 1.35;
+}
+
+.company-priorities .button:disabled,
+.company-priorities .button[aria-disabled=true] {
+  opacity: .7;
+}
+
+.company-priorities label {
+  display: grid;
+  gap: .35rem;
+  margin-block: .65rem;
+  max-inline-size: 34rem;
+}
+
+.company-priorities :is(fieldset, input, textarea, select) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.company-priorities select {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: .5rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+
+.company-priorities select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.company-priorities fieldset,
+.company-priority-review,
+.company-priority-statement {
+  margin: 0 0 .75rem;
+  padding: clamp(.55rem, 2vw, 1rem);
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+}
+
+.company-priority-review {
+  margin-block: 1rem;
+  background: var(--surface);
+}
+
+.company-priority-passage blockquote {
+  margin-inline: 0;
+  padding-inline-start: .7rem;
+  border-inline-start: 2px solid var(--border);
+  white-space: pre-wrap;
+}
+
+.company-priority-passage dd {
+  margin-inline-start: 0;
+  margin-block-end: .4rem;
+}
+
+.company-priority-passage dt {
+  font-weight: 650;
+}
+
+.company-priority-totals {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  column-gap: 1rem;
+  row-gap: .3rem;
+}
+
+.company-priority-totals dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.company-priorities :is(ol, ul) {
+  padding-inline-start: 1.3em;
+}
+
+.company-priorities summary {
+  cursor: pointer;
+  min-block-size: 2.75rem;
+  align-content: center;
+}
