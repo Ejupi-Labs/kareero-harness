@@ -57,6 +57,8 @@ COMMAND_OPERATIONS = frozenset({
     "active", "active-before-tab", "active-after-tab", "raw-focus",
     "enumerate", "geometry", "activate", "resize", "tab", "key", "text", "close",
 })
+
+
 def _command_failures(operations):
     return frozenset(f"cmd-{operation}-{outcome}" for operation in operations
                      for outcome in ("timeout", "launch", "exit", "output"))
@@ -64,17 +66,14 @@ def _command_failures(operations):
 
 _COMMAND_READS = {"active", "enumerate", "geometry"}
 _COMMAND_KEYS = {"key", "tab", "active-before-tab", "active-after-tab"}
-_FIRST_ACTIONS = {"goal-old-start", "goal-open"}
 
 
-def _task_command_failures(task, details):
+def _task_command_failures(details):
     operations = set(_COMMAND_READS)
     if details in (_ACTION, _VALUE):
         operations.update(_COMMAND_KEYS)
     if details == _VALUE:
         operations.add("text")
-    if task in _FIRST_ACTIONS:
-        operations.add("raw-focus")
     return _command_failures(operations)
 
 
@@ -82,7 +81,7 @@ _DIAGNOSTICS = {
     f"{task}-{detail}": _ENTRY_CUTS.get(task, _ALL_CUTS)
     & frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
     for phases, details, tasks in _TASKS for task in tasks
-    for detail in details | NATIVE_FAILURES | _task_command_failures(task, details)
+    for detail in details | NATIVE_FAILURES | _task_command_failures(details)
 }
 _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
@@ -102,7 +101,7 @@ _FIRST_REACH = frozenset({
 _DIAGNOSTICS.update({
     f"{task}-{detail}": frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
     for task, phases in (("goal-old-start", _PREVIEW), ("goal-open", _VISIT - _PREVIEW))
-    for detail in _FIRST_REACH
+    for detail in _FIRST_REACH | _command_failures({"raw-focus"})
 })
 _DETAILS = _VALUE | _ABSENCE | _FIRST_REACH
 
