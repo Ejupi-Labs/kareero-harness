@@ -546,6 +546,56 @@ class ForegroundTodayTests(unittest.TestCase):
         window.activate(self.create, first_today=True)
         self.assertEqual(driver.keys, ["Tab", "Tab", "Tab", "Return"])
 
+    def test_unfocused_document_requires_actual_two_stage_keyboard_custody(self):
+        for frame_has_focus in (True, False):
+            with self.subTest(frame_has_focus=frame_has_focus):
+                rows = self.desktop(document=False)
+                if not frame_has_focus:
+                    for ancestor in rows[:2]:
+                        ancestor["states"].discard("FOCUSED")
+                driver = Driver(*rows, complete=False)
+                checks = []
+                driver.keyboard_owner = lambda: checks.append("window") or True
+
+                def dispatch(before_input):
+                    checks.append("dispatch")
+                    before_input()
+                    driver.key("Tab")
+
+                driver.keyboard_entry_tab = dispatch
+                window = self.window(driver)
+                driver.after_tab = lambda: setattr(driver, "rows", self.desktop(leaf=len(driver.keys)))
+                window.activate(self.create, first_today=True)
+                self.assertEqual(checks, ["window", "dispatch"])
+                self.assertEqual(driver.keys, ["Tab", "Tab", "Tab", "Return"])
+
+    def test_alternative_rechecks_original_snapshot_and_refuses_a_second_document(self):
+        for fault in ("replaced", "hidden-document", "hidden-container", "wrong-owner", "lost-dispatch"):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(document=False), complete=False)
+                window = self.window(driver)
+                if fault == "hidden-document":
+                    driver.rows.append(row((1,), "document web", visible=False))
+                if fault == "hidden-container":
+                    driver.rows[1]["states"].discard("VISIBLE")
+
+                def authorize():
+                    if fault == "replaced":
+                        driver.rows[2]["identity"] = "replacement"
+                    return fault != "wrong-owner"
+
+                driver.keyboard_owner = authorize
+
+                def dispatch(before_input):
+                    self.assertEqual(fault, "lost-dispatch")
+                    before_input()
+                    raise JourneyFailure("native-owner")
+
+                driver.keyboard_entry_tab = dispatch
+                with self.assertRaises(JourneyFailure):
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(driver.keys, [])
+
     def test_foreground_document_refusals_never_input(self):
         for fault in ("unfocused", "competing", "editable", "foreign", "substituted-owner", "duplicate"):
             with self.subTest(fault=fault):
