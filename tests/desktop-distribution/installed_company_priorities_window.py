@@ -46,8 +46,13 @@ FIRST_COMPARISON_REFUSALS = frozenset(CONTROL + '-' + detail for detail in (
     'comparison-owner', 'comparison-focus', 'empty-wording', 'empty-assessment',
     'empty-favorable', 'empty-contrary', 'empty-conflicting', 'empty-unknown',
 ))
+CRITERIA_CONTROL = 'company-priorities-' + WRITE_STEPS[1]
+FIRST_CRITERIA_REFUSALS = frozenset(CRITERIA_CONTROL + '-' + detail for detail in (
+    'set', 'first-wording', 'first-weight', 'add', 'second-wording', 'second-scope',
+    'team-name', 'second-weight', 'submit', 'review-arrival',
+))
 REASONS = (frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
-           | FIRST_COMPARISON_REFUSALS)
+           | FIRST_COMPARISON_REFUSALS | FIRST_CRITERIA_REFUSALS)
 
 
 class FirstComparisonRefusal(CheckFailure):
@@ -87,13 +92,30 @@ def first_observation(app, inspect, fallback):
         raise FirstComparisonRefusal(latest if failed.reason == 'company-draft-' + timeout else fallback) from None
 
 
+class FirstCriteriaRefusal(CheckFailure):
+    def __init__(self, detail):
+        reason = CRITERIA_CONTROL + '-' + detail
+        super().__init__(reason if reason in FIRST_CRITERIA_REFUSALS else CRITERIA_CONTROL)
+
+
+@contextmanager
+def criteria_check(detail):
+    try:
+        yield
+    except FirstCriteriaRefusal:
+        raise
+    except CheckFailure:
+        raise FirstCriteriaRefusal(detail) from None
+
+
 @contextmanager
 def stage(step, observe):
     reason = 'company-priorities-' + step
     try:
         yield
     except CheckFailure as failed:
-        if step == WRITE_STEPS[0] and isinstance(failed, FirstComparisonRefusal):
+        if (step == WRITE_STEPS[0] and isinstance(failed, FirstComparisonRefusal)
+                or step == WRITE_STEPS[1] and isinstance(failed, FirstCriteriaRefusal)):
             raise
         raise CheckFailure(reason) from None
     observe(step)
@@ -602,17 +624,27 @@ def write_priorities(app, documents, observe):
 
             journey.see(CURRENT, None, first_fault=empty_fault)
         with stage(WRITE_STEPS[1], observe):
-            journey.press('Set priorities', section=CURRENT)
+            with criteria_check('set'):
+                journey.press('Set priorities', section=CURRENT)
             editor = 'Set priorities'
-            journey.fill(editor, 'Priority 1 wording', GENERAL)
-            journey.choose('Importance 1', WEIGHTS, WEIGHTS[0], WEIGHTS[2], section=editor)
-            journey.press('Add priority', section=editor)
-            journey.fill(editor, 'Priority 2 wording', TEAM)
-            journey.choose('Scope 2', ('General', 'Named team'), 'General', 'Named team', section=editor)
-            journey.fill(editor, 'Team name 2', 'Platform')
-            journey.choose('Importance 2', WEIGHTS, WEIGHTS[0], WEIGHTS[1], section=editor)
-            journey.press('Review changes', section=editor, prove=editor_fields)
-            journey.see(REVIEW, criteria_review)
+            with criteria_check('first-wording'):
+                journey.fill(editor, 'Priority 1 wording', GENERAL)
+            with criteria_check('first-weight'):
+                journey.choose('Importance 1', WEIGHTS, WEIGHTS[0], WEIGHTS[2], section=editor)
+            with criteria_check('add'):
+                journey.press('Add priority', section=editor)
+            with criteria_check('second-wording'):
+                journey.fill(editor, 'Priority 2 wording', TEAM)
+            with criteria_check('second-scope'):
+                journey.choose('Scope 2', ('General', 'Named team'), 'General', 'Named team', section=editor)
+            with criteria_check('team-name'):
+                journey.fill(editor, 'Team name 2', 'Platform')
+            with criteria_check('second-weight'):
+                journey.choose('Importance 2', WEIGHTS, WEIGHTS[0], WEIGHTS[1], section=editor)
+            with criteria_check('submit'):
+                journey.press('Review changes', section=editor, prove=editor_fields)
+            with criteria_check('review-arrival'):
+                journey.see(REVIEW, criteria_review)
         with stage(WRITE_STEPS[2], observe):
             journey.press('Save reviewed change', section=REVIEW, prove=criteria_review)
             saved(journey)
