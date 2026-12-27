@@ -129,6 +129,31 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertFalse(journey.criteria_review(changed))
 
+    def test_review_requires_the_pending_status_on_its_original_panel_before_save(self):
+        panel = row((0, 0), 'landmark', journey.PRIORITIES)
+        preview = row((0, 0, 3), 'section')
+        title = row((0, 0, 3, 0), 'heading', journey.REVIEW)
+        save = row((0, 0, 3, 1), 'push button', 'Save reviewed change',
+                   states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE', 'FOCUSED'})
+        pending = row((0, 0, 2), 'status', 'The reviewed change is ready.')
+        ready = [panel, pending, preview, title, save]
+        branch = [preview, title, save]
+        self.assertTrue(journey.review_pending(panel, ready, branch))
+        premature = [panel, dict(pending, name='Change saved.'), preview, title, save]
+        echo = [panel, preview, title, save, dict(pending, path=(*preview['path'], 2))]
+        self.assertFalse(journey.review_pending(panel, premature, branch))
+        self.assertFalse(journey.review_pending(panel, echo, echo[1:]))
+        self.assertFalse(journey.review_pending(panel, ready + [row((0, 0, 4), 'status', 'Change saved.')], branch))
+
+        app = Mock()
+        driver = journey.KeyboardJourney(app)
+        with patch.object(driver, 'acquire', return_value=save), \
+                patch.object(driver, 'guard', return_value=(panel, premature)), \
+                patch.object(journey.draft, 'snapshot', return_value=premature), \
+                patch.object(journey.draft, 'keyboard'), self.assertRaises(journey.CheckFailure):
+            driver.press('Save reviewed change', section=journey.REVIEW, prove=lambda _: True)
+        app.key.assert_not_called()
+
     def test_button_activation_checks_the_same_native_target_and_single_focused_control(self):
         root = row((0, 0), 'landmark', journey.PRIORITIES)
         target = row((0, 0, 1), 'push button', 'Save reviewed change',
