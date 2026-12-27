@@ -133,21 +133,23 @@ def official_passage(tree, *, count=1, raw=None):
     return None not in blocks and len(set(blocks)) == count
 
 
-def comparison_rows(tree):
+def comparison_rows(tree, *, original_assessed=True):
     items = [row for row in _visible(tree) if row['role'] == 'list item']
     if len(items) != 2 or any(draft.inside(row, other['path']) for row in items for other in items if row is not other):
         return False
-    ballots = ((ORIGINAL_URL, 'Attention balance +3'), (PEER_URL, 'Unassessed'))
+    original = 'Attention balance +3' if original_assessed else 'Unassessed'
+    ballots = ((ORIGINAL_URL, original), (PEER_URL, 'Unassessed'))
     for url, rating in ballots:
         matches = [[row for row in tree if draft.inside(row, item['path'])] for item in items]
         owned = [branch for branch in matches if len(_exact(branch, url, SOURCE_TEXT)) == 1]
         if len(owned) != 1:
             return False
         branch = owned[0]
-        if (len(_exact(branch, rating, SOURCE_TEXT)) != 1
+        balances = [row for row in _visible(branch) if row['role'] in SOURCE_TEXT and any(
+            value == 'Unassessed' or value.startswith('Attention balance ') for value in draft.values(row))]
+        if (len(balances) != 1 or rating not in draft.values(balances[0])
                 or len(_exact(branch, draft.COMPANY + ' · /works')) != 1
-                or any(_exact(branch, other_url) or _exact(branch, other_rating)
-                       for other_url, other_rating in ballots if other_url != url)):
+                or any(_exact(branch, other_url) for other_url, _ in ballots if other_url != url)):
             return False
     return True
 
@@ -163,11 +165,24 @@ def selection_inventory(tree, menu, labels, expected):
     return witnesses
 
 
+def _parent_review_status(panel, tree):
+    return [row for row in _visible(tree) if row['role'] in draft.NOTE_STATUSES
+            and row['path'][:-1] == panel['path']]
+
+
+def review_pending(panel, tree, proposal):
+    parent_status = _parent_review_status(panel, tree)
+    return (len(parent_status) == 1 and parent_status[0] not in proposal
+            and draft.values(parent_status[0]) == {'The reviewed change is ready.'}
+            and not _exact(tree, 'Change saved.', draft.NOTE_STATUSES))
+
+
 class KeyboardJourney:
     def __init__(self, app, domain=draft.ORIGINAL):
         self.app = app
         self.domain = domain
         self.anchor = None
+        self.review_status = None
 
     def guard(self, tree):
         region = draft.named_region(tree, PRIORITIES, 'company')
@@ -210,9 +225,14 @@ class KeyboardJourney:
         original = self.acquire(label, section=section)
         tree = draft.snapshot(self.app)
         self.focused(tree, original, label, draft.BUTTONS, section)
-        if prove:
-            _, branch = self.guard(tree)
-            require(prove(_branch(branch, section) if section else branch), CONTROL)
+        if prove or section == REVIEW:
+            panel, branch = self.guard(tree)
+            proposal = _branch(branch, section) if section else branch
+            if section == REVIEW:
+                require(review_pending(panel, branch, proposal)
+                        and self.review_status == _binding(_parent_review_status(panel, branch)[0]), CONTROL)
+            if prove:
+                require(prove(proposal), CONTROL)
         self.app.key('Return')
         return original
 
@@ -256,12 +276,18 @@ class KeyboardJourney:
         def observed(tree):
             if not _exact(tree, PRIORITIES, ('heading',)):
                 return None
-            _, branch = self.guard(tree)
+            panel, branch = self.guard(tree)
+            local = branch
             if section:
                 if not _exact(branch, section, ('heading',)):
                     return None
-                branch = _branch(branch, section)
-            return branch if predicate(branch) else None
+                local = _branch(branch, section)
+            if section == REVIEW:
+                require(review_pending(panel, branch, local), CONTROL)
+                status = _binding(_parent_review_status(panel, branch)[0])
+                require(self.review_status is None or self.review_status == status, CONTROL)
+                self.review_status = status
+            return local if predicate(local) else None
 
         return draft.wait(self.app, observed, 'control')
 
@@ -309,10 +335,20 @@ def enter(app, domain):
 
 
 def assessment(tree, points, *, attention=None):
-    return (_pairs(tree, tuple(zip(COMPONENTS, map(str, points), strict=True)))
-            and len(_exact(tree, attention or 'Unassessed', SOURCE_TEXT)) == 1
-            and not any(value.startswith('Attention balance ') and value != attention
-                        for row in _visible(tree) for value in draft.values(row)))
+    terms = [row for row in _visible(tree) if row['role'] in TERMS and draft.values(row) & set(COMPONENTS)]
+    if len(terms) != len(COMPONENTS) or len({row['path'][:-1] for row in terms}) != 1:
+        return False
+    list_path = terms[0]['path'][:-1]
+    if not list_path or len([row for row in _visible(tree) if row['path'] == list_path
+                             and row['role'] in ('description list', 'list')]) != 1:
+        return False
+    pairs = [row for row in tree if draft.inside(row, list_path)]
+    siblings = [row for row in _visible(tree) if row['path'][:-1] == list_path[:-1] and row['role'] in SOURCE_TEXT]
+    balances = [row for row in siblings if any(value == 'Unassessed' or value.startswith('Attention balance ')
+                                             for value in draft.values(row))]
+    return (_pairs(pairs, tuple(zip(COMPONENTS, map(str, points), strict=True)))
+            and len(balances) == 1 and (attention or 'Unassessed') in draft.values(balances[0])
+            and balances[0]['path'][-1] < list_path[-1])
 
 
 def question(tree, criterion, group, weight, *, unanswered=True):
@@ -390,10 +426,19 @@ def editor_fields(tree, *, evidence=False):
 
 
 def criteria_review(rows):
-    return (unanswered(rows)
+    headings = _exact(rows, 'Unassessed companies', ('heading',))
+    if len(headings) != 1:
+        return False
+    heading = headings[0]
+    comparison = [row for row in rows if draft.inside(row, heading['path'][:-1])]
+    lists = [row for row in _visible(comparison) if row['role'] == 'list'
+             and row['path'][:-1] == heading['path'][:-1] and row['path'][-1] == heading['path'][-1] + 1]
+    return (len(lists) == 1 and len(_exact(comparison, '2 followed companies · 0 of 2 assessed', SOURCE_TEXT)) == 1
+            and comparison_rows([row for row in comparison if draft.inside(row, lists[0]['path'])],
+                                original_assessed=False)
+            and unanswered(rows)
             and len(_exact(rows, 'Earlier builds cannot open this company shelf after the first save.', SOURCE_TEXT)) == 1
-            and len(_exact(rows, 'These changes affect all followed companies in this goal.', SOURCE_TEXT)) == 1
-            and not _exact(rows, 'Change saved.', draft.NOTE_STATUSES))
+            and len(_exact(rows, 'These changes affect all followed companies in this goal.', SOURCE_TEXT)) == 1)
 
 
 def evidence_review(rows):
