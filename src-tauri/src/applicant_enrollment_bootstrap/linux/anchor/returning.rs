@@ -238,6 +238,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 | ApplicantPurpose::CompanyReview
                 | ApplicantPurpose::CompanyFollowCheck
                 | ApplicantPurpose::OpenApplication
+                | ApplicantPurpose::CompanyPriorities
                 | ApplicantPurpose::SavedEmployerDecision
                 | ApplicantPurpose::EmployerDecisionHistory
                 | ApplicantPurpose::OpeningFacts
@@ -307,6 +308,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::CompanyReview => allocation::DirectoryAccess::CompanyReview,
             ApplicantPurpose::CompanyFollowCheck => allocation::DirectoryAccess::CompanyFollowCheck,
             ApplicantPurpose::OpenApplication => allocation::DirectoryAccess::OpenApplication,
+            ApplicantPurpose::CompanyPriorities => allocation::DirectoryAccess::CompanyPriorities,
             ApplicantPurpose::SavedEmployerDecision => {
                 allocation::DirectoryAccess::SavedEmployerDecision
             }

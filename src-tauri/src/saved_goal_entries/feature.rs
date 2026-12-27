@@ -97,6 +97,18 @@ pub(crate) trait HeldApplicantSelection {
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
+    /// Lend only the original company-priority owner for an explicit priority visit.
+    #[cfg(target_os = "linux")]
+    fn with_company_priorities_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldCompanyPrioritiesOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
     /// Lend the same original writing directory only for passive discovery.
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     fn with_discovery_owner(
@@ -182,6 +194,8 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(target_os = "linux")]
     OpenApplication,
     #[cfg(target_os = "linux")]
+    CompanyPriorities,
+    #[cfg(target_os = "linux")]
     SavedEmployerDecision,
     #[cfg(target_os = "linux")]
     EmployerDecisionHistory,
@@ -222,6 +236,7 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                     | ApplicantPurpose::CompanyReview
                     | ApplicantPurpose::CompanyFollowCheck
                     | ApplicantPurpose::OpenApplication
+                    | ApplicantPurpose::CompanyPriorities
                     | ApplicantPurpose::SavedEmployerDecision
                     | ApplicantPurpose::EmployerDecisionHistory
             )
