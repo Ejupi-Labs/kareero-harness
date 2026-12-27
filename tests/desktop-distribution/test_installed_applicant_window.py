@@ -362,6 +362,21 @@ class ApplicantRetirementTests(unittest.TestCase):
                     trace.sleep.assert_called_once_with(0.1)
                     trace.image.assert_not_called()
 
+    def test_qualified_close_sweeps_before_testing_a_group_still_held_by_a_zombie(self):
+        window, trace = self.close_controls()
+        window.retirement = trace.retirement
+        trace.retirement.sweep.side_effect = (False, True, True)
+        trace.group.side_effect = (False, True, True)
+        trace.clock.side_effect = (12, 19)
+        self.close(window, trace)
+        self.assertTrue(window.closed)
+        self.assertEqual(trace.mock_calls, [
+            call.retirement.observe(), call.active(), call.input("xdotool", "key", "--clearmodifiers", "Alt+F4"),
+            call.wait(timeout=18), call.clock(), call.retirement.sweep(20), call.group(101), call.clock(),
+            call.sleep(.1), call.retirement.sweep(20), call.group(101), call.group(101),
+            call.retirement.sweep(20), call.image(),
+        ])
+
     def test_retirement_distinguishes_an_original_descendant_from_a_reused_process_id(self):
         for generation, gone in (("19", False), ("20", True)):
             with self.subTest(generation=generation), patch.object(driver, "process_start", return_value=generation):
@@ -376,8 +391,9 @@ class ApplicantRetirementTests(unittest.TestCase):
         desktop = driver.Desktop(launcher, driver.sha(b"original"))
         process = Mock(pid=101)
         retire = Mock(return_value=True)
-        with patch.multiple(driver, process_start=Mock(return_value="17"), force_group=retire, \
-                            arm_child_subreaper=Mock(), retirement_exclusions=Mock(return_value={}), \
+        leader = driver.ProcessRecord(101, "17", os.geteuid(), os.getpid(), 101, 101, "S")
+        with patch.multiple(driver, process_start=Mock(return_value="17"), process_record=Mock(return_value=leader),
+                            force_group=retire, arm_child_subreaper=Mock(), retirement_exclusions=Mock(return_value={}),
                             WindowRetirement=Mock()), \
                 patch.object(driver.subprocess, "Popen", return_value=process) as launch, \
                 patch.object(driver.Window, "ready"), self.assertRaises(CheckFailure) as failure:
@@ -431,7 +447,7 @@ class AdoptedWindowChildTests(unittest.TestCase):
                 boundary = self.scope()
                 boundary.tracked.update(tracked)
                 with patch.multiple(driver, retirement_children=Mock(return_value={102}),
-                                    process_record=Mock(return_value=row)), \
+                                    process_record=Mock(side_effect={102: row}.get)), \
                         patch.object(driver.os, 'waitpid') as reap:
                     with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
                         boundary.sweep(8)
@@ -445,7 +461,7 @@ class AdoptedWindowChildTests(unittest.TestCase):
             boundary.tracked[102] = "19"
             child = driver.ProcessRecord(102, "19", uid, own_pid, 102, 102, state)
             with patch.multiple(driver, retirement_children=Mock(return_value={102}),
-                                process_record=Mock(return_value=child)), \
+                                process_record=Mock(side_effect={102: child}.get)), \
                     patch.object(driver.time, 'monotonic', return_value=now), \
                     patch.object(driver.os, 'waitpid') as reap:
                 self.assertFalse(boundary.sweep(8))
@@ -456,14 +472,24 @@ class AdoptedWindowChildTests(unittest.TestCase):
         for inspect, wait in ((PermissionError(), None), (None, PermissionError()),
                               (None, ChildProcessError()), (None, None)):
             boundary = self.scope()
+
+            def read(pid):
+                if pid != 102:
+                    return None
+                if inspect is not None:
+                    raise inspect
+                return record
+
             with patch.multiple(driver, retirement_children=Mock(return_value={102}),
-                                process_record=Mock(return_value=record, side_effect=inspect)), \
+                                process_record=Mock(side_effect=read)), \
                     patch.object(driver.os, 'waitpid', return_value=(0, 0), side_effect=wait) as reap, \
                     patch.object(driver.time, 'monotonic', return_value=1):
                 with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
                     boundary.sweep(8)
                 if inspect:
                     reap.assert_not_called()
+                else:
+                    reap.assert_called_once_with(102, os.WNOHANG)
 
     @unittest.skipUnless(sys.platform == "linux", "the installed owner uses Linux adoption")
     def test_real_private_supervisor_reaps_the_adopted_child_without_waiting_on_its_other_helper(self):
