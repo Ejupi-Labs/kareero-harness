@@ -1659,3 +1659,19 @@ impl private_sqlite::PreparedPairCustody for PreparedRegistryRead<'_> {
         self.current()
     }
 }
+
+#[cfg(test)]
+mod company_priorities_access_tests {
+    use super::DirectoryAccess;
+
+    #[test]
+    fn a_priority_visit_holds_existing_company_custody_without_entering_the_exclusion_lane() {
+        let access = DirectoryAccess::CompanyPriorities;
+        assert!(access.exclusive_company());
+        assert!(access.reads_company());
+        assert!(!access.exclusion());
+        assert!(access != DirectoryAccess::OpenApplication);
+        assert!(access != DirectoryAccess::PersonalReport);
+        assert!(access != DirectoryAccess::CompanyReview);
+    }
+}
