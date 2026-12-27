@@ -25,3 +25,9 @@ Use a separate temporary, first-attempt comparison on a manual-only branch. Veri
 3. Preserve a new failure as a separate outcome. Do not retry that comparison. A successful comparison still needs the ordinary required checks on the actual pull request. Never treat a single additional observation as proof of the cause or permanent resolution.
 
 Obtain independent scope and implementation review. This workflow and scope note are comparison material only. No public release or installed evidence follows.
+
+## Account for the two fresh processes of the isolated review
+
+Comparison 52173785238 failed before the workspace command. The isolated test printed its name, launched two fresh native controls and only then printed its own completion. All three invocations reported one passing test, zero failures and zero ignored. The comparison expected a single contiguous line and a single summary. Keep that refusal and never repeat that revision.
+
+A new comparison may change only the isolated output check. It must match the complete ordered nonempty output from the exact selected test. Require one parent start, exactly two named original_control_in_a_fresh_native_process passes each with its own single-test summary, then the standalone parent success and its single-test summary. All summaries must have zero failures, ignored and measured, and the original 935 filtered. Permit normal durations and blank lines. Refuse missing, duplicated, crossed, unrecognized or failed output. Prove refusal with inert transcripts before publishing. Retain the successful process exit, the empty owner-only fixture checks, the ordinary concurrent command with both exact named passes, the original teardown, the original product and all previous restrictions. Obtain independent review before a single first attempt on the new comparison commit.
