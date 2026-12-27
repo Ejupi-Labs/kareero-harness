@@ -1,6 +1,7 @@
 """Resolve installed controls by visible accessible ownership, then use keys."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from time import monotonic, sleep
 from typing import Protocol, TypedDict
 
@@ -47,6 +48,8 @@ _FOCUS_CONTAINERS = frozenset({
     "frame", "scroll pane", "document web", "web document", "document frame",
     "panel", "section", "filler",
 })
+_DOCUMENT_ROLES = frozenset({"document web", "web document"})
+_TODAY = Target("heading", "Today")
 _OBJECT = "\ufffc"
 _POLL_INTERVAL = 0.025
 
@@ -92,29 +95,72 @@ class _Frame:
         for group in self.children.values():
             group.sort(key=lambda row: row["path"])
 
-    def focused_leaf(self) -> AccessibleRow | None:
-        focused = [row for row in self.rows.values() if "FOCUSED" in row["states"]]
-        leaves = [row for row in focused if row["role"] not in _FOCUS_CONTAINERS]
-        if len(leaves) != 1:
-            return None
-        leaf = leaves[0]
+    def _chain(self, leaf: AccessibleRow) -> list[AccessibleRow] | None:
         path = leaf["path"]
         root = self.rows.get(())
         if not path or root is None or root["role"] != "frame":
             return None
-        chain = [self.rows.get(path[:depth]) for depth in range(len(path) + 1)]
-        for node in chain:
+        chain = []
+        for depth in range(len(path) + 1):
+            node = self.rows.get(path[:depth])
             if node is None or node["identity"] is None or (
                 node is not leaf and ("EDITABLE" in node["states"] or (node is not root and node["role"] == "frame"))
             ):
                 return None
             if sum(other["identity"] == node["identity"] for other in self.rows.values()) != 1:
                 return None
-        if any(row is not leaf and (
-            row["role"] not in _FOCUS_CONTAINERS or not _descends(path, row["path"])
-        ) for row in focused):
+            chain.append(node)
+        return chain
+
+    def owns_focus(self, leaf: AccessibleRow) -> bool:
+        return all(
+            row is leaf or (
+                row["role"] in _FOCUS_CONTAINERS and "EDITABLE" not in row["states"]
+                and _descends(leaf["path"], row["path"])
+            )
+            for row in self.rows.values() if "FOCUSED" in row["states"]
+        )
+
+    def focused_leaf(self) -> AccessibleRow | None:
+        leaves = [
+            row for row in self.rows.values()
+            if "FOCUSED" in row["states"] and row["role"] not in _FOCUS_CONTAINERS
+        ]
+        if len(leaves) != 1:
             return None
-        return leaf
+        leaf = leaves[0]
+        return leaf if self._chain(leaf) and self.owns_focus(leaf) else None
+
+    def binding(self, row: AccessibleRow) -> tuple | None:
+        chain = self._chain(row)
+        if chain is None or "EDITABLE" in row["states"]:
+            return None
+        return tuple((node["path"], node["identity"], node["role"]) for node in chain)
+
+    def today_document(
+        self, action: AccessibleRow, original_heading: tuple | None,
+    ) -> tuple[AccessibleRow, tuple]:
+        documents = [
+            row for row in self.rows.values()
+            if row["role"] in _DOCUMENT_ROLES and self.visible(row)
+        ]
+        if len(documents) != 1:
+            detail = "document-absent" if not documents else "document-owner"
+            raise KeyboardFailure("control", detail)
+        document = documents[0]
+        try:
+            headings = self.find(_TODAY)
+        except KeyboardFailure:
+            raise KeyboardFailure("control", "document-owner") from None
+        if (
+            original_heading is None or len(headings) != 1
+            or self.binding(headings[0]) != original_heading
+            or not _descends(headings[0]["path"], document["path"])
+            or not _descends(action["path"], document["path"])
+            or (binding := self.binding(action)) is None
+        ):
+            raise KeyboardFailure("control", "document-owner")
+        return document, binding
 
     def focus_path(self, row: AccessibleRow) -> tuple[object, ...]:
         path = row["path"]
@@ -242,6 +288,14 @@ class _Frame:
         return value
 
 
+@dataclass(frozen=True)
+class _Reached:
+    row: AccessibleRow
+    path: tuple[object, ...]
+    startup_binding: tuple | None
+    deadline: float | None
+
+
 class KeyboardWindow:
     def __init__(
         self, driver: Driver, before_confirm: Callable[[], None], *,
@@ -253,12 +307,18 @@ class KeyboardWindow:
         self._tab_limit = tab_limit
         self._confirmation_started = False
         self._checking_action_scope = False
+        self._first_action = True
+        self._today_read = False
+        self._today_binding: tuple | None = None
 
     def _frame(self) -> _Frame:
         return _Frame(self._driver.snapshot())
 
-    def _observed(self, target: Target, *, passive: bool = False) -> tuple[_Frame, AccessibleRow]:
-        deadline = monotonic() + self._observation_timeout
+    def _observed(
+        self, target: Target, *, passive: bool = False, deadline: float | None = None,
+    ) -> tuple[_Frame, AccessibleRow]:
+        if deadline is None:
+            deadline = monotonic() + self._observation_timeout
         value_unavailable = False
 
         # A visible candidate of the requested role can have an unusable
@@ -320,48 +380,90 @@ class KeyboardWindow:
         frame, row = self._observed(target, passive=not require_focus and not self._checking_action_scope)
         if require_focus and not self._ready(frame.focused_leaf(), row):
             raise KeyboardFailure("control", "recheck")
-        return frame.value(row, target)
+        value = frame.value(row, target)
+        if self._first_action and not self._today_read and not require_focus and target == _TODAY:
+            self._today_read = True
+            self._today_binding = frame.binding(row)
+        return value
 
     def assert_absent(self, target: Target) -> None:
         if self._frame().find(target):
             raise KeyboardFailure("observation", "present")
 
-    def _reach(self, target: Target) -> tuple[AccessibleRow, tuple[object, ...]]:
-        frame, row = self._observed(target)
+    @staticmethod
+    def _check_reach_time(deadline: float | None) -> None:
+        if deadline is not None and monotonic() >= deadline:
+            raise NativeReadFailure("native-limit")
+
+    def _reach(self, target: Target, *, first_today: bool = False) -> _Reached:
+        startup = first_today and self._first_action and self._today_read
+        self._first_action = False
+        deadline = monotonic() + self._observation_timeout if startup else None
+        frame, row = self._observed(target, deadline=deadline)
         seen = []
-        original_frame = None
+        binding = None
+        original_frame = frame.rows.get(())
+        original_identity = original_frame["identity"] if original_frame is not None else None
+
+        def refuse(detail: str):
+            raise KeyboardFailure("control", detail if startup else "reach")
+
         for step in range(self._tab_limit + 1):
+            root = frame.rows.get(())
+            if root is None or root["identity"] != original_identity:
+                refuse("target-changed")
             focused = frame.focused_leaf()
-            if focused is None or focused["identity"] in seen:
-                break
-            # A different focus branch can be a valid Tab destination.
-            # The original native window must own the complete traversal.
-            root = frame.rows[()]["identity"]
-            if step == 0:
-                original_frame = root
-            elif root != original_frame:
-                break
-            if self._ready(focused, row):
-                return row, frame.focus_path(row)
+            if step == 0 and focused is not None:
+                # The conventional focused route keeps its existing traversal budget.
+                deadline = None
+            self._check_reach_time(deadline)
+            if binding is not None:
+                if frame.binding(row) != binding:
+                    refuse("target-changed")
+                document, _ = frame.today_document(row, self._today_binding)
+                if (
+                    focused is None or "EDITABLE" in focused["states"]
+                    or not _descends(focused["path"], document["path"])
+                ):
+                    refuse("focus-lost")
+            if focused is None and startup and step == 0:
+                document, binding = frame.today_document(row, self._today_binding)
+                if "FOCUSED" not in document["states"]:
+                    refuse("document-absent")
+                if not frame.owns_focus(document) or "EDITABLE" in document["states"]:
+                    refuse("document-owner")
+            elif focused is None:
+                refuse("focus-lost")
+            else:
+                if focused["identity"] in seen:
+                    refuse("focus-repeat")
+                if self._ready(focused, row):
+                    self._check_reach_time(deadline)
+                    return _Reached(row, frame.focus_path(row), binding, deadline)
+                if startup and focused is row:
+                    refuse("target-unusable")
+                seen.append(focused["identity"])
+
             if step == self._tab_limit:
-                break
-            seen.append(focused["identity"])
+                refuse("tab-limit")
+            self._check_reach_time(deadline)
             self._driver.key("Tab")
             sleep(_POLL_INTERVAL)
+            self._check_reach_time(deadline)
             frame = self._frame()
+            self._check_reach_time(deadline)
             try:
                 matches = frame.find(target)
             except KeyboardFailure as error:
+                if startup:
+                    refuse("target-changed")
                 raise KeyboardFailure(error.reason, "reach") from None
             if len(matches) != 1 or matches[0]["identity"] != row["identity"] or matches[0]["path"] != row["path"]:
-                break
+                refuse("target-changed")
             row = matches[0]
         raise KeyboardFailure("control", "reach")
 
-    def _recheck(
-        self, target: Target, original: tuple[AccessibleRow, tuple[object, ...]],
-    ) -> AccessibleRow:
-        before, path = original
+    def _recheck(self, target: Target, original: _Reached) -> AccessibleRow:
         frame = self._frame()
         try:
             matches = frame.find(target)
@@ -371,18 +473,24 @@ class KeyboardWindow:
             raise KeyboardFailure("control", "recheck")
         row = matches[0]
         if (
-            row["path"] != before["path"] or row["identity"] != before["identity"]
-            or not self._ready(frame.focused_leaf(), row) or frame.focus_path(row) != path
+            row["path"] != original.row["path"] or row["identity"] != original.row["identity"]
+            or not self._ready(frame.focused_leaf(), row) or frame.focus_path(row) != original.path
         ):
             raise KeyboardFailure("control", "recheck")
+        if original.startup_binding is not None:
+            if frame.binding(row) != original.startup_binding:
+                raise KeyboardFailure("control", "target-changed")
+            frame.today_document(row, self._today_binding)
+        self._check_reach_time(original.deadline)
         return row
 
     def activate(
-        self, target: Target, *, scope_guard: Callable[[], None] | None = None, confirm: bool = False,
+        self, target: Target, *, scope_guard: Callable[[], None] | None = None,
+        confirm: bool = False, first_today: bool = False,
     ) -> None:
         if target.role != "button":
             raise JourneyFailure("control")
-        row = self._reach(target)
+        row = self._reach(target, first_today=first_today)
         if scope_guard is not None:
             # Positive reads inside this guard are part of authorizing the
             # pending Return. A lost frame cannot be replaced here.
@@ -411,7 +519,7 @@ class KeyboardWindow:
         if target.role != "checkbox":
             raise JourneyFailure("control")
         row = self._reach(target)
-        if ("CHECKED" in row[0]["states"]) == checked:
+        if ("CHECKED" in row.row["states"]) == checked:
             return
         self._driver.key("space")
         if ("CHECKED" in self._recheck(target, row)["states"]) != checked:

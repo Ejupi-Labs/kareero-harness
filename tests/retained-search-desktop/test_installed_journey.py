@@ -26,6 +26,7 @@ def cut(phase, origin, with_operations=False, collection=UUID(COLLECTION)):
 class KeyboardWindow:
     def __init__(self, *, reject=None, shelf=(ORIGINAL_OPEN,), after_removal=()):
         self.events = []
+        self.first_today_targets = []
         self.reject = reject
         self.shelf = shelf
         self.after_removal = after_removal
@@ -59,7 +60,9 @@ class KeyboardWindow:
         if self.shelf_matches(target):
             raise JourneyFailure("observation")
 
-    def activate(self, target, *, scope_guard=None, confirm=False):
+    def activate(self, target, *, scope_guard=None, confirm=False, first_today=False):
+        if first_today:
+            self.first_today_targets.append(target.name)
         self.events.append(("focused", target))
         if self.reject and self.reject(target, True):
             raise JourneyFailure("control")
@@ -88,6 +91,20 @@ class KeyboardWindow:
 
 
 class InstalledJourneyTests(unittest.TestCase):
+    def test_startup_tab_offer_is_scoped_to_first_goal_in_each_visit(self):
+        for origin in ("opportunities", "agent"):
+            for phase, prior in (
+                ("preview", None), ("kept", "preview"), ("forgotten", "kept"),
+                ("acknowledged", "forgotten"),
+            ):
+                with self.subTest(origin=origin, phase=phase):
+                    window = KeyboardWindow(shelf=() if phase == "acknowledged" else (ORIGINAL_OPEN,))
+                    previous = None if prior is None else cut(prior, origin, prior != "preview")
+                    run_visit(window, phase, origin, previous)
+                    expected = ("Create a goal" if phase == "preview"
+                                else "Open goal, Synthetic search workshop, Most recent goal")
+                    self.assertEqual(window.first_today_targets, [expected])
+
     def test_initial_goals_and_nested_review_report_only_the_stopped_check(self):
         for origin in ("agent", "opportunities"):
             for phase, label, focus, reason in (

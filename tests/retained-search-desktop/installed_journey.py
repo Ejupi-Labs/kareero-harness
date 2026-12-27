@@ -33,8 +33,8 @@ def _fact(window: Window, label: str, value: str) -> None:
     window.observe(Target("definition", value, anchor=Target("term", label)))
 
 
-def _create_goal(window: Window, aim: str, task: str) -> None:
-    checked_task(f"{task}-start", window.activate, _button("Create a goal"))
+def _create_goal(window: Window, aim: str, task: str, *, first_today: bool = False) -> None:
+    checked_task(f"{task}-start", window.activate, _button("Create a goal"), first_today=first_today)
     checked_task(f"{task}-form", _observe, window, "heading", "Create a goal")
     checked_task(f"{task}-title", window.enter, Target("entry", "Goal title"), _TITLE)
     checked_task(f"{task}-write-aim", window.enter, Target("entry", "Aim (optional)"), aim)
@@ -45,8 +45,9 @@ def _create_goal(window: Window, aim: str, task: str) -> None:
     checked_task(f"{task}-back", window.activate, _button("Back to Today"))
 
 
-def _open_original(window: Window, origin: Origin) -> None:
-    checked_task("goal-open", window.activate, _button(f"Open goal, {_TITLE}, Most recent goal"))
+def _open_original(window: Window, origin: Origin, *, first_today: bool) -> None:
+    checked_task("goal-open", window.activate, _button(f"Open goal, {_TITLE}, Most recent goal"),
+                 first_today=first_today)
     checked_task("goal-heading", _observe, window, "heading", _TITLE)
     checked_task("goal-aim", _observe, window, "text", _AIM)
     checked_task("goal-other-aim", window.assert_absent, Target("text", "Other workshop"))
@@ -210,13 +211,13 @@ def run_visit(
         collection = _original_collection(previous) if phase == "forgotten" else None
         checked_task("today", _observe, window, "heading", "Today")
         if phase == "preview":
-            _create_goal(window, "Other workshop", "goal-old")
+            _create_goal(window, "Other workshop", "goal-old", first_today=True)
             checked_task("goal-old-today", _observe, window, "heading", "Today")
             _create_goal(window, _AIM, "goal-new")
             checked_task("goal-new-today", _observe, window, "heading", "Today")
 
         if phase in ("preview", "kept"):
-            _open_original(window, origin)
+            _open_original(window, origin, first_today=phase == "kept")
             _review(window, origin, internship=phase == "kept")
             if phase == "preview":
                 checked_task("edit-open", window.activate, _button("Edit search"))
@@ -228,7 +229,7 @@ def run_visit(
         if operations is None:
             raise JourneyFailure("cut")
         saved, source = operations
-        _open_original(window, "agent" if origin == "opportunities" else "opportunities")
+        _open_original(window, "agent" if origin == "opportunities" else "opportunities", first_today=True)
         window.activate(_button("Retained Panta searches"))
         _observe(window, "heading", "Retained Panta searches")
         if phase == "acknowledged":

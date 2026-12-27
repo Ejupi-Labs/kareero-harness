@@ -60,7 +60,16 @@ _DIAGNOSTICS = {
 _DIAGNOSTICS.update({
     reason: _ALL_CUTS for native in NATIVE_FAILURES for reason in (native, f"ready-{native}")
 })
-_DETAILS = _VALUE | _ABSENCE
+_FIRST_REACH = frozenset({
+    "document-absent", "document-owner", "focus-lost", "focus-repeat",
+    "target-changed", "target-unusable", "tab-limit",
+})
+_DIAGNOSTICS.update({
+    f"{task}-{detail}": frozenset((origin, phase) for origin in _ORIGINS for phase in phases)
+    for task, phases in (("goal-old-start", _PREVIEW), ("goal-open", _VISIT - _PREVIEW))
+    for detail in _FIRST_REACH
+})
+_DETAILS = _VALUE | _ABSENCE | _FIRST_REACH
 
 
 def accepts_diagnostic(phase: str, reason: str, origin: str | None) -> bool:
@@ -132,10 +141,12 @@ class Window(Protocol):
         ...
 
     def activate(
-        self, target: Target, *, scope_guard: Callable[[], None] | None = None, confirm: bool = False,
+        self, target: Target, *, scope_guard: Callable[[], None] | None = None,
+        confirm: bool = False, first_today: bool = False,
     ) -> None:
         """Reach by keyboard and prove unique expected ownership, focus and enablement.
 
+        first_today is reserved for the original first goal action.
         Run the optional scope guard before the final same-control check.
         For the provider confirmation, mark the interval immediately before
         sending one Return, after all native observation and eligibility checks.
