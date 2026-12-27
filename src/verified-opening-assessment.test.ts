@@ -1594,10 +1594,15 @@ it('keeps the focused sibling pending Check and the third prepared draft while a
 });
 
 it.each([
-  ['direct', 'missing selection'], ['agent', 'replacement'], ['agent', 'changed summary'],
-] as const)('returns to %s History after a Browser packet encounters a %s in the same workspace', async (surface, change) => {
+  ['direct', 'missing selection', 'intentional focus move'],
+  ['agent', 'replacement', 'intentional focus move'],
+  ['agent', 'changed summary', 'intentional focus move'],
+  ['agent', 'replacement', 'Connections round trip'],
+  ['agent', 'missing selection', 'Connections round trip'],
+] as const)('returns to %s History after a Browser packet encounters a %s during a %s', async (surface, change, transition) => {
   const peer = capturedApplicationPeer(true);
   const original = peer.session();
+  const throughConnections = transition === 'Connections round trip';
   const replacement = change === 'missing selection' ? null : change === 'replacement'
     ? original.vacancies.find(item => item.provider === 'Browser' && item.id !== browserVacancy.id)!
     : { ...browserVacancy, employer: 'Corrected synthetic employer' };
@@ -1628,7 +1633,10 @@ it.each([
   const native = async (command: string, args?: Record<string, unknown>) => {
     if (command === 'get_goal_agent_session' && readAfterPacket) {
       expect(args).toEqual({ input: { goalId: packetGoal.id } });
-      if (++continuedReads === 1) await held;
+      if (++continuedReads === 1) {
+        await held;
+        if (throughConnections) return structuredClone(original);
+      }
       return structuredClone(current);
     }
     return peer.native(command, args);
@@ -1641,6 +1649,12 @@ it.each([
     inboxAdapter: createBrowserInbox(native), agentAdapter: createAgentAdapter(native),
     readAgentChoices: async () => ({ models: [], accounts: [] }),
     readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
+    connectionInvoke: async command => {
+      if (command === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (command === 'list_provider_connections') return [];
+      if (command === 'read_provider_connection_action') return { state: 'none', requestId: null, result: null };
+      throw new Error('Unexpected Connections action ' + command);
+    },
   });
   const ready = () => new Promise(resolve => setTimeout(resolve, 0));
   async function press(label: string, scope = host) {
@@ -1681,10 +1695,21 @@ it.each([
     use.focus(); use.click();
     await ready();
     expect(continuedReads).toBe(1);
-    elsewhere.focus();
+    let retainedFocus = elsewhere;
+    if (throughConnections) {
+      await press('Open Connections');
+      expect(host.querySelector('.connection-settings')).not.toBeNull();
+      expect(continuedReads).toBe(1);
+      await press('Back to Settings');
+      expect(continuedReads).toBe(2);
+      retainedFocus = find(host, 'Open Connections');
+      expect(document.activeElement).toBe(retainedFocus);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+      expect(host.textContent).toMatch(/Browser listing is no longer the current choice/i);
+    } else elsewhere.focus();
     release(); await ready();
 
-    expect(document.activeElement).toBe(elsewhere);
+    expect(document.activeElement).toBe(retainedFocus);
     expect(host.querySelector('.packet-editor')).toBeNull();
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
     const notices = [...host.querySelectorAll('[role="alert"], [role="status"]')];
