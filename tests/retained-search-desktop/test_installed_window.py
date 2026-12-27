@@ -174,6 +174,31 @@ class InstalledIdentityTests(unittest.TestCase):
                         _native_rows(frame, native_library(), lambda pid: pid == _PID)
                     self.assertEqual(failure.exception.label_detail, expected)
 
+    def test_flattened_checkbox_wrapper_requires_independent_name_and_matching_text(self):
+        for case, name, content, expected in (
+            ("exact", "Internships only", "\ufffc Internships only", None),
+            ("changed", "Internships only", "\ufffc Another option", "conflict"),
+            ("wrong side", "Internships only", "Internships only \ufffc", "conflict"),
+            ("marker alone", "", "\ufffc", "literal"),
+            ("no name", "", "\ufffc Internships only", "conflict"),
+            ("rival child", "Internships only", "\ufffc Internships only", "conflict"),
+        ):
+            with self.subTest(case=case):
+                frame, _, control, _, wrapper, _, _ = self.search_form()
+                wrapper.name = name
+                wrapper.text = content
+                wrapper.children = (control,)
+                if case == "rival child":
+                    wrapper.children += (NativeNode("check box", "Internships only", states=("VISIBLE", "SHOWING")),)
+                if expected is None:
+                    rows = _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    row, = (row for row in rows if row["identity"] is control)
+                    self.assertEqual(row["labelled_by"], "Internships only")
+                else:
+                    with self.assertRaises(NativeReadFailure) as failure:
+                        _native_rows(frame, native_library(), lambda pid: pid == _PID)
+                    self.assertEqual(failure.exception.label_detail, expected)
+
     @staticmethod
     def search_form(available=True):
         visible = ("VISIBLE", "SHOWING")
