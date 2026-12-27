@@ -272,6 +272,28 @@ class RouteReceiptTests(unittest.TestCase):
                     self.assertIsNone(check.valid_receipt({**receipt, "reason": reason + "-private"},
                                                          route, PINS, 0))
 
+    def test_new_retirement_refusals_are_bound_to_the_actual_observation_boundary(self):
+        for route in check.ROUTES:
+            expected = check.required_observations(route)
+            for reason, boundary in (
+                ("window-retirement-ready", "first-window"),
+                ("window-close-preclose", "first-window-closed"),
+                ("window-close-adoption", "first-window-closed"),
+                ("window-close-adopted-owner", "first-window-closed"),
+                ("window-close-adopted-unknown", "first-window-closed"),
+                ("window-close-wait", "first-window-closed"),
+                ("window-close-expiry", "first-window-closed"),
+            ):
+                with self.subTest(route=route, reason=reason):
+                    end = expected.index(boundary)
+                    receipt = check.new_receipt(route, PINS)
+                    receipt.update(outcome="FAIL", reason=reason, observations=list(expected[:end]),
+                                   viewports=[{"width": 960, "height": 700}] * int(boundary.endswith("closed")))
+                    self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+                    self.assertIsNone(check.valid_receipt({**receipt, "outcome": "INCOMPLETE"}, route, PINS, 0))
+                    self.assertIsNone(check.valid_receipt({**receipt, "observations": list(expected[:end - 1])},
+                                                         route, PINS, 0))
+
     def test_enrollment_close_failure_stops_each_route_before_opening_another_window(self):
         for route in check.ROUTES:
             with self.subTest(route=route):

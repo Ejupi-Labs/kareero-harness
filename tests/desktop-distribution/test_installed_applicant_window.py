@@ -383,7 +383,7 @@ class ApplicantRetirementTests(unittest.TestCase):
         for group_gone, descendants_gone, reason in (
             (False, True, "window-close-group"),
             (False, False, "window-close-group"),
-            (True, False, "window-close-descendants"),
+            (True, False, "window-close-expiry"),
         ):
             with self.subTest(group_gone=group_gone, descendants_gone=descendants_gone):
                 window, trace = self.close_controls()
@@ -517,11 +517,11 @@ class AdoptedWindowChildTests(unittest.TestCase):
     def test_changed_owners_generations_and_unexplained_adoptions_are_refused(self):
         own_pid = os.getpid()
         uid = os.geteuid()
-        for row, tracked in (
-            (driver.ProcessRecord(102, "19", uid + 1, own_pid, 101, 101, "Z"), {}),
-            (driver.ProcessRecord(102, "20", uid, own_pid, 101, 101, "Z"), {102: "19"}),
-            (driver.ProcessRecord(102, "19", uid, own_pid + 1, 101, 101, "Z"), {}),
-            (driver.ProcessRecord(102, "19", uid, own_pid, 102, 102, "Z"), {}),
+        for row, tracked, reason in (
+            (driver.ProcessRecord(102, "19", uid + 1, own_pid, 101, 101, "Z"), {}, "window-close-adopted-owner"),
+            (driver.ProcessRecord(102, "20", uid, own_pid, 101, 101, "Z"), {102: "19"}, "window-close-adoption"),
+            (driver.ProcessRecord(102, "19", uid, own_pid + 1, 101, 101, "Z"), {}, "window-close-adopted-unknown"),
+            (driver.ProcessRecord(102, "19", uid, own_pid, 102, 102, "Z"), {}, "window-close-adopted-unknown"),
         ):
             with self.subTest(row=row, tracked=tracked):
                 boundary = self.scope()
@@ -529,7 +529,7 @@ class AdoptedWindowChildTests(unittest.TestCase):
                 with patch.multiple(driver, retirement_children=Mock(return_value={102}),
                                     process_record=Mock(side_effect={102: row}.get)), \
                         patch.object(driver.os, 'waitpid') as reap:
-                    with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
+                    with self.assertRaisesRegex(CheckFailure, f'^{reason}$'):
                         boundary.sweep(8)
                     reap.assert_not_called()
 
@@ -564,7 +564,8 @@ class AdoptedWindowChildTests(unittest.TestCase):
                                 process_record=Mock(side_effect=read)), \
                     patch.object(driver.os, 'waitpid', return_value=(0, 0), side_effect=wait) as reap, \
                     patch.object(driver.time, 'monotonic', return_value=1):
-                with self.assertRaisesRegex(CheckFailure, '^window-close-descendants$'):
+                reason = 'window-close-adoption' if inspect else 'window-close-wait'
+                with self.assertRaisesRegex(CheckFailure, f'^{reason}$'):
                     boundary.sweep(8)
                 if inspect:
                     reap.assert_not_called()
