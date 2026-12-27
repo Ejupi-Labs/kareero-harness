@@ -2164,6 +2164,9 @@ def complete_offer_parts(offer):
         if menu is not None:
             known(isinstance(menu, PermissionMenu))
             identity(menu.identity)
+            repeated_menu = rows.get(menu.identity[0])
+            known(repeated_menu is not None and repeated_menu[0] == menu.identity
+                  and repeated_menu[1] == menu.role and repeated_menu[3] == menu.states)
             eligibility, focused = states(menu.states)
             known(by_path.get(menu.identity[0]) == ((menu.identity[1], menu.identity[2], menu.role),
                                                    VISIBLE <= menu.states))
