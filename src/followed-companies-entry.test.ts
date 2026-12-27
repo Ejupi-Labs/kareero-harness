@@ -3243,7 +3243,7 @@ it('describes the empty Saved drafts heading across repeat reads and namesakes',
     back(await assertEmpty(railCompany.officialDomain));
   }
   key(companyButton('Saved drafts'));
-  expect(visit).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(3));
   const laterFocus = companyButton('Go back to the list');
   laterFocus.focus();
   elsewhere.resolve(emptyHistory);
