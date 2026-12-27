@@ -1,20 +1,24 @@
-name: Checks
+name: Compare the existing passive review with the full Linux suite
 
 on:
-  push:
-    branches:
-      - main
-      - '*profile-fact-draft'
-      - 'feature/*'
-  pull_request:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      comparison_revision:
+        description: Exact comparison revision
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  linux-native:
+  compare-passive-read:
+    name: Compare one passive review and the full Linux workspace
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-the-existing-passive-review-before-the-word-workspace' &&
+      github.sha == inputs.comparison_revision
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
@@ -22,11 +26,31 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: bfab368e5c7cdf82967692a831934eddb29bc7e2
           persist-credentials: false
+      - name: Verify the original Linux checkout
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+          COMPARISON_REVISION: ${{ inputs.comparison_revision }}
+        run: |
+          set -euo pipefail
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$GITHUB_REPOSITORY" = Ejupi-Labs/kareero-harness
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/check-the-existing-passive-review-before-the-word-workspace
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/check.yml@$GITHUB_REF"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$COMPARISON_REVISION"
+          test "$(git log -1 --format='%H %T')" = 'bfab368e5c7cdf82967692a831934eddb29bc7e2 1871be7eed6024a70372246116235ebc11ee9c01'
+          checkout_state="$(git status --porcelain --ignored)"
+          test -z "$checkout_state"
+          echo '38f576aaa34c7195c299873943b5d1e6b092da4ceb9ddfc89b9864d764824713  src-tauri/src/applicant_enrollment_bootstrap/linux/anchor/tests.rs' | sha256sum --strict -c -
+          echo '667280224d0300d531b6cac4ac46b4028b3299492c93db2aa6b1070ba66be727  src-tauri/src/campaign_materials/draft_order_tests.rs' | sha256sum --strict -c -
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
-          cache: npm
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -35,50 +59,38 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - name: Run native tests with an owner-only fixture directory
+      - name: Check the same passive read alone and in the unmodified workspace
         run: |
-          # A hosted home can have a group-writable ancestor. Keep the tests unprivileged.
+          set -euo pipefail
+          test "$(id -u)" != 0
+          test "$(git log -1 --format='%H %T')" = 'bfab368e5c7cdf82967692a831934eddb29bc7e2 1871be7eed6024a70372246116235ebc11ee9c01'
+          checkout_state="$(git status --porcelain --untracked-files=normal)"
+          test -z "$checkout_state"
+          anchor=applicant_enrollment_bootstrap::linux::anchor::tests::a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite
+          word=campaign_materials::draft_order::tests::completed_word_save_survives_discarded_reply_on_all_original_drafts
+          isolated="$(mktemp "$RUNNER_TEMP/isolated.XXXXXXXX")"
+          workspace="$(mktemp "$RUNNER_TEMP/workspace.XXXXXXXX")"
           fixture_root="$(sudo mktemp -d /run/kareero-tests.XXXXXXXX)"
           trap 'sudo rmdir -- "$fixture_root"' EXIT
           sudo chown "$(id -u):$(id -g)" "$fixture_root"
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
-          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
-      - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
-      - name: Check installed Linux browser registrations with the built receiver
-        env:
-          KAREERO_TEST_LISTING_HOST: ${{ github.workspace }}/src-tauri/target/debug/kareero-listing-host
-        run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
-          python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
-
-  windows-arm64:
-    runs-on: windows-11-arm
-    env:
-      RUSTUP_TOOLCHAIN: 1.96.0
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.18.1
-          cache: npm
-      - name: Install Rust components
-        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - name: Check controlled campaign applications and restart on Windows
-        run: |
-          python -B -m unittest discover -s tests/application-delivery -p test_windows_campaign_journeys.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B tests/application-delivery/check_windows_campaign_journeys.py
-      - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+          empty_fixture() {
+            test "$(stat -c '%u:%g:%a' "$fixture_root")" = "$(id -u):$(id -g):700"
+            test ! -L "$fixture_root"
+            local first
+            first="$(find "$fixture_root" -mindepth 1 -maxdepth 1 -print -quit)"
+            test -z "$first"
+          }
+          empty_fixture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero --lib "$anchor" -- --exact --test-threads=1 | tee "$isolated"
+          test "$(grep -Fxc "test $anchor ... ok" "$isolated")" = 1
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed;' "$isolated")" = 1
+          empty_fixture
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked | tee "$workspace"
+          test "$(grep -Fxc "test $anchor ... ok" "$workspace")" = 1
+          test "$(grep -Fxc "test $word ... ok" "$workspace")" = 1
+          empty_fixture
+          trap - EXIT
+          sudo rmdir -- "$fixture_root"
+          test ! -e "$fixture_root"
+          echo "Both named tests passed and the owner-only fixture was removed"
