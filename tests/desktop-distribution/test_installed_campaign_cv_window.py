@@ -4215,5 +4215,39 @@ class InitialWordInputDiagnostics(unittest.TestCase):
         command.assert_not_called()
 
 
+    def test_exact_fact_in_refused_refresh_is_never_a_durable_readback(self):
+        words, source = cv.FACTS[0]
+        for positioning in (False, True):
+            for notice in cv.FACT_READBACK_REFUSALS:
+                with self.subTest(positioning=positioning, notice=notice):
+                    ready = self.saved_fact(words, source)
+                    fallback = self.saved_fact(words, source)
+                    fallback[2]['parent'] = 'session-results'
+                    fallback[2]['actual_parent'] = 'session-results'
+                    fallback[2:2] = [row('session-results', 'profile', 'section'),
+                                     row('refresh-notice', 'session-results', 'paragraph', text=notice)]
+                    acquisition = [(fallback, (0, 0, 100, 100))]
+                    if positioning:
+                        ready[-2]['rect'] = (10, 160, 50, 20)
+                        acquisition.insert(0, (ready, (0, 0, 100, 100)))
+                    journey = cv.Journey(Mock(), Mock())
+                    journey.input_tree_step = 'fact-one-readback'
+                    journey.owned_keyboard = Mock()
+                    journey.snapshot = Mock(side_effect=acquisition)
+                    with (patch.object(cv.time, 'monotonic', return_value=0), patch.object(cv.time, 'sleep'),
+                          patch.object(journey, 'key') as key, patch.object(cv, 'command') as command,
+                          self.assertRaisesRegex(cv.InputTreeFailure, '^word-copy-input-fact-one-readback-binding$')):
+                        cv.read_saved_profile_fact(journey, words, source, 'Source:')
+                    self.assertEqual(journey.snapshot.call_count, len(acquisition))
+                    self.assertEqual(command.call_count, int(positioning))
+                    key.assert_not_called()
+
+
+    def test_fact_readback_has_no_initial_document_refusal_label(self):
+        for step in cv.FACT_READBACK_STEPS:
+            with self.subTest(step=step):
+                self.assertEqual(cv.InputTreeFailure(step, 'document').reason, 'campaign-tree')
+
+
 if __name__ == '__main__':
     unittest.main()

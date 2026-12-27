@@ -89,11 +89,13 @@ INPUT_TREE_GUARDS = frozenset({
 })
 FACT_READBACK_STEPS = ('fact-two-readback', 'fact-one-readback')
 FACT_REDRAW_PAUSE = .24
+FACT_READBACK_REFUSALS = ('This fact was confirmed in this session. Other facts have not been refreshed.',
+                          'Career profile could not be refreshed. Your saved work has not been changed.')
 INPUT_TREE_REASONS = (frozenset(f'word-copy-input-{step}-{guard}'
                                 for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS
                                 if step == 'create' or guard not in ('document', 'binding'))
                       | frozenset(f'word-copy-input-{step}-{guard}'
-                                  for step in FACT_READBACK_STEPS for guard in INPUT_TREE_GUARDS | {'deadline'}))
+                                  for step in FACT_READBACK_STEPS for guard in (INPUT_TREE_GUARDS - {'document'}) | {'deadline'}))
 
 
 class InputTreeFailure(WindowFailure):
@@ -2109,8 +2111,14 @@ def read_profile_source(journey, words, source, caption):
     journey.scan(groups, reason)
 
 
+def saved_profile_refresh_failed(tree):
+    return any(phrase in value for row in tree if visible_readonly(row)
+               for value in values(row) for phrase in FACT_READBACK_REFUSALS)
+
+
 def saved_fact_groups(tree, words, source):
     reason = 'campaign-input'
+    require(not saved_profile_refresh_failed(tree), reason)
     index = index_nodes(tree)
     profile = leaf_projection(tree, 'Career profile', reason, {'heading'})
     owner = unique([index[key] for key in ancestors(index, profile)
@@ -2178,6 +2186,8 @@ def read_saved_profile_fact(journey, words, source, caption):
         first = journey.snapshot()
         budget()
         tree, _ = first
+        if saved_profile_refresh_failed(tree):
+            raise InputTreeFailure(journey.input_tree_step, 'binding')
         headings = [row for row in tree if row['role'] == 'heading' and visible_readonly(row)]
         profile = any(values(row) == {'Career profile'} for row in headings)
         review = any(values(row) == {'Review fact'} for row in headings)

@@ -162,7 +162,8 @@ class VisitControls(unittest.TestCase):
             for reason in (*reasons, 'word-copy-input-create-private-content',
                            'word-copy-input-today-document', 'word-copy-input-fact-two-review-binding',
                            'word-copy-input-startup-binding', 'word-copy-input-create-binding extra',
-                           'word-copy-input-fact-two-save-deadline', 'word-copy-input-fact-three-readback-binding'):
+                           'word-copy-input-fact-two-save-deadline', 'word-copy-input-fact-three-readback-binding',
+                           'word-copy-input-fact-one-readback-document', 'word-copy-input-fact-two-readback-document'):
                 for length in (0, 1, 2):
                     with self.subTest(mode=mode, reason=reason, length=length):
                         progress = visit.Progress(mode)
