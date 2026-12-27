@@ -600,11 +600,20 @@ pub(crate) fn write_accepted_campaign_mail(
             returned.assert_namesake(namesake, posting);
             assert!(native_state(profile, config) == before);
         };
+        let accepted_at = publishing_employer::accepted_timestamp(profile, goal, attempt);
+        publishing_employer::wait_for_exclusion_clock(&accepted_at);
+        let unchanged = |read: &dyn Fn()| {
+            let before = native_state(profile, config);
+            read();
+            assert!(native_state(profile, config) == before);
+        };
         Entries::restore_employer_under_original_goal(
             profile,
             &authority,
             follows,
-            publishing_employer::SELECTED_CUE,
+            publishing_employer::CUES,
+            &accepted_at,
+            unchanged,
             confirm_original,
         );
         Entries::verify_returned_employer(
@@ -612,7 +621,9 @@ pub(crate) fn write_accepted_campaign_mail(
             &authority,
             goal,
             check_publishers(false),
-            publishing_employer::SELECTED_CUE,
+            publishing_employer::CUES,
+            &accepted_at,
+            unchanged,
         );
         assert!(
             application_records(records(profile, config), &writing_root)
@@ -668,12 +679,19 @@ pub(crate) fn read_accepted_campaign_mail(
                 assessment_id,
             });
         let publishers = publishing_employer::verify(profile, config, evidence.goal, rows, false);
+        let accepted_at =
+            publishing_employer::accepted_timestamp(profile, evidence.goal, evidence.attempt);
         Entries::verify_returned_employer(
             profile,
             &issuer,
             evidence.goal,
             publishers,
-            publishing_employer::SELECTED_CUE,
+            publishing_employer::CUES,
+            &accepted_at,
+            |read| {
+                read();
+                assert!(native_state(profile, config) == evidence.state_digest);
+            },
         );
         assert!(native_state(profile, config) == evidence.state_digest);
     }
