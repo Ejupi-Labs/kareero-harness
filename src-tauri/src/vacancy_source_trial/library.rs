@@ -173,27 +173,27 @@ impl Entry {
 }
 
 impl Request {
-    fn parse(window: &str, body: &InvokeBody) -> Result<Self, Reply> {
+    fn parse(window: &str, body: &InvokeBody) -> Option<Self> {
         if window != "main" {
-            return Err(Reply::Invalid);
+            return None;
         }
         let InvokeBody::Json(envelope) = body else {
-            return Err(Reply::Invalid);
+            return None;
         };
-        let request = &object(envelope, &["input"]).ok_or(Reply::Invalid)?["input"];
+        let request = &object(envelope, &["input"])?["input"];
         match request.get("operation").and_then(Value::as_str) {
-            Some("list") if object(request, &["operation"]).is_some() => Ok(Self::List),
+            Some("list") if object(request, &["operation"]).is_some() => Some(Self::List),
             Some("open" | "remove") => {
-                let input = object(request, &["operation", "entry"]).ok_or(Reply::Invalid)?;
-                let entry = Entry::from_wire(&input["entry"]).ok_or(Reply::Invalid)?;
-                Ok(if input["operation"] == "open" {
+                let input = object(request, &["operation", "entry"])?;
+                let entry = Entry::from_wire(&input["entry"])?;
+                Some(if input["operation"] == "open" {
                     Self::Open(entry)
                 } else {
                     Self::Remove(entry)
                 })
             }
-            Some("save") => Self::parse_save(request).ok_or(Reply::Invalid),
-            _ => Err(Reply::Invalid),
+            Some("save") => Self::parse_save(request),
+            _ => None,
         }
     }
 
@@ -291,9 +291,8 @@ pub(crate) async fn visit_saved_vacancy_sources<R: Runtime>(
     window: WebviewWindow<R>,
     request: IpcRequest<'_>,
 ) -> Result<Reply, &'static str> {
-    let request = match Request::parse(window.label(), request.body()) {
-        Ok(request) => request,
-        Err(refusal) => return Ok(refusal),
+    let Some(request) = Request::parse(window.label(), request.body()) else {
+        return Ok(Reply::Invalid);
     };
     let Ok(root) = window.path().app_local_data_dir() else {
         return Ok(Reply::Unavailable);

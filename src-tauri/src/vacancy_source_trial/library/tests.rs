@@ -32,8 +32,8 @@ fn save(mode: &str, role: &str) -> Value {
 fn run(profile: &Path, input: Value) -> Value {
     let call = InvokeBody::Json(json!({"input":input}));
     let reply = match Request::parse("main", &call) {
-        Ok(request) => request.execute(profile),
-        Err(failure) => failure,
+        Some(request) => request.execute(profile),
+        None => Reply::Invalid,
     };
     serde_json::to_value(reply).unwrap()
 }
@@ -157,13 +157,13 @@ fn closed_admission_and_unknown_store_leave_the_profile_untouched() {
     let directory = tempfile::tempdir().unwrap();
     let profile = directory.path().join("profile");
     let list = InvokeBody::Json(json!({"input":{"operation":"list"}}));
-    assert!(Request::parse("secondary", &list).is_err());
-    assert!(Request::parse("main", &InvokeBody::Raw(Vec::new())).is_err());
+    assert!(Request::parse("secondary", &list).is_none());
+    assert!(Request::parse("main", &InvokeBody::Raw(Vec::new())).is_none());
     for body in [
         json!({"input":{"operation":"list"},"extra":null}),
         json!({"input":[{"operation":"list"}]}),
     ] {
-        assert!(Request::parse("main", &InvokeBody::Json(body)).is_err());
+        assert!(Request::parse("main", &InvokeBody::Json(body)).is_none());
     }
     fs::create_dir(&profile).unwrap();
     fs::write(profile.join(FILE), b"unrecognized profile file").unwrap();
