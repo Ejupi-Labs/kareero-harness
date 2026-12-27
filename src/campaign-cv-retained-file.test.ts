@@ -256,6 +256,13 @@ it.each(['Save', 'Check'] as const)('reports an older description without confir
   expect(group?.getAttribute('aria-label')).toContain(reply.document.fileVersionId);
   expect(group?.getAttribute('aria-label')).toContain('Unconfirmed. Recheck this saved file in Document review history.');
   expect(editor.confirmedFileReceipt()).toBeNull();
+  const compare = cvControl(host, 'compare-layouts');
+  expect(compare.getAttribute('aria-disabled')).toBe('true');
+  expect(compare.getAttribute('aria-describedby')).toBe('cv-layout-comparison-step');
+  expect(host.querySelector('#cv-layout-comparison-step')?.textContent).toContain('Document review history');
+  compare.click();
+  expect(host.querySelector('.campaign-cv-comparison')).toBeNull();
+  expect(document.activeElement).toBe(group);
   expect(receipts.last(f.input.revision.operationId)).toBeUndefined();
   expect(cvControl(host, 'inspect-file')).toBeNull();
   expect(cvControl(host, 'save-file')).toBeNull();
