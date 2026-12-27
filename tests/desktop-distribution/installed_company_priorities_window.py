@@ -39,8 +39,52 @@ READ_STEPS = (
     'priority-namesake-reopened', 'priority-original-reopened', 'priority-assessment-reopened',
     'priority-evidence-reopened', 'priority-passive-returned',
 )
-REASONS = frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
 CONTROL = 'company-priorities-priority-company-verified'
+FIRST_COMPARISON_REFUSALS = frozenset(CONTROL + '-' + detail for detail in (
+    'fresh-read', 'fresh-arrival', 'company-recheck', 'saved-reason', 'source-status',
+    'source-quote', 'source-address', 'opener-binding', 'opener-focus', 'comparison-arrival',
+    'comparison-owner', 'comparison-focus', 'empty-wording', 'empty-assessment',
+    'empty-favorable', 'empty-contrary', 'empty-conflicting', 'empty-unknown',
+))
+REASONS = (frozenset('company-priorities-' + step for step in (*WRITE_STEPS, *READ_STEPS))
+           | FIRST_COMPARISON_REFUSALS)
+
+
+class FirstComparisonRefusal(CheckFailure):
+    def __init__(self, detail):
+        reason = CONTROL + '-' + detail
+        super().__init__(reason if reason in FIRST_COMPARISON_REFUSALS else CONTROL)
+
+
+@contextmanager
+def first_check(detail, enabled=True):
+    try:
+        yield
+    except FirstComparisonRefusal:
+        raise
+    except CheckFailure:
+        if enabled:
+            raise FirstComparisonRefusal(detail) from None
+        raise
+
+
+def first_observation(app, inspect, fallback):
+    latest = fallback
+    timeout = 'priorities-observation-deadline'
+
+    def read(tree):
+        nonlocal latest
+        value, detail = inspect(tree)
+        latest = detail or fallback
+        return value
+
+    try:
+        return draft.wait(app, read, timeout)
+    except FirstComparisonRefusal:
+        raise
+    except CheckFailure as failed:
+        # A failed native read has no completed new frame to classify.
+        raise FirstComparisonRefusal(latest if failed.reason == 'company-draft-' + timeout else fallback) from None
 
 
 @contextmanager
@@ -48,7 +92,9 @@ def stage(step, observe):
     reason = 'company-priorities-' + step
     try:
         yield
-    except CheckFailure:
+    except CheckFailure as failed:
+        if step == WRITE_STEPS[0] and isinstance(failed, FirstComparisonRefusal):
+            raise
         raise CheckFailure(reason) from None
     observe(step)
 
@@ -272,49 +318,80 @@ class KeyboardJourney:
 
             tree = draft.wait(self.app, readback, 'choice')
 
-    def see(self, section, predicate):
-        def observed(tree):
+    def see(self, section, predicate, *, first_fault=None):
+        def observe(tree):
             if not _exact(tree, PRIORITIES, ('heading',)):
-                return None
-            panel, branch = self.guard(tree)
-            local = branch
-            if section:
-                if not _exact(branch, section, ('heading',)):
-                    return None
-                local = _branch(branch, section)
+                return None, 'comparison-arrival'
+            with first_check('comparison-owner', first_fault is not None):
+                panel, branch = self.guard(tree)
+                local = branch
+                if section:
+                    if not _exact(branch, section, ('heading',)):
+                        return None, 'empty-assessment'
+                    local = _branch(branch, section)
             if section == REVIEW:
                 require(review_pending(panel, branch, local), CONTROL)
                 status = _binding(_parent_review_status(panel, branch)[0])
                 require(self.review_status is None or self.review_status == status, CONTROL)
                 self.review_status = status
-            return local if predicate(local) else None
+            if first_fault is not None:
+                issue = first_fault(local)
+                return (local if issue is None else None), issue
+            return (local if predicate(local) else None), None
 
-        return draft.wait(self.app, observed, 'control')
+        if first_fault is not None:
+            return first_observation(self.app, observe, 'empty-assessment')
+        return draft.wait(self.app, lambda tree: observe(tree)[0], 'control')
 
 
-def company_ready(app, domain, *, fresh=False):
+def company_ready(app, domain, *, fresh=False, first=False):
     company = draft.company_heading(domain)
     expected = ((draft.REASON, draft.ORIGINAL_SOURCE_CONFIRMED, OFFICIAL_QUOTE, ORIGINAL_URL)
                 if domain == draft.ORIGINAL else (PEER_REASON, 'Application channel unknown', PEER_URL))
     if fresh:
-        draft.press(app, company, 'Read saved company evidence')
-        draft.await_destination(app, company, visit='writer', surface='company-detail')
-    branch = draft.evidence(app, company, 'company', *expected)
-    require(not draft.present(branch, draft.company_heading(draft.PEER if domain == draft.ORIGINAL else draft.ORIGINAL)),
-            CONTROL)
+        with first_check('fresh-read', first):
+            draft.press(app, company, 'Read saved company evidence')
+        with first_check('fresh-arrival', first):
+            draft.await_destination(app, company, visit='writer', surface='company-detail')
+    if first:
+        def inspect(tree):
+            if not _exact(tree, company, ('heading',)):
+                return None, 'company-recheck'
+            with first_check('company-recheck'):
+                branch = draft.scope(tree, company, 'company')
+            for value, detail in zip(expected, ('saved-reason', 'source-status', 'source-quote', 'source-address'),
+                                     strict=True):
+                if not draft.present(branch, value):
+                    return None, detail
+            return branch, None
+
+        branch = first_observation(app, inspect, 'company-recheck')
+    else:
+        branch = draft.evidence(app, company, 'company', *expected)
+    with first_check('company-recheck', first):
+        require(not draft.present(branch, draft.company_heading(draft.PEER if domain == draft.ORIGINAL else draft.ORIGINAL)),
+                CONTROL)
     return company
 
 
-def enter(app, domain):
-    company = company_ready(app, domain)
-    opener, _ = draft.focus(app, company, PRIORITIES)
-    tree = draft.snapshot(app)
-    target = draft.scoped_control(tree, company, PRIORITIES)
-    require(_binding(target) == _binding(opener), CONTROL)
-    draft.require_note_focus(tree, target)
-    app.visible(target)
-    draft.keyboard(app)
-    app.key('Return')
+def enter(app, domain, *, first=False):
+    company = company_ready(app, domain, first=first)
+    try:
+        opener, _ = draft.focus(app, company, PRIORITIES)
+    except CheckFailure as failed:
+        if first:
+            raise FirstComparisonRefusal('opener-binding' if failed.reason == 'company-draft-control'
+                                         else 'opener-focus') from None
+        raise
+    with first_check('opener-binding', first):
+        tree = draft.snapshot(app)
+        target = draft.scoped_control(tree, company, PRIORITIES)
+        require(_binding(target) == _binding(opener), CONTROL)
+    with first_check('opener-focus', first):
+        draft.require_note_focus(tree, target)
+        app.visible(target)
+        draft.keyboard(app)
+        app.key('Return')
     # The comparison deliberately replaces the visible company pane. Its
     # own named region and owner guard now replace the old draft-tree guard.
     app._word_draft_company = None
@@ -322,33 +399,46 @@ def enter(app, domain):
 
     def opened(tree):
         if not _exact(tree, PRIORITIES, ('heading',)):
-            return None
-        region, branch = journey.guard(tree)
-        heading = _heading(branch, PRIORITIES)
-        draft.require_note_focus(tree, heading)
-        app.visible(heading)
+            return None, 'comparison-arrival'
+        with first_check('comparison-owner', first):
+            region, branch = journey.guard(tree)
+            heading = _heading(branch, PRIORITIES)
+        with first_check('comparison-focus', first):
+            draft.require_note_focus(tree, heading)
+            app.visible(heading)
         journey.anchor = _binding(region), _binding(heading)
-        return True
+        return True, None
 
-    draft.wait(app, opened, 'control')
+    if first:
+        first_observation(app, opened, 'comparison-arrival')
+    else:
+        draft.wait(app, lambda tree: opened(tree)[0], 'control')
     return journey, opener
 
 
-def assessment(tree, points, *, attention=None):
+def assessment_fault(tree, points, *, attention=None):
     terms = [row for row in _visible(tree) if row['role'] in TERMS and draft.values(row) & set(COMPONENTS)]
     if len(terms) != len(COMPONENTS) or len({row['path'][:-1] for row in terms}) != 1:
-        return False
+        return 'empty-assessment'
     list_path = terms[0]['path'][:-1]
     if not list_path or len([row for row in _visible(tree) if row['path'] == list_path
                              and row['role'] in ('description list', 'list')]) != 1:
-        return False
+        return 'empty-assessment'
     pairs = [row for row in tree if draft.inside(row, list_path)]
     siblings = [row for row in _visible(tree) if row['path'][:-1] == list_path[:-1] and row['role'] in SOURCE_TEXT]
     balances = [row for row in siblings if any(value == 'Unassessed' or value.startswith('Attention balance ')
                                              for value in draft.values(row))]
-    return (_pairs(pairs, tuple(zip(COMPONENTS, map(str, points), strict=True)))
-            and len(balances) == 1 and draft.values(balances[0]) == {attention or 'Unassessed'}
-            and balances[0]['path'][-1] < list_path[-1])
+    for label, point in zip(COMPONENTS, points, strict=True):
+        if _labeled_values(pairs, label) != [{str(point)}]:
+            return 'empty-' + label.lower()
+    if (len(balances) != 1 or draft.values(balances[0]) != {attention or 'Unassessed'}
+            or balances[0]['path'][-1] >= list_path[-1]):
+        return 'empty-assessment'
+    return None
+
+
+def assessment(tree, points, *, attention=None):
+    return assessment_fault(tree, points, attention=attention) is None
 
 
 def question(tree, criterion, group, weight, *, unanswered=True):
@@ -502,10 +592,15 @@ def write_priorities(app, documents, observe):
     with draft.exact_inventory(app):
         with stage(WRITE_STEPS[0], observe):
             draft.validate_documents(documents)
-            company_ready(app, draft.ORIGINAL, fresh=True)
-            journey, opener = enter(app, draft.ORIGINAL)
-            journey.see(CURRENT, lambda rows: draft.present(rows, 'No priorities saved for this goal.')
-                        and assessment(rows, (0, 0, 0, 0)))
+            company_ready(app, draft.ORIGINAL, fresh=True, first=True)
+            journey, opener = enter(app, draft.ORIGINAL, first=True)
+
+            def empty_fault(rows):
+                if not draft.present(rows, 'No priorities saved for this goal.'):
+                    return 'empty-wording'
+                return assessment_fault(rows, (0, 0, 0, 0))
+
+            journey.see(CURRENT, None, first_fault=empty_fault)
         with stage(WRITE_STEPS[1], observe):
             journey.press('Set priorities', section=CURRENT)
             editor = 'Set priorities'

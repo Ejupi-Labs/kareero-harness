@@ -194,9 +194,9 @@ def valid_receipt(receipt, route, pins, returncode):
         if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
             return None
     if route == PRIORITY_ROUTE and reason.startswith("company-priorities-"):
-        from installed_company_priorities_window import READ_STEPS, WRITE_STEPS
+        from installed_company_priorities_window import FIRST_COMPARISON_REFUSALS, READ_STEPS, WRITE_STEPS
 
-        step = reason.removeprefix("company-priorities-")
+        step = WRITE_STEPS[0] if reason in FIRST_COMPARISON_REFUSALS else reason.removeprefix("company-priorities-")
         prior = {"enrollment", "genesis", "originals"}
         if step in READ_STEPS:
             prior.add("saved")
