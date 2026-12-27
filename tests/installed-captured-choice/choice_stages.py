@@ -12,6 +12,8 @@ SELECTED_STEPS = ('selected-packet-reopened', 'selected-packet-headings-read', '
 COLD_STEPS = ('direct-latest-packet-read', 'direct-earlier-packet-read', 'direct-packet-returned')
 FAILURES = {
     'choice-packet-open', 'choice-packet-identity', 'choice-packet-form', 'choice-packet-history',
+    'choice-packet-history-controls', 'choice-packet-history-date', 'choice-packet-history-selection',
+    'choice-packet-history-marker', 'choice-packet-history-opened',
     'choice-packet-documents', 'choice-packet-evidence', 'choice-packet-time', 'choice-packet-save',
     'choice-packet-agent', 'choice-packet-use', 'choice-packet-return',
     'capture-packet-form-reader-unavailable', 'capture-packet-form-reader-retirement',

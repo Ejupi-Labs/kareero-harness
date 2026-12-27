@@ -136,7 +136,7 @@ def visits(desktop, receiver, root, mark):
         mark('original-assessment')
         second_at = revise_and_choose(window, first, second, first_at, mark)
         settings_return(window, first, second, mark)
-        read_selected(window, first, second, second_at, mark)
+        read_selected(window, first, second, first_at, second_at, mark)
         window.close(qualified=True)
     mark('selection-closed')
     selected = read_selection(root, first, second, checks, original, second_at)

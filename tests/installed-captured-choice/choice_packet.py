@@ -195,41 +195,153 @@ def read_saved(window, first, second, version, latest, motivation, *, expected_t
     return when
 
 
+HISTORY_CONTROLS = 'choice-packet-history-controls'
+HISTORY_DATE = 'choice-packet-history-date'
+HISTORY_SELECTION = 'choice-packet-history-selection'
+HISTORY_MARKER = 'choice-packet-history-marker'
+HISTORY_OPENED = 'choice-packet-history-opened'
+SELECTED_IN_AGENT = 'Selected in Agent'
+OPEN_VERSION = re.compile(r'Open saved version [0-9]+')
+DATE_PHRASE = re.compile(r'(?:Latest|Saved) · ' + STAMP)
+SELECTION_PHRASE = re.compile(re.escape(SELECTED_IN_AGENT) + r' · Version [0-9]+')
+BARE_TIME = re.compile(STAMP)
+
+
 def history(rows, versions):
-    pattern = re.compile(r'Open saved version [0-9]+')
-    offered = controls(rows, pattern, BUTTONS)
-    return tuple(node['name'] for node in offered) == tuple('Open saved version ' + str(version) for version in versions)
+    named = [node for node in rows if node['role'] in BUTTONS and 'VISIBLE' in node['states']
+             and OPEN_VERSION.fullmatch(node['name'])]
+    return (tuple(node['name'] for node in named) == tuple('Open saved version ' + str(version) for version in versions)
+            and controls(rows, OPEN_VERSION, BUTTONS) == named)
 
 
-def open_version(window, version, versions, *, selected_version=False):
-    reason = 'choice-packet-history'
-    rows = window.wait(lambda tree: history(tree, versions), reason)
-    if selected_version:
-        require(selected_history(rows), reason)
+def verify_description(button, date, when, selected):
+    value = normalize(button.get('description', ''))
+    require(0 < len(value) <= 512, HISTORY_DATE)
+    dates = markers = 0
+    last = None
+    while value:
+        portion = DATE_PHRASE.match(value)
+        if portion:
+            require(portion[0] == date and dates < 2, HISTORY_DATE)
+            dates += 1
+            last = 'date'
+        else:
+            portion = BARE_TIME.match(value)
+            if portion:
+                # The stock relation walker includes the time child after
+                # its complete date caption. A bare time never owns a row.
+                require(last == 'date' and portion[0] == when, HISTORY_DATE)
+                last = 'time'
+            else:
+                portion = SELECTION_PHRASE.match(value)
+                if portion:
+                    require(dates > 0 and portion[0] == selected and markers < 2, HISTORY_SELECTION)
+                    markers += 1
+                    last = 'marker'
+                else:
+                    require(False, HISTORY_SELECTION if value.startswith(SELECTED_IN_AGENT) else HISTORY_DATE)
+        tail = value[portion.end():]
+        require(not tail or tail.startswith(' ') or
+                (last in ('date', 'time') and tail.startswith(SELECTED_IN_AGENT)), HISTORY_DATE)
+        value = tail.lstrip()
+    require(dates > 0, HISTORY_DATE)
+    require((markers > 0) == bool(selected), HISTORY_SELECTION)
+
+
+def verify_history(rows, versions, times, *, selected_version=None):
+    require(history(rows, versions), HISTORY_CONTROLS)
+    require(len(times) == len(versions) and all(BARE_TIME.fullmatch(value) for value in times)
+            and len(set(times)) == len(times), HISTORY_DATE)
+    require(selected_version is None or selected_version in versions, HISTORY_SELECTION)
+    owned = {}
+    for index, (version, when) in enumerate(zip(versions, times)):
+        name = f'Open saved version {version}'
+        button, = controls(rows, name, BUTTONS)
+        position = next(i for i, node in enumerate(rows) if node is button)
+        date = f"{'Latest' if index == 0 else 'Saved'} · {when}"
+        selected = f'{SELECTED_IN_AGENT} · Version {version}' if version == selected_version else None
+        verify_description(button, date, when, selected)
+        owned[position] = (name, date, when, selected)
+
+    visible_dates, visible_markers = set(), set()
+    active = None
+    for position, row in enumerate(rows):
+        if position in owned:
+            active = position
+        if row['role'] in ('list item', 'heading', *BUTTONS) and position not in owned:
+            active = None
+        # The stock tree carries VISIBLE for rendered rows outside the
+        # viewport too. Reading a document scrolls away from history.
+        if row['role'] not in VISIBLE_TEXT_ROLES or 'VISIBLE' not in row['states']:
+            continue
+        values = exact_text(row)
+        carriers = {value for value in values if 'Selected in' in value or value == 'Selected'}
+        if row['role'] == 'list item' and position + 1 in owned:
+            # The button is the first child of the native list item. Its
+            # aggregate may repeat either agreeing caption, but cannot prove
+            # that the date or selection is independently visible.
+            name, date, when, selected = owned[position + 1]
+            prefix = r'(?:' + re.escape(name) + r' ?|\ufffc ?)?'
+            suffix = r'(?: ?' + re.escape(selected) + r')?' if selected else ''
+            aggregate = re.compile(prefix + re.escape(date) + suffix)
+            for value in values:
+                require(value in (name, when, '\ufffc') or aggregate.fullmatch(value),
+                        HISTORY_MARKER if carriers else HISTORY_DATE)
+            continue
+        if active not in owned or row['role'] in BUTTONS:
+            require(not carriers, HISTORY_MARKER)
+            continue
+
+        _, date, when, selected = owned[active]
+        date_parts = {date, when}
+        date_prefix = date.split(' · ', 1)[0] + ' ·'
+        if carriers:
+            require(selected is not None, HISTORY_MARKER)
+            caption = re.compile(re.escape(date) + r' ?' + re.escape(selected))
+            for value in values:
+                if value in date_parts:
+                    visible_dates.add(active)
+                    continue
+                require(value == selected or caption.fullmatch(value), HISTORY_MARKER)
+                kind = 'selected' if value == selected else 'caption'
+                require((active, kind) not in visible_markers, HISTORY_MARKER)
+                visible_markers.add((active, kind))
+                if kind == 'caption':
+                    visible_dates.add(active)
+        else:
+            require(all(value in date_parts for value in values
+                        if DATE_PHRASE.match(value) or BARE_TIME.match(value)), HISTORY_DATE)
+            if values & date_parts:
+                require(values <= date_parts | {date_prefix}, HISTORY_DATE)
+                visible_dates.add(active)
+            elif values - {date_prefix}:
+                active = None
+    require(visible_dates == set(owned), HISTORY_DATE)
+    require(bool(visible_markers) == (selected_version is not None), HISTORY_MARKER)
+
+
+def open_version(window, version, versions, times, *, selected_version=None):
+    rows = window.wait(lambda tree: history(tree, versions), HISTORY_CONTROLS)
+    verify_history(rows, versions, times, selected_version=selected_version)
     heading = saved_title(version, version == versions[0])
     if heading not in shown_text(rows):
-        window.click('Open saved version ' + str(version), reason)
-    result = window.wait(lambda tree: heading in shown_text(tree) and history(tree, versions), reason)
-    if selected_version:
-        require(selected_history(result), reason)
+        name = 'Open saved version ' + str(version)
+        window.focus(name, BUTTONS, HISTORY_CONTROLS)
+        rows = window.snapshot()
+        verify_history(rows, versions, times, selected_version=selected_version)
+        action, = controls(rows, name, BUTTONS)
+        require('FOCUSED' in action['states'] and in_view(action, window.client()), HISTORY_CONTROLS)
+        window.key('Return', HISTORY_CONTROLS)
+    result = window.wait(lambda tree: heading in shown_text(tree), HISTORY_OPENED)
+    verify_opened(result, version, version == versions[0])
+    verify_history(result, versions, times, selected_version=selected_version)
 
 
-def selected_history(rows):
-    if not history(rows, (2, 1)):
-        return False
-    latest, earlier = (controls(rows, f'Open saved version {number}', BUTTONS)[0] for number in (2, 1))
-    start = next(index for index, row in enumerate(rows) if row is latest)
-    end = next(index for index, row in enumerate(rows) if row is earlier)
-    marker = 'Selected in Agent'
-    label = marker + ' · Version 2'
-    # The caption follows its Open button. An aggregate caption may include
-    # the date, but a marker outside the two button boundaries has no V2 owner.
-    outside_latest = shown_text(rows[:start + 1]) | shown_text(rows[end:])
-    if any(marker in value for value in outside_latest):
-        return False
-    markers = {value for value in shown_text(rows[start + 1:end]) if marker in value}
-    expected_caption = re.compile(r'Latest · ' + STAMP + r' ?' + re.escape(label))
-    return bool(markers) and all(value == label or expected_caption.fullmatch(value) for value in markers)
+def verify_opened(rows, version, latest):
+    heading = saved_title(version, latest)
+    rendered = {value for row in rows if row['role'] == 'heading' and 'VISIBLE' in row['states']
+                for value in exact_text(row) if value.startswith('CV and letter · Version ')}
+    require(rendered == {heading}, HISTORY_OPENED)
 
 
 def read_form(window, motivation, *, approved):
@@ -284,6 +396,7 @@ def save_original(window, first, second, mark):
         window.toggle(APPROVE_WORDING, 'capture-packet-approval')
         read_form(window, MOTIVATION, approved=True)
     when = review_and_save(window, first, second, 1, MOTIVATION, mark, *ORIGINAL_STEPS[1:3])
+    verify_history(window.snapshot(), (1,), (when,))
     return_to(window, 'Back to listing', opener)
     mark(ORIGINAL_STEPS[3])
     return when
@@ -293,8 +406,9 @@ def revise_and_choose(window, first, second, first_at, mark):
     window.wait(lambda rows: agent_choice(rows, first, second, None), 'choice-packet-agent')
     window.click(AGENT_OPENER, 'choice-packet-open')
     packet_identity(window, first, second, original_link=True)
-    open_version(window, 1, (1,))
+    open_version(window, 1, (1,), (first_at,))
     read_saved(window, first, second, 1, True, MOTIVATION, expected_time=first_at)
+    verify_history(window.snapshot(), (1,), (first_at,))
     mark(REVISION_STEPS[0])
     window.click('Revise this version', 'choice-packet-form')
     window.expect(REVIEW, reason='choice-packet-form')
@@ -309,7 +423,8 @@ def revise_and_choose(window, first, second, first_at, mark):
     window.focus(USE, BUTTONS, 'choice-packet-use')
     tree = window.snapshot()
     targets = controls(tree, USE, BUTTONS)
-    require(when != first_at and contains_identity(tree, first, second) and history(tree, (2, 1))
+    verify_history(tree, (2, 1), (when, first_at))
+    require(when != first_at and contains_identity(tree, first, second)
             and saved_title(2, True) in shown_text(tree) and len(targets) == 1
             and 'FOCUSED' in targets[0]['states'] and in_view(targets[0], window.client()), 'choice-packet-use')
     window.key('Return', 'choice-packet-use')
@@ -318,16 +433,18 @@ def revise_and_choose(window, first, second, first_at, mark):
     return when
 
 
-def read_selected(window, first, second, second_at, mark):
+def read_selected(window, first, second, first_at, second_at, mark):
     window.wait(lambda rows: selected(rows, first, second), 'choice-packet-agent')
     window.click(AGENT_OPENER, 'choice-packet-open')
     packet_identity(window, first, second, original_link=True)
-    open_version(window, 2, (2, 1), selected_version=True)
+    open_version(window, 2, (2, 1), (second_at, first_at), selected_version=2)
     read_saved(window, first, second, 2, True, CURRENT_MOTIVATION, expected_time=second_at)
     mark(SELECTED_STEPS[0])
     read_headings(window, 2, True)
     tree = window.snapshot()
-    require(contains_identity(tree, first, second) and selected_history(tree), 'choice-packet-identity')
+    require(contains_identity(tree, first, second), 'choice-packet-identity')
+    verify_opened(tree, 2, True)
+    verify_history(tree, (2, 1), (second_at, first_at), selected_version=2)
     mark(SELECTED_STEPS[1])
     return_to(window, 'Back to agent session', AGENT_OPENER)
     require(selected(window.snapshot(), first, second), 'choice-packet-agent')
@@ -341,10 +458,13 @@ def read_both(window, first, second, first_at, second_at, mark):
     packet_identity(window, first, second, original_link=True)
     for version, motivation, when, step in ((2, CURRENT_MOTIVATION, second_at, COLD_STEPS[0]),
                                             (1, MOTIVATION, first_at, COLD_STEPS[1])):
-        open_version(window, version, (2, 1))
+        open_version(window, version, (2, 1), (second_at, first_at))
         read_saved(window, first, second, version, version == 2, motivation, expected_time=when)
         read_headings(window, version, version == 2)
-        require(contains_identity(window.snapshot(), first, second), 'choice-packet-identity')
+        tree = window.snapshot()
+        require(contains_identity(tree, first, second), 'choice-packet-identity')
+        verify_opened(tree, version, version == 2)
+        verify_history(tree, (2, 1), (second_at, first_at))
         mark(step)
     return_to(window, 'Back to listing', opener)
     mark(COLD_STEPS[2])

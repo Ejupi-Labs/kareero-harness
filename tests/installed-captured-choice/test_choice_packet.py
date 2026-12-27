@@ -42,12 +42,23 @@ def agent_rows(version):
     return rows if version is None else [*rows, row('1 confirmed fact')]
 
 
-def saved_rows(version=2, latest=True, label=True):
-    rows = [*identity(), row(packet.saved_title(version, latest), 'heading'),
-            row('Open saved version 2', 'push button')]
-    if label:
-        rows.append(row('Selected in Agent · Version 2', 'text'))
-    return [*rows, row('Open saved version 1', 'push button')]
+FIRST_AT = '2026-04-20T08:40:00.123Z'
+SECOND_AT = '2026-04-20T08:44:00.123Z'
+TIMES = (SECOND_AT, FIRST_AT)
+
+
+def saved_rows(version=2, latest=True, selected=2, *, heading=True):
+    rows = identity()
+    if heading:
+        rows.append(row(packet.saved_title(version, latest), 'heading'))
+    for number, date in ((2, 'Latest · ' + SECOND_AT), (1, 'Saved · ' + FIRST_AT)):
+        label = f'Selected in Agent · Version {number}' if selected == number else ''
+        rows.append(row(f'Open saved version {number}', 'push button', focused=number == 2,
+                        description=' '.join(part for part in (date, label) if part)))
+        rows.append(row(date, 'section-text'))
+        if label:
+            rows.append(row(label, 'text'))
+    return rows
 
 
 class ChoicePacketControls(unittest.TestCase):
@@ -77,37 +88,130 @@ class ChoicePacketControls(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(packet.selected(rows, FIRST, SECOND))
 
-    def test_v2_history_marker_must_belong_to_v2_and_survive_opening(self):
-        self.assertTrue(packet.selected_history(saved_rows()))
-        self.assertFalse(packet.selected_history(saved_rows(label=False)))
-        rows = saved_rows(label=False)
-        rows.append(row('Selected in Agent · Version 2', 'text'))
-        self.assertFalse(packet.selected_history(rows))
-        window = Mock()
-        window.wait.side_effect = [saved_rows(), rows]
-        with self.assertRaisesRegex(CheckFailure, '^choice-packet-history$'):
-            packet.open_version(window, 2, (2, 1), selected_version=True)
-        window.click.assert_not_called()
-
-    def test_merged_history_captions_must_agree_and_never_mark_another_row(self):
-        time = '2026-04-20T08:44:00.123Z'
-        merged = row(f'Latest · {time}Selected in Agent · Version 2', 'section-text')
-        rows = saved_rows(label=False)
-        rows.insert(-1, merged)
-        self.assertTrue(packet.selected_history(rows))
-        rows.insert(-1, row('Selected in Agent · Version 2', 'text'))
-        self.assertTrue(packet.selected_history(rows))
-        for index, value in (
-            (0, f'Latest · {time}Selected in Agent · Version 2'),
-            (len(rows), f'Saved · {time}Selected in Agent · Version 1'),
-            (len(rows), f'Saved · {time}Selected in Agent · Version 2'),
-            (-1, f'Latest · {time}Selected in Agent · Version 1'),
-            (-1, f'Latest · {time}Selected in Agent · Version 2 Selected in Agent · Version 1'),
+    def test_history_checks_both_exact_dates_and_unmarked_direct_actions(self):
+        for selected in (None, 1, 2):
+            with self.subTest(selected=selected):
+                packet.verify_history(saved_rows(selected=selected), (2, 1), TIMES, selected_version=selected)
+        rows = saved_rows(selected=None)
+        latest = next(item for item in rows if item['name'] == 'Open saved version 2')
+        latest_pos = next(index for index, item in enumerate(rows) if item is latest)
+        for changed in (
+            {**latest, 'description': 'Latest · ' + FIRST_AT},
+            {**latest, 'description': SECOND_AT},
+            {**latest, 'description': 'Latest · ' + SECOND_AT + ' ' + FIRST_AT},
+            {**latest, 'description': 'Latest · ' + SECOND_AT + ' extra text'},
+            {**latest, 'description': 'Latest · ' + SECOND_AT + ' Latest · ' + FIRST_AT},
         ):
-            with self.subTest(index=index, value=value):
-                changed = rows.copy()
-                changed.insert(index, row(value, 'section-text'))
-                self.assertFalse(packet.selected_history(changed))
+            with self.subTest(description=changed['description']), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+                packet.verify_history([*rows[:latest_pos], changed, *rows[latest_pos + 1:]], (2, 1), TIMES)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_CONTROLS + '$'):
+            packet.verify_history([*rows, dict(latest)], (2, 1), TIMES)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+            packet.verify_history(rows, (2, 1), (SECOND_AT, SECOND_AT))
+
+    def test_merged_history_captions_and_double_native_descriptions_must_agree(self):
+        date = 'Latest · ' + SECOND_AT
+        marker = 'Selected in Agent · Version 2'
+        rows = saved_rows()
+        latest = next(index for index, item in enumerate(rows) if item['name'] == 'Open saved version 2')
+        first = next(index for index, item in enumerate(rows) if item['name'] == 'Open saved version 1')
+        rows[latest]['description'] += f' {date} {SECOND_AT} {marker}'
+        packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+            packet.verify_history([*rows[:latest + 1], row('Unrelated content'), *rows[latest + 1:]],
+                                  (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+            packet.verify_history([*rows[:latest + 1], row(FIRST_AT, 'text'), *rows[latest + 1:]],
+                                  (2, 1), TIMES, selected_version=2)
+        aggregate = row(f'Open saved version 2 {date}{marker}', 'list item')
+        caption = row(date + marker, 'section-text')
+        packet.verify_history([*rows[:latest], aggregate, rows[latest], caption, *rows[latest + 1:]],
+                              (2, 1), TIMES, selected_version=2)
+        for index, carrier in (
+            (0, row(date + marker, 'section-text')),
+            (first, row('Saved · ' + FIRST_AT + 'Selected in Agent · Version 1', 'list item')),
+            (len(rows), row('Saved · ' + FIRST_AT + marker, 'section-text')),
+            (latest + 1, row(date + 'Selected in Agent · Version 1', 'section-text')),
+            (latest + 1, row(date + marker + ' Selected in Agent · Version 1', 'section-text')),
+            (latest + 1, row(date + 'Selected in Agent', 'section-text')),
+            (latest + 1, row(marker, 'text')),
+            (latest, row('Latest · ' + FIRST_AT + marker, 'list item')),
+        ):
+            with self.subTest(index=index, carrier=carrier['name']), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+                packet.verify_history([*rows[:index], carrier, *rows[index:]], (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+            packet.verify_history([*rows[:latest], aggregate, rows[latest], rows[latest + 1], *rows[first:]],
+                                  (2, 1), TIMES, selected_version=2)
+        older = saved_rows(selected=1)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
+            packet.verify_history(older, (2, 1), TIMES, selected_version=2)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
+            packet.verify_history(rows, (2, 1), TIMES)
+        rows[latest]['description'] = date + ' Selected in Agent · Version 1'
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
+            packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
+
+    def test_each_button_requires_its_own_independently_visible_date(self):
+        for selected in (None, 2):
+            for date in ('Latest · ' + SECOND_AT, 'Saved · ' + FIRST_AT):
+                with self.subTest(selected=selected, date=date):
+                    rows = saved_rows(selected=selected)
+                    caption = next(node for node in rows if node['name'] == date)
+                    caption['states'].remove('SHOWING')
+                    packet.verify_history(rows, (2, 1), TIMES, selected_version=selected)
+                    caption['states'].remove('VISIBLE')
+                    with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+                        packet.verify_history(rows, (2, 1), TIMES, selected_version=selected)
+
+    def test_unmarked_list_item_and_marker_carrier_cannot_hide_crossed_or_extra_text(self):
+        rows = saved_rows()
+        earlier = next(index for index, node in enumerate(rows) if node['name'] == 'Open saved version 1')
+        own_date = 'Saved · ' + FIRST_AT
+        own = row(own_date, 'list item', text='Open saved version 1 ' + own_date)
+        packet.verify_history([*rows[:earlier], own, *rows[earlier:]], (2, 1), TIMES, selected_version=2)
+        for crossed in (row('Saved · ' + SECOND_AT, 'list item'),
+                        dict(own, text='Open saved version 1 Saved · ' + SECOND_AT),
+                        dict(own, text='Unexpected wording')):
+            with self.subTest(crossed=crossed), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_DATE + '$'):
+                packet.verify_history([*rows[:earlier], crossed, *rows[earlier:]], (2, 1), TIMES, selected_version=2)
+        marker = next(node for node in rows if node['name'] == 'Selected in Agent · Version 2')
+        marker['text'] = 'Latest · ' + SECOND_AT
+        packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
+        for crossed in ('Latest · ' + FIRST_AT, 'Unrelated wording'):
+            with self.subTest(crossed=crossed), self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_MARKER + '$'):
+                marker['text'] = crossed
+                packet.verify_history(rows, (2, 1), TIMES, selected_version=2)
+
+    def test_opening_requires_exact_focus_and_rechecks_after_one_return(self):
+        before = saved_rows(heading=False)
+        after = saved_rows()
+        window = Mock()
+        window.client.return_value = VIEWPORT
+        window.snapshot.return_value = before
+        def wait(predicate, reason):
+            data = before if reason == packet.HISTORY_CONTROLS else after
+            if not predicate(data):
+                raise CheckFailure(reason)
+            return data
+        window.wait.side_effect = wait
+        packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
+        window.key.assert_called_once_with('Return', packet.HISTORY_CONTROLS)
+        window.key.reset_mock()
+
+        after[:] = saved_rows(selected=1)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
+            packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
+        window.key.assert_called_once_with('Return', packet.HISTORY_CONTROLS)
+        window.key.reset_mock()
+        after[:] = saved_rows(heading=False)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_OPENED + '$'):
+            packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
+        window.key.assert_called_once_with('Return', packet.HISTORY_CONTROLS)
+        window.key.reset_mock()
+        window.snapshot.return_value = saved_rows(selected=None, heading=False)
+        with self.assertRaisesRegex(CheckFailure, '^' + packet.HISTORY_SELECTION + '$'):
+            packet.open_version(window, 2, (2, 1), TIMES, selected_version=2)
+        window.key.assert_not_called()
 
     def test_complete_ordered_documents_allow_no_crossed_or_duplicate_wording(self):
         rows = []
@@ -139,23 +243,25 @@ class ChoicePacketControls(unittest.TestCase):
     def test_revision_requires_the_same_approved_fact_and_sends_only_one_use(self):
         window = Mock()
         window.client.return_value = VIEWPORT
-        current = [*saved_rows(), row(packet.USE, 'push button', focused=True)]
-        window.snapshot.return_value = current
+        original = [row('Open saved version 1', 'push button', description='Latest · ' + FIRST_AT),
+                    row('Latest · ' + FIRST_AT, 'section-text')]
+        current = [*saved_rows(selected=None), row(packet.USE, 'push button', focused=True)]
+        window.snapshot.side_effect = [original, current]
         mark = Mock()
 
         def save(_, __, ___, version, motivation, emit, reviewed, saved):
             self.assertEqual((version, motivation), (2, packet.CURRENT_MOTIVATION))
             emit(reviewed)
             emit(saved)
-            return 'second'
+            return SECOND_AT
 
         with (patch.object(packet, 'form_observation') as form,
               patch.object(packet, 'packet_identity'), patch.object(packet, 'open_version'),
               patch.object(packet, 'read_saved'), patch.object(packet, 'read_form') as values,
               patch.object(packet, 'review_and_save', side_effect=save)):
             form.return_value = nullcontext()
-            result = packet.revise_and_choose(window, FIRST, SECOND, 'first', mark)
-        self.assertEqual(result, 'second')
+            result = packet.revise_and_choose(window, FIRST, SECOND, FIRST_AT, mark)
+        self.assertEqual(result, SECOND_AT)
         self.assertEqual(values.call_args_list, [call(window, packet.MOTIVATION, approved=True),
                          call(window, packet.CURRENT_MOTIVATION, approved=False),
                          call(window, packet.CURRENT_MOTIVATION, approved=True)])
@@ -168,15 +274,19 @@ class ChoicePacketControls(unittest.TestCase):
     def test_packet_use_refuses_stale_focus_without_a_key(self):
         window = Mock()
         window.client.return_value = VIEWPORT
-        window.snapshot.return_value = [*saved_rows(), row(packet.USE, 'push button')]
+        window.snapshot.side_effect = [
+            [row('Open saved version 1', 'push button', description='Latest · ' + FIRST_AT),
+             row('Latest · ' + FIRST_AT, 'section-text')],
+            [*saved_rows(selected=None), row(packet.USE, 'push button')],
+        ]
         mark = Mock()
         with (patch.object(packet, 'form_observation') as form,
               patch.object(packet, 'packet_identity'), patch.object(packet, 'open_version'),
               patch.object(packet, 'read_saved'), patch.object(packet, 'read_form'),
-              patch.object(packet, 'review_and_save', return_value='second'),
+              patch.object(packet, 'review_and_save', return_value=SECOND_AT),
               self.assertRaisesRegex(CheckFailure, '^choice-packet-use$')):
             form.return_value = nullcontext()
-            packet.revise_and_choose(window, FIRST, SECOND, 'first', mark)
+            packet.revise_and_choose(window, FIRST, SECOND, FIRST_AT, mark)
         window.key.assert_not_called()
         self.assertNotIn(call(packet.REVISION_STEPS[-1]), mark.call_args_list)
 
@@ -187,9 +297,9 @@ class ChoicePacketControls(unittest.TestCase):
         with (patch.object(packet, 'packet_identity'), patch.object(packet, 'open_version') as opened,
               patch.object(packet, 'read_saved') as read, patch.object(packet, 'read_headings') as headings,
               patch.object(packet, 'linked_focus') as focused):
-            packet.read_selected(window, FIRST, SECOND, 'second', mark)
-        opened.assert_called_once_with(window, 2, (2, 1), selected_version=True)
-        read.assert_called_once_with(window, FIRST, SECOND, 2, True, packet.CURRENT_MOTIVATION, expected_time='second')
+            packet.read_selected(window, FIRST, SECOND, FIRST_AT, SECOND_AT, mark)
+        opened.assert_called_once_with(window, 2, (2, 1), TIMES, selected_version=2)
+        read.assert_called_once_with(window, FIRST, SECOND, 2, True, packet.CURRENT_MOTIVATION, expected_time=SECOND_AT)
         headings.assert_called_once_with(window, 2, True)
         self.assertEqual(window.click.call_args_list, [call(packet.AGENT_OPENER, 'choice-packet-open'),
                                                        call('Back to agent session', 'choice-packet-return')])
@@ -198,16 +308,16 @@ class ChoicePacketControls(unittest.TestCase):
 
     def test_cold_direct_reads_v2_then_v1_and_does_not_save_or_select(self):
         window = Mock()
-        window.snapshot.return_value = identity()
+        window.snapshot.side_effect = [saved_rows(selected=None), saved_rows(version=1, latest=False, selected=None)]
         mark = Mock()
         with (patch.object(packet, 'packet_identity'), patch.object(packet, 'open_version') as opened,
               patch.object(packet, 'read_saved') as read, patch.object(packet, 'read_headings') as headings,
               patch.object(packet, 'linked_focus') as focused):
-            packet.read_both(window, FIRST, SECOND, 'first', 'second', mark)
-        self.assertEqual(opened.call_args_list, [call(window, 2, (2, 1)), call(window, 1, (2, 1))])
+            packet.read_both(window, FIRST, SECOND, FIRST_AT, SECOND_AT, mark)
+        self.assertEqual(opened.call_args_list, [call(window, 2, (2, 1), TIMES), call(window, 1, (2, 1), TIMES)])
         self.assertEqual(read.call_args_list, [
-            call(window, FIRST, SECOND, 2, True, packet.CURRENT_MOTIVATION, expected_time='second'),
-            call(window, FIRST, SECOND, 1, False, packet.MOTIVATION, expected_time='first')])
+            call(window, FIRST, SECOND, 2, True, packet.CURRENT_MOTIVATION, expected_time=SECOND_AT),
+            call(window, FIRST, SECOND, 1, False, packet.MOTIVATION, expected_time=FIRST_AT)])
         self.assertEqual(headings.call_args_list, [call(window, 2, True), call(window, 1, False)])
         opener = packet.direct_packet_opener(FIRST, SECOND)
         self.assertEqual(window.click.call_args_list,

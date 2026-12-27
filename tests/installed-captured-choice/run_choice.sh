@@ -40,7 +40,7 @@ test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
 
 
-[[ "$revision" == 00ec0fc3917df7422d84be91de58c9f943fdf67d && "$tree" == b5d17da514c830bb2eca6d3a533da2b45f929569 ]]
+[[ "$revision" == 04491aa674ddd83096e080c6714739ccf100fb90 && "$tree" == 27dbb5c7208c83a8e7559e54c555adabc59c29f6 ]]
 bindings=$(/usr/bin/python3 -IBS "$driver/choice_inputs.py")
 read -r driver_sha names <<<"$bindings"
 read -r -a sources <<<"$names"
