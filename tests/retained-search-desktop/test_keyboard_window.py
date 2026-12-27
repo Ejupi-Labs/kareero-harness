@@ -584,6 +584,35 @@ class ForegroundTodayTests(unittest.TestCase):
                     window.activate(self.create, first_today=True)
                 self.assertEqual(driver.keys, ["Tab", "Tab"] if fault == "repeat" else ["Tab"])
 
+    def test_bootstrap_refuses_unqualified_intermediate_focus_after_one_tab(self):
+        for fault in ("heading", "hidden", "disabled", "offscreen", "unrelated", "duplicate"):
+            with self.subTest(fault=fault):
+                driver = Driver(*self.desktop(), complete=False)
+                window = self.window(driver)
+
+                def after_tab():
+                    driver.rows = self.desktop(leaf=min(len(driver.keys), 3))
+                    if len(driver.keys) != 1:
+                        return
+                    focused = driver.rows[4]
+                    if fault == "heading":
+                        focused["role"] = "heading"
+                    elif fault == "hidden":
+                        focused["states"].remove("VISIBLE")
+                    elif fault == "disabled":
+                        focused["states"].remove("SENSITIVE")
+                    elif fault == "offscreen":
+                        focused["rect"] = (101, 10, 40, 20)
+                    elif fault == "unrelated":
+                        focused["name"] = "Browser inbox"
+                    else:
+                        driver.rows[5]["identity"] = focused["identity"]
+
+                driver.after_tab = after_tab
+                with self.assertRaises(JourneyFailure):
+                    window.activate(self.create, first_today=True)
+                self.assertEqual(driver.keys, ["Tab"])
+
     def test_ordinary_first_focus_spends_eligibility(self):
         driver = Driver(*self.desktop(leaf=3), complete=False)
         window = self.window(driver)
