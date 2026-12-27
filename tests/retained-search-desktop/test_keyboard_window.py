@@ -516,8 +516,6 @@ class TransitionEvidenceTests(unittest.TestCase):
         self.assertFalse(accepts_diagnostic("forgotten", "direct-panta-native-change", "opportunities"))
         self.assertFalse(accepts_diagnostic("finalize", "ready-native-change", "agent"))
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ForegroundTodayTests(unittest.TestCase):
@@ -601,3 +599,29 @@ class ForegroundTodayTests(unittest.TestCase):
         with self.assertRaises(JourneyFailure):
             window.activate(self.create, first_today=True)
         self.assertEqual(driver.keys, [])
+
+    def test_expired_first_reach_refuses_without_input(self):
+        from unittest.mock import patch
+
+        driver = Driver(*self.desktop(), complete=False)
+        window = self.window(driver)
+        with patch("keyboard_window.monotonic", side_effect=(0, 6)):
+            with self.assertRaises(JourneyFailure):
+                window.activate(self.create, first_today=True)
+        self.assertEqual(driver.keys, [])
+
+    def test_first_reach_diagnostics_are_cut_bound(self):
+        from journey_protocol import accepts_diagnostic
+
+        for origin in ("opportunities", "agent"):
+            self.assertTrue(accepts_diagnostic("preview", "goal-old-start-document-absent", origin))
+            self.assertFalse(accepts_diagnostic("kept", "goal-old-start-document-absent", origin))
+            self.assertFalse(accepts_diagnostic("preview", "goal-open-document-absent", origin))
+            self.assertFalse(accepts_diagnostic("preview", "goal-new-start-document-absent", origin))
+            for phase in ("kept", "forgotten", "acknowledged"):
+                self.assertTrue(accepts_diagnostic(phase, "goal-open-document-absent", origin))
+        self.assertFalse(accepts_diagnostic("kept", "goal-open-document-absent", "other"))
+
+
+if __name__ == "__main__":
+    unittest.main()
