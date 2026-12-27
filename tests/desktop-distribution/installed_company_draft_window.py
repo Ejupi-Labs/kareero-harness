@@ -94,6 +94,8 @@ NOTE_REFUSALS = (
         'form-inventory', 'membership', 'proof',
         'depth', 'ancestry', 'wrapper-role', 'wrapper-name', 'visibility', 'wrapper-state', 'identity', 'context',
         'group-inventory'))
+    | frozenset(f'company-draft-private-note-save-slot-wrapper-{role}-{name}'
+                for role in ('panel', 'section', 'filler', 'other') for name in ('named', 'unnamed'))
     | frozenset(f'company-draft-private-note-save-slot-state-{phase}-return-{kind}'
                 for phase, kinds in (('before', ('ancestor', 'company', 'note', 'group', 'action')),
                                      ('after', ('ancestor', 'company', 'note', 'group', 'successor')))
@@ -1242,9 +1244,14 @@ def note_save_route(tree, panel, current, text):
         need(not named_groups, 'slot-membership')
         need(False, 'slot-group-inventory')
     parent = owners[-1]
-    need(parent['role'] in NOTE_GROUP_ROLES, 'slot-wrapper-role')
-    # The group's name is evidence from the native name channel, not aggregate text.
-    need(parent.get('observed_name') == NOTE_CONTENT and parent['name'] == NOTE_CONTENT, 'slot-wrapper-name')
+    # Only the name already read from the form's own parent can identify this group.
+    named = parent.get('observed_name') == NOTE_CONTENT and parent['name'] == NOTE_CONTENT
+    role = parent['role']
+    if role not in NOTE_GROUP_ROLES:
+        category = role if role in ('panel', 'section', 'filler') else 'other'
+        match = 'named' if named else 'unnamed'
+        need(False, f'slot-wrapper-{category}-{match}')
+    need(named, 'slot-wrapper-name')
     need(named_groups == [parent], 'slot-group-inventory')
     need(VISIBLE <= parent['states'], 'slot-visibility')
     need(not {'EDITABLE', 'FOCUSABLE', 'FOCUSED', 'DEFUNCT', 'COLLAPSED'} & parent['states'], 'slot-wrapper-state')
