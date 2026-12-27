@@ -38,9 +38,28 @@ struct ClaimedRow<W> {
     launch_claim: LaunchClaim<W>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct VerifiedResult<W> {
+    pub(super) witness: W,
+    pub(super) digest: Hash,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResultRow<W> {
+    generation: Uuid,
+    reservation: AdmissionReservation,
+    legacy: (),
+    publication_completion: Completion<W>,
+    launch_claim: LaunchClaim<W>,
+    verified_result: VerifiedResult<W>,
+}
+
 pub(super) struct Publication<W> {
     pub(super) completion: Completion<W>,
     pub(super) claim: Option<LaunchClaim<W>>,
+    pub(super) result: Option<VerifiedResult<W>>,
 }
 
 fn require(condition: bool) -> Result<()> {
@@ -240,15 +259,83 @@ pub(super) fn claim_launch<W: Clone + Eq + Serialize>(
 ) -> Result<()> {
     let completed = completed_payload(generation, reservation, completion)?;
     validate_claim(reservation, completion, &completed, claim)?;
-    let claimed = serde_json::to_string(&ClaimedRow {
+    let claimed = claimed_payload(generation, reservation, completion, claim)?;
+    replace(tx, generation, reservation, (2, 2), &completed, &claimed)
+}
+
+fn claimed_payload<W: Clone + Serialize>(
+    generation: Uuid,
+    reservation: &AdmissionReservation,
+    completion: &Completion<W>,
+    claim: &LaunchClaim<W>,
+) -> Result<String> {
+    serde_json::to_string(&ClaimedRow {
         generation,
         reservation: reservation.clone(),
         legacy: (),
         publication_completion: completion.clone(),
         launch_claim: claim.clone(),
     })
+    .checked()
+}
+
+#[cfg(test)]
+pub(super) fn claim_digest<W: Clone + Eq + Serialize>(
+    generation: Uuid,
+    reservation: &AdmissionReservation,
+    completion: &Completion<W>,
+    claim: &LaunchClaim<W>,
+) -> Result<Hash> {
+    let completed = completed_payload(generation, reservation, completion)?;
+    validate_claim(reservation, completion, &completed, claim)?;
+    let claimed = claimed_payload(generation, reservation, completion, claim)?;
+    require(claimed.len() <= MAX_RECORD_BYTES)?;
+    Ok(sha256(claimed.as_bytes()))
+}
+
+fn validate_result<W: Eq>(
+    completion: &Completion<W>,
+    claim: &LaunchClaim<W>,
+    result: &VerifiedResult<W>,
+) -> Result<()> {
+    require(
+        valid_hash(&result.digest)
+            && result.witness != completion.witness
+            && result.witness != completion.snapshot
+            && result.witness != claim.witness,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn publish_result<W: Clone + Eq + Serialize>(
+    tx: &Transaction<'_>,
+    generation: Uuid,
+    reservation: &AdmissionReservation,
+    completion: &Completion<W>,
+    claim: &LaunchClaim<W>,
+    result: &VerifiedResult<W>,
+) -> Result<()> {
+    let completed = completed_payload(generation, reservation, completion)?;
+    validate_claim(reservation, completion, &completed, claim)?;
+    validate_result(completion, claim, result)?;
+    let predecessor = claimed_payload(generation, reservation, completion, claim)?;
+    let final_payload = serde_json::to_string(&ResultRow {
+        generation,
+        reservation: reservation.clone(),
+        legacy: (),
+        publication_completion: completion.clone(),
+        launch_claim: claim.clone(),
+        verified_result: result.clone(),
+    })
     .checked()?;
-    replace(tx, generation, reservation, (2, 2), &completed, &claimed)
+    replace(
+        tx,
+        generation,
+        reservation,
+        (2, 2),
+        &predecessor,
+        &final_payload,
+    )
 }
 
 #[cfg(test)]
@@ -297,24 +384,43 @@ pub(super) fn read_publication<W: Clone + Eq + Serialize + serde::de::Deserializ
         return Ok(Some(Publication {
             completion: record.publication_completion,
             claim: None,
+            result: None,
         }));
     }
-    let record: ClaimedRow<W> = serde_json::from_str(&payload).checked()?;
-    require(
-        record.generation == generation
-            && record.reservation == *reservation
-            && serde_json::to_string(&record).checked()? == payload,
-    )?;
-    let completed = completed_payload(generation, reservation, &record.publication_completion)?;
+    let (row, result) = if let Ok(record) = serde_json::from_str::<ClaimedRow<W>>(&payload) {
+        require(serde_json::to_string(&record).checked()? == payload)?;
+        (record, None)
+    } else {
+        let record: ResultRow<W> = serde_json::from_str(&payload).checked()?;
+        require(serde_json::to_string(&record).checked()? == payload)?;
+        validate_result(
+            &record.publication_completion,
+            &record.launch_claim,
+            &record.verified_result,
+        )?;
+        (
+            ClaimedRow {
+                generation: record.generation,
+                reservation: record.reservation,
+                legacy: (),
+                publication_completion: record.publication_completion,
+                launch_claim: record.launch_claim,
+            },
+            Some(record.verified_result),
+        )
+    };
+    require(row.generation == generation && row.reservation == *reservation)?;
+    let completed = completed_payload(generation, reservation, &row.publication_completion)?;
     validate_claim(
         reservation,
-        &record.publication_completion,
+        &row.publication_completion,
         &completed,
-        &record.launch_claim,
+        &row.launch_claim,
     )?;
     Ok(Some(Publication {
-        completion: record.publication_completion,
-        claim: Some(record.launch_claim),
+        completion: row.publication_completion,
+        claim: Some(row.launch_claim),
+        result,
     }))
 }
 
@@ -322,20 +428,44 @@ pub(super) fn recorded_reservation(
     db: &Connection,
     operation: &str,
 ) -> Result<AdmissionReservation> {
-    let payload: String = db
+    let (payload, digest, file_version, attempt): (String, String, String, String) = db
         .query_row(
-            "SELECT payload FROM inspection_reservations WHERE ordinal=1 AND phase=2
+            "SELECT payload,digest,file_version,attempt
+         FROM inspection_reservations WHERE ordinal=1 AND phase=2
          AND operation=?1 AND length(CAST(payload AS BLOB))<=?2",
             params![operation, i64::try_from(MAX_RECORD_BYTES).checked()?],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .checked()?;
     if let Ok(value) = serde_json::from_str::<CompletedRow<serde_json::Value>>(&payload) {
         return Ok(value.reservation);
     }
     // This preliminary read can extract only the admitted reservation.
-    // The following typed read validates the entire canonical row and both witnesses.
-    let value: ClaimedRow<serde_json::Value> = serde_json::from_str(&payload).checked()?;
+    // The following typed read validates the entire canonical row and its witnesses.
+    let value = if let Ok(value) = serde_json::from_str::<ClaimedRow<serde_json::Value>>(&payload) {
+        value
+    } else {
+        let value: ResultRow<serde_json::Value> = serde_json::from_str(&payload).checked()?;
+        validate_result(
+            &value.publication_completion,
+            &value.launch_claim,
+            &value.verified_result,
+        )?;
+        anchored(db, value.generation, operation)?;
+        require(
+            value.reservation.request.operation_id == operation
+                && value.reservation.request.binding.file_version_id == file_version
+                && value.reservation.attempt_id == attempt
+                && sha256(payload.as_bytes()) == digest,
+        )?;
+        ClaimedRow {
+            generation: value.generation,
+            reservation: value.reservation,
+            legacy: (),
+            publication_completion: value.publication_completion,
+            launch_claim: value.launch_claim,
+        }
+    };
     let (prefix, _) = payload
         .rsplit_once(",\"launchClaim\":")
         .ok_or(CustodyUnavailable)?;
