@@ -15,3 +15,9 @@ pub(crate) mod controlled_render;
 
 #[cfg(all(test, target_os = "linux"))]
 mod installed_toolchain_tests;
+
+#[cfg(all(
+    target_os = "linux",
+    any(test, all(target_arch = "aarch64", feature = "cv-inspection-workspace"))
+))]
+pub(crate) mod installed_toolchain;

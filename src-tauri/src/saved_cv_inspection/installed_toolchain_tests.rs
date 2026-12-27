@@ -2,9 +2,7 @@ use super::installed_toolchain::{Component, Roles, Selection};
 use crate::saved_cv_inspection::contract::sha256;
 use std::{
     fs::{self, File, Permissions},
-    os::unix::{
-        fs::{PermissionsExt, symlink},
-    },
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
 };
 
@@ -22,7 +20,7 @@ fn manifest<'a>(digest: &'a str) -> Vec<Component<'a>> {
             "tools/page-runs", "tools/decoder-library", "tools/regular-font", "tools/bold-font",
         ])
         .map(|(role, path)| Component {
-            role, package: "synthetic-1.aarch64", path, size: 19, digest,
+            role, package: "synthetic-1.aarch64", path, size: 19, mode: 0o755, digest,
         })
         .collect()
 }
