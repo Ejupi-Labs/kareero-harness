@@ -30,7 +30,7 @@ const RESPONSE_COMMANDS: [&str; 4] = [
 ];
 
 const COMPANY_CAPABILITY: &str = "followed-companies-linux";
-const COMPANY_PERMISSIONS: [(&str, &[&str]); 9] = [
+const COMPANY_PERMISSIONS: [(&str, &[&str]); 10] = [
     (
         "allow-open-saved-company",
         &[
