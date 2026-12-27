@@ -1,7 +1,10 @@
 """Controls for the exact installed company priorities observation."""
 
+import sys
 import unittest
 from contextlib import nullcontext
+from itertools import chain, repeat
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import installed_company_priorities_window as journey
@@ -15,6 +18,126 @@ def row(path, role, name='', *, identity=None, text='', states=None, selected=No
 def facts(path, rows):
     return [row((*path, index), 'description term' if index % 2 == 0 else 'description value', name)
             for index, name in enumerate(value for pair in rows for value in pair)]
+
+
+class FirstWordingHandoff(unittest.TestCase):
+    def setUp(self):
+        self.app = Mock()
+        self.driver = journey.KeyboardJourney(self.app)
+        self.focus = journey.WINDOW_FOCUS
+        self.ready = journey.draft.ENABLED | {'SHOWING'}
+        panel_path = (0, 0, 0)
+        self.panel = row(panel_path, 'landmark', journey.PRIORITIES)
+        panel_heading = row((*panel_path, 0), 'heading', journey.PRIORITIES)
+        self.driver.anchor = (journey._binding(self.panel), journey._binding(panel_heading))
+        self.base = [
+            row((0,), 'application'), row((0, 0), 'frame'), self.panel, panel_heading,
+            row((*panel_path, 1), 'paragraph', journey.draft.GOAL),
+            row((*panel_path, 2), 'paragraph', journey.draft.company_heading(journey.draft.ORIGINAL)),
+            row((*panel_path, 3), 'paragraph', journey.ORIGINAL_URL),
+            row((*panel_path, 4), 'paragraph', 'Saved on this device · 2026-03-04 10:00 UTC'),
+        ]
+        section = (*panel_path, 5)
+        self.current = [*self.base, row(section, 'section'), row((*section, 0), 'heading', journey.CURRENT)]
+        self.opener = row((*section, 1), 'push button', 'Set priorities', states=self.ready | self.focus)
+        self.current.append(self.opener)
+        self.form = row(section, 'form', 'Set priorities')
+        self.heading = row((*section, 0), 'heading', 'Set priorities',
+                           states={'VISIBLE', 'SHOWING'} | self.focus)
+        self.group = row((*section, 1), 'panel', 'Priority 1')
+        self.field = row((*section, 1, 0), 'entry', 'Priority 1 wording',
+                         states=self.ready | {'EDITABLE', 'FOCUSABLE'})
+        self.editor = [*self.base, self.form, self.heading, self.group]
+        self.arrived = [*self.editor, self.field]
+        self.focused = [*self.base, self.form,
+                        dict(self.heading, states=self.heading['states'] - {'FOCUSED'}),
+                        self.group, dict(self.field, states=self.field['states'] | self.focus)]
+
+    def exercise(self, frames, *, suffix=None, values=('', journey.GENERAL), failed_input=False,
+                 expected_reads=None, tabs=0, typed=0):
+        stream = chain(frames, repeat(frames[-1]))
+        ticks = [0.0]
+        events = []
+
+        def snapshot(_):
+            events.append('observe')
+            return next(stream)
+
+        def key(value):
+            events.append(value)
+
+        def advance(seconds):
+            ticks[0] += seconds
+
+        self.app.key.side_effect = key
+        raw = Mock(side_effect=chain(values, repeat(values[-1])))
+        command = Mock(side_effect=journey.CheckFailure('private input detail') if failed_input else None)
+        desktop = SimpleNamespace(input_command=command)
+        expected = 'company-priorities-priority-criteria-reviewed-first-wording-' + (suffix or '')
+        refusal = self.assertRaisesRegex(journey.CheckFailure, '^' + expected + '$') if suffix else nullcontext()
+        with (patch.dict(sys.modules, installed_applicant_window=desktop),
+              patch.object(journey.draft, 'snapshot', side_effect=snapshot),
+              patch.object(journey.draft, 'keyboard'),
+              patch.object(journey.draft, 'raw_note_value', raw),
+              patch.object(journey.time, 'monotonic', side_effect=lambda: ticks[0]),
+              patch.object(journey.time, 'sleep', side_effect=advance),
+              refusal):
+            self.driver.fill_first_wording(self.opener, journey.GENERAL)
+
+        self.assertEqual(self.app.key.call_args_list, [call('Tab')] * tabs)
+        if expected_reads is not None:
+            self.assertEqual(events.count('observe'), expected_reads)
+        self.assertEqual(command.call_count, typed)
+        if typed:
+            self.assertEqual(command.call_args.args,
+                             ('xdotool', 'type', '--clearmodifiers', journey.GENERAL))
+            self.assertTrue(all(call.args[1] == self.field['identity'] for call in raw.call_args_list))
+
+    def test_exact_old_view_and_heading_only_frames_wait_passively_before_the_one_tab(self):
+        self.exercise([self.current, self.editor, self.arrived, self.focused, self.focused],
+                      expected_reads=5, tabs=1, typed=1)
+
+    def test_direct_editor_arrival_starts_from_the_heading_and_types_only_once(self):
+        self.exercise([self.arrived, self.focused, self.focused],
+                      expected_reads=3, tabs=1, typed=1)
+
+    def test_unavailable_handoff_times_out_without_input(self):
+        for frame, refusal in ((self.current, 'old-view'), (self.editor, 'target')):
+            with self.subTest(refusal=refusal):
+                self.exercise([frame], suffix=refusal)
+
+    def test_crossed_ambiguous_or_regressed_frames_fail_before_keyboard_input(self):
+        competing = row((*self.group['path'], 1), 'entry', 'Unexpected wording', states=self.field['states'])
+        duplicate = dict(self.field, path=(*self.group['path'], 1), identity=object())
+        replaced_panel = [dict(item, identity=object()) if item is self.panel else item for item in self.arrived]
+        old_replaced = [*self.current[:-1], dict(self.opener, identity=object())]
+        owner_conflict = [*self.arrived, row((0, 1), 'push button', 'Other focus', states=self.ready | self.focus)]
+        for frames, refusal in (
+            ([old_replaced], 'old-view'), ([replaced_panel], 'editor'),
+            ([self.arrived + self.current[-2:]], 'editor'), ([self.editor, self.current], 'old-view'),
+            ([self.editor + [competing]], 'target'), ([self.arrived + [duplicate]], 'target'),
+            ([self.focused], 'focus'), ([owner_conflict], 'focus'),
+        ):
+            with self.subTest(refusal=refusal, observations=len(frames)):
+                self.exercise(frames, suffix=refusal, expected_reads=len(frames))
+
+    def test_bound_wording_refuses_changes_before_or_after_the_single_input(self):
+        replaced = [*self.focused[:-1], dict(self.focused[-1], identity=object())]
+        readonly = [*self.focused[:-1], dict(self.focused[-1], states=self.focused[-1]['states'] - {'EDITABLE'})]
+        unrelated = [*self.focused[:-1], dict(self.focused[-1], states=self.field['states']),
+                     row((0, 1), 'push button', 'Other focus', states=self.ready | self.focus)]
+        for frames, refusal, values, failed_input, typed in (
+            ([self.arrived, replaced], 'target', ('',), False, 0),
+            ([self.arrived, readonly], 'editable', ('',), False, 0),
+            ([self.arrived, unrelated], 'focus', ('',), False, 0),
+            ([self.arrived, self.focused], 'value', ('Already written',), False, 0),
+            ([self.arrived, self.focused], 'input', ('',), True, 1),
+            ([self.arrived, self.focused, replaced], 'readback', ('',), False, 1),
+        ):
+            with self.subTest(refusal=refusal):
+                self.app.reset_mock()
+                self.exercise(frames, suffix=refusal, values=values, failed_input=failed_input,
+                              expected_reads=len(frames), tabs=1, typed=typed)
 
 
 class InstalledCompanyPrioritiesControls(unittest.TestCase):
@@ -200,6 +323,7 @@ class InstalledCompanyPrioritiesControls(unittest.TestCase):
 
                 driver.press.side_effect = action
                 driver.fill.side_effect = lambda _section, name, *_a, **_kw: action(name)
+                driver.fill_first_wording.side_effect = lambda _opener, _text: action('Priority 1 wording')
                 driver.choose.side_effect = action
                 driver.see.side_effect = action
 

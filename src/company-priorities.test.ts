@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createEditor } from './company-priorities/editor';
 import { mountCompanyPriorities, type CompanyPrioritiesPort, type PriorityView, type Assessment, type JudgmentView, type Passage, type PriorityOutcome } from './company-priorities';
 
 const goalTitle = 'Rail systems';
@@ -787,4 +788,19 @@ it('keeps evidence labels and the source hint associated with their own fields',
   const hint = document.getElementById(source.getAttribute('aria-describedby')!);
   expect(hint?.textContent).toBe('Use up to 80 characters.');
   expect(api.review).not.toHaveBeenCalled();
+});
+
+it('keeps form and field associations distinct across simultaneous editors', () => {
+  const hooks = { review: vi.fn(), cancel: vi.fn(), invalid: vi.fn() };
+  const first = createEditor(document, { kind: 'criteria', criteria: [] }, null, hooks);
+  const second = createEditor(document, { kind: 'criteria', criteria: [] }, null, hooks);
+  host.append(first.element, second.element);
+  const firstInput = first.element.querySelector<HTMLInputElement>('input')!;
+  const secondInput = second.element.querySelector<HTMLInputElement>('input')!;
+  expect(first.heading.id).not.toBe(second.heading.id);
+  expect(first.element.getAttribute('aria-labelledby')).toBe(first.heading.id);
+  expect(second.element.getAttribute('aria-labelledby')).toBe(second.heading.id);
+  expect(firstInput.id).not.toBe(secondInput.id);
+  expect(firstInput.labels?.[0]?.control).toBe(firstInput);
+  expect(secondInput.labels?.[0]?.control).toBe(secondInput);
 });
