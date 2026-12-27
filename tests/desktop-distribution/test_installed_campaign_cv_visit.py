@@ -198,7 +198,9 @@ class VisitControls(unittest.TestCase):
                             progress.phases = list(progress.expected[:length])
                             progress.reason = reason
                             report = visit.result(pins, progress, passed=False)
-                            accepted = mode == 'word-copy' and length == 1 and phase != 'close' and guard != 'native-value'
+                            reachable = phase != 'acquisition' or guard in ('principal', 'inventory')
+                            accepted = (mode == 'word-copy' and length == 1 and phase != 'close'
+                                        and guard != 'native-value' and reachable)
                             self.assertEqual(report['reason'], reason if accepted else 'receipt')
                             if accepted:
                                 visit.validate_result(report, pins, 1)
@@ -208,7 +210,8 @@ class VisitControls(unittest.TestCase):
 
     def test_word_window_guard_is_attributed_to_the_failing_session_phase(self):
         for word_inputs in (False, True):
-            for phase, guard in (('acquisition', 'principal'), ('today', 'foreground'),
+            for phase, guard in (('acquisition', 'principal'), ('acquisition', 'inventory'),
+                                 ('acquisition', 'foreground'), ('today', 'foreground'),
                                  ('inputs', 'changed'), ('inputs', None), ('close', 'geometry')):
                 with self.subTest(word_inputs=word_inputs, phase=phase, guard=guard):
                     desktop, app, action = MagicMock(), Mock(), Mock()
@@ -218,7 +221,9 @@ class VisitControls(unittest.TestCase):
                     operation = {'acquisition': launch, 'today': app.ready_ordinary,
                                  'inputs': action, 'close': app.close}[phase]
                     operation.side_effect = visit.windows.WindowFailure('window-identity', identity_guard=guard)
-                    expected = (f'word-copy-window-{phase}-{guard}' if word_inputs and guard and phase != 'close'
+                    reachable = phase != 'acquisition' or guard in ('principal', 'inventory')
+                    expected = (f'word-copy-window-{phase}-{guard}'
+                                if word_inputs and guard and phase != 'close' and reachable
                                 else 'window-identity')
                     with patch.object(visit.windows, 'Desktop', return_value=desktop), \
                             self.assertRaisesRegex(visit.windows.WindowFailure, f'^{expected}$'):
