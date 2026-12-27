@@ -412,6 +412,50 @@ class TransitionEvidenceTests(unittest.TestCase):
                     self.assertEqual(observe.call_count, 1)
             self.assertEqual(driver.keys, [])
 
+    def test_confirmation_does_not_replace_a_frame_lost_during_the_original_terms_check(self):
+        from unittest.mock import Mock, patch
+        from installed_journey import _keep
+        from journey_protocol import NativeReadFailure
+
+        driver = Driver(
+            row((0,), "button", "Search with Panta", focused=True),
+            row((1,), "heading", "Review your Panta request"),
+            row((2,), "paragraph", text="Synthetic search workshop · Panta"),
+            row((3, 0), "term", text="Role terms"),
+            row((3, 1), "definition", text="synthetic engineer"),
+        )
+        valid = driver.snapshot()
+        arm = Mock()
+        window = KeyboardWindow(driver, arm)
+        with patch.object(driver, "snapshot", side_effect=[
+            valid, valid, valid, NativeReadFailure("native-change"), valid,
+        ]) as observe:
+            with self.assertRaisesRegex(JourneyFailure, "^review-terms-native-change$"):
+                _keep(window)
+            self.assertEqual(observe.call_count, 4)
+        arm.assert_not_called()
+        self.assertEqual(driver.keys, [])
+
+    def test_repeated_passive_changes_finish_at_the_original_deadline(self):
+        from unittest.mock import patch
+        from journey_protocol import NativeReadFailure
+
+        driver = Driver(row((0,), "button", "Create a goal", focused=True))
+        window = KeyboardWindow(driver, lambda: self.fail("unexpected confirmation"), observation_timeout=2)
+        clock = [0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with patch("keyboard_window.monotonic", side_effect=lambda: clock[0]), \
+                patch("keyboard_window.sleep", side_effect=advance), patch("keyboard_window._POLL_INTERVAL", 1), \
+                patch.object(driver, "snapshot", side_effect=NativeReadFailure("native-change")) as sample:
+            with self.assertRaisesRegex(JourneyFailure, "^native-change$"):
+                window.observe(Target("button", "Create a goal"))
+        self.assertEqual(clock[0], 2)
+        self.assertEqual(sample.call_count, 2)
+        self.assertEqual(driver.keys, [])
+
     def test_passive_read_never_accepts_a_late_complete_frame_or_retries_a_label_failure(self):
         from unittest.mock import patch
         from journey_protocol import NativeReadFailure
