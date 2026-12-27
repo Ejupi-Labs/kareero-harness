@@ -14,6 +14,10 @@ on:
         description: Build the ARM64 saved-page test executable for offline verification
         type: boolean
         default: false
+      build_installed_word_verifier:
+        description: Build the ARM64 verifier for offline installed Word publication
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -50,6 +54,10 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+      - name: Check both offline verifier build contracts
+        run: |
+          cd tests/linux-saved-cv
+          python3 -B -m unittest -v test_hosted_saved_page test_hosted_installed_word
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
       - name: Check installed Linux browser registrations with the built receiver
         env:
@@ -191,6 +199,63 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+
+  installed-word-verifier-arm64:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/view-the-original-saved-word-pages' &&
+      github.run_attempt == 1 && inputs.build_installed_word_verifier == true &&
+      inputs.build_saved_page_verifier == false
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_INCREMENTAL: 'false'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the installed Word verification boundaries
+        run: python3 -B -m unittest discover -s tests/linux-saved-cv -p test_hosted_installed_word.py -v
+      - name: Verify the event source and reserve a fresh build directory
+        run: python3 -B tests/linux-saved-cv/hosted_installed_word.py preflight
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal
+      - run: npm ci
+      - run: npm run build
+      - name: Compile only the native library tests
+        run: |
+          work="$RUNNER_TEMP/installed-word-verifier-build"
+          export CARGO_TARGET_DIR="$work/target"
+          test ! -e "$CARGO_TARGET_DIR"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-default-features --no-deps --format-version 1 > "$work/metadata.json"
+          cargo test --manifest-path src-tauri/Cargo.toml --package kareero --lib --locked --no-default-features --no-run --message-format json > "$work/cargo.jsonl"
+      - name: Stage the test executable after listing the five exact actors
+        run: python3 -B tests/linux-saved-cv/hosted_installed_word.py stage
+      - name: Recheck source, executable and manifest digests before upload
+        run: python3 -B tests/linux-saved-cv/hosted_installed_word.py verify
+      - name: Upload the uninstalled Word verifier and its inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installed-word-verifier-arm64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/installed-word-verifier-artifact/kareero-installed-word-verifier
+            ${{ runner.temp }}/installed-word-verifier-artifact/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   ordinary-saved-pages-arm64:
     if: >-
