@@ -48,8 +48,16 @@ function date(value: unknown): value is string {
 }
 
 function argumentUrl(value: unknown): boolean {
-  if (!line(value, 2048) || !officialPageUrl(value) || !value.startsWith('https://') || /[?#\\]/u.test(value)) return false;
-  const hostname = new URL(value).hostname.replace(/\.$/u, '');
+  if (!line(value, 2048) || !value.startsWith('https://') || /[ ?#\\]/u.test(value) ||
+    value.slice(8).split('/', 1)[0].includes('@')) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) return false;
+  const hostname = parsed.hostname.replace(/\.+$/u, '');
   if (hostname.startsWith('[')) {
     return /^\[[23][0-9a-f]{3}:/u.test(hostname) &&
       !/^\[(2001:(?:[0-9a-f]{0,2}:|1[0-9a-f]{2}:|db8:)|2002:|3fff:)/u.test(hostname);
@@ -58,7 +66,7 @@ function argumentUrl(value: unknown): boolean {
     const [a, b, c] = hostname.split('.').map(Number);
     return !(
       [0, 10, 127].includes(a) || a >= 224 || a === 100 && b >= 64 && b <= 127 ||
-      a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && (b === 168 || b === 0 && (c === 0 || c === 2)) ||
+      a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && (b === 168 || b === 0) ||
       a === 198 && (b === 18 || b === 19 || b === 51 && c === 100) || a === 203 && b === 0 && c === 113
     );
   }
