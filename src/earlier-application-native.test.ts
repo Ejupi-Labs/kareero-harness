@@ -56,9 +56,18 @@ it.each([
   expect(await port.readEarlierApplication!(activeHistory, view)).toEqual(valid ? accepted(activeHistory, time) : unavailable);
 });
 
+it('preserves all four hundred Unicode scalars of an original title', async () => {
+  const full = { ...accepted(activeHistory), title: '\u{10400}'.repeat(400) };
+  const invoke = vi.fn<Invoke>().mockResolvedValueOnce(shelf()).mockResolvedValueOnce(full);
+  const port = createEmployerExclusionOption(invoke).forGoal(goal());
+  const view = new AbortController().signal;
+  await port.readShelf(null, view);
+  expect(await port.readEarlierApplication!(activeHistory, view)).toEqual(full);
+});
+
 it.each([
   { ...accepted(activeHistory), extra: 'private' }, { ...accepted(activeHistory), history: closedHistory },
-  { ...accepted(activeHistory), title: 'x'.repeat(257) }, { ...accepted(activeHistory), title: ' role' },
+  { ...accepted(activeHistory), title: 'x'.repeat(401) }, { ...accepted(activeHistory), title: ' role' },
   { ...accepted(activeHistory), title: 'role\nprivate' }, { ...accepted(activeHistory), acceptedAt: null },
   { status: 'unavailable', extra: 'private' }, null, [],
 ])('withholds malformed or crossed read replies %#', async reply => {
