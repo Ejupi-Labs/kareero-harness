@@ -986,8 +986,13 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None, inspe
     raise CheckFailure('company-draft-' + deadline_fault)
 
 
-def press(app, heading, label, *, visit=None, surface=None):
-    focus(app, heading, label, visit=visit, surface=surface)
+def press(app, heading, label, *, visit=None, surface=None, inspect_tree=None, before_return=None):
+    if inspect_tree is None:
+        focus(app, heading, label, visit=visit, surface=surface)
+    else:
+        focus(app, heading, label, visit=visit, surface=surface, inspect_tree=inspect_tree)
+    if before_return is not None:
+        before_return()
     app.key('Return')
 
 
@@ -1101,7 +1106,7 @@ def await_destination(app, heading, *, visit, surface, deadline=None, opener=Non
     raise CheckFailure('company-draft-' + stage)
 
 
-def open_company(app, domain, *, visit=None, opener=None):
+def open_company(app, domain, *, visit=None, opener=None, mark=None):
     heading = company_heading(domain)
     def selected_label(tree):
         shelf = scope(tree, 'Followed companies', 'company')
@@ -1116,6 +1121,8 @@ def open_company(app, domain, *, visit=None, opener=None):
                 found[candidate] = rows[0]['name']
         return found.get(domain) if len(found) == 2 else None
 
+    if mark is not None:
+        mark('namesakes')
     shelf_surface = 'followed-companies' if visit else None
     deadline = time.monotonic() + 15
     shelf_anchor = await_destination(app, SHELF_HEADING, visit=visit, surface='followed-companies',
@@ -1126,7 +1133,11 @@ def open_company(app, domain, *, visit=None, opener=None):
          and present(scope(tree, SHELF_HEADING, 'company'), SHELF_READY), 'company')
     label = selected_label(tree)
     need(label is not None and time.monotonic() < deadline, 'company')
+    if mark is not None:
+        mark('original-select')
     press(app, 'Followed companies', label, visit=visit, surface=shelf_surface)
+    if mark is not None:
+        mark('company-source')
     deadline = time.monotonic() + 15
     anchor = await_destination(app, heading, visit=visit, surface='company-detail', deadline=deadline)
     tree = snapshot(app, visit=visit, surface='company-detail' if visit else None)
@@ -1138,15 +1149,27 @@ def open_company(app, domain, *, visit=None, opener=None):
     return heading
 
 
-def open_goal(app, *, visit):
-    press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
+def open_goal(app, *, visit, mark=None):
+    if mark is None:
+        press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
+    else:
+        mark('document')
+        press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today',
+              inspect_tree=lambda _tree: mark('open-goal'))
+        mark('goal-heading')
     await_destination(app, GOAL, visit=visit, surface='goal-detail')
+    if mark is not None:
+        mark('followed-companies-focus')
     control, tree = focus(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
     original = named_region(tree, GOAL, 'goal')
     opener = (original.get('identity'), control.get('identity'))
     need(all(item is not None for item in opener) and opener[0] != opener[1], 'goal')
+    if mark is not None:
+        mark('followed-companies-activate')
     app.key('Return')
-    return open_company(app, ORIGINAL, visit=visit, opener=opener)
+    if mark is None:
+        return open_company(app, ORIGINAL, visit=visit, opener=opener)
+    return open_company(app, ORIGINAL, visit=visit, opener=opener, mark=mark)
 
 
 def note_step(step, action):

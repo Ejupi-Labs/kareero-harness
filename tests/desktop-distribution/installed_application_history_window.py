@@ -17,7 +17,8 @@ PRIVACY = 'Private on this device. Recording an outcome sends nothing to the com
 EVENTS = ('Application · Date unknown', 'Interview · Date unknown')
 CHECKBOX = ('check box',)
 ORIGINAL_EMPTY = 'original-draft-empty'
-WRITE_STEPS = ('report-company-opened', 'newer-draft-empty', ORIGINAL_EMPTY,
+REPORT_COMPANY = 'report-company-opened'
+WRITE_STEPS = (REPORT_COMPANY, 'newer-draft-empty', ORIGINAL_EMPTY,
                'application-reviewed', 'application-recorded', 'interview-reviewed', 'interview-recorded',
                'reported-draft-restored')
 READ_STEPS = ('original-report-reopened', 'newer-draft-still-empty')
@@ -25,7 +26,14 @@ ORIGINAL_OPEN_REFUSALS = frozenset('application-history-' + ORIGINAL_EMPTY + '-'
                                    for edge in ('bind', 'focus', 'activate', 'read', 'read-acquisition',
                                                 'read-panel', 'read-revision', 'read-report', 'read-focus',
                                                 'read-visibility', 'read-stability'))
-REASONS = {'application-history-' + step for step in WRITE_STEPS + READ_STEPS} | ORIGINAL_OPEN_REFUSALS
+COMPANY_OPEN_EDGES = (
+    'document', 'open-goal', 'goal-heading', 'followed-companies-focus', 'followed-companies-activate',
+    'namesakes', 'original-select', 'company-source', 'private-reason', 'saved-drafts-focus', 'saved-drafts-activate',
+)
+COMPANY_OPEN_REFUSALS = frozenset('application-history-' + REPORT_COMPANY + '-' + edge
+                                  for edge in COMPANY_OPEN_EDGES)
+REASONS = ({'application-history-' + step for step in WRITE_STEPS + READ_STEPS}
+           | ORIGINAL_OPEN_REFUSALS | COMPANY_OPEN_REFUSALS)
 
 
 @contextmanager
@@ -33,7 +41,8 @@ def stage(step, observe):
     try:
         yield
     except CheckFailure as failed:
-        if step == ORIGINAL_EMPTY and failed.reason in ORIGINAL_OPEN_REFUSALS:
+        if (step == ORIGINAL_EMPTY and failed.reason in ORIGINAL_OPEN_REFUSALS
+                or step == REPORT_COMPANY and failed.reason in COMPANY_OPEN_REFUSALS):
             raise
         raise CheckFailure('application-history-' + step) from None
     observe(step)
@@ -273,12 +282,30 @@ class Report:
         draft.wait(self.app, returned, 'history')
 
 
-def write_history(app, documents, observe):
-    with stage(WRITE_STEPS[0], observe):
-        draft.validate_documents(documents)
-        company = draft.open_goal(app, visit='reader')
+def open_report_company(app):
+    edge = 'document'
+
+    def mark(next_edge):
+        nonlocal edge
+        if next_edge not in COMPANY_OPEN_EDGES:
+            raise CheckFailure('application-history-' + REPORT_COMPANY)
+        edge = next_edge
+
+    try:
+        company = draft.open_goal(app, visit='reader', mark=mark)
+        mark('private-reason')
         draft.evidence(app, company, 'company', draft.REASON, visit='reader', surface='private-reason')
-        draft.press(app, company, 'Saved drafts')
+        mark('saved-drafts-focus')
+        draft.press(app, company, 'Saved drafts', before_return=lambda: mark('saved-drafts-activate'))
+    except CheckFailure:
+        raise CheckFailure('application-history-' + REPORT_COMPANY + '-' + edge) from None
+    return company
+
+
+def write_history(app, documents, observe):
+    with stage(REPORT_COMPANY, observe):
+        draft.validate_documents(documents)
+        company = open_report_company(app)
     with draft.exact_inventory(app):
         with stage(WRITE_STEPS[1], observe):
             newer = Report(app, company, documents, 2)

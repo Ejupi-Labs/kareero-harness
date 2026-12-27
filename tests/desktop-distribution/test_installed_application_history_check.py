@@ -85,6 +85,33 @@ class ApplicationHistoryCheck(TestCase):
                           dict(outcome="PASS"), dict(viewports=views[:-1]), dict(reason="application-history-later")):
                 self.assertIsNone(applicant.valid_receipt(dict(failure, **delta), ROUTE, PINS, 0))
 
+    def test_company_open_substages_bind_only_the_first_history_window(self):
+        accepted_edges = (
+            'document', 'open-goal', 'goal-heading', 'followed-companies-focus',
+            'followed-companies-activate', 'namesakes', 'original-select', 'company-source',
+            'private-reason', 'saved-drafts-focus', 'saved-drafts-activate',
+        )
+        step = 'report-company-opened'
+        prefix = list(ALL[:ALL.index(step)])
+        for name in (*accepted_edges, 'retry', 'company-source-private'):
+            with self.subTest(name=name):
+                reason = 'application-history-' + step + '-' + name
+                failure = dict(envelope(), observations=prefix, outcome='FAIL', reason=reason,
+                               evidence=ORIGINALS, viewports=[VIEW] * 3)
+                accepted = failure if name in accepted_edges else None
+                self.assertEqual(applicant.valid_receipt(failure, ROUTE, PINS, 0), accepted)
+                for delta in (
+                    dict(observations=prefix[:-1]),
+                    dict(observations=prefix + [step]),
+                    dict(observations=list(ALL[:ALL.index(REOPEN[0])]), evidence=SAVED, viewports=[VIEW] * 4),
+                    dict(viewports=[VIEW] * 2),
+                    dict(evidence={key: value for key, value in ORIGINALS.items() if key != 'drafts'}),
+                    dict(evidence=SAVED), dict(outcome='PASS'),
+                ):
+                    self.assertIsNone(applicant.valid_receipt(dict(failure, **delta), ROUTE, PINS, 0))
+                self.assertNotIn(reason, applicant.reasons('company-draft'))
+                self.assertNotIn(reason, applicant.reasons('company-priorities'))
+
     def test_original_empty_substages_require_exact_write_prefix_and_closed_evidence(self):
         step = 'original-draft-empty'
         prefix = list(ALL[:ALL.index(step)])

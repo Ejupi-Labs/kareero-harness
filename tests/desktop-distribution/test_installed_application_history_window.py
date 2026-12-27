@@ -38,6 +38,146 @@ def review(action):
             row((0, 8), 'push button', history.SAVE)]
 
 
+class FreshReportCompany(unittest.TestCase):
+    def follow(self, *, failure=None, malformed=None):
+        draft = history.draft
+        app = Mock()
+        observations = []
+        steps = []
+        dispatched = []
+        focused = None
+        clock = [0]
+        original = draft.company_heading(draft.ORIGINAL)
+        goal = row((0, 0), 'landmark', draft.GOAL)
+        goal_tree = [goal, row((0, 0, 0), 'heading', draft.GOAL)]
+        shelf = row((0, 1), 'landmark', draft.SHELF_HEADING)
+        namesakes = [
+            row((0, 1, index), 'push button', draft.company_heading(domain))
+            for index, domain in enumerate((draft.ORIGINAL, draft.PEER), 3)
+        ]
+        shelf_tree = [
+            shelf, row((0, 1, 0), 'heading', draft.SHELF_HEADING),
+            row((0, 1, 1), 'paragraph', draft.GOAL),
+            row((0, 1, 2), 'paragraph', draft.SHELF_READY), *namesakes,
+        ]
+        company = row((0, 2), 'landmark', draft.COMPANY_REGION)
+        company_tree = [
+            company, row((0, 2, 0), 'heading', original),
+            row((0, 2, 1), 'paragraph', draft.identity_label(draft.ORIGINAL)),
+            row((0, 2, 2), 'paragraph', draft.ORIGINAL_SOURCE_CONFIRMED),
+        ]
+        if malformed == 'peer-missing':
+            shelf_tree.remove(namesakes[1])
+        elif malformed == 'namesake-duplicate':
+            shelf_tree.append(dict(namesakes[0], path=(0, 1, 5), identity=object()))
+        elif malformed == 'source-missing':
+            company_tree.pop()
+
+        def reach(edge):
+            steps.append(edge)
+            if edge == failure:
+                raise history.CheckFailure('untrusted diagnostic detail')
+
+        def focus(_app, heading, label, *, visit=None, surface=None, inspect_tree=None):
+            nonlocal focused
+            if heading == 'Today':
+                reach('document')
+                self.assertIsNotNone(inspect_tree)
+                inspect_tree(goal_tree)
+                edge = 'open-goal'
+                self.assertEqual((visit, surface), ('reader', 'today'))
+            else:
+                edge = {'Followed companies': 'followed-companies-focus',
+                        original: 'original-select', 'Saved drafts': 'saved-drafts-focus'}[label]
+            reach(edge)
+            focused = label
+            button = row((0, 0, 1), 'push button', label)
+            return button, [*goal_tree, button]
+
+        def key(symbol):
+            self.assertEqual(symbol, 'Return')
+            edge = {'Followed companies': 'followed-companies-activate',
+                    'Saved drafts': 'saved-drafts-activate'}.get(focused)
+            if edge:
+                reach(edge)
+            dispatched.append(focused)
+
+        def destination(_app, heading, *, visit, surface, deadline=None, opener=None):
+            self.assertEqual(visit, 'reader')
+            if surface == 'goal-detail':
+                reach('goal-heading')
+                self.assertEqual(heading, draft.GOAL)
+            if surface == 'followed-companies':
+                reach('namesakes')
+                self.assertEqual((heading, opener[0]), (draft.SHELF_HEADING, goal['identity']))
+                self.assertIsNotNone(opener[1])
+                if malformed == 'shelf-late':
+                    clock[0] = deadline
+                return (object() if malformed == 'shelf-replaced' else shelf['identity']), shelf['path']
+            if surface == 'company-detail':
+                reach('company-source')
+                self.assertEqual(heading, original)
+                if malformed == 'company-late':
+                    clock[0] = deadline
+                return company['identity'], company['path']
+            return None
+
+        def evidence(_app, heading, stage, reason, *, visit, surface):
+            self.assertEqual((heading, stage, reason, visit, surface),
+                             (original, 'company', draft.REASON, 'reader', 'private-reason'))
+            reach('private-reason')
+
+        app.key.side_effect = key
+        expected_fault = failure or {
+            'peer-missing': 'namesakes', 'namesake-duplicate': 'namesakes',
+            'shelf-replaced': 'namesakes', 'shelf-late': 'namesakes',
+            'source-missing': 'company-source', 'company-late': 'company-source',
+        }.get(malformed)
+        with (patch.object(draft.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(draft, 'focus', side_effect=focus),
+              patch.object(draft, 'await_destination', side_effect=destination),
+              patch.object(draft, 'snapshot', side_effect=lambda _app, **args:
+                           shelf_tree if args['surface'] == 'followed-companies' else company_tree),
+              patch.object(draft, 'evidence', side_effect=evidence)):
+            if expected_fault:
+                with self.assertRaises(history.CheckFailure) as refused:
+                    with history.stage(history.REPORT_COMPANY, observations.append):
+                        history.open_report_company(app)
+                self.assertEqual(refused.exception.reason,
+                                 'application-history-report-company-opened-' + expected_fault)
+            else:
+                with history.stage(history.REPORT_COMPANY, observations.append):
+                    self.assertEqual(history.open_report_company(app), original)
+        return steps, dispatched, observations
+
+    def test_exact_fresh_reader_order_and_first_failure_precede_any_later_key(self):
+        edges = history.COMPANY_OPEN_EDGES
+        inputs = [
+            f'Open goal, {history.draft.GOAL}, Most recent goal',
+            'Followed companies', history.draft.company_heading(history.draft.ORIGINAL), 'Saved drafts',
+        ]
+        steps, keys, observations = self.follow()
+        self.assertEqual(steps, list(edges))
+        self.assertEqual(keys, inputs)
+        self.assertEqual(observations, [history.REPORT_COMPANY])
+        key_edges = ('open-goal', 'followed-companies-activate', 'original-select', 'saved-drafts-activate')
+        for index, edge in enumerate(edges):
+            with self.subTest(edge=edge):
+                steps, keys, observations = self.follow(failure=edge)
+                self.assertEqual(steps, list(edges[:index + 1]))
+                self.assertEqual(keys, [label for at, label in zip(key_edges, inputs, strict=True)
+                                        if edges.index(at) < index])
+                self.assertFalse(observations)
+
+    def test_an_invalid_original_projection_ends_before_next_input(self):
+        for fault, count in (('peer-missing', 2), ('namesake-duplicate', 2), ('shelf-replaced', 2),
+                             ('shelf-late', 2), ('source-missing', 3), ('company-late', 3)):
+            with self.subTest(fault=fault):
+                _, actions, observations = self.follow(malformed=fault)
+                self.assertEqual(len(actions), count)
+                self.assertFalse(observations)
+
+
 class ApplicationHistoryWindow(unittest.TestCase):
     def test_both_original_paths_and_wrong_item_are_distinct(self):
         branch = items()

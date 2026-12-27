@@ -220,9 +220,12 @@ def valid_receipt(receipt, route, pins, returncode):
         if "afterRead" in evidence and evidence["afterRead"] != evidence.get("saved"):
             return None
         if reason.startswith("application-history-"):
-            from installed_application_history_window import ORIGINAL_EMPTY, ORIGINAL_OPEN_REFUSALS
+            from installed_application_history_window import (
+                COMPANY_OPEN_REFUSALS, ORIGINAL_EMPTY, ORIGINAL_OPEN_REFUSALS, REPORT_COMPANY,
+            )
 
-            step = ORIGINAL_EMPTY if reason in ORIGINAL_OPEN_REFUSALS else reason.removeprefix("application-history-")
+            step = (REPORT_COMPANY if reason in COMPANY_OPEN_REFUSALS else
+                    ORIGINAL_EMPTY if reason in ORIGINAL_OPEN_REFUSALS else reason.removeprefix("application-history-"))
             if outcome != "FAIL" or tuple(events) != expected[:expected.index(step)]:
                 return None
     if route == PRIORITY_ROUTE and reason.startswith("company-priorities-"):
