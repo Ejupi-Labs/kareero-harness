@@ -316,7 +316,9 @@ def reopen_original_listing(window, stamp):
     missing = tuple(zip(facts, ('goal-reopen-title', 'goal-reopen-employer', 'goal-reopen-address',
                                 'goal-reopen-excerpt', 'goal-reopen-capture', 'goal-reopen-source')))
     window.observe(*facts, reason=reason, missing_reasons=missing)
-    final_issue = opened_issue(window.snapshot())
+    final_rows = window.snapshot()
+    require(final_rows, reason)
+    final_issue = opened_issue(final_rows)
     if final_issue is not None:
         raise CheckFailure(f"goal-reopen-final-{final_issue}")
 
