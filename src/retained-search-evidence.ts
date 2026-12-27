@@ -11,6 +11,7 @@ type Labels = {
 
 const places = { physical: 'physical_ch', remote_eligible: 'remote_ch_eligible', multi_country: 'multi_country_ch' };
 const fields: Record<string, string> = { q: 'Role terms', region: 'Canton', limit: 'Results per page', engagement: 'Engagement' };
+let listingHeadingSequence = 0;
 const dates = new Intl.DateTimeFormat('en-GB', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
 });
@@ -59,7 +60,10 @@ export function retainedEvidence(doc: Document, labels: Labels) {
   type Offer = (article: HTMLElement, lead: RetainedLead, kind: RetainedRowAction['kind']) => void;
   function listing(lead: RetainedLead, offer?: Offer, reasons?: UnresolvedReason[]) {
     const article = tag('article', '', 'retained-listing');
-    article.append(tag('h4', lead.title), tag('p', [lead.employer ?? 'Employer unknown',
+    const heading = tag('h4', lead.title);
+    heading.id = 'retained-listing-title-' + ++listingHeadingSequence;
+    article.setAttribute('aria-labelledby', heading.id);
+    article.append(heading, tag('p', [lead.employer ?? 'Employer unknown',
       lead.locationText, lead.employmentType].filter(Boolean).join(' · ')));
     if (reasons?.length) article.append(tag('p', reasons.map(reason => labels.unresolved[reason]).join('. ')));
     const evidence = tag('details', '', 'vacancy-evidence');
