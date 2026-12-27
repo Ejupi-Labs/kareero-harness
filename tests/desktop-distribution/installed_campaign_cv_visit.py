@@ -199,6 +199,7 @@ def result(pins, progress, *, passed, outer=False):
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
         if word_copy and progress.phases == ['birth-verified']:
             word_failure = (progress.reason in WORD_INITIAL_TREE_REASONS
+                            or progress.reason in actor.INPUT_TREE_REASONS
                             or progress.reason in WORD_INITIAL_WINDOW_REASONS.values() or word_failure)
         if word_copy and progress.phases[-1:] == ['campaign-file-bound']:
             from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
@@ -337,7 +338,11 @@ def desktop_visit(archive, receipt, pins, progress):
         progress.mark('birth-verified')
 
         progress.reason = 'inputs'
-        app_session(launcher, pins.first.desktop, sample, lambda app: actor.create_inputs(actor.Journey(app, progress.mark)),
+        def create_initial_inputs(app):
+            journey = actor.Journey(app, progress.mark)
+            return actor.create_inputs(journey, word_copy=True) if word_copy else actor.create_inputs(journey)
+
+        app_session(launcher, pins.first.desktop, sample, create_initial_inputs,
                     empty_today=True, word_inputs=word_copy)
         inputs_snapshot = workspace.snapshot()
         changed_files(original, inputs_snapshot, added=(cv.observe.WORKSPACE + '/' + cv.FACT_DB,),

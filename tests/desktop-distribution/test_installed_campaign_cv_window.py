@@ -3934,5 +3934,103 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.mark.assert_not_called()
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
+class InitialWordInputDiagnostics(unittest.TestCase):
+    def test_exact_input_step_attribution_keeps_the_original_operations(self):
+        class Recorder:
+            def __init__(self):
+                self.input_tree_step = None
+                self.calls = []
+            def __getattr__(self, name):
+                def record(*args, **kwargs):
+                    self.calls.append((name, args, kwargs, self.input_tree_step))
+                return record
+
+        def run(word_copy):
+            actor = Recorder()
+            def profile(journey, words, source, caption):
+                journey.calls.append(('profile_read', (words, source, caption), {}, journey.input_tree_step))
+            with patch.object(cv, 'read_profile_source', side_effect=profile):
+                if word_copy:
+                    cv.create_inputs(actor, word_copy=True)
+                else:
+                    cv.create_inputs(actor)
+            self.assertIsNone(actor.input_tree_step)
+            return actor.calls
+
+        ordinary, checked = run(False), run(True)
+        self.assertEqual([call[:3] for call in checked], [call[:3] for call in ordinary])
+        def stage(name, value, occurrence=0):
+            return [call[3] for call in checked if call[0] == name and call[1] and call[1][0] == value][occurrence]
+        for name, value, occurrence, expected in (
+            ('activate', 'Create a goal', 0, 'create'), ('text', 'Goal title', 0, 'goal-title'),
+            ('activate', 'Save goal', 0, 'goal-save'), ('activate', 'Career profile', 0, 'profile'),
+            ('activate', 'Add a fact', 0, 'fact-two-entry'), ('activate', 'Review fact', 0, 'fact-two-review'),
+            ('activate', 'Confirm and save', 0, 'fact-two-save'), ('activate', 'Add a fact', 1, 'fact-one-entry'),
+            ('activate', 'Review fact', 1, 'fact-one-review'), ('activate', 'Confirm and save', 1, 'fact-one-save'),
+            ('activate', 'Back to Today', 1, 'today'), ('read', 'Today', 0, 'today'),
+        ):
+            with self.subTest(step=expected):
+                self.assertEqual(stage(name, value, occurrence), expected)
+        facts = [call[1][1] for call in checked if call[0] == 'text' and call[1][0] == 'What did you do?']
+        self.assertEqual(facts, [words for words, _ in reversed(cv.FACTS)])
+
+    def test_native_tree_failure_preserves_first_guard_and_dispatches_no_key(self):
+        for native_reason, guard in (('campaign-draft-tree-recheck-content', 'recheck-content'),
+                                     ('today-tree', 'acquisition')):
+            with self.subTest(guard=guard):
+                app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(
+                    side_effect=cv.WindowFailure(native_reason)))
+                journey = cv.Journey(app, Mock())
+                self.assertIsNone(journey.input_tree_step)
+                journey.input_tree_step = 'create'
+                with patch.object(cv, 'command') as command, self.assertRaises(cv.InputTreeFailure) as caught:
+                    journey.wait(lambda *_: self.fail('read after refusal'), 'campaign-control')
+                self.assertEqual(caught.exception.reason, f'word-copy-input-create-{guard}')
+                app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics='word-copy')
+                command.assert_not_called()
+
+    def test_projection_ancestry_document_and_initial_binding_refuse_once(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(return_value=([], (0, 0, 100, 100))))
+        for guard in ('projection', 'ancestry', 'document'):
+            with self.subTest(guard=guard):
+                journey = cv.Journey(app, Mock())
+                journey.input_tree_step = 'fact-two-review'
+                journey.ancestry = 'prior' if guard == 'ancestry' else None
+                journey.starting_document_path = ('old',) if guard == 'document' else None
+                projection = Mock(side_effect=cv.WindowFailure('campaign-tree')) if guard == 'projection' else Mock(return_value=[])
+                app.snapshot.reset_mock()
+                with patch.object(cv, 'campaign_window_rows', projection), \
+                     patch.object(cv, 'campaign_ancestry', return_value='new'), \
+                     patch.object(cv, 'campaign_document_path', return_value=('other',)), \
+                     self.assertRaises(cv.InputTreeFailure) as caught:
+                    journey.snapshot()
+                self.assertEqual(caught.exception.reason, f'word-copy-input-fact-two-review-{guard}')
+                app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics='word-copy')
+        journey = cv.Journey(app, Mock())
+        journey.input_tree_step = 'create'
+        journey.starting_document_path = ('old',)
+        with patch.object(journey, 'snapshot', return_value=([], (0, 0, 100, 100))) as snapshot, \
+             patch.object(cv, 'verify_initial_empty_today', return_value=(object(), 'different')), \
+             patch.object(journey, 'key') as key, self.assertRaises(cv.InputTreeFailure) as caught:
+            journey.activate_initial_goal('expected', 'campaign-control', False)
+        self.assertEqual(caught.exception.reason, 'word-copy-input-create-binding')
+        snapshot.assert_called_once()
+        key.assert_not_called()
+
+    def test_refused_wait_is_not_retried_after_a_transition(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(
+            side_effect=cv.WindowFailure('campaign-draft-tree-recheck-content')))
+        journey = cv.Journey(app, Mock())
+        journey.input_tree_step = 'fact-one-save'
+        with patch.object(cv.time, 'sleep') as sleep, patch.object(journey, 'key') as key, \
+             self.assertRaises(cv.InputTreeFailure) as caught:
+            journey.wait(lambda *_: True, 'campaign-control')
+        self.assertEqual(caught.exception.reason, 'word-copy-input-fact-one-save-recheck-content')
+        app.snapshot.assert_called_once()
+        sleep.assert_not_called()
+        key.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

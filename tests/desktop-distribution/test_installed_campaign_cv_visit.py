@@ -152,6 +152,52 @@ class VisitControls(unittest.TestCase):
                             with self.assertRaises(RuntimeError):
                                 visit.validate_result(dict(report, reason=reason), pins, 1)
 
+    def test_input_tree_detail_is_only_admitted_for_word_copy_at_birth(self):
+        reasons = ('word-copy-input-create-binding', 'word-copy-input-fact-two-review-projection',
+                   'word-copy-input-today-document')
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in (*reasons, 'word-copy-input-create-private-content',
+                           'word-copy-input-startup-binding', 'word-copy-input-create-binding extra'):
+                for length in (0, 1, 2):
+                    with self.subTest(mode=mode, reason=reason, length=length):
+                        progress = visit.Progress(mode)
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == 1 and reason in reasons
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_input_tree_failure_preserves_retirement_and_identity_precedence(self):
+        for step, guard in (('create', 'binding'), ('fact-two-review', 'projection')):
+            reason = f'word-copy-input-{step}-{guard}'
+            for terminal in (None, 'application-retirement', 'window-identity'):
+                with self.subTest(reason=reason, terminal=terminal):
+                    desktop, app = MagicMock(), Mock()
+                    desktop.__enter__.return_value = desktop
+                    desktop.launch.return_value.__enter__.return_value = app
+                    original = visit.actor.InputTreeFailure(step, guard)
+                    transition = []
+                    def action(_):
+                        if 'fact-two' in reason:
+                            transition.append('first fact confirmed')
+                        raise original
+                    if terminal:
+                        desktop.launch.return_value.__exit__.side_effect = visit.windows.WindowFailure(terminal)
+                    with patch.object(visit.windows, 'Desktop', return_value=desktop), \
+                         self.assertRaises(visit.windows.WindowFailure) as caught:
+                        visit.app_session('launcher', 'digest', Mock(), action, empty_today=True, word_inputs=True)
+                    self.assertEqual(caught.exception.reason, terminal or reason)
+                    if not terminal:
+                        self.assertIs(caught.exception, original)
+                    self.assertEqual(bool(transition), 'fact-two' in reason)
+                    app.close.assert_not_called()
+
     def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
         pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
         count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1

@@ -78,6 +78,27 @@ class DraftEntryFailure(WindowFailure):
         Exception.__init__(self, self.reason)
 
 
+INPUT_TREE_STEPS = ('create', 'goal-title', 'goal-save', 'profile',
+                    'fact-two-entry', 'fact-two-review', 'fact-two-save',
+                    'fact-one-entry', 'fact-one-review', 'fact-one-save', 'today')
+INPUT_TREE_GUARDS = frozenset({
+    'acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
+    'relations', 'selection', 'child-count', 'recheck-structure', 'recheck-focus',
+    'recheck-state', 'recheck-content', 'recheck-relations', 'recheck-selection',
+    'root-change', 'embedding-recheck', 'projection', 'ancestry', 'document', 'binding',
+})
+INPUT_TREE_REASONS = frozenset(f'word-copy-input-{step}-{guard}'
+                               for step in INPUT_TREE_STEPS for guard in INPUT_TREE_GUARDS)
+
+
+class InputTreeFailure(WindowFailure):
+    def __init__(self, step, guard):
+        reason = f'word-copy-input-{step}-{guard}'
+        self.reason = reason if reason in INPUT_TREE_REASONS else 'campaign-tree'
+        self.identity_guard = None
+        Exception.__init__(self, self.reason)
+
+
 FIRST_COPY_TREE_STAGES = ('reader', 'details', 'panel', 'cancel-opener', 'cancel-result')
 FIRST_COPY_TREE_GUARDS = ('acquisition', 'recheck', 'projection', 'ancestry', 'document',
                           'extra-window-hidden', 'extra-window-showing')
@@ -1582,9 +1603,12 @@ class Journey:
         self.word_choice_inverse_labels = False
         self.first_copy_tree_stage = None
         self.word_confirmation_stage = None
+        self.input_tree_step = None
 
     def snapshot(self):
         def reason(stage):
+            if self.input_tree_step:
+                return InputTreeFailure(self.input_tree_step, stage)
             if self.word_confirmation_stage:
                 return WordConfirmationFailure(self.word_confirmation_stage + '-' + stage)
             if self.first_copy_tree_stage:
@@ -1593,7 +1617,7 @@ class Journey:
 
         try:
             options = {}
-            if self.first_copy_tree_stage:
+            if self.input_tree_step or self.first_copy_tree_stage:
                 options['interactive_diagnostics'] = 'word-copy'
             elif self.after_draft:
                 options['interactive_diagnostics'] = self.after_draft
@@ -1604,6 +1628,10 @@ class Journey:
             if error.reason == 'window-identity' or (self.after_draft and error.reason in POST_DRAFT_TREE_REASONS):
                 raise
             stage = 'acquisition'
+            if self.input_tree_step and error.reason in POST_DRAFT_TREE_REASONS:
+                guard = error.reason.removeprefix('campaign-draft-tree-')
+                if guard in INPUT_TREE_GUARDS:
+                    stage = guard
             if self.first_copy_tree_stage and error.reason in POST_DRAFT_TREE_REASONS:
                 guard = error.reason.removeprefix('campaign-draft-tree-')
                 if guard.startswith('recheck-') or guard in ('root-change', 'embedding-recheck'):
@@ -1614,7 +1642,7 @@ class Journey:
         try:
             projected = campaign_window_rows(rows, self.app.process.pid)
         except WindowFailure as error:
-            if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage):
+            if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage or self.input_tree_step):
                 raise
             stage = (first_copy_projection_guard(rows, self.app.process.pid, self.ancestry)
                      if self.first_copy_tree_stage else 'projection')
@@ -1626,7 +1654,7 @@ class Journey:
             try:
                 path = campaign_document_path(projected)
             except WindowFailure as error:
-                if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage):
+                if error.reason != 'campaign-tree' or not (self.after_draft or self.first_copy_tree_stage or self.input_tree_step):
                     raise
                 raise reason('document') from None
             if path != self.starting_document_path:
@@ -1660,6 +1688,8 @@ class Journey:
                 if result:
                     return result
             except WindowFailure as error:
+                if isinstance(error, InputTreeFailure):
+                    raise
                 if error.reason in POST_DRAFT_TREE_REASONS or error.reason in (
                         'window-identity', 'campaign-window', 'campaign-readiness', 'campaign-tree',
                         'campaign-keyboard', 'campaign-focus'):
@@ -1718,9 +1748,14 @@ class Journey:
     def activate_initial_goal(self, initial, reason, reverse):
         def read():
             tree, view = self.snapshot()
-            control, bindings = verify_initial_empty_today(tree, view, self.app.process.pid,
-                                                           self.starting_document_path)
-            require(bindings == initial, 'campaign-tree')
+            try:
+                control, bindings = verify_initial_empty_today(tree, view, self.app.process.pid,
+                                                               self.starting_document_path)
+                require(bindings == initial, 'campaign-tree')
+            except WindowFailure as error:
+                if self.input_tree_step and error.reason == 'campaign-tree':
+                    raise InputTreeFailure(self.input_tree_step, 'binding') from None
+                raise
             focus = focus_leaf(tree)
             return focus is not None and focus['id'] == control['id']
 
@@ -1983,26 +2018,47 @@ def open_goal(journey):
     journey.read(GOAL, roles={'heading'})
 
 
-def create_inputs(journey):
+def create_inputs(journey, *, word_copy=False):
+    def step(name):
+        if word_copy:
+            journey.input_tree_step = name
+
+    try:
+        enter_goal_and_facts(journey, step)
+    finally:
+        if word_copy:
+            journey.input_tree_step = None
+
+
+def enter_goal_and_facts(journey, step):
+    step('create')
     journey.activate('Create a goal')
+    step('goal-title')
     journey.text('Goal title', GOAL)
+    step('goal-save')
     journey.activate('Save goal')
     journey.read(GOAL, roles={'heading'})
     journey.read('Goal saved on this device')
+    step('profile')
     journey.activate('Back to Today')
     journey.activate('Career profile')
     # Confirm the last intended passage first. The ordinary profile presents
     # the latest confirmation first, which is the material request's order.
-    for words, source in reversed(FACTS):
+    for index, (words, source) in enumerate(reversed(FACTS)):
+        fact = 'fact-two' if index == 0 else 'fact-one'
+        step(fact + '-entry')
         journey.activate('Add a fact')
         journey.select_last('Type', 'Employment', heading='Add a fact')
         journey.text('What did you do?', words)
         journey.text('Source reference', source)
+        step(fact + '-review')
         journey.activate('Review fact')
         journey.read('Review fact', 'Employment', roles={'heading'})
         read_profile_source(journey, words, source, 'Source reference:')
+        step(fact + '-save')
         journey.activate('Confirm and save')
         read_profile_source(journey, words, source, 'Source:')
+    step('today')
     journey.activate('Back to Today')
     journey.read('Today', roles={'heading'})
     journey.mark('goal-and-facts-confirmed')
