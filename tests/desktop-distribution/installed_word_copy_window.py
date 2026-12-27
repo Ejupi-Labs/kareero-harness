@@ -727,6 +727,13 @@ READER_UNAVAILABLE = frozenset(
 )
 
 
+def member_structure(tree, member_id):
+    # Compare only the shape and native identities in the original slot.
+    return tuple((row['id'], row['pid'], row['parent'], row['actual_parent'],
+                  row['position'], row['native_role'], row['child_count'])
+                 for row in tree if row['id'] == member_id or row['parent'] == member_id)
+
+
 def terminal_reader_surface(tree, viewport, observation, original_opener, member_title):
     visible = {'VISIBLE', 'SHOWING'}
 
@@ -749,7 +756,12 @@ def terminal_reader_surface(tree, viewport, observation, original_opener, member
                     and row['native_role'] == 'heading']
     focused = cv.focus_leaf(tree)
     if not heading_rows:
-        require(focused == opener, 'reader')
+        member = index.get(observation.reader_parent)
+        remaining = READER_UNAVAILABLE | {READER_HEADING, member_title, READER_PENDING,
+                                          READER_RETRY_CUE, READER_RETRY, CONFIRMED}
+        require(focused == opener and member is not None and not observation.prior_readers
+                and member_structure(tree, member['id']) == observation.original_member
+                and not any(cv.values(row) & remaining for row in tree), 'reader')
         return 'opener-only'
 
     heading = unique(heading_rows, 'reader')
@@ -821,6 +833,7 @@ class ReaderConfirmation:
                       and current['pid'] == self.document_pid, 'evidence')
             self.reader_path.append((current['id'], current['native_role'], parent['id'], current['position']))
             current = parent
+        self.original_member = member_structure(tree, self.reader_parent)
         self.prior_confirmations = {row['id'] for row in tree if CONFIRMED in cv.values(row)}
         self.prior_confirmations.add(chosen['id'])
         self.queue = deque()
