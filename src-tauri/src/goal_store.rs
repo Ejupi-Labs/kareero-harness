@@ -282,10 +282,13 @@ impl GoalStore {
         if ids.is_empty() || ids.len() > 20 {
             return Err(unavailable());
         }
-        let (mut db, owner) = self.existing_connection().map_err(&map_error)?
+        let (mut db, owner) = self
+            .existing_connection()
+            .map_err(&map_error)?
             .ok_or_else(&unavailable)?;
-        let check = || check_read_snapshot(&owner, &self.directory, "goals.sqlite3")
-            .map_err(|_| unavailable());
+        let check = || {
+            check_read_snapshot(&owner, &self.directory, "goals.sqlite3").map_err(|_| unavailable())
+        };
         check()?;
         let tx = db.transaction().map_err(|_| unavailable())?;
         let summaries = {
@@ -297,18 +300,26 @@ impl GoalStore {
             let mut summaries = Vec::with_capacity(ids.len());
             for id in ids {
                 validate_id(id).map_err(&map_error)?;
-                let summary = query.query_row([id], |row| Ok(GoalSummary {
-                    id: row.get(0)?, title: row.get(1)?, created_at: row.get(2)?,
-                })).optional().map_err(|_| unavailable())?
+                let summary = query
+                    .query_row([id], |row| {
+                        Ok(GoalSummary {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            created_at: row.get(2)?,
+                        })
+                    })
+                    .optional()
+                    .map_err(|_| unavailable())?
                     .ok_or_else(|| map_error(GoalError::code(ErrorCode::GoalNotFound)))?;
                 let normalized = normalize_input(CreateGoalInput {
-                    id: summary.id.clone(), title: summary.title.clone(), aim: None,
-                }).map_err(&map_error)?;
+                    id: summary.id.clone(),
+                    title: summary.title.clone(),
+                    aim: None,
+                })
+                .map_err(&map_error)?;
                 let date = &summary.created_at;
-                let calendar = OffsetDateTime::parse(
-                    date,
-                    &time::format_description::well_known::Rfc3339,
-                );
+                let calendar =
+                    OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339);
                 if summary.id != *id
                     || summary.title != normalized.title
                     || date.as_bytes().get(10) != Some(&b'T')

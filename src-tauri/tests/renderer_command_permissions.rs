@@ -216,10 +216,7 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
 
 #[test]
 fn scheduled_search_activity_has_one_passive_command_in_the_local_main_window() {
-    assert_local_presentation_command(
-        "allow-read-campaign-activity",
-        "read_campaign_activity",
-    );
+    assert_local_presentation_command("allow-read-campaign-activity", "read_campaign_activity");
 }
 
 #[test]

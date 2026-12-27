@@ -23,12 +23,12 @@ pub(crate) use panta_assessment::{
 pub mod panta_source;
 pub mod retained_browser;
 pub use verify::application_channel;
-mod advance;
-mod verify;
-pub(crate) mod worker;
 #[cfg(test)]
 #[path = "campaign/activity/tests.rs"]
 mod activity_tests;
+mod advance;
+mod verify;
+pub(crate) mod worker;
 
 use crate::vacancy_assessment;
 use provider_connections::{
