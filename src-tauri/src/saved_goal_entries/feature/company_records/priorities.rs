@@ -178,12 +178,14 @@ impl Visit<'_> {
         let outcome = match snapshot.check(request).map_err(|_| Unavailable)? {
             Check::Saved => {
                 let current = reply(&snapshot.current(now(), None).map_err(|_| Unavailable)?)?;
+                progress.shown = Some(snapshot.basis);
                 json!({"kind":"saved","view":current})
             }
+            // A different request can occupy the next revision. Absence
+            // confirms only this attempt and presents no replacement view.
             Check::Absent => json!({"kind":"absent"}),
         };
         progress.pending = false;
-        progress.shown = Some(snapshot.basis);
         progress.offered = None;
         Ok(outcome)
     }
