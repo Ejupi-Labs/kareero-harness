@@ -519,7 +519,7 @@ pub fn run() {
                             && url.host_str() == Some("127.0.0.1")
                             && url.port() == Some(1420)
                     });
-                // This display marker advertises the adapter version. Native authority governs invokes.
+                // These display markers advertise the adapter version. Native authority governs invokes.
                 main.initialization_script(format!(
                     r#"
                     if (window === window.top
@@ -530,11 +530,13 @@ pub fn run() {
                                 value: 1, writable: false, configurable: false
                             }});
                         }}
-                        Object.defineProperty(window, "__KAREERO_SAVED_MODEL_CHECK__", {{
-                            value: 1,
-                            writable: false,
-                            configurable: false
-                        }});
+                        for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__"]) {{
+                            Object.defineProperty(window, name, {{
+                                value: 1,
+                                writable: false,
+                                configurable: false
+                            }});
+                        }}
                     }}
                     "#,
                     arm = cfg!(kareero_letter_model)

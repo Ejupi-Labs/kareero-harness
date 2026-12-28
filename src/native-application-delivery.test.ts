@@ -200,3 +200,119 @@ it('rechecks a stopped live attempt against its packet without transferring its 
   expect((await deliver(context, status)).state).toMatchObject({ kind: 'confirmed', id: id(27), origin: null, requestId: null });
   expect(call.mock.calls.slice(2).map(([name]) => name)).toEqual([lookup, lookup, lookup, lookup, read, lookup, read]);
 });
+
+// The browser side refuses before recording an attempt, for example after the tab was closed.
+const unrecorded = { revision: 5, attempt: null };
+const restored = [{ ...empty, revision: 5, reference, channelReview: channel, inspectionId: id(18) },
+  { status: 'paired', extensionId: 'ecmebohahpppjkdmbelpjhgjajogncjk' }] as const;
+const pastExpiry = () => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+const commands = (call: ReturnType<typeof vi.fn<Invoke>>) => call.mock.calls.map(([name]) => name);
+
+it('keeps a refused placement closed until the form session expires, then resolves the packet again', async () => {
+  const { call, deliver } = await reviewed();
+  call.mockRejectedValueOnce(new Error());
+  await expect(deliver(context, place)).rejects.toThrow();
+  call.mockResolvedValueOnce(unrecorded);
+  await expect(deliver(context, status)).rejects.toThrow();
+  expect(commands(call)).toEqual(['manage_companion_application', read]);
+  const clock = pastExpiry();
+  call.mockClear();
+  call.mockResolvedValueOnce(unrecorded).mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+  expect(await deliver(context, status)).toEqual({ context, state: { kind: 'ready' }, unrecordedRequestId: place.requestId });
+  expect(commands(call)).toEqual([read, lookup, 'manage_companion_connection']);
+  call.mockClear();
+  call.mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+  expect(await deliver(context, status)).toEqual({ context, state: { kind: 'ready' } });
+  expect(commands(call)).toEqual([lookup, 'manage_companion_connection']);
+  clock.mockRestore();
+});
+
+it('does not release a placement request that is still running, or a read started before expiry', async () => {
+  const { call, deliver } = await reviewed();
+  let refuse!: (reason: Error) => void;
+  call.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+  const placing = expect(deliver(context, place)).rejects.toThrow();
+  let answer!: (value: unknown) => void;
+  call.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  const early = expect(deliver(context, status)).rejects.toThrow();
+  const clock = pastExpiry();
+  answer(unrecorded);
+  await early;
+  call.mockResolvedValueOnce(unrecorded);
+  await expect(deliver(context, status)).rejects.toThrow();
+  refuse(new Error());
+  await placing;
+  call.mockResolvedValueOnce(unrecorded).mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+  expect((await deliver(context, status)).state).toEqual({ kind: 'ready' });
+  expect(commands(call)).toEqual(['manage_companion_application', read, read, read, lookup, 'manage_companion_connection']);
+  clock.mockRestore();
+});
+
+it('keeps an attempt that was recorded late against its original review', async () => {
+  const { call, deliver } = await reviewed();
+  call.mockRejectedValueOnce(new Error());
+  await expect(deliver(context, place)).rejects.toThrow();
+  const clock = pastExpiry();
+  const late = { revision: 6, attempt: { ...attempt, state: 'placement_uncertain' } };
+  call.mockResolvedValueOnce(late).mockResolvedValueOnce(late);
+  for (let check = 0; check < 2; check++) {
+    expect((await deliver(context, status)).state).toMatchObject({ kind: 'uncertain', phase: 'placement_uncertain',
+      id: attempt.attemptId, requestId: place.requestId, origin });
+  }
+  expect(commands(call)).toEqual(['manage_companion_application', read, read]);
+  clock.mockRestore();
+});
+
+it('stays closed after expiry while the attempt cannot be read', async () => {
+  // The packet would resolve after each of these answers, so only the guard on the answer keeps the review closed.
+  for (const value of [null, {}, { revision: 5 }, { attempt: null }, { revision: -1, attempt: null },
+    { revision: 4, attempt: null }, { revision: 5, attempt: {} }]) {
+    const { call, deliver } = await reviewed();
+    call.mockRejectedValueOnce(new Error());
+    await expect(deliver(context, place)).rejects.toThrow();
+    const clock = pastExpiry();
+    call.mockClear();
+    call.mockResolvedValueOnce(value).mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+    await expect(deliver(context, status)).rejects.toThrow();
+    expect(commands(call)).toEqual([read]);
+    clock.mockRestore();
+  }
+  const { call, deliver } = await reviewed();
+  call.mockRejectedValueOnce(new Error());
+  await expect(deliver(context, place)).rejects.toThrow();
+  const clock = pastExpiry();
+  call.mockRejectedValueOnce(new Error());
+  await expect(deliver(context, status)).rejects.toThrow();
+  // A packet that cannot be read, or that names the attempt just reported absent, releases nothing.
+  call.mockResolvedValueOnce(unrecorded).mockRejectedValueOnce(new Error());
+  await expect(deliver(context, status)).rejects.toThrow();
+  call.mockClear();
+  call.mockResolvedValueOnce(unrecorded).mockResolvedValueOnce({ ...packet, attempt })
+    .mockResolvedValueOnce({ revision: 7, attempt });
+  await expect(deliver(context, status)).rejects.toThrow();
+  expect(commands(call)).toEqual([read, lookup]);
+  call.mockReset();
+  call.mockResolvedValueOnce({ revision: 7, attempt });
+  expect((await deliver(context, status)).state).toMatchObject({ kind: 'uncertain', requestId: place.requestId });
+  expect(commands(call)).toEqual([read]);
+  clock.mockRestore();
+});
+
+it('keeps a known attempt closed when a read after expiry reports none', async () => {
+  for (const lostSubmission of [false, true]) {
+    const { call, deliver } = await reviewed();
+    call.mockResolvedValueOnce({ revision: 7, attempt: { ...attempt, state: 'placed' } });
+    expect((await deliver(context, place)).state).toMatchObject({ kind: 'placed' });
+    if (lostSubmission) {
+      call.mockRejectedValueOnce(new Error());
+      await expect(deliver(context, submit)).rejects.toThrow();
+    }
+    const clock = pastExpiry();
+    call.mockClear();
+    call.mockResolvedValueOnce({ revision: 9, attempt: null })
+      .mockResolvedValueOnce(restored[0]).mockResolvedValueOnce(restored[1]);
+    await expect(deliver(context, status)).rejects.toThrow();
+    expect(commands(call)).toEqual([read]);
+    clock.mockRestore();
+  }
+});
