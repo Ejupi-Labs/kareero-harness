@@ -28,7 +28,7 @@ const deferred = () => {
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of cleanups.splice(0)) dispose();
-  document.body.replaceChildren(); vi.useRealTimers();
+  document.body.replaceChildren(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
 function fixture(earlier = otherGoal) {
   const records = new Map<string, ReturnType<typeof saved> | ReturnType<typeof initial>>();
@@ -1246,4 +1246,25 @@ it.each(['direct', 'agent'] as const)('keeps retired actions and a late read out
   expect(commands(data, 'read_panta_search_criteria')).toHaveLength(reads);
   expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
   expect(providerOperations(data)).toEqual([]);
+});
+
+it.each([
+  { marker: undefined, available: false }, { marker: '1', available: false }, { marker: 1, available: true },
+])('offers saved criteria in the desktop app only with the exact host marker: $marker', async ({ marker, available }) => {
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__KAREERO_SAVED_PANTA_CRITERIA__', marker);
+  const data = fixture();
+  const view = mount(data); await view.open();
+  const mentions = () => /saved criteria/i.test(view.root.textContent!);
+  expect([...view.root.querySelectorAll('button')].some(item => item.textContent === 'Saved criteria')).toBe(available);
+  expect(mentions()).toBe(available);
+  expect(view.root.textContent).toContain('Your current form stays with this goal while Kareero is open.');
+  view.enter(first); view.click('Clear current form');
+  expect(view.values()).toEqual(blank);
+  expect(view.root.textContent).toContain('Current form cleared.');
+  expect(mentions()).toBe(available);
+  view.enter(first); view.click('Review search'); await flush();
+  expect(providerOperations(data)).toEqual(['prepare_vacancy_read']);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
 });

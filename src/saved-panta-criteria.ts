@@ -1,3 +1,4 @@
+import { isTauri } from '@tauri-apps/api/core';
 import { newGoalId } from './local-goals';
 import { isPantaCriteria, pantaCantons, pantaLocations, samePantaCriteria, type PantaCriteriaSnapshot } from './panta-criteria';
 import type { RetainedSearchEntry } from './retained-search-entry';
@@ -11,6 +12,11 @@ type Unconfirmed = { requestId: string; expectedRevision: string; criteria: Vaca
 type BusyOperation = 'read' | 'fill' | 'change';
 const actionLabels: Record<Operation, string> = { fill: 'Fill form', save: 'Save current criteria', remove: 'Remove saved criteria' };
 const confirmationLabels: Record<Operation, string> = { fill: 'Confirm fill', save: 'Confirm save', remove: 'Confirm removal' };
+
+/** The Linux host marks its window. Other desktop systems have no private store for these values. */
+export function savedPantaCriteriaAvailable(view: Window | null) {
+  return !isTauri() || (view as { __KAREERO_SAVED_PANTA_CRITERIA__?: unknown } | null)?.__KAREERO_SAVED_PANTA_CRITERIA__ === 1;
+}
 
 export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Controls, goalId: string, identity: HTMLElement | null, entry?: RetainedSearchEntry) {
   const doc = form.ownerDocument;
