@@ -205,8 +205,8 @@ jobs:
       contents: read
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
-      SOURCE: 183706980c2b79bad66164c5aa89b375abf1a62d
-      SOURCE_TREE: da74db8dea8a9e41ac75e1ef9af925905d960010
+      SOURCE: 4e7059ab3c420b8b75cb2934814f1e2b43d6fbd5
+      SOURCE_TREE: 5e5ee425fd2d669b279a4386fb805cf357c87829
     steps:
       - name: Check out the verification driver
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -217,7 +217,7 @@ jobs:
       - name: Check out the original product
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 183706980c2b79bad66164c5aa89b375abf1a62d
+          ref: 4e7059ab3c420b8b75cb2934814f1e2b43d6fbd5
           path: subject
           persist-credentials: false
       - name: Check out the original driver library
