@@ -7,6 +7,26 @@ fn seed(root: &Path) -> (Uuid, Occurrence) {
 }
 
 fn seed_candidates(root: &Path, count: u8, matching: Option<MatchingPlan>) -> (Uuid, Occurrence) {
+    let (goal, scope) = unapproved(root, count, matching);
+    let review = inspect(root, goal, scope, 11, true).unwrap();
+    snapshot(
+        root,
+        goal,
+        scope,
+        11,
+        review["reviewDigest"].as_str(),
+        false,
+        Origin::Foreground,
+    )
+    .unwrap();
+    (goal, scope)
+}
+
+pub(super) fn unapproved(
+    root: &Path,
+    count: u8,
+    matching: Option<MatchingPlan>,
+) -> (Uuid, Occurrence) {
     let goal = Uuid::new_v4();
     GoalStore::new(root)
         .create_goal(crate::goals::CreateGoalInput {
@@ -64,21 +84,9 @@ fn seed_candidates(root: &Path, count: u8, matching: Option<MatchingPlan>) -> (U
         ],
     )
     .unwrap();
-    drop(db);
-    let review = inspect(root, goal, scope, 11, true).unwrap();
-    snapshot(
-        root,
-        goal,
-        scope,
-        11,
-        review["reviewDigest"].as_str(),
-        false,
-        false,
-    )
-    .unwrap();
     (goal, scope)
 }
-fn control(root: &Path, goal: Uuid, s: Occurrence, revision: i64, action: &str) {
+pub(super) fn control(root: &Path, goal: Uuid, s: Occurrence, revision: i64, action: &str) {
     let input = dto(json!({
         "version": 1,
         "requestId": Uuid::new_v4(),

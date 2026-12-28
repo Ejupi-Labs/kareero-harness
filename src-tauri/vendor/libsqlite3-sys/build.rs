@@ -167,6 +167,7 @@ mod build_bundled {
         println!("cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c");
         println!("cargo:rerun-if-changed=sqlite3/kareero_private_store.h");
         println!("cargo:rerun-if-changed=sqlite3/kareero_private_store.c");
+        println!("cargo:rerun-if-changed=sqlite3/kareero_ordinary_budget.inc");
         println!("cargo:rerun-if-changed=sqlite3/kareero_mail_store.inc");
         println!("cargo:rerun-if-changed=sqlite3/kareero_mail_writer.inc");
         println!("cargo:rerun-if-changed=sqlite3/kareero_mail_admission.inc");

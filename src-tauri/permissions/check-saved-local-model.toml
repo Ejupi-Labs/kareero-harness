@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-check-saved-local-model"
+description = "Inspect the saved local model profile from the bundled main window."
+commands.allow = ["check_saved_local_model"]

@@ -49,11 +49,29 @@ pub mod goal_search_store;
 pub mod goal_search_types;
 pub mod goal_store;
 pub mod goals;
+#[cfg(all(target_os = "linux", any(kareero_letter_model, test)))]
+mod letter_model_test;
+
+// Keep the inert protocol tests on Linux builders of any architecture.
+// No command is registered for the unsupported desktop.
+#[cfg(all(target_os = "linux", test, not(kareero_letter_model)))]
+#[test]
+fn the_foreground_test_rejects_raw_data_before_any_work() {
+    let body = tauri::ipc::InvokeBody::Raw(Vec::new());
+    assert_eq!(
+        letter_model_test::request(std::path::PathBuf::new(), &body),
+        Err("invalid_input")
+    );
+    letter_model_test::retire_view();
+    let _: fn() -> Option<u8> = letter_model_test::model_test_helper;
+}
 pub mod listing_fixture;
 mod listing_review;
 mod local_search_sources;
 mod manual_listing_commands;
 mod manual_listings;
+#[cfg(kareero_letter_model)]
+pub use letter_model_test::model_test_helper;
 mod model_commands;
 #[cfg(test)]
 mod model_proposal_tests;
@@ -338,12 +356,20 @@ pub fn run() {
         .manage(Arc::new(saved_goal_entries::Entries::default()))
         .on_page_load(|view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                #[cfg(kareero_letter_model)]
+                if view.label() == "main" {
+                    letter_model_test::retire_view();
+                }
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
             }
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(kareero_letter_model)]
+                if window.label() == "main" {
+                    letter_model_test::retire_view();
+                }
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
@@ -372,7 +398,40 @@ pub fn run() {
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(target_os = "linux")]
+            let main = {
+                let development = cfg!(debug_assertions)
+                    && tauri::is_dev()
+                    && app.config().build.dev_url.as_ref().is_some_and(|url| {
+                        url.scheme() == "http"
+                            && url.host_str() == Some("127.0.0.1")
+                            && url.port() == Some(1420)
+                    });
+                // These display markers advertise the adapter version. Native authority governs invokes.
+                main.initialization_script(format!(
+                    r#"
+                    if (window === window.top
+                        && ((window.location.protocol === "tauri:" && window.location.host === "localhost")
+                            || ({development} && window.location.origin === "http://127.0.0.1:1420"))) {{
+                        if ({arm} && window.location.protocol === "tauri:" && window.location.host === "localhost") {{
+                            Object.defineProperty(window, "__KAREERO_LETTER_MODEL_TEST__", {{
+                                value: 1, writable: false, configurable: false
+                            }});
+                        }}
+                        for (const name of ["__KAREERO_SAVED_MODEL_CHECK__", "__KAREERO_SAVED_PANTA_CRITERIA__"]) {{
+                            Object.defineProperty(window, name, {{
+                                value: 1,
+                                writable: false,
+                                configurable: false
+                            }});
+                        }}
+                    }}
+                    "#,
+                    arm = cfg!(kareero_letter_model)
+                ))
+            };
+            main
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
@@ -403,6 +462,7 @@ pub fn run() {
             campaign::goal_campaign_search,
             campaign::packet_picker::manage_goal_packet_candidate,
             campaign::worker::list_goal_campaign_controls,
+            campaign::activity::read_campaign_activity,
             campaign::worker::update_goal_campaign_control,
             campaign::worker::manage_installed_campaign_worker,
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
@@ -476,6 +536,9 @@ pub fn run() {
             provider_connection_actions::read_provider_connection_action,
             provider_connection_actions::acknowledge_provider_connection_action,
             provider_connection_actions::list_provider_models,
+            provider_connection_actions::check_saved_local_model,
+            #[cfg(kareero_letter_model)]
+            provider_connection_actions::test_local_letter_model,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,
@@ -522,6 +585,8 @@ pub fn run() {
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
+            saved_goal_entries::panta_criteria::read_panta_search_criteria,
+            saved_goal_entries::panta_criteria::change_panta_search_criteria,
             get_goal,
             create_goal,
             list_saved_goals,

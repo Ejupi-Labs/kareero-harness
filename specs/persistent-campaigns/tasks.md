@@ -35,3 +35,27 @@ A person can read earlier choices and receipts and explicitly review a replaceme
 ## Dependencies
 
 T001 gates all implementation and test work. After T002, add the native checks before the renderer adopts their projection. Use the resulting approved binding in the recovery cases, then qualify the complete change after T008. Complete the independent receiver and installed checks before the final combined verdict. The picker, both employer scopes and readback ship together as one original-file correction.
+
+## Check a scheduled search from Today
+
+- [ ] T012 Specify and independently review the [cross-goal activity contract](contracts/campaign-activity.md) with the existing campaign and settings owners.
+- [ ] T013 First reproduce the missing native passive read. Test cold and absent stores, repeated titles, page boundaries, limited history, overlapping controls and old unconfirmed runs. Implement the bounded projection and exact settings selection.
+- [ ] T014 First reproduce the missing entry and return. Test strict replies, keyboard navigation, stale selection and recovery. Implement the Today entry, activity view and existing settings handoff.
+- [ ] T015 Bind only the guarded command and review the integrated grants. Verify cold pause and reopen, shared route regressions, visible focus, announcements, supported sizes and themes on the installed candidate. Obtain independent functional, visual and code reviews before delivery.
+
+- [ ] T016 Follow [Review the recorded runs of one saved search](contracts/review-recorded-search-runs.md) after independent review. Bind the read-only run pages to the checked goal and current plan, find an older blocker independently of recent history, and disclose saved title and domain only on an explicit result read.
+- [ ] T017 Verify the native boundaries, renderer, mounted interaction and the installed return to the exact card including a delayed check, a changed plan, cold restart, compact layouts and accessible feedback. Keep worker, provider and delivery actions outside the read.
+
+## Review one scheduled occurrence
+
+- [ ] Independently review the [due search contract](contracts/review-one-due-search.md) before implementation. Protect the passive activity list and the existing Agent and worker paths.
+- [ ] Recheck one scheduled occurrence and display its query, limits, authorization and connection in a separate review. Use one explicit goal-scoped run and preserve uncertainty on return.
+- [ ] Exercise the mounted list, actual native adapters with controlled replies, competing claims, keyboard and delayed feedback. Verify the compact and ordinary running screens, independent code and visual review, repository checks and installed acceptance before integration.
+
+## Read one submitted occurrence
+
+- [ ] Review the [original request and result contract](contracts/read-the-results-of-the-search-just-run.md) independently before implementation.
+- [ ] Connect one deliberate local check to the original decision and distinguish the saved record from the provider reply. Keep history and all existing approval limits intact.
+- [ ] Verify owner identity and bounded reads, then inspect regular and enlarged compact keyboard and pointer journeys, including late replies and return. Keep installed and live outcomes separate.
+
+- [ ] Verify [candidate review from a recorded result](contracts/review-candidates-from-recorded-results.md) across the just-checked result and a later recorded page. Test the original native transaction, explicit processing, eligible application preparation, Back and reopen. Keep controlled, visual, installed, provider and spoken evidence separate.

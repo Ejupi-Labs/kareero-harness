@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-saved-panta-criteria"
+description = "Check and deliberately change the private Panta search criteria for the currently open goal."
+commands.allow = ["read_panta_search_criteria", "change_panta_search_criteria"]

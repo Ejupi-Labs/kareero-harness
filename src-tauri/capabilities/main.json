@@ -6,6 +6,7 @@
   "permissions": [
     "allow-local-goals",
     "allow-goal-campaign-controls",
+    "allow-read-campaign-activity",
     "allow-goal-gmail-mandate",
     "allow-career-document-reads",
     "allow-career-document-selection",
@@ -21,6 +22,7 @@
     "allow-compare-saved-campaign-cv-text",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
+    "allow-check-saved-local-model",
     "allow-portal-credentials",
     "allow-goal-agent-session",
     "allow-local-search-schedule",
@@ -38,6 +40,7 @@
     "allow-goal-vacancies",
     "allow-person-goal-navigation",
     "allow-person-retained-search",
+    "allow-saved-panta-criteria",
     "allow-goal-model-proposals",
     "allow-local-vacancy-assessments",
     "allow-application-packets",

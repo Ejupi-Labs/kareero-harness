@@ -16,6 +16,9 @@ export type ActionResult = {requestId: string; outcome: ActionOutcome; connectio
 export type ActionRead = {state: 'pending' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
 export type MarkerRead = {state: 'none'; requestId: null; result: null} | {state: 'pending' | 'unknown'; requestId: string; result: null} | {state: 'settled'; requestId: string; result: ActionResult} | {state: 'unavailable'; requestId: null; result: null};
 export type ReportedModel = {id: string; label: string; source: 'reported'};
+export type SavedLocalModelCheck =
+  | {status: 'stale' | 'unavailable' | 'needs_model' | 'incompatible'}
+  | {status: 'evidence_missing'; reason: 'profile_incomplete' | 'owner_unverified'};
 export type ModelRead = {outcome: 'available' | 'refused' | 'unsupported' | 'unavailable'; models: ReportedModel[]};
 type Invoke = (command: string, args?: {input: object}) => Promise<unknown>;
 
@@ -89,6 +92,27 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
       if (!uuid(requestId)) return false;
       try { return marker(await call('acknowledge_provider_connection_action', {input:{requestId}})).state === 'none'; }
       catch { return false; }
+    },
+    async checkSavedLocalModel(connectionId: string, generation: string): Promise<SavedLocalModelCheck> {
+      const unavailable: SavedLocalModelCheck = {status: 'unavailable'};
+      if (typeof connectionId !== 'string' || typeof generation !== 'string' || !uuid(connectionId) || !uuid(generation)) return unavailable;
+      try {
+        const answer = await call('check_saved_local_model', {input: {version: 1, connectionId, generation}});
+        if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return unavailable;
+        const row = answer as Record<string, unknown>;
+        const keys = Reflect.ownKeys(row);
+        const expected = row.status === 'evidence_missing'
+          ? ['version', 'connectionId', 'generation', 'status', 'reason']
+          : ['version', 'connectionId', 'generation', 'status'];
+        if (keys.length !== expected.length || !expected.every(key => Object.hasOwn(row, key)) ||
+            row.version !== 1 || row.connectionId !== connectionId || row.generation !== generation) return unavailable;
+        if (row.status === 'evidence_missing') {
+          return row.reason === 'profile_incomplete' || row.reason === 'owner_unverified'
+            ? {status: 'evidence_missing', reason: row.reason} : unavailable;
+        }
+        return row.status === 'stale' || row.status === 'unavailable' || row.status === 'needs_model' || row.status === 'incompatible'
+          ? {status: row.status} : unavailable;
+      } catch { return unavailable; }
     },
     async models(route: {kind: 'local_server'; port: number} | {kind: 'copilot_subscription'}): Promise<ModelRead> {
       const unavailable: ModelRead = {outcome: 'unavailable', models: []};

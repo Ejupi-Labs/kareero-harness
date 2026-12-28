@@ -47,8 +47,39 @@ fn registered_main_commands() -> BTreeSet<&'static str> {
     body.split(',')
         .map(str::trim)
         .filter(|handler| !handler.is_empty())
+        .filter(|handler| {
+            cfg!(kareero_letter_model) || !handler.starts_with("#[cfg(kareero_letter_model)]")
+        })
         .map(|handler| handler.rsplit("::").next().unwrap())
         .collect()
+}
+
+#[test]
+fn the_foreground_model_command_is_granted_only_on_linux_arm64() {
+    let permission = "allow-test-local-letter-model";
+    let command = "test_local_letter_model";
+    let supported = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    assert_eq!(cfg!(kareero_letter_model), supported);
+    let (capabilities, manifests) = compiled_acl();
+    assert_eq!(registered_main_commands().contains(command), supported);
+    assert_eq!(
+        permission_ids(&capabilities).contains(permission),
+        supported
+    );
+    if supported {
+        assert_local_presentation_command(permission, command);
+    } else {
+        for cap in capabilities.as_object().unwrap().values() {
+            for entry in cap["permissions"].as_array().unwrap() {
+                let id = entry
+                    .as_str()
+                    .or_else(|| entry["identifier"].as_str())
+                    .unwrap();
+                assert_ne!(id, permission);
+                assert!(!allow(&manifests, id).any(|name| name == command));
+            }
+        }
+    }
 }
 
 #[test]
@@ -212,6 +243,16 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn saved_local_model_has_one_separate_local_main_window_read() {
+    assert_local_presentation_command("allow-check-saved-local-model", "check_saved_local_model");
+}
+
+#[test]
+fn scheduled_search_activity_has_one_passive_command_in_the_local_main_window() {
+    assert_local_presentation_command("allow-read-campaign-activity", "read_campaign_activity");
 }
 
 #[test]
@@ -493,5 +534,34 @@ fn source_library_has_its_own_local_main_only_permission() {
                     .is_none_or(serde_json::Value::is_null)
             );
         }
+    }
+}
+
+#[test]
+fn saved_panta_criteria_has_only_the_two_local_main_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-saved-panta-criteria";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let commands = BTreeSet::from(["read_panta_search_criteria", "change_panta_search_criteria"]);
+    assert_eq!(commands, allow(&manifests, permission).collect());
+    assert!(commands.is_subset(&registered_main_commands()));
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(cap["permissions"].as_array().unwrap().iter().all(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+            }));
+        }
+    }
+    for command in commands {
+        assert_eq!(
+            manifests["__app-acl__"]["permissions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|id| allow(&manifests, id).any(|name| name == command))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [permission]
+        );
     }
 }

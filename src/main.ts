@@ -1,9 +1,11 @@
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
+import { isTauri } from '@tauri-apps/api/core';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { createLocalLetterModelTest } from './local-letter-model-test';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { mountVacancySourceTrial } from './vacancy-source-trial';
@@ -13,6 +15,9 @@ import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
+import { mountCampaignActivity } from './campaign-activity';
+import { createLocalCampaignActivity } from './local-campaign-activity';
+import { createCampaignRunSettings } from './local-campaign-run-settings';
 import { mountApplicationPacket } from './application-packet';
 import type { CapturedPacketEntry } from './captured-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
@@ -51,6 +56,7 @@ import type { SearchAdapter } from './local-search';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
 import { mountVacancySearch } from './vacancy-search';
+import { createCurrentPantaForms } from './current-panta-form';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
@@ -75,7 +81,7 @@ type FollowedCompaniesRoute = {
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
 };
-type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | { kind: 'campaign-activity'; todayTop: number } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -99,6 +105,7 @@ type Options = {
   applicationFollowupAdapter?: ApplicationFollowupAdapter;
   agentAdapter?: AgentAdapter;
   onlineDiscovery?: OnlineDiscovery;
+  campaignActivityInvoke?: Invoke;
   readAgentChoices?: ReadAgentChoices;
   connectionInvoke?: Invoke;
   careerDocumentsInvoke?: Invoke;
@@ -111,9 +118,13 @@ type Options = {
 };
 export function mountApp(root: HTMLElement, options: Options = {}): { dispose(): void; listRetainedCollections(): ReturnType<RetainedSearchEntry['list']> } {
   const adapter = options.adapter ?? createGoalAdapter();
+  const currentPantaForms = createCurrentPantaForms();
   const makeId = options.makeId ?? newGoalId;
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
+  const activity = createLocalCampaignActivity(options.campaignActivityInvoke);
+  const activitySettings = createCampaignRunSettings(options.campaignActivityInvoke);
+  let campaignActivity: Mounted | null = null;
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
   const doc = root.ownerDocument;
   let materialHistory: Mounted | null = null;
@@ -178,7 +189,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedEntry: RetainedSearchEntry | undefined;
   let mountedVerifiedChild: VerifiedChild | undefined;
   let mountedFollowedCompanies: SavedGoalFeatureEntry<'followed_companies'> | undefined;
-  let mountedSearchGoal: string | null = null;
+  let mountedSearchGoal: GoalSummary | null = null;
   let leavingGoal = false;
   let checkCvWordingLeave: (() => true | Promise<boolean>) | undefined;
   const localCvOrder = new Map<string, LocalOrderIntent>();
@@ -206,7 +217,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let applications: Mounted | null = null;
   let agentSession: Mounted | null = null;
   let agentTool: Mounted | null = null;
+  const settingsWindow = doc.defaultView as (Window & { __KAREERO_SAVED_MODEL_CHECK__?: unknown; __KAREERO_LETTER_MODEL_TEST__?: unknown }) | null;
   const connectionScreen = createConnectionSettings({
+    letterModelTest: settingsWindow?.__KAREERO_LETTER_MODEL_TEST__ === 1 && isTauri()
+      ? createLocalLetterModelTest(options.connectionInvoke, makeId) : undefined,
+    savedModelChecks: settingsWindow?.__KAREERO_SAVED_MODEL_CHECK__ === 1 && isTauri(),
     service: createNativeConnectionSettingsService(
       createNativeConnectionStatusReader(options.connectionInvoke),
       createNativeConnectionActions(options.connectionInvoke),
@@ -349,7 +364,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       mountedFollowedCompanies = companyEntry;
     }
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
-    if (searchGoal && searchGoal.id === mountedSearchGoal) {
+    if (searchGoal && searchGoal.id === mountedSearchGoal?.id && searchGoal.createdAt === mountedSearchGoal.createdAt) {
       restoreFocus(focus);
       return;
     }
@@ -404,6 +419,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
     if (applications && route.kind !== 'applications') { applications.dispose(); applications = null; }
+    if (campaignActivity && route.kind !== 'campaign-activity') { campaignActivity.dispose(); campaignActivity = null; }
     if (route.kind !== 'goal-draft' && draftReview) {
       draftReview.dispose();
       draftReview = null;
@@ -525,6 +541,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!applications) applications = mountApplications(content, () => showToday('applications'));
       return;
     }
+    if (route.kind === 'campaign-activity') {
+      campaignActivity ??= mountCampaignActivity(content, {
+        activity, settings: activitySettings, discovery: onlineDiscovery, makeId, back: () => showToday('campaign-activity'),
+        profile: options.profileAdapter,
+        prepare: (goal, host, target, onBack) => {
+          if (route.kind !== 'campaign-activity' || !content.contains(host) ||
+              !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
+          return mountCampaignPacketPicker(host, {
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live,
+            call: options.careerDocumentsInvoke, cvDraftWorkspace,
+          });
+        },
+      });
+      return;
+    }
     if (route.kind === 'goal-draft') {
       if (!draftReview) {
         draftReview = mountGoalDraftReview(
@@ -596,13 +627,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = place('.listing-entry');
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
-      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry,
+        { goal: searchGoal, form: currentPantaForms.open(searchGoal) });
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
       }
       schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
-      mountedSearchGoal = searchGoal.id;
+      mountedSearchGoal = searchGoal;
       search.mount(place('.goal-search-host'), searchGoal);
     }
     if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
@@ -886,7 +918,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onUseSaved: item => {
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
-    }, undefined, page.entry);
+    }, undefined, page.entry, { goal: from.goal, form: currentPantaForms.open(from.goal) });
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
@@ -962,7 +994,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     leaveCurrentGoal(() => showToday(origin));
   }
 
-  function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
+  function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications' | 'campaign-activity') {
     const previous = route;
     epoch++;
     refreshAfterToday = false;
@@ -978,11 +1010,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const destinations = {
       detail: detailFocus, directions: 'compare-directions', inbox: 'browser-inbox',
-      listings: 'listings', applications: 'applications', 'goal-draft': 'open-goal-draft', profile: 'open-profile',
+      listings: 'listings', applications: 'applications', 'campaign-activity': 'campaign-activity', 'goal-draft': 'open-goal-draft', profile: 'open-profile',
       editor: draft ? 'resume' : saved ? (recent?.id === saved.id ? 'open-recent' : 'open-confirmed') : 'create',
       nav: draft ? 'resume' : null,
     };
-    render(destinations[origin], { top: origin === 'detail' ? todayPosition : 0 });
+    const activityTop = origin === 'campaign-activity' && previous.kind === 'campaign-activity' ? previous.todayTop : undefined;
+    render(destinations[origin], { top: activityTop ?? (origin === 'detail' ? todayPosition : 0), preserve: activityTop !== undefined });
+    if (activityTop !== undefined) (doc.scrollingElement ?? doc.documentElement).scrollTop = activityTop;
     void loadToday();
   }
 
@@ -1213,6 +1247,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'applications':
         if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
         break;
+      case 'campaign-activity':
+        if (route.kind === 'today') {
+          epoch++;
+          refreshAfterToday = false;
+          route = { kind: 'campaign-activity', todayTop: (doc.scrollingElement ?? doc.documentElement).scrollTop };
+          render();
+        }
+        break;
       case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
       case 'today': if (route.kind !== 'today') goToday('nav'); break;
       case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
@@ -1325,12 +1367,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   root.addEventListener('click', onClick);
   function onFocusIn(event: FocusEvent) {
     const target = event.target;
+    const campaignControl = target instanceof HTMLElement &&
+      target.matches(':is(.campaign-activity, .campaign-activity-settings) :is(button, summary)');
     const tracked = target instanceof HTMLElement && root.contains(target) &&
-      target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
+      (campaignControl || target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
-        '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
-        '.agent-heading, .agent-saved');
+        '.panta-start, .vacancy-search .panta-fields, .vacancy-search .panta-review, .listing-workspace, ' +
+        '.agent-heading, .agent-saved'));
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
@@ -1340,7 +1384,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!tracked) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
-      revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+      if (campaignControl && !doc.hasFocus()) return;
+      // The campaign controls need only the three pixel outline and its three pixel offset.
+      revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'), undefined, campaignControl ? 6 : undefined);
       reading.revealed();
     });
   }
@@ -1353,6 +1399,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'agent-tool' && route.tool.kind === 'panta') return agentTool?.listRetainedCollections?.() ?? null;
     return null;
   }, dispose() {
+    currentPantaForms.dispose();
     unconfirmedAssessments.clear();
     schedule?.dispose();
     disposed = true;
@@ -1369,6 +1416,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     inbox?.dispose();
     manualListings?.dispose();
     applications?.dispose();
+    campaignActivity?.dispose();
     agentSession?.dispose();
     materialHistory?.dispose();
     verifiedOpenings?.dispose();

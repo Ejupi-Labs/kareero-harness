@@ -1,24 +1,28 @@
 //! Borrow only SQLite's already-open descriptors. Opening and closing a second
 //! readable database file can release the connection's POSIX advisory locks.
 use crate::AccessError;
-use rusqlite::Connection;
-#[cfg(test)]
-use rusqlite::ffi;
+use rusqlite::{Connection, OpenFlags, ffi};
 #[cfg(test)]
 use rustix::fd::BorrowedFd;
 use rustix::{
-    fd::{AsFd, OwnedFd},
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, open, openat, statat},
+    fd::{AsFd, AsRawFd, OwnedFd},
+    fs::{
+        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, Stat, fstat,
+        inotify::{self, CreateFlags, ReadFlags, Reader, WatchFlags},
+        mkdirat, open, openat, renameat_with, statat,
+    },
     io::Errno,
 };
 #[cfg(test)]
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use std::ptr::{NonNull, null_mut};
+use std::ptr::null_mut;
 use std::{
-    ffi::CStr,
-    path::{Path, PathBuf},
+    ffi::{CStr, CString, c_void},
+    mem::MaybeUninit,
+    path::{Component, Path, PathBuf},
+    ptr::NonNull,
 };
 
 const UNAVAILABLE: AccessError = AccessError::LocalStateUnavailable;
@@ -54,6 +58,377 @@ fn child(dir: &OwnedFd, name: &CStr) -> Result<Option<Stat>, AccessError> {
         Err(Errno::NOENT) => Ok(None),
         Err(_) => Err(UNAVAILABLE),
     }
+}
+
+struct CreationWatch {
+    events: OwnedFd,
+    watch: i32,
+}
+
+impl CreationWatch {
+    fn new(profile: &OwnedFd) -> Result<Self, AccessError> {
+        let events =
+            inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(|_| UNAVAILABLE)?;
+        let watch = inotify::add_watch(
+            &events,
+            format!("/proc/self/fd/{}", profile.as_raw_fd()),
+            WatchFlags::ONLYDIR
+                | WatchFlags::CREATE
+                | WatchFlags::DELETE
+                | WatchFlags::MOVED_FROM
+                | WatchFlags::MOVED_TO
+                | WatchFlags::MOVE_SELF
+                | WatchFlags::DELETE_SELF,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        Ok(Self { events, watch })
+    }
+
+    fn drain(
+        &self,
+        mut observe: impl FnMut(&CStr, ReadFlags, u32) -> Result<(), AccessError>,
+    ) -> Result<(), AccessError> {
+        let mut buffer = [MaybeUninit::uninit(); 4096];
+        let mut reader = Reader::new(&self.events, &mut buffer);
+        for _ in 0..1024 {
+            match reader.next() {
+                Err(Errno::AGAIN) => return Ok(()),
+                Err(Errno::INTR) => continue,
+                Err(_) => return Err(UNAVAILABLE),
+                Ok(event) if event.wd() == self.watch => {
+                    // Overflow, watch loss, unmount and parent movement do not name a child.
+                    let name = event.file_name().ok_or(UNAVAILABLE)?;
+                    observe(name, event.events(), event.cookie())?;
+                }
+                Ok(_) => return Err(UNAVAILABLE),
+            }
+        }
+        Err(UNAVAILABLE)
+    }
+
+    fn verify_created(&self, stage: &CStr) -> Result<(), AccessError> {
+        let mut seen = false;
+        self.drain(|name, events, cookie| {
+            if name == stage {
+                if seen || events != (ReadFlags::CREATE | ReadFlags::ISDIR) || cookie != 0 {
+                    return Err(UNAVAILABLE);
+                }
+                seen = true;
+            }
+            Ok(())
+        })?;
+        if !seen {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn verify_publication(&self, stage: &CStr, published: bool) -> Result<(), AccessError> {
+        let mut moved_from = None;
+        let mut moved_to = false;
+        self.drain(|name, events, cookie| {
+            if name == stage {
+                if !published
+                    || moved_from.is_some()
+                    || cookie == 0
+                    || events != (ReadFlags::MOVED_FROM | ReadFlags::ISDIR)
+                {
+                    return Err(UNAVAILABLE);
+                }
+                moved_from = Some(cookie);
+            } else if name == DIRECTORY && moved_from.is_some() {
+                if moved_to
+                    || moved_from != Some(cookie)
+                    || events != (ReadFlags::MOVED_TO | ReadFlags::ISDIR)
+                {
+                    return Err(UNAVAILABLE);
+                }
+                moved_to = true;
+            }
+            Ok(())
+        })?;
+        if published != moved_to {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct ReviewRoot {
+    ancestry: Vec<OwnedFd>,
+    identity: Identity,
+}
+
+impl ReviewRoot {
+    pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
+        let ancestry = Self::open_ancestry(profile)?;
+        let root = ancestry.last().ok_or(UNAVAILABLE)?;
+        let identity = checked(
+            fstat(root).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            false,
+        )?;
+        let held = Self { ancestry, identity };
+        held.verify(profile)?;
+        Ok(held)
+    }
+
+    fn open_ancestry(profile: &Path) -> Result<Vec<OwnedFd>, AccessError> {
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut parts = profile.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(UNAVAILABLE);
+        }
+        let mut ancestry = vec![open("/", flags, Mode::empty()).map_err(|_| UNAVAILABLE)?];
+        for component in parts {
+            let Component::Normal(name) = component else {
+                return Err(UNAVAILABLE);
+            };
+            let held = ancestry.last().ok_or(UNAVAILABLE)?;
+            ancestry.push(openat(held, name, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?);
+        }
+        Ok(ancestry)
+    }
+
+    fn root(&self) -> Result<&OwnedFd, AccessError> {
+        self.ancestry.last().ok_or(UNAVAILABLE)
+    }
+
+    pub(crate) fn verify(&self, profile: &Path) -> Result<(), AccessError> {
+        let named = Self::open_ancestry(profile)?;
+        if named.len() != self.ancestry.len() {
+            return Err(UNAVAILABLE);
+        }
+        for (original, current) in self.ancestry.iter().zip(&named) {
+            let original = fstat(original).map_err(|_| UNAVAILABLE)?;
+            let current = fstat(current).map_err(|_| UNAVAILABLE)?;
+            if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+                return Err(UNAVAILABLE);
+            }
+        }
+        let root = fstat(named.last().ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+        if checked(root, FileType::Directory, false)? != self.identity {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn verify_descriptor_path(&self) -> Result<(), AccessError> {
+        let descriptor_path = format!("/proc/self/fd/{}", self.root()?.as_raw_fd());
+        let rooted =
+            statat(CWD, descriptor_path.as_str(), AtFlags::empty()).map_err(|_| UNAVAILABLE)?;
+        if checked(rooted, FileType::Directory, false)? != self.identity {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+
+    fn open_directory(
+        &self,
+        profile: &Path,
+        create: bool,
+        after_creation: impl FnOnce(&CStr, &OwnedFd),
+        after_stage: impl FnOnce(&CStr),
+    ) -> Result<(OwnedFd, bool), AccessError> {
+        let root = self.root()?;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if create && child(root, DIRECTORY)?.is_none() {
+            let stage = CString::new(format!(
+                ".new-swiss-listing-access-{}",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .map_err(|_| UNAVAILABLE)?;
+            let creation = CreationWatch::new(root)?;
+            mkdirat(root, stage.as_c_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)
+                .map_err(|_| UNAVAILABLE)?;
+            after_creation(&stage, &creation.events);
+            let held =
+                openat(root, stage.as_c_str(), flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+            creation.verify_created(&stage)?;
+            let actual = checked(
+                fstat(&held).map_err(|_| UNAVAILABLE)?,
+                FileType::Directory,
+                true,
+            )?;
+            let require_name = |name| {
+                let named = child(root, name)?.ok_or(UNAVAILABLE)?;
+                if checked(named, FileType::Directory, true)? != actual {
+                    return Err(UNAVAILABLE);
+                }
+                Ok(())
+            };
+            after_stage(&stage);
+            require_name(stage.as_c_str())?;
+            self.verify(profile)?;
+            match renameat_with(
+                root,
+                stage.as_c_str(),
+                root,
+                DIRECTORY,
+                RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => {
+                    creation.verify_publication(&stage, true)?;
+                    require_name(DIRECTORY)?;
+                    return Ok((held, true));
+                }
+                Err(Errno::EXIST) => {
+                    // A losing stage has no ledger. Leave its private marker in
+                    // place because unlink does not bind the entry to the held fd.
+                    creation.verify_publication(&stage, false)?;
+                    require_name(stage.as_c_str())?;
+                }
+                Err(_) => return Err(UNAVAILABLE),
+            }
+        }
+        let directory = openat(root, DIRECTORY, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        Ok((directory, false))
+    }
+
+    pub(crate) fn open(
+        &self,
+        profile: &Path,
+        expected: Option<[u8; 32]>,
+        before_use: impl FnOnce(),
+        after_creation: impl FnOnce(&CStr, &OwnedFd),
+        after_stage: impl FnOnce(&CStr),
+        after_leaf: impl FnOnce(),
+    ) -> Result<OrdinaryOpening, AccessError> {
+        let prior = super::binding(profile)?;
+        if expected.is_some() && prior != expected {
+            return Err(UNAVAILABLE);
+        }
+        self.verify(profile)?;
+        before_use();
+        self.verify(profile)?;
+        self.verify_descriptor_path()?;
+
+        let (directory, fresh) =
+            self.open_directory(profile, prior.is_none(), after_creation, after_stage)?;
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let provider = checked(
+            fstat(&directory).map_err(|_| UNAVAILABLE)?,
+            FileType::Directory,
+            true,
+        )?;
+        let created = if fresh {
+            Some(
+                openat(
+                    &directory,
+                    LEDGER,
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::RUSR | Mode::WUSR,
+                )
+                .map_err(|_| UNAVAILABLE)?,
+            )
+        } else {
+            None
+        };
+        let leaf = openat(&directory, LEDGER, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?;
+        let file = checked(
+            fstat(&leaf).map_err(|_| UNAVAILABLE)?,
+            FileType::RegularFile,
+            true,
+        )?;
+        if let Some(created) = created
+            && checked(
+                fstat(&created).map_err(|_| UNAVAILABLE)?,
+                FileType::RegularFile,
+                true,
+            )? != file
+        {
+            return Err(UNAVAILABLE);
+        }
+
+        let mut digest = Sha256::new();
+        for Identity(device, inode) in [self.identity, provider, file] {
+            digest.update(device.to_be_bytes());
+            digest.update(inode.to_be_bytes());
+        }
+        let binding = digest.finalize().into();
+        if prior.is_some_and(|prior| prior != binding) || super::binding(profile)? != Some(binding)
+        {
+            return Err(UNAVAILABLE);
+        }
+        after_leaf();
+        let name = format!("kareero-ordinary-budget-{}", uuid::Uuid::new_v4().simple());
+        let native_name = CString::new(name.as_str()).map_err(|_| UNAVAILABLE)?;
+        let mut raw = std::ptr::null_mut();
+        let status = unsafe {
+            kareero_sqlite_ordinary_budget_register(
+                native_name.as_ptr(),
+                directory.as_raw_fd(),
+                leaf.as_raw_fd(),
+                &mut raw,
+            )
+        };
+        if status != ffi::SQLITE_OK {
+            return Err(UNAVAILABLE);
+        }
+        let custody = OrdinaryBudgetCustody {
+            registered: NonNull::new(raw).ok_or(UNAVAILABLE)?,
+            directory,
+            _leaf: leaf,
+        };
+        let entry = format!(
+            "/proc/self/fd/{}/request-budget.sqlite3",
+            custody.directory.as_raw_fd()
+        );
+        let db = Connection::open_with_flags_and_vfs(
+            entry,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
+            name.as_str(),
+        )?;
+        self.verify(profile)?;
+        if super::binding(profile)? != Some(binding) {
+            return Err(UNAVAILABLE);
+        }
+        Ok(OrdinaryOpening {
+            db,
+            custody,
+            binding,
+            fresh,
+        })
+    }
+}
+
+pub(crate) struct OrdinaryOpening {
+    pub(crate) db: Connection,
+    pub(crate) custody: OrdinaryBudgetCustody,
+    pub(crate) binding: [u8; 32],
+    pub(crate) fresh: bool,
+}
+
+pub(crate) struct OrdinaryBudgetCustody {
+    registered: NonNull<c_void>,
+    directory: OwnedFd,
+    _leaf: OwnedFd,
+}
+
+// Used with its single SQLite connection. Moving the registration does not
+// move the C allocation or the held descriptors.
+unsafe impl Send for OrdinaryBudgetCustody {}
+
+impl Drop for OrdinaryBudgetCustody {
+    fn drop(&mut self) {
+        unsafe { kareero_sqlite_ordinary_budget_release(self.registered.as_ptr()) }
+    }
+}
+
+unsafe extern "C" {
+    fn kareero_sqlite_ordinary_budget_register(
+        name: *const std::ffi::c_char,
+        directory: i32,
+        leaf: i32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn kareero_sqlite_ordinary_budget_release(registration: *mut c_void);
 }
 
 #[cfg(test)]
@@ -395,3 +770,246 @@ fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transpo
 
 mod shelf_watch;
 pub(crate) use shelf_watch::ShelfWatch;
+
+#[cfg(test)]
+mod ordinary_open_tests {
+    use super::*;
+    use crate::{
+        AttemptKind, RetryDelay,
+        budget::{Budget, Settlement},
+    };
+    use std::{fs, os::unix::fs::symlink};
+    use uuid::Uuid;
+
+    #[test]
+    fn replacing_the_fresh_stage_before_its_first_pin_cannot_initialize_the_substitute() {
+        use std::{
+            ffi::OsStr,
+            os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        };
+
+        let profile = tempfile::tempdir().unwrap();
+        let retired = profile.path().join("original-directory");
+        let mut substitute = None;
+        let opened = Budget::open_review_after_creation(profile.path(), |name, _| {
+            let stage = profile.path().join(OsStr::from_bytes(name.to_bytes()));
+            fs::rename(&stage, &retired).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+            fs::write(stage.join("evidence"), b"synthetic replacement").unwrap();
+            substitute = Some(stage);
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert_eq!(fs::read_dir(retired).unwrap().count(), 0);
+        let substitute = substitute.unwrap();
+        assert_eq!(
+            fs::read(substitute.join("evidence")).unwrap(),
+            b"synthetic replacement"
+        );
+        assert_eq!(fs::read_dir(substitute).unwrap().count(), 1);
+        assert!(!profile.path().join("swiss-listing-access").exists());
+    }
+
+    #[test]
+    fn a_fresh_stage_without_its_creation_event_remains_uninitialized() {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut witnessed = None;
+        let opened = Budget::open_review_after_creation(profile.path(), |name, events| {
+            let mut buffer = [MaybeUninit::uninit(); 4096];
+            let mut reader = Reader::new(events, &mut buffer);
+            let event = reader.next().unwrap();
+            assert_eq!(event.file_name(), Some(name));
+            assert_eq!(event.events(), ReadFlags::CREATE | ReadFlags::ISDIR);
+            witnessed = Some(profile.path().join(OsStr::from_bytes(name.to_bytes())));
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert_eq!(fs::read_dir(witnessed.unwrap()).unwrap().count(), 0);
+        assert!(!profile.path().join("swiss-listing-access").exists());
+    }
+
+    #[test]
+    fn exchanging_a_staged_provider_directory_neither_publishes_nor_initializes_the_substitute() {
+        use std::{
+            ffi::OsStr,
+            os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        };
+
+        let profile = tempfile::tempdir().unwrap();
+        let retired = profile.path().join("original-staging-directory");
+        let mut replacement = None;
+        let opened = Budget::open_review_after_stage(profile.path(), |name| {
+            let path = profile.path().join(OsStr::from_bytes(name.to_bytes()));
+            fs::rename(&path, &retired).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            fs::write(path.join("synthetic-evidence"), b"evidence").unwrap();
+            replacement = Some(path);
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert!(!profile.path().join("swiss-listing-access").exists());
+        assert_eq!(fs::read_dir(retired).unwrap().count(), 0);
+        let replacement = replacement.unwrap();
+        assert_eq!(
+            fs::read(replacement.join("synthetic-evidence")).unwrap(),
+            b"evidence"
+        );
+        assert_eq!(fs::read_dir(replacement).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn independent_preview_openers_can_register_and_close_at_the_same_time() {
+        use std::{sync::Barrier, thread};
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        drop(Budget::open(first.path()).unwrap());
+        drop(Budget::open(second.path()).unwrap());
+        let start = Barrier::new(3);
+        let stock = unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) };
+        thread::scope(|scope| {
+            for profile in [first.path(), second.path()] {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..8 {
+                        drop(Budget::open_review_after_leaf(profile, || ()).unwrap());
+                    }
+                });
+            }
+            start.wait();
+        });
+        assert_eq!(unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) }, stock);
+    }
+
+    #[test]
+    fn a_changed_regular_ledger_or_symlink_after_pinning_never_opens() {
+        for link in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let substitute = tempfile::tempdir().unwrap();
+            drop(Budget::open(profile.path()).unwrap());
+            drop(Budget::open(substitute.path()).unwrap());
+            let leaf = super::super::path(profile.path());
+            let other = super::super::path(substitute.path());
+            let saved = leaf.with_file_name("original-ledger");
+            let before = fs::read(&other).unwrap();
+            let opening = Budget::open_review_after_leaf(profile.path(), || {
+                fs::rename(&leaf, &saved).unwrap();
+                if link {
+                    symlink(&other, &leaf).unwrap();
+                } else {
+                    fs::rename(&other, &leaf).unwrap();
+                }
+            });
+            assert!(matches!(opening, Err(AccessError::LocalStateUnavailable)));
+            assert!(saved.is_file());
+            assert_eq!(fs::read(&leaf).unwrap(), before);
+            if link {
+                assert!(leaf.symlink_metadata().unwrap().is_symlink());
+                assert_eq!(fs::read(other).unwrap(), before);
+            }
+            assert_eq!(fs::read_dir(leaf.parent().unwrap()).unwrap().count(), 2);
+            fs::remove_file(&leaf).unwrap();
+            fs::rename(saved, &leaf).unwrap();
+            assert!(Budget::open_review_after_leaf(profile.path(), || ()).is_ok());
+        }
+    }
+
+    #[test]
+    fn reopening_an_ordinary_budget_keeps_the_older_writer_and_default_filesystem() {
+        let profile = tempfile::tempdir().unwrap();
+        let unrelated = tempfile::tempdir().unwrap();
+        let default = unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) };
+        assert!(!default.is_null());
+        let mut earlier = Budget::open(profile.path()).unwrap();
+        let consent = Uuid::new_v4();
+        let brief = Uuid::new_v4();
+        earlier
+            .reserve(consent, brief, &[1; 32], AttemptKind::Initial, 1000)
+            .unwrap();
+        for _ in 0..3 {
+            let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+            assert_eq!(
+                observed.reserve(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    &[2; 32],
+                    AttemptKind::Initial,
+                    1001
+                ),
+                Err(AccessError::UnsettledAttempt)
+            );
+        }
+        let older_writer = Connection::open(super::super::path(profile.path())).unwrap();
+        older_writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            observed.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                1001
+            ),
+            Err(AccessError::LocalStateUnavailable)
+        );
+        drop(observed);
+        let mut reopened = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            reopened.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                1002
+            ),
+            Err(AccessError::LocalStateUnavailable)
+        );
+        older_writer.execute_batch("ROLLBACK").unwrap();
+        earlier
+            .settle(
+                consent,
+                Settlement::Retry {
+                    delay: RetryDelay::Seconds(60),
+                    provider_wide: true,
+                },
+                2000,
+            )
+            .unwrap();
+        let mut observed = Budget::open_review_after_leaf(profile.path(), || ()).unwrap();
+        assert_eq!(
+            observed.reserve(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                61_999
+            ),
+            Err(AccessError::WaitUntil(62_001))
+        );
+        let new_consent = Uuid::new_v4();
+        reopened
+            .reserve(
+                new_consent,
+                Uuid::new_v4(),
+                &[2; 32],
+                AttemptKind::Initial,
+                62_002,
+            )
+            .unwrap();
+        reopened
+            .settle(new_consent, Settlement::Finished, 62_003)
+            .unwrap();
+        let ordinary = Connection::open(unrelated.path().join("unrelated.sqlite3")).unwrap();
+        ordinary
+            .execute_batch("CREATE TABLE original(value INTEGER); INSERT INTO original VALUES(1)")
+            .unwrap();
+        assert_eq!(
+            ordinary
+                .query_row("SELECT value FROM original", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(unsafe { ffi::sqlite3_vfs_find(std::ptr::null()) }, default);
+    }
+}

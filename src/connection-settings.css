@@ -11,3 +11,64 @@
 .connection-editor input:not([type="checkbox"]) { max-width: 100%; }
 .connection-models { display: grid; gap: .5rem; margin-block: .75rem; padding-left: 1.25rem; }
 .connection-models button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.connection-local-model {
+  min-inline-size: 0;
+  border-inline-start: 0;
+  border-block-start: 1px solid var(--border);
+  padding: 1rem 0 0;
+}
+.connection-local-model > header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.connection-local-model > header strong { min-inline-size: 0; font-size: 1.125rem; }
+.connection-local-model > header span { font-variant-numeric: tabular-nums; }
+.connection-local-model > .supporting { margin-block-start: .2rem; }
+.saved-model-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+  align-items: start;
+  margin-block-start: .85rem;
+  min-inline-size: 0;
+}
+.saved-model-check > p:first-child { flex-basis: 100%; }
+.saved-model-check .button {
+  background: var(--action);
+  color: var(--action-ink);
+  overflow-wrap: anywhere;
+  scroll-margin-block: .8rem;
+}
+.saved-model-check .button:hover { text-decoration: underline; }
+.saved-model-check .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); }
+.saved-model-reply {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+.saved-model-reply > p {
+  grid-area: 1 / 1;
+  min-inline-size: 0;
+  font-weight: 600;
+  line-height: 1.375;
+}
+.saved-model-reply > [aria-hidden] { visibility: hidden; }
+.saved-model-check [role="status"]:empty { display: block; min-block-size: 0; }
+.connection-local-model > .form-actions { margin-block: .5rem .25rem; }
+.connection-local-model > .form-actions .button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  padding-inline: 0;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+@media (forced-colors: active) {
+  .saved-model-check .button, .connection-local-model > .form-actions .button { border-color: ButtonText; }
+  .saved-model-check .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+}

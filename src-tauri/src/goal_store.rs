@@ -269,6 +269,78 @@ impl GoalStore {
         action(goal)
     }
 
+    /// Lend only the bounded summaries needed by one campaign activity response.
+    /// Keep the original goal snapshot through projection and final custody checks.
+    pub(crate) fn with_activity_goal_summaries<T, E>(
+        &self,
+        ids: &[String],
+        action: impl FnOnce(Vec<GoalSummary>) -> Result<T, E>,
+        map_error: impl Fn(GoalError) -> E,
+    ) -> Result<T, E> {
+        use crate::career_document_db::check_read_snapshot;
+        let unavailable = || map_error(GoalError::code(ErrorCode::StoreUnavailable));
+        if ids.is_empty() || ids.len() > 20 {
+            return Err(unavailable());
+        }
+        let (mut db, owner) = self
+            .existing_connection()
+            .map_err(&map_error)?
+            .ok_or_else(&unavailable)?;
+        let check = || {
+            check_read_snapshot(&owner, &self.directory, "goals.sqlite3").map_err(|_| unavailable())
+        };
+        check()?;
+        let tx = db.transaction().map_err(|_| unavailable())?;
+        let summaries = {
+            let mut query = tx.prepare(
+                "SELECT id,CASE WHEN length(CAST(title AS BLOB)) BETWEEN 1 AND 800 THEN title END,
+                        CASE WHEN length(CAST(created_at AS BLOB)) BETWEEN 20 AND 30 THEN created_at END
+                 FROM goals WHERE id=?1",
+            ).map_err(|_| unavailable())?;
+            let mut summaries = Vec::with_capacity(ids.len());
+            for id in ids {
+                validate_id(id).map_err(&map_error)?;
+                let summary = query
+                    .query_row([id], |row| {
+                        Ok(GoalSummary {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            created_at: row.get(2)?,
+                        })
+                    })
+                    .optional()
+                    .map_err(|_| unavailable())?
+                    .ok_or_else(|| map_error(GoalError::code(ErrorCode::GoalNotFound)))?;
+                let normalized = normalize_input(CreateGoalInput {
+                    id: summary.id.clone(),
+                    title: summary.title.clone(),
+                    aim: None,
+                })
+                .map_err(&map_error)?;
+                let date = &summary.created_at;
+                let calendar =
+                    OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339);
+                if summary.id != *id
+                    || summary.title != normalized.title
+                    || date.as_bytes().get(10) != Some(&b'T')
+                    || !date.ends_with('Z')
+                    || date.get(17..19).is_none_or(|seconds| seconds > "59")
+                    || !calendar.is_ok_and(|at| at.unix_timestamp() >= 0)
+                {
+                    return Err(unavailable());
+                }
+                summaries.push(summary);
+            }
+            summaries
+        };
+        check()?;
+        let result = action(summaries)?;
+        check()?;
+        tx.commit().map_err(|_| unavailable())?;
+        check()?;
+        Ok(result)
+    }
+
     pub(crate) fn require_draft_goal(&self, id: &str) -> Result<(), GoalError> {
         self.with_draft_goal(id, |_| Ok(()), |error| error)
     }

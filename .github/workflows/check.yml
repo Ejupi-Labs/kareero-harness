@@ -52,6 +52,59 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+      - name: Count the confirmed search after reopening local criteria
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 18
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$(id -u)" != 0
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          driver=tests/saved-criteria-http/compare.py
+          python3 -ISB tests/saved-criteria-http/test_compare.py
+
+          # Compile only a library test in its own copy, using dependencies already fetched by this job.
+          space="$(mktemp -d "$RUNNER_TEMP/saved-criteria.XXXXXXXXXX")"
+          stage=
+          cleanup() {
+            if [[ "$stage" =~ ^/run/kareero-read\.[a-zA-Z0-9]{10}$ ]]; then
+              sudo -n rm -f -- "$stage/compare.py" "$stage/comparison"
+              sudo -n rmdir -- "$stage"
+            fi
+            rm -rf --one-file-system -- "$space"
+          }
+          trap cleanup EXIT
+          python3 -ISB "$driver" stage "$space/source"
+          registry="${CARGO_HOME:-$HOME/.cargo}/registry"
+          mkdir -p "$space/cargo/registry"
+          cp -a "$registry/index" "$registry/cache" "$space/cargo/registry/"
+          binary="$(
+            cd "$space/source"
+            CARGO_HOME="$space/cargo" CARGO_TARGET_DIR="$space/target" CARGO_PROFILE_TEST_DEBUG=0 \
+              cargo test --offline --locked --lib --manifest-path src-tauri/Cargo.toml --no-run --message-format=json \
+              | python3 -ISB "$driver" executable "$space/target"
+          )"
+
+          # Only the test executable and the receipt reader enter the isolated service.
+          stage="$(sudo -n mktemp -d /run/kareero-read.XXXXXXXXXX)"
+          [[ "$stage" =~ ^/run/kareero-read\.[a-zA-Z0-9]{10}$ ]]
+          runtime="kareero-search-${stage##*.}"
+          test ! -e "/run/$runtime"
+          test ! -L "/run/$runtime"
+          sudo -n install -m 0555 -- "$binary" "$stage/comparison"
+          sudo -n install -m 0444 -- "$driver" "$stage/compare.py"
+          sudo -n chmod 0711 "$stage"
+          sudo -n systemd-run --quiet --collect --wait --pipe --service-type=exec \
+            --property=DynamicUser=yes --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
+            --property=ProtectHome=yes --property=ProtectSystem=strict --property=PrivateTmp=yes \
+            --property=RuntimeDirectory="$runtime" --property=RuntimeDirectoryMode=0700 \
+            --property=RuntimeMaxSec=440s --property=TimeoutStopSec=10s --property=KillMode=control-group \
+            --working-directory="/run/$runtime" \
+            /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="/run/$runtime" TMPDIR="/run/$runtime" \
+            /usr/bin/python3 -ISB "$stage/compare.py" prove
+          test ! -e "/run/$runtime"
 
   windows-arm64:
     runs-on: windows-11-arm

@@ -202,6 +202,7 @@ function todayDestinations() {
         ${destination('Browser inbox', 'browser-inbox', 'Check for a listing sent to this device. You choose whether to link it to a goal.')}
         ${destination('Listings', 'listings', 'Enter a vacancy or link one to a goal.')}
         ${destination('Applications', 'applications', 'Check outcomes and follow up.')}
+        ${destination('Campaign activity', 'campaign-activity', 'Check saved online searches and open Run settings.')}
       </ul>
     </section>
     <section class="today-goals" aria-labelledby="goals-heading" hidden>

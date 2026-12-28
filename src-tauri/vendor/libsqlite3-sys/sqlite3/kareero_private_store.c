@@ -447,3 +447,4 @@ static int kareeroRegister(const char *root,const char *dir,const char *leaf,
 #include "kareero_mail_store.inc"
 #undef kareeroPrivateWitness
 #include "kareero_mail_writer.inc"
+#include "kareero_ordinary_budget.inc"

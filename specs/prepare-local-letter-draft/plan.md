@@ -65,6 +65,10 @@ For T003b, use the [review-only source fields](contracts/local-letter-preparatio
 
 Implement [exact passage selection](contracts/select-a-narrative-passage.md) using the existing narrative reader, a small selection helper and the shared Materials editor. Keep the normalized scalar range out of the historical request. Resolve it inside the native disclosure reader against the original Provided bytes. Compare ordinary Review and the independent literal read. Integrate with writing preferences only after both source paths are verified.
 
+## Retain the inspected connection
+
+Follow the [controlled sender comparison](contracts/reviewed-letter-connection.md) before enabling any approval. Keep the specific request and count inside the local letter module. Retain the sender in the native transport and acquire the live owner guard only after readiness. Test the first queue insertion separately from arrival, with a second socket waiting at the same port. Use the existing locked client and fixed paths. An injected owner is test evidence only. Keep the ordinary worker and durable authorization as explicit dependencies of any application call.
+
 ## Delivery sequence
 
 1. Close exact written decisions on the supported profile, native ordering, full keyboard disclosure and missing-proof path, durable recovery, and controlled and genuine output checks. Require the accepted enrolled applicant binding for an installed positive. Controlled contract work may advance alongside enrollment once separately assigned.
@@ -80,6 +84,10 @@ Implement [exact passage selection](contracts/select-a-narrative-passage.md) usi
 | Single-use confirmation, ordered handoff and original recovery | FR-005–FR-007 and SC-002. [Admission and recovery](contracts/local-letter-preparation.md#admission-and-recovery) | T005–T007 and T010. Pair client sender barriers with separate receiver observations, cross-ID confirmation use, interruption cuts and authoritative scoped Check. Compare positively unused closure with unconfirmed caller loss, both with zero observed receiver bytes. |
 | Complete target-language result and independent quality | FR-004, FR-008, FR-012 and SC-004. [Supported local receiver](contracts/local-letter-preparation.md#supported-local-receiver) | T002, T008 and T010–T011. Compare complete stop-finished 512/513-token and unverified controls, earlier unusable responses and deadlines with the [actual model witness](quickstart.md#actual-local-model-witness). |
 | Same-draft omission, separate Save and exact file custody | FR-008–FR-011 and SC-003. [Generated result and local Save](contracts/local-letter-preparation.md#generated-result-and-local-save) | T008–T010 and T012. Verify both later-review and applicant changes, one accepted exact file, cold recovery and protected inventories. |
+
+### Controlled recovery before ordinary activation
+
+[Check one approved letter](contracts/check-one-approved-letter.md) using the existing private database boundary, a separate test-only ledger and the controlled HTTP sender. First compare independent writers and a cold reader. Then order durable admission and the exclusive claim against the actual handoff. End the original process at each acceptance cut and inspect the same attempt without a sender. Keep the immutable response separate from content acceptance. This exercise cannot satisfy the ordinary applicant or worker prerequisites.
 
 ## Complexity Tracking
 
