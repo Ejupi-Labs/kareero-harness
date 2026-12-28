@@ -1,3 +1,6 @@
+import { sameOrLaterReceipt, type BrowserReceipt } from './browser-application-receipt';
+import { revealWorkspaceControl } from './workspace-focus';
+import './application-delivery.css';
 import type { PacketOperation, PacketReceipt, PacketRole } from './campaign-document-packet';
 
 export type DeliveryContext = { goalId: string; campaignId: string; assessmentId: string; packet: PacketOperation };
@@ -11,6 +14,7 @@ export type ApplicationControl = {
 };
 type Form = { sessionId: string; revision: number; origin: string; controls: ApplicationControl[] };
 type Review = {
+  attemptId: string;
   sessionId: string;
   revision: number;
   digest: string;
@@ -18,14 +22,13 @@ type Review = {
   disclosures: { label: string; value: string }[];
 };
 export type AttemptDocument = { controlId: string; role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
-type Attempt = { id: string; requestId: string | null; origin: string | null; documents?: AttemptDocument[] };
 export type DeliveryState =
-  | { kind: 'ready' | 'not_available' | 'needs_pairing' | 'awaiting_person' | 'permission_required' | 'wrong_document' | 'stopped' }
+  | { kind: 'ready' | 'not_available' | 'needs_pairing' | 'awaiting_person' | 'permission_required' | 'wrong_document' }
   | { kind: 'can_inspect'; origin: string }
   | ({ kind: 'form' } & Form)
   | ({ kind: 'review' | 'placed' } & Review)
-  | ({ kind: 'uncertain' } & Attempt)
-  | ({ kind: 'confirmed'; providerReceipt: string } & Attempt);
+  | ({ kind: 'uncertain' | 'stopped' } & BrowserReceipt)
+  | ({ kind: 'confirmed'; providerReceipt: string } & BrowserReceipt);
 export type DeliveryReply = { context: DeliveryContext; state: DeliveryState };
 export type DeliveryCommand =
   | { action: 'status' }
@@ -83,9 +86,8 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   let state: DeliveryState | null = null;
   let working = false;
   let disposed = false;
-  let unconfirmed: string | null = null;
-  let message = '';
-  let lastReview: Review | null = null;
+  let failed = false;
+  let pending: { requestId: string; review: Review } | null = null;
   let draftSession: string | null = null;
   const draft = new Map<string, string>();
 
@@ -94,73 +96,114 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
     if (text) node.textContent = text;
     return node;
   }
-  function button(label: string, key: string, click: () => void, disabled = working) {
+
+  function button(label: string, key: string, click: () => void) {
     const node = element('button', label);
     node.type = 'button';
     node.className = 'button button-secondary';
     node.dataset.deliveryFocus = key;
-    node.disabled = disabled;
-    node.onclick = click;
+    node.onclick = () => {
+      if (disposed || !host.contains(node) || node.disabled) return;
+      if (key !== 'back' && (working || (key !== 'check' && (failed || pending)))) return;
+      click();
+    };
     return node;
   }
 
-  function draw(focus?: string) {
-    const section = element('section');
-    section.className = 'detail';
-    const heading = element('h1', 'Apply to this opportunity');
-    heading.tabIndex = -1;
-    heading.dataset.deliveryFocus = 'heading';
-    const { authority, tenant, postingId } = binding.eligibility.vacancySourceIdentity;
-    const files = element('ul');
-    const roleLabel = { cv: 'CV', cover_letter: 'Cover letter', other: 'Other document' };
-    for (const member of binding.members) files.append(element('li', member.filename + ' · ' + roleLabel[member.role]));
-    const actions = element('div');
-    actions.className = 'actions form-actions';
-    actions.append(button('Back to packet', 'back', options.onBack),
-      button('Review with Gmail', 'email', options.onReviewEmail, working || !!unconfirmed || state?.kind === 'uncertain' || state?.kind === 'confirmed'));
-    const feedback = element('p', message || (state ? statusText(state) : 'Checking saved application status…'));
-    feedback.setAttribute('role', 'status');
-    feedback.dataset.deliveryFocus = 'status';
-    feedback.tabIndex = -1;
-    section.append(heading, element('p', binding.source.listingTitle),
-      element('p', 'Verified publication: ' + [authority, tenant, postingId].join(' · ')),
-      element('h2', 'Saved documents'), files, actions, element('h2', 'Browser form'), feedback);
-
-    if (state && 'origin' in state && state.origin) section.append(element('p', 'Destination: ' + state.origin));
-    if (state?.kind === 'uncertain' || state?.kind === 'confirmed') {
-      section.append(element('p', 'Attempt: ' + state.id));
-      if (state.documents?.length) {
-        const selected = element('ul');
-        for (const document of state.documents) selected.append(element('li',
-          document.filename + ' · ' + roleLabel[document.role] + ' · SHA-256 ' + document.contentDigest));
-        section.append(element('h3', 'Documents selected for this attempt'), selected);
-      }
+  const section = element('section');
+  section.className = 'profile application-delivery';
+  const heading = element('h1', 'Apply to this opportunity');
+  heading.tabIndex = -1;
+  heading.dataset.deliveryFocus = 'heading';
+  const { authority, tenant, postingId } = binding.eligibility.vacancySourceIdentity;
+  const source = element('p', 'Verified publication: ' + [authority, tenant, postingId].join(' · '));
+  source.className = 'supporting';
+  const browser = element('div');
+  browser.className = 'delivery-status';
+  const bar = element('div');
+  bar.className = 'delivery-actions';
+  const check = button('Check browser status', 'check', () => void act({ action: 'status' }));
+  bar.append(element('h2', 'Browser form'), check);
+  // The host announces each transition. Keep the visible result and the Check button stable.
+  const feedback = element('p');
+  feedback.tabIndex = -1;
+  feedback.dataset.deliveryFocus = 'status';
+  const steps = element('div');
+  steps.className = 'delivery-steps';
+  browser.append(bar, feedback, steps);
+  const proof = element('section');
+  proof.className = 'delivery-evidence';
+  proof.hidden = true;
+  const roleLabel = { cv: 'CV', cover_letter: 'Cover letter', other: 'Other document' };
+  const saved = element('section');
+  const files = element('ul');
+  for (const member of binding.members) files.append(element('li', member.filename + ' · ' + roleLabel[member.role]));
+  saved.append(element('h2', 'Saved documents'), files);
+  const back = button('Back to packet', 'back', options.onBack);
+  const email = button('Review with Gmail', 'email', () => {
+    if (canReviewEmail()) options.onReviewEmail();
+  });
+  const actions = element('div');
+  actions.className = 'actions';
+  actions.append(back, email);
+  section.append(heading, element('p', binding.source.listingTitle), source, browser, proof, saved, actions);
+  section.addEventListener('focusin', event => {
+    const target = event.target;
+    if (target instanceof HTMLElement && doc.activeElement === target) {
+      revealWorkspaceControl(target, target === check ? bar : target.closest('label'));
     }
-    if (state?.kind === 'confirmed') section.append(element('p', 'Provider receipt: ' + state.providerReceipt));
+  });
 
-    if (!working && !unconfirmed) {
-      switch (state?.kind) {
+  function canReviewEmail() {
+    return !!state && !working && !failed && !pending
+      && state.kind !== 'uncertain' && state.kind !== 'confirmed' && state.kind !== 'placed';
+  }
+
+  type Receipt = Extract<DeliveryState, BrowserReceipt>;
+  function showReceipt(receipt: Receipt) {
+    const summary = receipt.kind === 'confirmed' ? 'Confirmed' : receipt.kind === 'stopped' ? 'Stopped' : 'Unconfirmed';
+    proof.replaceChildren(element('h2', 'Last saved browser status'), element('h3', summary));
+    if (receipt.origin) proof.append(element('p', 'Destination: ' + receipt.origin));
+    proof.append(element('p', 'Attempt: ' + receipt.id));
+    if (receipt.kind === 'confirmed') proof.append(element('p', 'Provider receipt: ' + receipt.providerReceipt));
+    if (receipt.documents?.length) {
+      const selected = element('ul');
+      for (const item of receipt.documents) selected.append(element('li',
+        item.filename + ' · ' + roleLabel[item.role] + ' · SHA-256 ' + item.contentDigest));
+      proof.append(element('h3', 'Documents selected for this attempt'), selected);
+    }
+    proof.hidden = false;
+  }
+
+  function update(message: string) {
+    feedback.textContent = message;
+    browser.classList.toggle('delivery-warning', failed || !!pending);
+    check.setAttribute('aria-disabled', String(working));
+    check.className = 'button ' + (failed || pending ? 'button-primary' : 'button-secondary');
+    email.disabled = !canReviewEmail();
+    steps.replaceChildren();
+    if (!working && !failed && !pending && state) {
+      if (!('phase' in state) && 'origin' in state) steps.append(element('p', 'Destination: ' + state.origin));
+      switch (state.kind) {
         case 'can_inspect':
-          section.append(button('Inspect official form', 'inspect', () => void act({ action: 'inspect', requestId: options.makeId() })));
+          steps.append(button('Inspect official form', 'inspect', () => void act({ action: 'inspect', requestId: options.makeId() })));
           break;
         case 'ready':
-          section.append(button('Review browser form', 'open', () => void act({ action: 'open', requestId: options.makeId() })));
+          steps.append(button('Review browser form', 'open', () => void act({ action: 'open', requestId: options.makeId() })));
           break;
         case 'needs_pairing':
-          section.append(button('Set up Companion', 'pair', options.onSetup));
+          steps.append(button('Set up Companion', 'pair', options.onSetup));
           break;
         case 'form':
-          drawForm(section, state);
+          drawForm(steps, state);
           break;
         case 'review':
         case 'placed':
-          drawReview(section, state);
+          drawReview(steps, state);
           break;
       }
     }
-    section.append(button('Check browser status', 'check', () => void act({ action: 'status' })));
-    host.replaceChildren(section);
-    if (focus) section.querySelector<HTMLElement>('[data-delivery-focus="' + focus + '"]')?.focus();
+    options.announce(message);
   }
 
   function drawForm(section: HTMLElement, form: Form) {
@@ -211,19 +254,59 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
         requestId: options.makeId(), sessionId: review.sessionId, revision: review.revision, reviewDigest: review.digest })));
   }
 
+  function accept(command: DeliveryCommand, next: DeliveryState) {
+    const known = state && 'phase' in state ? state : null;
+    if (command.action === 'status' && known &&
+        (!('phase' in next) || !sameOrLaterReceipt(known, next))) throw new Error();
+
+    if (command.action === 'place' && next.kind === 'placed') {
+      const review = pending?.review;
+      if (!review || next.attemptId !== review.attemptId || next.sessionId !== review.sessionId ||
+          next.digest !== review.digest || next.origin !== review.origin || next.revision <= review.revision ||
+          JSON.stringify(next.disclosures) !== JSON.stringify(review.disclosures)) throw new Error();
+    } else if (pending || state?.kind === 'placed') {
+      // A locally echoed request ID alone cannot settle a lost browser reply.
+      const review = pending?.review ?? state;
+      if (!review || !('attemptId' in review) || !('phase' in next) ||
+          next.id !== review.attemptId || next.browserDigest !== review.digest || next.origin !== review.origin ||
+          (pending && (next.requestId !== pending.requestId || next.revision <= review.revision)) ||
+          (command.action === 'place' && next.kind === 'confirmed')) throw new Error();
+    }
+    if ('phase' in next) {
+      if (next.documents?.some(file => !binding.members.some(member => member.fileVersionId === file.fileVersionId
+          && member.role === file.role && member.filename === file.filename && member.contentDigest === file.contentDigest))) {
+        throw new Error();
+      }
+      // Retain the original nodes and any selected text on a check of the same evidence.
+      if (!known || known.kind !== next.kind) showReceipt(next);
+    } else proof.hidden = true;
+    if (next.kind === 'form' && draftSession !== next.sessionId) {
+      draft.clear();
+      draftSession = next.sessionId;
+    }
+    state = next;
+    failed = false;
+    pending = null;
+  }
+
   async function act(command: DeliveryCommand) {
-    if (working || disposed || (unconfirmed && command.action !== 'status')) return;
+    if (working || disposed || ((failed || pending) && command.action !== 'status')) return;
+    if (command.action === 'place' || command.action === 'submit') {
+      if (!state || (state.kind !== 'review' && state.kind !== 'placed') ||
+          (state.kind === 'review') !== (command.action === 'place')) return;
+      pending = { requestId: command.requestId, review: state };
+    }
     working = true;
-    const changedBrowser = command.action === 'place' || command.action === 'submit';
-    if (changedBrowser) unconfirmed = command.requestId;
-    message = command.action === 'status' ? 'Checking saved application status…'
+    const leavingStep = steps.contains(doc.activeElement);
+    const progress = command.action === 'status' ? 'Checking saved application status…'
       : command.action === 'review' ? 'Checking the selected information…'
       : command.action === 'inspect' ? 'In Chrome, use Open approved page in Kareero Companion. Review the site if Chrome asks for access.'
       : command.action === 'open' ? 'Open Kareero Companion in the application tab and choose Attach this tab.'
       : 'Return to the same application tab in Chrome if Kareero is waiting for it.';
-    options.announce(message);
-    draw('status');
+    update(progress);
+    if (leavingStep) feedback.focus();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let message: string;
     try {
       const deadline = new Promise<never>((_, reject) => {
         const waitForChrome = command.action === 'inspect' || command.action === 'open';
@@ -232,37 +315,25 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       const reply = await Promise.race([options.deliver(context, command), deadline]);
       if (disposed) return;
       if (!matches(context, reply.context)) throw new Error();
-      const next = reply.state;
-      if (command.action === 'place' && next.kind !== 'placed' && next.kind !== 'uncertain' && next.kind !== 'stopped') throw new Error();
-      if (command.action === 'submit' && next.kind !== 'confirmed' && next.kind !== 'uncertain' && next.kind !== 'stopped') throw new Error();
-      if (command.action === 'place' && next.kind === 'placed' && (!lastReview || next.sessionId !== lastReview.sessionId
-          || next.origin !== lastReview.origin
-          || JSON.stringify(next.disclosures) !== JSON.stringify(lastReview.disclosures))) throw new Error();
-      if (changedBrowser && (next.kind === 'confirmed' || next.kind === 'uncertain') && next.requestId !== command.requestId) throw new Error();
-      if (next.kind === 'form' && draftSession !== next.sessionId) {
-        draft.clear();
-        draftSession = next.sessionId;
-      }
-      state = next;
-      if (state.kind === 'review') lastReview = state;
-      if (changedBrowser || (unconfirmed && (state.kind === 'confirmed' || state.kind === 'uncertain') && state.requestId === unconfirmed)) unconfirmed = null;
-      message = unconfirmed ? 'The outcome is still unconfirmed. Kareero will only check status.' : statusText(state);
+      accept(command, reply.state);
+      message = statusText(reply.state);
     } catch {
       if (disposed) return;
-      if (!unconfirmed) state = null;
-      message = unconfirmed ? 'The outcome is unconfirmed. Check status before taking any further action.'
-        : 'Kareero could not read this application. Check the saved status to try again.';
+      failed = true;
+      message = pending
+        ? 'The outcome is still unconfirmed. Check browser status before taking further action.'
+        : proof.hidden
+          ? 'Kareero could not check this application. Check browser status before choosing a channel.'
+          : 'Kareero could not refresh this application. The last saved status is shown below.';
     } finally {
       clearTimeout(timer);
-      if (!disposed) {
-        working = false;
-        options.announce(message);
-        draw('status');
-      }
     }
+    working = false;
+    update(message);
   }
 
-  draw('heading');
+  host.replaceChildren(section);
+  heading.focus();
   void act({ action: 'status' });
-  return { dispose() { disposed = true; host.replaceChildren(); } };
+  return { dispose() { disposed = true; section.remove(); } };
 }
