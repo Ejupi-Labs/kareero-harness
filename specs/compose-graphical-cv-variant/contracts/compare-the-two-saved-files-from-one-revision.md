@@ -50,3 +50,11 @@ Verify the ordered paragraphs, their exact values, the absence of editing contro
 When someone opens **Compare saved CV files** in History, expose the two source files together as a semantic list even in readers that infer list semantics from visible markers. Keep the unbulleted presentation. Use the existing unordered list with an explicit list role. Its two direct items identify Plain then Graphical with the exact saved names and version IDs. Neither is an action. Keep the ordered paragraphs for each layout separate.
 
 Verify the same file list, order and item text before and after switching layouts, together with the existing focus, wording and single-read behavior. Preserve refusal and recovery states, file storage and the receipt. Run 52238363745 reached the reopened comparison and stopped before the Plain reading was verified. The exact cause is unknown. Require the installed visit to verify both lists, the exact file identities and all five paragraphs in each layout, then return to the same receipt without a write.
+
+## Read each saved paragraph independently of its number
+
+Run 52241844945 reached both file identities, the labelled Plain list and its five ordered items after restart. An expected text projection could not be verified. The exact cause is unknown. The Graphical reading and final return remain open.
+
+In **Compare saved CV files** retain one ordered list of the current file's paragraphs. Put the complete original text of each item in one real paragraph, separate from the visible list number. Preserve every blank, repeated line, Unicode spelling and space. Let each paragraph determine its own direction. Keep its selectable text, alignment, spacing, labels and switching behavior. Do not introduce extra actions or move focus.
+
+Check both layouts with distinct original spellings, repeats, blank paragraphs and mixed directions. In the installed check require all five original paragraphs in order, as independent descendants of the correct list items. Retain the exact version, role, number, document contents and complete viewport checks. Refuse missing, conflicting, split, substituted, duplicated or prefixed-only wording. Never remove a numeric prefix from the saved words to obtain a match.
