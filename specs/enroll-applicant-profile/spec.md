@@ -30,6 +30,8 @@ A waiting reader can hear the [installed result](contracts/applicant-enrollment.
 
 On loss of proof clear stale cues, announce **This workspace’s applicant could not be verified**, and keep **Continue without writing preferences** available. Back returns to the connected invoker or the Career profile heading. Existing saved goals, facts, documents and saved reviews or History keep their own access paths. No return action initializes storage, resumes Confirm, selects a profile, issues writing access or opens its writing history. Real second enrollment, deliberate selection, later active binding, consumer isolation, other platforms and full issue acceptance remain open.
 
+A restart that only changes disk device numbers keeps the original verifiable, under [recognizing a recorded file or folder](contracts/recorded-object-identity.md). A restored or moved profile stays unconfirmed.
+
 ## User scenarios and testing
 
 ### User story 1 · Confirm and reopen my applicant profile (P1)
