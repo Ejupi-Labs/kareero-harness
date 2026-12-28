@@ -85,11 +85,31 @@ export function mountApplicationPacket(
       const key = tab;
       interrupt();
       const control = event.target;
-      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control) ||
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control)) return;
+      const savedVersion = control.matches('[data-packet-saved-version]');
+      if (!savedVersion &&
           !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      const row = savedVersion ? control.closest('li') : null;
+      const list = row?.parentElement;
+      const history = list?.closest('.packet-history');
+      const packet = history?.closest('.captured-packet');
       const owner = movement;
+      const currentVersion = () => {
+        if (!row || !list || !history || !packet || !doc.hasFocus() ||
+            !control.isConnected || control.parentElement !== row || row.parentElement !== list ||
+            list.parentElement !== history || history.parentElement !== packet || packet.parentElement !== host ||
+            !control.matches('[data-packet-saved-version]') || control.matches(':disabled, [aria-disabled="true"]') ||
+            control.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+        return [control, row].every(element => {
+          const style = win.getComputedStyle(element);
+          const box = element.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility === 'visible' && box.width > 0 && box.height > 0;
+        });
+      };
       const current = () => !signal.aborted && owner === movement && !doc.hidden && host.contains(control)
-        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false;
+        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false
+        && (!savedVersion || currentVersion());
+      if (savedVersion && !current()) return;
       const geometry = () => {
         const rect = control.getBoundingClientRect();
         const top = win.visualViewport?.offsetTop ?? 0;
@@ -109,7 +129,8 @@ export function mountApplicationPacket(
         const first = geometry();
         if (!followsFocus(start, first)) return;
         win.requestAnimationFrame(() => {
-          if (current() && followsFocus(first, geometry())) revealWorkspaceControl(control, control.closest('.packet-confirm'));
+          if (current() && followsFocus(first, geometry()))
+            revealWorkspaceControl(control, row ?? control.closest('.packet-confirm'));
         });
       });
     }, { capture: true, signal });
@@ -222,7 +243,7 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed, canRead = captured) {
+  function exact(review: Reviewed, canRead = captured, savedLabel?: string) {
     const part = el('section');
     const navigation = canRead ? el('div') : undefined;
     if (navigation) {
@@ -241,8 +262,23 @@ export function mountApplicationPacket(
     ] as const) {
       const section = el('section');
       const heading = el('h3', name);
+      let version: HTMLParagraphElement | undefined;
+      if (savedLabel) {
+        version = el('p', savedLabel);
+        version.className = 'packet-document-version';
+        version.id = 'application-packet-document-version-' + ++nextPacketLabel;
+        heading.setAttribute('aria-describedby', version.id);
+        section.append(version);
+      }
       section.append(heading);
-      for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
+      let firstBody: HTMLParagraphElement | undefined;
+      for (const p of paragraphs) {
+        if (p.style === 'body') {
+          const paragraph = el('p', p.text);
+          firstBody ??= paragraph;
+          section.append(paragraph);
+        } else section.append(el('h4', p.text));
+      }
       part.append(section);
       if (navigation) {
         heading.tabIndex = -1;
@@ -251,7 +287,10 @@ export function mountApplicationPacket(
           const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
           if (!canJump()) return;
           heading.focus({ preventScroll: true });
-          if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
+          if (doc.activeElement === heading && canJump()) {
+            if (version) revealWorkspaceControl(heading, version, firstBody);
+            else revealWorkspaceControl(heading, firstBody);
+          }
         });
         read.setAttribute('data-packet-read-document', '');
         navigation.append(read);
@@ -653,8 +692,11 @@ export function mountApplicationPacket(
     if (entry?.origin === 'agent' && entry.packet && selected === null)
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
+    // Keep the list available to assistive technology when the visual markers are hidden.
+    if (captured) versions.setAttribute('role', 'list');
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
+      if (captured) row.setAttribute('role', 'listitem');
       const open = button(
         captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
         () => protectDraft(open, 'open version ' + item.version, () => {
@@ -671,11 +713,24 @@ export function mountApplicationPacket(
       );
       row.append(open);
       if (captured) {
+        open.setAttribute('data-packet-saved-version', '');
         const date = el('time', item.savedAt);
         date.dateTime = item.savedAt;
-        const caption = el('span', index === 0 ? 'Latest · ' : 'Saved · ');
-        caption.append(date);
-        if (item.version === selected) caption.append(el('strong', 'Selected in Agent · Version ' + selected));
+        const caption = el('div');
+        caption.className = 'packet-version-caption';
+        const savedDate = el('p', index === 0 ? 'Latest · ' : 'Saved · ');
+        savedDate.id = 'application-packet-saved-date-' + ++nextPacketLabel;
+        savedDate.append(date);
+        caption.append(savedDate);
+        const descriptions = [savedDate.id];
+        if (item.version === selected) {
+          const marker = el('p', 'Selected in Agent · Version ' + selected);
+          marker.className = 'packet-version-selection';
+          marker.id = 'application-packet-selected-version-' + ++nextPacketLabel;
+          caption.append(marker);
+          descriptions.push(marker.id);
+        }
+        open.setAttribute('aria-describedby', descriptions.join(' '));
         row.append(caption);
       }
       versions.append(row);
@@ -729,7 +784,7 @@ export function mountApplicationPacket(
         ? 'A newer version is available. You can export this copy or revise it as a new version.'
         : 'The listing or selected facts have changed. Revise this version before using it again.'));
     }
-    panel.append(exact(value.reviewed));
+    panel.append(exact(value.reviewed, captured, captured ? version + ' · ' + label : undefined));
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured);
     if (captured) panel.append(reviseButton);
     panel.append(button('Export Word documents', () => {
