@@ -63,7 +63,9 @@ LETTER_MATERIAL = (
     "the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session",
     "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result",
 )
-LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL)
+LETTER_INPUTS = "exact_command_returns_only_counts_or_refusal_under_an_original_applicant"
+LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL, LETTER_INPUTS)
+CASES[LETTER_INPUTS] = "campaign_materials::letter_input_check::tests::ordinary::" + LETTER_INPUTS
 CASES.update({name: WRITING + "local_letter_preparation::" + name for name in LETTER_CUSTODY})
 CASES.update({name: "campaign_materials::prepared_letter::tests::" + name for name in LETTER_MATERIAL})
 # These tests emit fixture entry markers, not completion messages. Publish the
