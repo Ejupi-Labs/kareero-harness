@@ -305,10 +305,39 @@ export function mountGoalBrowserListings(
   let resuming: {
     item: BrowserListing; review?: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
   } | undefined;
-  toggle.addEventListener('click', () => { if (body.hidden) assessment?.interruptGoalDeparture?.(); });
+  toggle.addEventListener('click', () => {
+    if (body.hidden) { assessment?.interruptGoalDeparture?.(); return; }
+    const view = doc.defaultView;
+    if (!view || !live || busy || assessment || resuming || group.dataset.state !== 'ready'
+      || doc.activeElement !== toggle || !group.isConnected || group.parentElement !== host
+      || toggle.parentElement !== group || body.parentElement !== group
+      || toggle.closest('[hidden], [inert], [aria-hidden="true"]')) return;
+    const first = body.firstElementChild;
+    if (!(first instanceof HTMLElement) || !first.matches('article.browser-observation')) return;
+    // Keep the original button and its focus outline. For long listings, include
+    // the title, distinguishing caption and actions only when they fit with it.
+    const height = view.visualViewport?.height ?? view.innerHeight;
+    const buttonTop = toggle.getBoundingClientRect().top;
+    const fits = (element: HTMLElement) => element.getBoundingClientRect().bottom - buttonTop + 20 <= height;
+    const decision = first.querySelector<HTMLElement>(':scope > [data-focus-context]');
+    const context = fits(first) ? first : decision && fits(decision) ? decision : null;
+    revealWorkspaceControl(toggle, context);
+  });
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
+    // Name saved text facts independently of the action that also names the employer.
+    for (const term of article.querySelectorAll(':scope > dl > dt')) {
+      if (!term.childElementCount && term.textContent) {
+        term.setAttribute('aria-label', term.textContent);
+      }
+    }
+    for (const value of article.querySelectorAll(':scope > dl > dd')) {
+      const text = value.textContent;
+      if (!value.childElementCount && text && !/[\t\r\n\p{Zl}\p{Zp}]/u.test(text) && [...text].length <= 200) {
+        value.setAttribute('aria-label', text);
+      }
+    }
     const caption = doc.createElement('p');
     caption.className = 'saved-caption';
     caption.textContent = label;

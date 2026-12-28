@@ -3,7 +3,7 @@ import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
-import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { browserListingEvidence, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -749,6 +749,152 @@ describe('saved listings from the browser', () => {
     expect(document.activeElement).toBe(toggle);
     expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
   });
+
+  it('names the six original Browser facts separately from Prepare in each saved posting', async () => {
+    const linked = { ...listing, payload: { ...listing.payload, employer: 'Linden Research' } };
+    const sibling = {
+      ...listing, commitReceiptId: first.id, operationId: second.id,
+      payload: {
+        ...listing.payload, employer: 'Alder Research', observedAt: '2026-12-01T10:11:12.123Z',
+        excerpt: 'A different excerpt for the same title.',
+        source: { ...listing.payload.source, kind: 'Research notices', originalUrl: 'https://example.test/other' },
+      },
+    };
+    const { call, group, toggle } = mount(async () => [linked, sibling]);
+    await settle();
+    toggle.focus();
+    toggle.click();
+    const rows = [...group.querySelectorAll('article.browser-observation')];
+    expect(rows).toHaveLength(2);
+    for (const [index, item] of [linked, sibling].entries()) {
+      const row = rows[index];
+      const { payload } = item;
+      expect(row.querySelector('h3')?.textContent).toBe(payload.title);
+      expect(row.querySelector(':scope > p')?.textContent).toBe(payload.excerpt);
+      const expected = [
+        ['Employer', payload.employer],
+        ['Source', index === 0 ? 'Odoo recruitment' : 'Research notices'],
+        ['Original listing', payload.source.originalUrl],
+        ['Read in the browser', payload.observedAt],
+      ];
+      const terms = [...row.querySelectorAll('dt')];
+      const values = [...row.querySelectorAll('dd')];
+      expect(terms.map(term => [term.textContent, term.getAttribute('aria-label')]))
+        .toEqual(expected.map(([label]) => [label, label]));
+      expect(values.map(value => [value.textContent, value.getAttribute('aria-label')]))
+        .toEqual(expected.map(([, value]) => [value, value]));
+      expect(values.every(value => !value.children.length && !value.hasAttribute('aria-hidden'))).toBe(true);
+      const employerText = document.createRange();
+      employerText.selectNodeContents(values[0]);
+      expect(employerText.toString()).toBe(payload.employer);
+      const prepare = [...row.querySelectorAll('button')]
+        .find(action => action.textContent === 'Prepare or reopen CV and letter')!;
+      expect(prepare.getAttribute('aria-label')).toBe(
+        `Prepare or reopen CV and letter for ${payload.title}, from your browser, ${payload.employer} · ${savedTime(payload.observedAt)}`,
+      );
+    }
+    const shared = browserListingEvidence(document, linked);
+    expect(shared.querySelectorAll('dt[aria-label], dd[aria-label]')).toHaveLength(0);
+    expect(document.activeElement).toBe(toggle);
+    expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+  });
+
+  it.each([
+    ['exactly two hundred supplementary characters', '𐐷'.repeat(200), true],
+    ['two hundred and one supplementary characters', '𐐷'.repeat(201), false],
+    ['an empty captured value', '', false],
+    ['the visible missing-employer fallback', null, true],
+    ['a literal line feed', 'Research\nWorkshop', false],
+    ['a literal return', 'Research\rWorkshop', false],
+    ['a tab', 'Research\tWorkshop', false],
+    ['a Unicode line separator', 'Research\u2028Workshop', false],
+    ['a Unicode paragraph separator', 'Research\u2029Workshop', false],
+  ] as const)('preserves %s as exact saved Browser text', async (_label, employer, named) => {
+    const url = 'https://example.test/' + 'a'.repeat(210);
+    const item = { ...listing, payload: {
+      ...listing.payload, employer, source: { ...listing.payload.source, originalUrl: url },
+    } };
+    const { group, toggle } = mount(async () => [item]);
+    await settle();
+    toggle.click();
+    const [employerFact, , address] = group.querySelectorAll('dd');
+    expect(employerFact.textContent).toBe(employer ?? 'Unknown');
+    expect(employerFact.getAttribute('aria-label')).toBe(named ? employer ?? 'Unknown' : null);
+    expect(address.textContent).toBe(url);
+    expect(address.getAttribute('aria-label')).toBeNull();
+    expect(group.querySelectorAll('dt[aria-label]')).toHaveLength(4);
+  });
+
+  it.each([
+    ['the complete first listing', 330, 438, 541, 751, 61],
+    ['only the leading decision', 500, 568, 735, 1460, 45],
+    ['the original button when the decision is taller than the window', 400, 490, 1330, 1710, 0],
+    ['the full pair that is already visible', 115, 177, 307, 690, 0],
+    ['a listing that fits exactly beside the focus outline', 230, 294, 485, 910, 220],
+    ['a listing just too tall for the original button', 230, 294, 485, 911, 0],
+  ] as const)('shows %s on a deliberate opening without acting on it', async (_label, start, top, actionsEnd, end, delta) => {
+    const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
+    const { call, group, toggle } = mount(async () => [listing, sibling]);
+    await settle();
+    const [article, other] = group.querySelectorAll('article');
+    const actions = article.querySelector(':scope > [data-focus-context]')!;
+    const size = vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(700);
+    const y = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(80);
+    const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === toggle) return new DOMRect(40, start, 840, 46);
+      if (this === actions) return new DOMRect(40, top, 840, actionsEnd - top);
+      if (this === actions.querySelector('[data-focus-identity]')) {
+        return new DOMRect(40, top, 840, Math.min(300, actionsEnd - top));
+      }
+      if (this === article) return new DOMRect(40, top, 840, end - top);
+      if (this === other) return new DOMRect(40, end + 18, 840, 250);
+      return new DOMRect();
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      toggle.focus(); toggle.click();
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      if (delta) expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 80 + delta, behavior: 'instant' });
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+      scroll.mockClear();
+      toggle.click(); await settle();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    } finally { scroll.mockRestore(); measure.mockRestore(); y.mockRestore(); size.mockRestore(); }
+  });
+
+  it.each(['pending', 'failed', 'moved focus', 'hidden', 'disposed'] as const)(
+    'leaves the reading position alone when opening a group that is %s', async state => {
+      let release!: () => void;
+      const reply = new Promise<void>(resolve => { release = resolve; });
+      const { group, host, toggle, call, dispose } = mount(async () => {
+        if (state === 'pending') await reply;
+        if (state === 'failed') throw new Error('unavailable');
+        return [listing];
+      });
+      await settle();
+      const other = document.body.appendChild(document.createElement('button'));
+      const measure = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return this === toggle ? new DOMRect(30, 440, 700, 46) : new DOMRect(30, 508, 700, window.innerHeight - 419);
+      });
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        toggle.focus();
+        if (state === 'moved focus' || state === 'pending') other.focus();
+        if (state === 'hidden') host.hidden = true;
+        if (state === 'disposed') dispose();
+        toggle.click();
+        if (state === 'pending') release();
+        await settle();
+        expect(group.contains(toggle)).toBe(true);
+        if (state === 'moved focus' || state === 'pending') expect(document.activeElement).toBe(other);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(call).toHaveBeenCalledTimes(1);
+      } finally { scroll.mockRestore(); measure.mockRestore(); }
+    },
+  );
 
   it('shows the title and distinguishing caption with Assess when the second action will not fit', async () => {
     const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
