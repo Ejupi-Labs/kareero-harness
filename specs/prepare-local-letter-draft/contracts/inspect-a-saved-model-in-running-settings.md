@@ -1,0 +1,27 @@
+# Inspect a saved model in running Settings
+
+Can a reader distinguish two saved servers for the same model, check the intended one and see the answer before leaving Settings? Compare the production renderers for [the saved model check](check-a-saved-local-model.md) on a temporary branch. Keep production, setup and native commands unchanged. Keep this comparison out of both products.
+
+## Establish the inputs before opening a window
+
+| Subject | Revision | Tree |
+| --- | --- | --- |
+| Original #113 | `0a12d4678ff8b0efa09175a5b1f98e9524f7d749` | `e7f54188fb1f156409a9505f52c404f9b746aad6` |
+| Changed #148 | `7c2c455391ff53ea9f144ae709ec23e0d0d8c616` | `9f0c3597c5521e4cad2d0dbe285f76872e72fcc0` |
+
+1. Preserve the controls in `tests/due-search-window` and `.github/workflows/check.yml` at `08081021064b6aeba6ebcf04c8fd36326200e684`. Bind each reviewed first-attempt manual dispatch to `Ejupi-Labs/kareero-harness`, the exact workflow and verifier revision on `check-the-saved-model-and-port-in-the-running-window`. Require clean trees, ancestry, the original and changed remote heads and main at `1e1c0283c384a00a813aca289fb4168a376cd324`. Exclude unrelated jobs. Preserve pinned actions, read-only checkout without retained credentials, analysis and independent review.
+2. Build each detached subject with Node 24.18.1, uncached `npm ci` and `npm run build`. Require `package-lock.json` SHA-256 `32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c` before and after. Require a reviewed, exact inventory of every output name and digest. If unavailable, first run two independent clean hosted builds per subject on fresh runners without any window visit. Authenticate both reports against the actual workflow, run, attempt, job, source and verifier identities. Independently review their identical inventories per subject and commit the pins before a separate reviewed visit dispatch. Never learn expected bytes during a visit.
+3. Rebuild and verify every file before staging, on access and after use. Reject extra, linked, replaced or changed files. Recheck sources before publication. Keep the existing sandboxed WebKitGTK, isolated unprivileged user, private display, session, namespaces, read-only mounts, network isolation, deadlines and verified retirement on hosted Ubuntu 22.04 x86-64.
+
+## Follow the reader through Settings
+
+Use fresh windows at 960×700 light with 16 px text and 600×480 dark with 32 px text. Verify the actual viewport, text scale and theme. Use native Tab, reverse Tab and Return in light. In dark use keyboard navigation and a physical primary click on the focused check. Verify trusted press and release, modifiers, active window, target ownership, hit point and focus at each step. No scripted clicks, focus, scrolling or layout changes.
+
+1. From Today open **Settings** then **Connections**. Allow only the initial Today read and, on each entry, the empty previous-action marker, current catalog and saved status reads in order. Supply two active local rows with identical labels, distinct canonical identities and generations and loopback ports 11434 and 11435. Verify both destinations and separate **Set up** and **Disconnect** controls. Enter local setup, verify **Find available models** separately and cancel without editing or invoking discovery. Reacquire the rebuilt rows. The original must have no check. Finish its visit with **Back to Settings** and verify focus on **Connections**.
+2. Before the changed renderer starts, supply the Linux main-window Tauri indicator and immutable version-one marker through the synthetic bridge. Verify both checks and their visible and programmatic model and port context, saved-server explanation and no-applicant-text notice before activation. In separate negative controls omit each indicator or change the marker version and require no check. Review the real native marker and origin restrictions independently.
+3. Activate only the second check once. Accept exactly one `check_saved_local_model` with version one and only that row’s ID and generation. Hold the reply until the pending status paints with the same button focused and both checks unavailable. Use bounded monotonic time and release before the production timeout. Return the exact echo with `evidence_missing` and `owner_unverified`. In a fresh changed visit repeat with `stale`. Require one polite inline answer on the second row explaining the missing identity verification or changed selection and next step. Neither answer permits drafting.
+4. Require the complete pending and settled messages and focused control visible together without scrolling, clipping, overlap or horizontal overflow. Reject a result below the fold. Use **Back to Settings** and verify focus restored to **Connections**. Reopen and verify no retained answer or repeated check. End with Back. Reject any unplanned call, timer substitution, real server, credential, write or generation.
+
+## Review evidence
+
+Exercise crossed ports and generations, absent or replaced owners, duplicate input, early or late replies, hidden results, changed assets, incomplete records and failed retirement before visiting. Stop on first refusal and report cleanup separately. Retain only verified synthetic frames and closed reports for one day, binding each to its inputs, gestures, calls and frame digests. Independently compare both sizes and revisions. Keep native transport, installed marker exposure, speech and release qualification separate.
