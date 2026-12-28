@@ -8,7 +8,7 @@ import { savedTime } from './saved-opportunities';
 import type { Goal } from './local-goals';
 import type { PacketDraft, Saved } from './local-packets';
 import {
-  capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
+  browserVacancy, capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
 } from './captured-application.test-fixture';
 
@@ -204,15 +204,18 @@ function assertDocuments(panel: HTMLElement, saved: Saved) {
   for (const [heading, expected] of [['CV', saved.reviewed.documents.cv], ['Cover letter', saved.reviewed.documents.letter]] as const) {
     const title = [...panel.querySelectorAll('h3')].find(node => node.textContent === heading);
     expect(title, heading).toBeDefined();
-    const contents = [...title!.parentElement!.querySelectorAll('h4,p')].map(node => node.textContent);
-    expect(contents).toEqual(expected.map(part => part.text));
+    const nodes = [...title!.parentElement!.children];
+    const first = title!.hasAttribute('aria-describedby') ? 1 : 0;
+    expect(nodes[first]).toBe(title);
+    const contents = nodes.slice(first + 1).map(node => [node.tagName, node.textContent]);
+    expect(contents).toEqual(expected.map(part => [part.style === 'body' ? 'P' : 'H4', part.text]));
   }
   const factsInFile = saved.reviewed.facts;
   expect(panel.textContent).toContain(factsInFile[0].source);
   expect(panel.textContent).toContain(factsInFile[1].source);
   expect(panel.textContent).not.toContain(facts[2].source);
 }
-async function readBothDocuments(panel: HTMLElement, saved: Saved) {
+async function readBothDocuments(panel: HTMLElement, saved: Saved, copy: 'Preview' | 'Latest saved' | 'Earlier copy') {
   const evidence = [...panel.querySelectorAll('details')].find(item =>
     item.querySelector('summary')?.textContent === 'Evidence used in this version')!;
   expect(evidence).toBeDefined();
@@ -225,6 +228,25 @@ async function readBothDocuments(panel: HTMLElement, saved: Saved) {
     expect(matches).toHaveLength(1);
     return matches[0];
   });
+  const versions = [...panel.querySelectorAll<HTMLElement>('section > .packet-document-version')];
+  expect(versions).toHaveLength(copy === 'Preview' ? 0 : 2);
+  if (copy === 'Preview') {
+    for (const heading of headings) expect(heading.hasAttribute('aria-describedby')).toBe(false);
+  } else {
+    expect(new Set(versions.map(node => node.id)).size).toBe(2);
+    for (const [index, identity] of versions.entries()) {
+      expect(identity).toBeInstanceOf(HTMLParagraphElement);
+      expect(identity.hasAttribute('tabindex')).toBe(false);
+      expect(identity.hasAttribute('role')).toBe(false);
+      expect(identity.textContent).toBe('Version ' + saved.version + ' · ' + copy);
+      expect(identity.nextElementSibling).toBe(headings[index]);
+      expect(identity.tabIndex).toBe(-1);
+      expect(visible(identity)).toBe(true);
+      expect(identity.id).not.toBe('');
+      expect(document.getElementById(identity.id)).toBe(identity);
+      expect(headings[index].getAttribute('aria-describedby')).toBe(identity.id);
+    }
+  }
   const targets = ['Read CV', 'Read cover letter'].map(label => button(panel, label));
   expect(panel.querySelectorAll('.packet-document-actions')).toHaveLength(1);
   expect([...panel.querySelectorAll('.packet-document-actions > button')]).toEqual(targets);
@@ -654,7 +676,7 @@ describe('returning to the same captured application from either view', () => {
     enterFirstDraft(direct);
     await press(button(direct.panel(), review));
     assertDocuments(direct.panel(), version1);
-    const reviewReads = await readBothDocuments(direct.panel(), version1);
+    const reviewReads = await readBothDocuments(direct.panel(), version1, 'Preview');
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1)]);
     expect(peer.saved()).toEqual([]);
     await press(button(direct.panel(), save));
@@ -662,7 +684,7 @@ describe('returning to the same captured application from either view', () => {
     const savedFocus = document.activeElement;
     reviewReads.forEach(control => control.click());
     expect(document.activeElement).toBe(savedFocus);
-    await readBothDocuments(direct.panel(), version1);
+    await readBothDocuments(direct.panel(), version1, 'Latest saved');
     expect(peer.saved()).toEqual([version1]);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1)]);
     expect(peer.session()).toEqual(originalSession);
@@ -733,7 +755,7 @@ describe('returning to the same captured application from either view', () => {
     assertEditing(agent.panel(), draft2);
     await press(button(agent.panel(), review));
     assertDocuments(agent.panel(), version2);
-    await readBothDocuments(agent.panel(), version2);
+    await readBothDocuments(agent.panel(), version2, 'Preview');
     expect(peer.saved()).toEqual([version1]);
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
     await press(button(agent.panel(), save));
@@ -760,14 +782,14 @@ describe('returning to the same captured application from either view', () => {
     expect(packetCalls()).toEqual([...afterAgentSave, contextRequest]);
     await press(historyRow(reopened.panel(), version2));
     assertSaved(reopened, version2);
-    const latestReads = await readBothDocuments(reopened.panel(), version2);
+    const latestReads = await readBothDocuments(reopened.panel(), version2, 'Latest saved');
     expect(reopened.panel().textContent).not.toContain(motivation1);
     await press(historyRow(reopened.panel(), version1));
     assertSaved(reopened, version1);
     const earlierFocus = document.activeElement;
     latestReads.forEach(control => control.click());
     expect(document.activeElement).toBe(earlierFocus);
-    await readBothDocuments(reopened.panel(), version1);
+    await readBothDocuments(reopened.panel(), version1, 'Earlier copy');
     expect(reopened.panel().textContent).not.toContain(motivation2);
     expect(version2.reviewed.documents.cv).toEqual(version1.reviewed.documents.cv);
     const withoutMotivation = (saved: Saved, words: string) => saved.reviewed.documents.letter.filter(part => part.text !== words);
@@ -800,6 +822,64 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.unexpected).toEqual([]);
     expect(external.openedWindow).not.toHaveBeenCalled();
     expect(external.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the open copy with its document heading before adding the start of the text', async () => {
+    const peer = capturedApplicationPeer(true);
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    await press(button(view.root, 'Open agent session'));
+    await press(button(view.materials(), resume));
+    await press(historyRow(view.panel(), version1));
+    const label = view.panel().querySelectorAll<HTMLElement>('.packet-document-version')[1];
+    const heading = label.nextElementSibling as HTMLElement;
+    expect(heading.textContent).toBe('Cover letter');
+    expect(label.textContent).toBe('Version 1 · Earlier copy');
+    const first = heading.parentElement!.querySelector('h3 ~ p')!;
+    expect(first).not.toBe(label);
+    expect(first.textContent).toBe(version1.reviewed.documents.letter.find(part => part.style === 'body')!.text);
+    const read = button(view.panel(), 'Read cover letter');
+    const height = window.visualViewport?.height ?? window.innerHeight;
+    const start = window.visualViewport?.offsetTop ?? 0;
+    const rect = (y: number, size: number) => new DOMRect(30, start + y, 250, size);
+    const versionRect = vi.spyOn(label, 'getBoundingClientRect');
+    const headingRect = vi.spyOn(heading, 'getBoundingClientRect');
+    const textRect = vi.spyOn(first, 'getBoundingClientRect');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const unchanged = peer.session();
+    for (const [scenario, identity, title, paragraph, shift] of [
+      ['whole group', rect(24, 21), rect(58, 30), rect(120, 45), 0],
+      ['version above viewport', rect(-18, 24), rect(19, 34), rect(90, 45), -28],
+      ['paragraph below viewport', rect(height - 142, 24), rect(height - 98, 34), rect(height - 35, 53), 28],
+      ['long paragraph', rect(height - 66, 24), rect(height - 14, 35), rect(height + 34, height + 120), 31],
+      ['oversized version', rect(-height, height + 30), rect(37, 35), rect(height - 30, 42), 0],
+    ] as const) {
+      versionRect.mockReturnValue(identity);
+      headingRect.mockReturnValue(title);
+      textRect.mockReturnValue(paragraph);
+      scroll.mockClear();
+      await press(read);
+      expect(document.activeElement, scenario).toBe(heading);
+      if (shift) expect(scroll, scenario).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + shift, behavior: 'instant' });
+      else expect(scroll, scenario).not.toHaveBeenCalled();
+      expect(peer.session()).toEqual(unchanged);
+      assertDocuments(view.panel(), version1);
+    }
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(first);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const focus = document.activeElement;
+    scroll.mockClear();
+    read.click();
+    await settle();
+    expect(document.activeElement).toBe(focus);
+    expect(selection.toString()).toBe(first.textContent);
+    expect(scroll).not.toHaveBeenCalled();
+    selection.removeAllRanges();
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
   });
 
   it('keeps the session’s earlier choice distinct from latest history until an explicit Use of the current saved version', async () => {
@@ -853,5 +933,161 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.unexpected).toEqual([]);
     expect(external.openedWindow).not.toHaveBeenCalled();
     expect(external.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Settings', 'missing', false, 'keyboard'],
+    ['Open Connections', 'replacement', false, 'keyboard'],
+    ['Settings', 'changed summary', true, 'keyboard'],
+    ['Open Connections', 'unchanged', true, 'keyboard'],
+    ['Settings', 'unchanged', false, 'keyboard'],
+    ['Settings', 'replacement', true, 'click without focus'],
+    ['Open Connections', 'missing', false, 'click without focus'],
+  ] as const)('returns from %s with selection %s and moved focus %s via %s', async (route, selection, moveFocus, entry) => {
+    const peer = capturedApplicationPeer(true);
+    const external = installPeer(peer);
+    const original = peer.session();
+    const selected = selection === 'missing' ? null : selection === 'replacement'
+      ? original.vacancies.find(item => item.id === browserAssessmentId(namesake))!
+      : selection === 'changed summary' ? { ...browserVacancy, employer: 'Corrected synthetic employer' }
+        : browserVacancy;
+    const same = selection === 'unchanged';
+    const current = same ? original : {
+      ...original, revision: original.revision + 1, packet: null,
+      context: { ...original.context, selectedVacancy: selected, selectedVacancyId: selected?.id ?? null },
+      vacancies: original.vacancies.map(item => selected && item.id === selected.id ? selected : item),
+    };
+    let releaseOriginal!: () => void;
+    let releaseCurrent!: () => void;
+    const abandonedRead = new Promise<void>(resolve => { releaseOriginal = resolve; });
+    const currentRead = new Promise<void>(resolve => { releaseCurrent = resolve; });
+    let returning = false;
+    let reads = 0;
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (command, args) => {
+      if (command === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (command === 'list_provider_connections') return [];
+      if (command === 'read_provider_connection_action') return { state: 'none', requestId: null, result: null };
+      if (returning && command === 'get_goal_agent_session') {
+        expect(args).toEqual({ input: { goalId: goal.id } });
+        if (++reads === 1) {
+          await abandonedRead;
+          return structuredClone(original);
+        }
+        if (reads === 2) await currentRead;
+        if (!same) return structuredClone(current);
+      }
+      return native(command, args);
+    });
+    const view = mount(peer);
+    const elsewhere = document.body.appendChild(document.createElement('button'));
+    const opener = () => button(view.root, route);
+    const visitSettings = async () => {
+      if (entry === 'click without focus') {
+        elsewhere.focus();
+        opener().click();
+        await settle();
+      } else await press(opener());
+      const back = route === 'Settings'
+        ? action(view.root, '[data-action="back-settings"]')
+        : button(view.root, 'Back to Settings');
+      await press(back);
+    };
+    const update = { input: { goalId: goal.id, requestId, expectedRevision: original.revision,
+      action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: version2.operation.operationId } } };
+    const warning = /Browser listing.*(?:no longer|changed|different)|(?:no longer|changed|different).*Browser listing/i;
+    const status = () => [...view.root.querySelectorAll('[role="status"], [role="alert"]')]
+      .filter(node => warning.test(node.textContent ?? ''));
+    try {
+      await view.openGoal();
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.materials(), resume));
+      await press(historyRow(view.panel(), version2));
+      assertSaved(view, version2);
+      returning = true;
+      await press(button(view.panel(), useVersion));
+      expect(reads).toBe(1);
+      await visitSettings();
+      expect(reads).toBe(2);
+      expect(document.activeElement).toBe(opener());
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+      if (moveFocus) elsewhere.focus();
+      const retainedFocus = document.activeElement;
+      releaseCurrent(); await settle();
+      expect(document.activeElement).toBe(retainedFocus);
+      expect(status()).toHaveLength(same ? 0 : 1);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      releaseOriginal(); await settle();
+      expect(document.activeElement).toBe(retainedFocus);
+      expect(status()).toHaveLength(same ? 0 : 1);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      expect(view.root.querySelector(panelSelector)).toBeNull();
+
+      if (selection === 'missing' && entry === 'keyboard') {
+        const warning = status()[0] as HTMLElement;
+        const origin = button(view.root, 'Open Connections');
+        const check = button(view.root, 'Check session');
+        const bottom = (window.visualViewport?.offsetTop ?? 0) + (window.visualViewport?.height ?? window.innerHeight);
+        const shown = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+        const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+        const actionRect = vi.spyOn(check, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 82, 180, 39));
+        const messageRect = vi.spyOn(warning, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 32, 390, 51));
+        const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+        try {
+          origin.focus();
+          origin.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+          check.focus();
+          check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
+          await vi.waitFor(() => expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 29, behavior: 'instant' }));
+          expect(document.activeElement).toBe(check);
+          expect(status()).toEqual([warning]);
+          expect(reads).toBe(2);
+          expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+        } finally {
+          scroll.mockRestore(); messageRect.mockRestore(); actionRect.mockRestore();
+          focused.mockRestore(); shown.mockRestore();
+        }
+      }
+
+      const inspectSelection = route === 'Settings' && entry === 'keyboard' && !same;
+      const heldStatus = inspectSelection ? status()[0] : undefined;
+      const heldText = heldStatus?.textContent;
+      const selectionRange = document.getSelection()!;
+      if (heldStatus) {
+        const range = document.createRange();
+        range.selectNodeContents(heldStatus);
+        selectionRange.removeAllRanges();
+        selectionRange.addRange(range);
+        expect(selectionRange.toString()).toBe(heldText);
+        button(view.root, 'Check session').click();
+        await settle();
+        expect(reads).toBe(3);
+        expect(status()).toEqual([heldStatus]);
+        expect(selectionRange.toString()).toBe(heldText);
+        if (!moveFocus) {
+          selectionRange.removeAllRanges();
+          document.dispatchEvent(new Event('selectionchange'));
+          expect(heldStatus.textContent).toBe('Saved session checked.');
+          expect(status()).toHaveLength(0);
+        }
+      }
+
+      await visitSettings();
+      expect(reads).toBe(inspectSelection ? 4 : 3);
+      if (heldStatus && moveFocus) {
+        expect(heldStatus.isConnected).toBe(false);
+        selectionRange.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        expect(heldStatus.textContent).toBe(heldText);
+      }
+      expect(document.activeElement).toBe(opener());
+      expect(status()).toHaveLength(0);
+      expect(peer.requestsBy('update_goal_agent_session')).toEqual(same ? [update] : []);
+      expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
+      expect(peer.saved()).toEqual([version1, version2]);
+      expect(peer.unexpected).toEqual([]);
+      expect(external.openedWindow).not.toHaveBeenCalled();
+      expect(external.fetch).not.toHaveBeenCalled();
+    } finally { releaseCurrent(); releaseOriginal(); view.close(); }
   });
 });
