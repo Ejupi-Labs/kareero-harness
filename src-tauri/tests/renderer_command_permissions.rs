@@ -531,3 +531,32 @@ fn source_library_has_its_own_local_main_only_permission() {
         }
     }
 }
+
+#[test]
+fn saved_panta_criteria_has_only_the_two_local_main_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-saved-panta-criteria";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let commands = BTreeSet::from(["read_panta_search_criteria", "change_panta_search_criteria"]);
+    assert_eq!(commands, allow(&manifests, permission).collect());
+    assert!(commands.is_subset(&registered_main_commands()));
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(cap["permissions"].as_array().unwrap().iter().all(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) != Some(permission)
+            }));
+        }
+    }
+    for command in commands {
+        assert_eq!(
+            manifests["__app-acl__"]["permissions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|id| allow(&manifests, id).any(|name| name == command))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [permission]
+        );
+    }
+}

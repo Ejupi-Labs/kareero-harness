@@ -1,25 +1,22 @@
-import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
-import { focusWorkspaceControl } from './workspace-focus';
+import { savedGroup, savedLabels, savedSourceReads, savedTime } from './saved-opportunities';
+import { isListingEnterModifier, listingEnterKey } from './listing-decision';
+import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
+import type { GoalSummary } from './local-goals';
+import { emptyPantaForm, type CurrentPantaForm } from './current-panta-form';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountPantaAdvance } from './panta-advance';
+import { pantaCantons as cantons, pantaLocations } from './panta-criteria';
+import { mountSavedPantaCriteria } from './saved-panta-criteria';
 import {
   createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
   type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview, type UnresolvedReason, type PendingSource,
 } from './vacancy-reads';
 
-const cantons: Record<string, string> = {
-  AG: 'Aargau', AI: 'Appenzell Innerrhoden', AR: 'Appenzell Ausserrhoden', BE: 'Bern',
-  BL: 'Basel-Landschaft', BS: 'Basel-Stadt', FR: 'Fribourg', GE: 'Geneva', GL: 'Glarus',
-  GR: 'Graubünden', JU: 'Jura', LU: 'Lucerne', NE: 'Neuchâtel', NW: 'Nidwalden', OW: 'Obwalden',
-  SG: 'St. Gallen', SH: 'Schaffhausen', SO: 'Solothurn', SZ: 'Schwyz', TG: 'Thurgau', TI: 'Ticino',
-  UR: 'Uri', VD: 'Vaud', VS: 'Valais', ZG: 'Zug', ZH: 'Zürich',
-};
 const geography: Record<string, string> = {
-  physical_ch: 'Physical workplace in Switzerland', remote_ch_eligible: 'Remote from Switzerland',
-  multi_country_ch: 'Switzerland among several countries', ambiguous: 'Swiss workplace unclear',
+  ...pantaLocations, ambiguous: 'Swiss workplace unclear',
   not_ch: 'Outside the Swiss scope', unknown: 'Workplace unknown',
 };
 const fieldNames: Record<string, string> = {
@@ -55,29 +52,147 @@ const errorCopy = (code: string | null, until: number | null) =>
   (errors[code ?? ''] ?? 'Kareero could not confirm an outcome for this request.')
   + (until === null ? '' : ' Earliest next request: ' + new Date(until).toISOString() + '.');
 const labels = { search: 'Search with Panta', next_page: 'Read next page with Panta', detail: 'Read details with Panta' };
-type Observed = { lead: Vacancy; readId: string; receivedAt: string };
+type Observed = { lead: Vacancy; readId: string; receivedAt: string; firstReceivedAt?: string };
 type ObservedUnresolved = Observed & { reasons: UnresolvedReason[] };
 const unresolvedReasons: Record<UnresolvedReason, string> = {
   source_status: 'Source status is not confirmed', workplace: 'Workplace evidence is incomplete',
   region: 'Region evidence is incomplete', engagement: 'Engagement evidence is incomplete',
 };
+type FollowUp = Exclude<ReadRequest, { operation: 'search' }>;
+const followUpKey = (request: FollowUp) => JSON.stringify([request.operation, request.fromReadId,
+  request.operation === 'detail' ? request.listingId : null]);
 type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
-const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
 type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
 
+function preserveRoleSelection(terms: HTMLInputElement, form: HTMLFormElement, comparison: HTMLElement, ownsForm: () => boolean) {
+  const doc = terms.ownerDocument, view = doc.defaultView!;
+  const lifetime = new AbortController();
+  const options = { capture: true, signal: lifetime.signal };
+  const range = () => ({ start: terms.selectionStart!, end: terms.selectionEnd!, direction: terms.selectionDirection });
+  type Range = ReturnType<typeof range>;
+  const sameOffsets = (left: Range, right: Range) => left.start === right.start && left.end === right.end;
+  const same = (left: Range, right: Range) => sameOffsets(left, right) && left.direction === right.direction;
+  const inBrief = (target: EventTarget | null) => target instanceof Node && (form.contains(target) ||
+    (!comparison.hidden && comparison.contains(target)));
+  const wholeField = (current: Range) => current.start === 0 && current.end === terms.value.length;
+  const resetByFocus = (current: Range) => current.start === current.end || wholeField(current);
+  const isNativeReverseTab = (event: KeyboardEvent) =>
+    event.key === 'Unidentified' && event.code === 'Tab' && event.shiftKey && event.keyCode === 9;
+  const isTab = (event: KeyboardEvent) => event.key === 'Tab' || isNativeReverseTab(event);
+  let saved: { value: string; range: Range } | null = null;
+  let tab: KeyboardEvent | null = null;
+  let returning: { arrival: Range; reset?: Range; nativeZeroArrival: boolean; frame: number } | null = null;
+  const forget = () => {
+    saved = null;
+    tab = null;
+    if (returning) view.cancelAnimationFrame(returning.frame);
+    returning = null;
+  };
+  const checkDeparture = () => {
+    const original = saved;
+    if (!original) return;
+    // Let native Tab and a synchronous replacement of a comparison control
+    // finish before deciding whether focus actually left the brief.
+    view.setTimeout(() => { if (saved === original && !inBrief(doc.activeElement)) forget(); }, 0);
+  };
+
+  function observeFocusRange() {
+    if (!returning || !saved) return;
+    const current = range();
+    const expected = returning.reset ?? returning.arrival;
+    if (same(current, expected) || (returning.nativeZeroArrival && sameOffsets(current, expected))) return;
+    // The browser can reset the selection after dispatching focus. Allow that
+    // reset once. The native reverse key can report a zero caret before select-all.
+    if ((returning.nativeZeroArrival && expected.end === 0 && wholeField(current)) ||
+      (!returning.reset && resetByFocus(current))) returning.reset = current;
+    else forget();
+  }
+
+  doc.addEventListener('keydown', event => {
+    if (!ownsForm()) { forget(); return; }
+    const source = doc.activeElement;
+    if (!isTab(event) || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented
+        || event.target !== source || !inBrief(source)) {
+      tab = null;
+      if (source === terms || !inBrief(source)) forget();
+      return;
+    }
+    if (source === terms) {
+      const current = range();
+      forget();
+      if (current.start < current.end) saved = { value: terms.value, range: current };
+    }
+    if (saved?.value !== terms.value) { forget(); return; }
+    tab = event;
+    // Keep the intent through the default focus action, which can run after
+    // event listeners and their microtasks have finished.
+    view.setTimeout(() => { if (tab === event) tab = null; }, 0);
+  }, options);
+  doc.addEventListener('keyup', event => { if (isTab(event)) tab = null; }, options);
+
+  doc.addEventListener('focusin', event => {
+    const navigation = tab;
+    tab = null;
+    if (event.target === doc.body && !navigation && !returning) {
+      // Cancel can replace its focused button before focusing the new Fill.
+      checkDeparture();
+      return;
+    }
+    if (!inBrief(event.target) || returning) { forget(); return; }
+    if (event.target !== terms) return;
+    if (!navigation || navigation.defaultPrevented || !saved || !ownsForm() || doc.hidden) { forget(); return; }
+    const arrival = range();
+    const visit = { arrival, reset: !same(arrival, saved.range) && resetByFocus(arrival) ? arrival : undefined,
+      nativeZeroArrival: isNativeReverseTab(navigation) && arrival.start === 0 && arrival.end === 0, frame: 0 };
+    returning = visit;
+    queueMicrotask(() => { if (returning === visit) observeFocusRange(); });
+    visit.frame = view.requestAnimationFrame(() => {
+      if (returning !== visit) return;
+      observeFocusRange();
+      const original = saved;
+      forget();
+      if (!original || !ownsForm() || doc.activeElement !== terms || !doc.hasFocus() || doc.hidden || terms.value !== original.value) return;
+      if (!same(range(), original.range)) terms.setSelectionRange(original.range.start, original.range.end, original.range.direction ?? 'none');
+    });
+  }, options);
+  doc.addEventListener('focusout', event => {
+    if (inBrief(event.target) && !inBrief(event.relatedTarget)) checkDeparture();
+  }, options);
+
+  doc.addEventListener('selectionchange', observeFocusRange, options);
+  terms.addEventListener('select', observeFocusRange, options);
+  for (const event of ['beforeinput', 'input', 'compositionstart', 'pointerdown']) terms.addEventListener(event, forget, options);
+  doc.addEventListener('pointerdown', event => {
+    tab = null;
+    if (returning || !inBrief(event.target)) forget();
+  }, options);
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) forget(); }, options);
+  view.addEventListener('blur', event => { if (event.eventPhase === Event.AT_TARGET) forget(); }, options);
+  return { forget, dispose() { forget(); lifetime.abort(); } };
+}
+
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement, entry?: RetainedSearchEntry,
+  references?: HTMLElement, entry?: RetainedSearchEntry, working?: { goal: GoalSummary; form: CurrentPantaForm },
 ) {
   const doc = host.ownerDocument;
   let alive = true;
   let epoch = 0;
   let listVersion = 0;
   let screen: Screen = agent?.initial ?? 'home';
-  let brief = emptyBrief();
+  let brief = working?.form.read() ?? emptyPantaForm();
+  let rememberCurrent: (() => void) | null = null;
+  let retireRoleSelection: (() => void) | null = null;
+  let reviewBrief: VacancyBrief | null = null;
   let review: VacancyReview | null = null;
   let reviewLocation: SwissLocation | null = null;
+  let reviewOrigin: FollowUp | null = null;
+  let openBrief: VacancyBrief | null = null;
+  let searchFields: VacancyReview['fields'] | null = null;
+  let latestPage: VacancyResult | null = null;
+  const pageReads = new Set<string>();
+  const resultActions = new Map<string, HTMLButtonElement>();
   let lastSearchLocation: SwissLocation | null = null;
   let result: VacancyResult | null = null;
   let lastRequest: VacancyReview | null = null;
@@ -91,12 +206,14 @@ export function mountVacancySearch(
   let stored: SavedVacancy[] = [];
   const shelf = savedGroup(doc, 'Panta search references');
   const reads = savedSourceReads(shelf.group);
+  const reading = watchReadingPosition(doc);
   let loading = false;
   let busy = '';
   let note = '';
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
   let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
+  let savedCriteria: ReturnType<typeof mountSavedPantaCriteria> | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   host.classList.add('vacancy-search');
 
@@ -110,10 +227,97 @@ export function mountVacancySearch(
   status.setAttribute('role', 'status');
   const body = el('div');
   host.replaceChildren(body, status);
+  // The result/review controls are replaced while a native button press
+  // can still be down (Enter activates on keydown; Space may activate on
+  // keyup). Keep the physical press for the lifetime of this tool, even
+  // when its original button has been disconnected by the action.
+  const keyLifetime = new AbortController();
+  const presses = new Map<string, { start: KeyboardEvent; owner: HTMLButtonElement; modifierChanged: boolean }>();
+  const activationKey = (event: KeyboardEvent) => event.key === 'Enter' ? listingEnterKey(event)
+    : event.key === ' ' || event.key === 'Spacebar' ? 'Space' : null;
+  const modifiers = (event: KeyboardEvent) => {
+    if (isListingEnterModifier(event)) for (const press of presses.values()) press.modifierChanged = true;
+  };
+  const inBody = (target: EventTarget | null): target is HTMLElement =>
+    target instanceof HTMLElement && target === doc.activeElement && target.isConnected && body.contains(target);
+  const keys = { capture: true, signal: keyLifetime.signal };
+  let tabbing = false;
+  let focusReveal: { frame: number } | null = null;
+  const cancelFocusReveal = () => {
+    if (focusReveal) doc.defaultView?.cancelAnimationFrame(focusReveal.frame);
+    focusReveal = null;
+  };
+  const cancelReadingReveal = () => { tabbing = false; cancelFocusReveal(); };
+  for (const event of ['pointerdown', 'wheel', 'touchmove']) {
+    doc.addEventListener(event, cancelReadingReveal, keys);
+  }
+  doc.addEventListener('selectionchange', () => {
+    if (doc.getSelection()?.isCollapsed === false) cancelReadingReveal();
+  }, keys);
+  doc.addEventListener('keydown', event => {
+    cancelFocusReveal();
+    tabbing = event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.defaultPrevented;
+    const key = activationKey(event);
+    if (!key) { modifiers(event); return; }
+    if (event.isComposing) return;
+    const previous = presses.get(key);
+    const held = !!previous && !previous.start.defaultPrevented && (event.repeat || previous.modifierChanged);
+    if (!held) presses.delete(key);
+    const target = event.target;
+    if (!inBody(target)) return;
+    if (held || (event.repeat && target instanceof HTMLButtonElement)) {
+      event.preventDefault();
+      return;
+    }
+    if (target instanceof HTMLButtonElement && !event.defaultPrevented && !event.repeat &&
+      !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+      presses.set(key, { start: event, owner: target, modifierChanged: false });
+    }
+  }, keys);
+  doc.addEventListener('keyup', event => {
+    if (event.key === 'Tab') tabbing = false;
+    const key = activationKey(event);
+    if (!key) { modifiers(event); return; }
+    const previous = presses.get(key);
+    presses.delete(key);
+    if (key === 'Space' && previous && !previous.start.defaultPrevented &&
+      inBody(event.target) && event.target !== previous.owner) event.preventDefault();
+  }, keys);
+  // Focus transitions between tool elements also dispatch blur through
+  // window's capture phase. Only a genuine window blur ends physical custody.
+  doc.defaultView?.addEventListener('blur', event => {
+    if (event.target === doc.defaultView) {
+      presses.clear();
+      cancelReadingReveal();
+    }
+  }, keys);
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
-    button.addEventListener('click', run);
+    button.addEventListener('focus', () => {
+      const view = doc.defaultView;
+      if (!tabbing || !view || !body.contains(button)) return;
+      cancelFocusReveal();
+      const scheduled = { frame: 0 };
+      focusReveal = scheduled;
+      // Let the browser settle its ordinary Tab scroll first. Only the
+      // still-owned keyboard action may receive the small outline clearance.
+      scheduled.frame = view.requestAnimationFrame(() => {
+        if (focusReveal !== scheduled) return;
+        focusReveal = null;
+        if (!alive || !doc.hasFocus() || !inBody(button) || doc.getSelection()?.isCollapsed === false) return;
+        const style = view.getComputedStyle(button);
+        const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const box = button.getBoundingClientRect();
+        const top = view.visualViewport?.offsetTop ?? 0;
+        const bottom = top + (view.visualViewport?.height ?? view.innerHeight);
+        if (box.height > 0 && outline > 0 && style.outlineStyle !== 'none' &&
+          (box.top - outline < top || box.bottom + outline > bottom)) revealWorkspaceControl(button);
+      });
+    });
+    button.addEventListener('click', () => {
+      if (alive && button.isConnected && !button.disabled && button.getAttribute('aria-disabled') !== 'true') run();
+    });
     return button;
   }
   function actions(...buttons: HTMLButtonElement[]) {
@@ -133,15 +337,22 @@ export function mountVacancySearch(
     return title;
   }
   function invalidate() {
+    rememberCurrent?.();
+    rememberCurrent = null;
+    retireRoleSelection?.(); retireRoleSelection = null;
     epoch++;
     termProposals?.dispose();
     termProposals = null;
+    savedCriteria?.dispose(); savedCriteria = null;
     assessment?.dispose(); assessment=null;
     advancement?.dispose(); advancement=null;
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
     if (review) void api.dismiss(review).catch(() => {});
     review = null;
+    reviewOrigin = null;
+    reviewLocation = null;
+    reviewBrief = null;
     busy = '';
   }
   function go(next: Screen, message = '') {
@@ -149,6 +360,21 @@ export function mountVacancySearch(
     screen = next;
     note = message;
     draw(true);
+  }
+  function returnToResults(origin: FollowUp, grant: VacancyReview | null) {
+    if (!alive || !result || reviewOrigin !== origin || review !== grant) return;
+    invalidate();
+    screen = 'result';
+    note = 'Request dismissed. No fields were sent.';
+    draw(true, origin);
+  }
+  function followUpAction(label: string, request: FollowUp, current: VacancyResult) {
+    const button = action(label, () => {
+      if (screen === 'result' && result === current && body.contains(button) &&
+        resultActions.get(followUpKey(request)) === button) void prepare(request);
+    });
+    resultActions.set(followUpKey(request), button);
+    return button;
   }
   function localHome(message = '') { go('home', message); void refreshShelf(); }
   async function refreshShelf(owner?: HTMLButtonElement) {
@@ -187,9 +413,12 @@ export function mountVacancySearch(
     if (busy) return;
     invalidate();
     const seq = epoch;
+    reviewOrigin = request.operation === 'search' ? null : request;
     busy = 'Preparing the request for review…';
     note = '';
     draw(true);
+    const preparingHeading = body.querySelector('h2');
+    const stillReading = reading.capture();
     try {
       const next = await api.prepare(request);
       if (!at(seq)) { void api.dismiss(next).catch(() => {}); return; }
@@ -197,7 +426,8 @@ export function mountVacancySearch(
         const offset = next.fields.find(field => field.name === 'offset');
         const matches = lastRequest && (request.operation === 'retry'
           ? lastRequest.operation === next.operation && sameFields(lastRequest.fields, next.fields)
-          : !!offset && /^[1-9]\d*$/u.test(offset.value) && sameFields(lastRequest.fields, next.fields.filter(field => field.name !== 'offset')));
+          : !!offset && /^[1-9]\d*$/u.test(offset.value) && searchFields &&
+            sameFields(searchFields, next.fields.filter(field => field.name !== 'offset')));
         if (!matches) {
           void api.dismiss(next).catch(() => {});
           throw new VacancyError('invalid_response');
@@ -205,6 +435,10 @@ export function mountVacancySearch(
       }
       busy = '';
       review = next;
+      if (request.operation === 'search') {
+        const { terms, canton, location, internshipOnly } = request;
+        reviewBrief = { terms, canton, location, internshipOnly };
+      }
       reviewLocation = request.operation === 'search' ? request.location
         : next.operation === 'detail' ? null : lastSearchLocation;
       screen = 'review';
@@ -213,28 +447,54 @@ export function mountVacancySearch(
       busy = '';
       note = failed(e);
     }
-    drawOwned();
+    const focused = doc.activeElement;
+    const follows = reviewOrigin;
+    const owned = focused === preparingHeading && stillReading() && doc.getSelection()?.isCollapsed !== false;
+    const backOwned = follows && focused === body.querySelector('[data-follow-up-back]');
+    if (!review) reviewOrigin = null;
+    draw(owned || !!backOwned, !review ? follows ?? undefined : undefined, !!backOwned && !!review);
   }
-  async function confirm() {
-    if (busy || !review) return;
-    const grant = review;
+  async function confirm(grant: VacancyReview) {
+    if (busy || review !== grant || screen !== 'review') return;
+    const location = reviewLocation;
+    const submitted = reviewBrief;
     review = null;
+    reviewOrigin = null;
+    reviewLocation = null;
+    reviewBrief = null;
+    if (grant.operation === 'search' && !grant.retry && submitted) {
+      openBrief = submitted;
+      searchFields = grant.fields.map(field => ({ ...field }));
+      lastSearchLocation = location;
+      pageReads.clear();
+      latestPage = null;
+      result = null;
+      lastRequest = null;
+      returned = [];
+      unresolvedReturned = [];
+    }
     const seq = ++epoch;
     busy = 'Waiting for Panta…';
     draw(true);
+    const waitingHeading = body.querySelector('h2');
+    const stillReading = reading.capture();
     try {
       const next = await api.confirm(grant);
       if (!at(seq)) return;
       result = next;
       lastRequest = grant;
-      if (grant.operation === 'search') lastSearchLocation = reviewLocation;
       if (next.status !== 'failed') {
-        if (grant.operation === 'search') { returned = []; unresolvedReturned = []; }
+        if (grant.operation !== 'detail' && !pageReads.has(next.readId)) {
+          pageReads.add(next.readId);
+          latestPage = next;
+        }
         for (const lead of next.leads) {
           const existing = returned.findIndex(row => row.lead.listingId === lead.listingId);
           const item = { lead, receivedAt: next.receivedAt, readId: next.readId };
           if (existing < 0) returned.push(item);
-          else if (grant.operation === 'detail') returned.splice(existing, 1, item);
+          else if (grant.operation === 'detail') returned.splice(existing, 1, {
+            ...item, firstReceivedAt: returned[existing].firstReceivedAt ?? returned[existing].receivedAt,
+          });
         }
         for (const row of next.unresolvedLeads ?? []) {
           if (!unresolvedReturned.some(existing => existing.lead.listingId === row.lead.listingId)) {
@@ -250,7 +510,7 @@ export function mountVacancySearch(
       screen = result ? 'result' : 'brief';
     }
     busy = '';
-    drawOwned();
+    draw(doc.activeElement === waitingHeading && stillReading() && doc.getSelection()?.isCollapsed !== false);
   }
   async function keep(row: Observed) {
     if (busy) return;
@@ -344,6 +604,17 @@ export function mountVacancySearch(
       shelf.body.append(line);
     }
   }
+  function goalIdentity() {
+    if (!working) return null;
+    const { title, id, createdAt } = working.goal;
+    const context = el('p', undefined, 'supporting panta-goal');
+    const time = el('time', savedTime(createdAt));
+    time.dateTime = createdAt;
+    const reference = el('span', ` · Reference ${id.slice(0, 8)}…${id.slice(-8)}`);
+    reference.title = id;
+    context.append(el('strong', `Goal ${title}`), ' · Saved ', time, reference);
+    return context;
+  }
   function drawBrief(parent: HTMLElement) {
     const form = el('form', undefined, 'panta-fields');
     const terms = el('input');
@@ -376,31 +647,84 @@ export function mountVacancySearch(
       return { wrap, control };
     }
     const region = select('canton', 'Canton', 'All cantons', cantons, brief.canton);
-    const loc = select('location', 'Work location', 'Any Swiss location', {
-      physical_ch: geography.physical_ch, remote_ch_eligible: geography.remote_ch_eligible, multi_country_ch: geography.multi_country_ch,
-    }, brief.location);
+    const loc = select('location', 'Work location', 'Any Swiss location', pantaLocations, brief.location);
     const filters = el('div', undefined, 'vacancy-filters'); filters.append(region.wrap, loc.wrap);
     const internship = el('input'); internship.type = 'checkbox'; internship.checked = brief.internshipOnly;
     const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
-    termProposals?.dispose();
-    form.append(field, filters, typeLabel, actions(submit, action('Keep working locally', () => localHome())));
+    const currentValues = (): VacancyBrief => ({ terms: terms.value, canton: region.control.value || null,
+      location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked });
+    const ownsForm = () => alive && screen === 'brief' && !busy && body.contains(form);
+    const remember = () => {
+      if (!ownsForm()) return;
+      brief = currentValues();
+      working?.form.remember(brief);
+    };
+    rememberCurrent = remember;
+    form.addEventListener('input', remember);
+    form.addEventListener('change', remember);
+    const fill = (criteria: VacancyBrief) => {
+      if (!ownsForm()) return;
+      // Even accepting the same text ends the previous selection visit.
+      roleSelection.forget();
+      if (terms.value !== criteria.terms) {
+        terms.value = criteria.terms; terms.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      for (const [control, value] of [[region.control, criteria.canton], [loc.control, criteria.location]] as const) {
+        if (control.value !== (value ?? '')) {
+          control.value = value ?? ''; control.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      if (internship.checked !== criteria.internshipOnly) {
+        internship.checked = criteria.internshipOnly; internship.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      remember();
+    };
+    termProposals?.dispose(); savedCriteria?.dispose();
+    savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, goalIdentity(), entry);
+    const roleSelection = preserveRoleSelection(terms, form, savedCriteria.panel, ownsForm);
+    retireRoleSelection = roleSelection.dispose;
+    const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
+    const currentScope = el('p', 'Your current form stays with this goal while Kareero is open. Use Saved criteria to keep a set after quitting.', 'supporting');
+    const clear = action('Clear current form', () => {
+      if (!ownsForm()) return;
+      fill(emptyPantaForm());
+      // Even if all fields were already blank, retire an earlier Fill or replacement.
+      terms.dispatchEvent(new Event('input', { bubbles: true }));
+      working?.form.clear();
+      note = 'Current form cleared. Saved criteria are unchanged.';
+      status.textContent = note;
+      focusWorkspaceControl(terms, field);
+    });
+    form.append(field, filters, typeLabel, scope, currentScope,
+      actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger, clear));
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      brief = { terms: terms.value.trim(), canton: region.control.value || null, location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked };
-      const words = brief.terms.split(/\s+/u);
-      if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
+      if (!ownsForm()) return;
+      remember();
+      const submitted = { ...brief, terms: brief.terms.trim() };
+      const words = submitted.terms.split(/\s+/u);
+      if (!submitted.terms || new TextEncoder().encode(submitted.terms).length > 200 || words.length > 12) {
         note = 'Enter up to 12 role terms and 200 UTF-8 bytes.'; status.textContent = note; terms.focus(); return;
       }
-      void prepare({ operation: 'search', goalId, ...brief });
+      void prepare({ operation: 'search', goalId, ...submitted });
     });
-    parent.append(form, suggestions);
+    if (result) form.prepend(el('p', 'Review search prepares a fresh search. Saved criteria fill this form only.', 'supporting'));
+    parent.append(form, savedCriteria.panel, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {
     parent.className = 'panta-review';
     parent.dataset.focusContext = '';
+    if (reviewOrigin && result) {
+      const listingId = current.operation === 'detail' ? current.fields.find(field => field.name === 'id')?.value : undefined;
+      const listing = returned.find(row => row.lead.listingId === listingId);
+      parent.append(el('p', current.operation === 'detail'
+        ? 'Check one listing in this open search: ' + (listing?.lead.title ?? listingId)
+        : current.operation === 'next_page' ? 'Read another page of the original search.'
+          : 'Retry the earlier search request.', 'supporting'));
+    }
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
       const display = name === 'region' ? cantons[value] : undefined;
@@ -411,8 +735,18 @@ export function mountVacancySearch(
         + geography[reviewLocation] + ' (' + reviewLocation + '). Listings without sufficient workplace evidence remain unresolved.'));
     }
     const label = current.retry ? 'Retry with Panta' : labels[current.operation];
-    parent.append(actions(action(label, () => void confirm(), true), action('Edit search', () => go('brief')),
-      action('Keep working locally', () => localHome('Request dismissed. No fields were sent.'))));
+    const buttons = [action(label, () => void confirm(current), true)];
+    if (reviewOrigin) {
+      const origin = reviewOrigin;
+      parent.append(el('p', 'Your earlier results stay in this open search until you confirm another read.', 'supporting'));
+      const back = action('Back to search results', () => returnToResults(origin, current));
+      back.dataset.followUpBack = '';
+      buttons.push(back);
+    }
+    const owns = () => screen === 'review' && review === current && !busy;
+    buttons.push(action('Edit search', () => { if (owns()) go('brief'); }),
+      action('Keep working locally', () => { if (owns()) localHome('Request dismissed. No fields were sent.'); }));
+    parent.append(actions(...buttons));
   }
   function sourceActions(label: string, url: string, key: string | null, observation: SourceObservation) {
     const buttons: HTMLButtonElement[] = [];
@@ -497,8 +831,11 @@ export function mountVacancySearch(
   }
   function drawResult(parent: HTMLElement, current: VacancyResult) {
     const disposition = {
-      matches: 'Matching leads', empty: 'No listings returned for this search.',
-      filtered_out: 'The returned listings did not meet the chosen evidence filters.',
+      matches: 'Matching leads',
+      empty: lastRequest?.operation === 'next_page' ? 'No listings returned on the latest page.' : 'No listings returned for this search.',
+      filtered_out: lastRequest?.operation === 'next_page'
+        ? 'The listings on the latest page did not meet the chosen evidence filters.'
+        : 'The returned listings did not meet the chosen evidence filters.',
       partial: 'The search is incomplete. More leads or evidence may exist.',
       detail: 'Selected listing checked.', failed: errorCopy(current.errorCode, current.retryAfterMs),
     };
@@ -510,21 +847,44 @@ export function mountVacancySearch(
           : 'Panta did not provide a recognized error code.';
       parent.append(el('p', description + (parameter === 'limit' ? ' Panta identified the result limit.' : ''), 'supporting'));
     }
-    parent.append(el('p', 'Received ' + current.receivedAt + (current.snapshotAt ? ' · Panta snapshot ' + current.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
-    const counts = (['loaded','excluded','unresolved','duplicates'] as const)
-      .filter(field => current[field] !== null).map(field => current[field] + ' ' + field);
-    if (counts.length) parent.append(el('p', counts.join(' · '), 'supporting'));
+    if (openBrief) {
+      parent.append(facts([
+        ['Role terms', openBrief.terms], ['Canton', openBrief.canton ? cantons[openBrief.canton] : 'All cantons'],
+        ['Engagement', openBrief.internshipOnly ? 'Internships only' : 'Any engagement'],
+        ['Work location applied locally', openBrief.location ? geography[openBrief.location] : 'Any Swiss location'],
+      ]));
+    }
+    const coverage = el('div', undefined, 'panta-coverage');
+    coverage.append(el('h3', 'Open search coverage'), el('p',
+      pageReads.size + (pageReads.size === 1 ? ' page read' : ' pages read') + ' · ' +
+      returned.length + (returned.length === 1 ? ' matching lead kept in view' : ' matching leads kept in view') + ' · ' +
+      unresolvedReturned.length + ' unresolved sources kept in view'));
+    function observation(label: string, observation: VacancyResult) {
+      coverage.append(el('p', label + ' · Received ' + observation.receivedAt +
+        (observation.snapshotAt ? ' · Panta snapshot ' + observation.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
+      const counts = (['loaded','excluded','unresolved','duplicates'] as const)
+        .filter(field => observation[field] !== null).map(field => observation[field] + ' ' + field);
+      if (counts.length) coverage.append(el('p', counts.join(' · '), 'supporting'));
+    }
+    if (latestPage) observation('Latest page (' + pageReads.size + ')', latestPage);
+    if (latestPage !== current) observation(current.status === 'failed' ? 'Latest unsuccessful read' : 'Latest listing detail', current);
+    parent.append(coverage);
+    if (current.canReadNext && current.canReadDetail && current.leads.length) {
+      parent.append(el('p', 'The next page and a listing detail share one remaining distinct operation in this open search.', 'supporting'));
+    }
     if (current.localUpdate === 'updated') parent.append(el('p', 'Your saved reference was updated on this device.', 'supporting'));
     if (current.localUpdate === 'unconfirmed') parent.append(el('p', 'Kareero could not confirm the update to your saved reference.', 'feedback'));
-    if (current.queryChanged) parent.append(el('p', 'Panta interpreted your terms as ' + (current.interpretedTerms.join(', ') || 'unknown') + '.', 'feedback'));
+    const interpretation = current.queryChanged ? current : latestPage?.queryChanged ? latestPage : null;
+    if (interpretation) parent.append(el('p', 'Panta interpreted your terms as ' + (interpretation.interpretedTerms.join(', ') || 'unknown') + '.', 'feedback'));
     if (current.status === 'failed' && returned.length) parent.append(el('h3', 'Previously received for this goal'));
     for (const row of returned) {
       const item = el('article', undefined, 'vacancy-item');
       item.append(el('h3', row.lead.title));
       drawLead(item, row.lead, row.receivedAt, { kind: 'read', readId: row.readId, listingId: row.lead.listingId });
+      if (row.firstReceivedAt) item.append(el('p', 'First received in this search ' + row.firstReceivedAt, 'supporting'));
       const buttons = [action('Save with this goal', () => void keep(row))];
       if (current.canReadDetail && current.leads.some(v => v.listingId === row.lead.listingId)) {
-        buttons.push(action('Review detail request', () => void prepare({ operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId })));
+        buttons.push(followUpAction('Review detail request', { operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId }, current));
       }
       const kept = keptFromRead.get(row.readId + ':' + row.lead.listingId);
       if (agent && kept) buttons.push(action('Use in agent session', () => agent.onUseSaved(kept)));
@@ -543,7 +903,7 @@ export function mountVacancySearch(
     }
     const buttons = [];
     if (current.canRetry) {
-      const retry = action('Review retry', () => void prepare({ operation: 'retry', goalId, fromReadId: current.readId }));
+      const retry = followUpAction('Review retry', { operation: 'retry', goalId, fromReadId: current.readId }, current);
       const until = current.retryAfterMs;
       if (until !== null) {
         const update = () => {
@@ -555,8 +915,10 @@ export function mountVacancySearch(
       }
       buttons.push(retry);
     }
-    if (current.canReadNext) buttons.push(action('Review next page', () => void prepare({ operation: 'next_page', goalId, fromReadId: current.readId })));
-    if (current.hasMore && !current.canReadNext) parent.append(el('p', 'Panta reported another page. The current request limit has been reached.', 'supporting'));
+    if (current.canReadNext) buttons.push(followUpAction('Review next page', { operation: 'next_page', goalId, fromReadId: current.readId }, current));
+    if ((current.hasMore || latestPage?.hasMore) && !current.canReadNext) {
+      parent.append(el('p', 'Panta reported another page. No further page is available in this open search.', 'supporting'));
+    }
     buttons.push(action('Edit search', () => go('brief')), action('Back to saved vacancies', () => localHome()));
     parent.append(actions(...buttons));
   }
@@ -564,17 +926,29 @@ export function mountVacancySearch(
     const focus = host.contains(doc.activeElement);
     draw(focus);
   }
-  function draw(focus: boolean) {
+  function draw(focus: boolean, returnTo?: FollowUp, reviewBack = false) {
+    retireRoleSelection?.(); retireRoleSelection = null;
+    resultActions.clear();
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
-    const panel = el('section');
+    const panel = el(screen === 'brief' && !busy ? 'div' : 'section');
     const home = screen === 'home' && !busy;
     if (!home) shelf.group.remove();
     if (references) references.hidden = !home;
     let title: HTMLHeadingElement;
     if (busy) {
       title = heading(panel, busy);
-      panel.append(actions(action('Keep working locally', () => localHome()), action('Edit search', () => go('brief'))));
+      const preparingEpoch = epoch;
+      const owns = () => busy && at(preparingEpoch) && body.contains(panel);
+      const buttons = [action('Keep working locally', () => { if (owns()) localHome(); }),
+        action('Edit search', () => { if (owns()) go('brief'); })];
+      if (reviewOrigin) {
+        const origin = reviewOrigin;
+        const back = action('Back to search results', () => returnToResults(origin, null));
+        back.dataset.followUpBack = '';
+        buttons.unshift(back);
+      }
+      panel.append(actions(...buttons));
     } else if (screen === 'brief') {
       title = heading(panel, 'Find Swiss vacancies'); drawBrief(panel);
     } else if (screen === 'review' && review) {
@@ -636,8 +1010,16 @@ export function mountVacancySearch(
         actions(action('Open Panta search', () => go('brief')), action('Sources to verify', () => void showPending())));
       (references ?? panel).append(shelf.group);
     }
+    if (screen === 'brief' || screen === 'review' || busy) {
+      const identity = goalIdentity();
+      if (identity) title.after(identity);
+    }
     body.replaceChildren(panel); status.textContent = note;
-    if (focus) focusWorkspaceControl(title);
+    if (focus) {
+      const target = returnTo ? resultActions.get(followUpKey(returnTo)) :
+        reviewBack ? panel.querySelector<HTMLElement>('[data-follow-up-back]') : undefined;
+      focusWorkspaceControl(target && !(target instanceof HTMLButtonElement && target.disabled) ? target : title);
+    }
   }
   draw(!!agent);
   void refreshShelf();
@@ -647,7 +1029,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { rememberCurrent?.(); working?.form.close(); alive = false; cancelReadingReveal(); keyLifetime.abort(); presses.clear(); reads.dispose(); reading.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 
