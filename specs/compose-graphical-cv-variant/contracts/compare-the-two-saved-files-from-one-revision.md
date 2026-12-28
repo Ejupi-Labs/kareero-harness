@@ -31,6 +31,14 @@ During a conflicting refresh, focus Refresh history before selecting the progres
 
 Check the same behavior on return to the original comparison opener. Keep a selected notice intact when the original opener already owns focus and Back is activated without moving focus first. Separately exercise deliberate keyboard focus on Back and a real transfer to the live original opener. User focus changes may collapse a range in the browser. Confirm the selected node is never overwritten by the application before release. Verify selection release cannot restore focus a second time. Keep all existing retirement, no extra read and receipt identity checks.
 
+## Find each column in the preview
+
+After **Preview layout**, someone navigating by headings can find the start of each estimated column. Under **Graphical · Estimated layout** (level three), render **Left column** and **Right column** once each as visible level-four headings whenever the preview has columns. Keep the existing type, spacing and rules. Add no tab stop or focus movement.
+
+Keep the full-width opening first. In reading order each heading immediately precedes its own paragraphs, including repeated words, or **No text starts here in this estimate.** for an empty column. Preserve this order when the columns stack. Leave the opening-only fallback, **Reading order**, Plain preview and saved wording unchanged. The headings belong only to the preview. For identical inputs both Word files must remain byte-for-byte unchanged.
+
+Check the mounted preview and independently verify the installed window. Require both exact accessible headings, their visible text and the ordered paragraphs before **Reading order**. Check keyboard traversal, enlarged text and narrow and wide layouts. A previous installed observation could not verify both labels. It does not establish how the platform exposed them. Require fresh evidence before crediting this preview or the subsequent save and cold comparison.
+
 ## First installed pair with Photo off
 
 Qualify the default Linux x86-64 package from the exact reviewed source revision `739df2334dc1fdc50d6095880544a6907c78118e`, tree `032069cfb1817b7d6308886e7af6d6897264609f`. A separate manually dispatched verifier may change only this contract, its desktop verifier files and the temporary Linux dispatch workflow. Verify the event, first attempt, verifier identity, ancestry, the allowlisted difference and the clean product checkout. Build and install the product and its locked seed producer from that exact product tree. Require the original package, executable, source, input and process identities throughout. The verifier may never supply a replacement product asset or runtime command. Use the existing isolated private account, new test home, private desktop, no external network, no host profile and no added product authority. Keep all existing checks, branches and time bounds for their original users.

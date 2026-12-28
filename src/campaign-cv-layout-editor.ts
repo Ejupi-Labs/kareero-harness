@@ -199,7 +199,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       const start = columnStart(body, layout);
       const column = (side: 'Left' | 'Right', rows: Paragraph[]) => {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
-        part.append(element('strong', side + ' column', 'cv-layout-marker'));
+        part.append(element('h4', side + ' column', 'cv-layout-marker'));
         paragraphs(part, rows);
         if (!rows.length) part.append(element('span', 'No text starts here in this estimate.', 'hint'));
         grouping.append(part);

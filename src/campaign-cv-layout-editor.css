@@ -105,12 +105,14 @@
   gap: 1.5rem;
   margin-block-start: 1.25rem;
 }
-.cv-layout-marker {
+.cv-layout-sheet h4.cv-layout-marker {
   display: block;
   color: var(--muted);
   font-size: .9rem;
+  font-weight: bolder;
+  line-height: inherit;
   padding-block-end: .35rem;
-  margin-block-end: .8rem;
+  margin: 0 0 .8rem;
   border-block-end: 1px solid var(--border);
 }
 .cv-layout-result details { border-block-start: 1px solid var(--border); }
