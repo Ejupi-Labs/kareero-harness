@@ -1,0 +1,366 @@
+"""Read the installed Plain and Graphical versions through Agent and History."""
+
+import re
+
+import installed_panta_cv_history as history
+import installed_panta_cv_window as panta
+import installed_sourced_cv_window as cv
+from installed_desktop_window import DISCLOSURES
+
+
+LAYOUT = 'Compare CV layouts'
+CHOICE = 'Equal · Automatic flow · Photo off'
+GENERATED = 'Generated file details · DOCX'
+PROOF = 'Review and file details'
+REVIEW = 'Review graphical CV'
+SAVE = 'Save this document'
+COMPARE = 'Compare saved CV files'
+TOGGLES = (*cv.BUTTONS, 'toggle button')
+SIZE = re.compile(r'([1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,7}) bytes · Editable Word document\.')
+VERSION = re.compile('Saved file version ' + history.ID.pattern)
+DIGEST_ROLES = cv.VALUES | {'code'}
+
+
+def words(seed):
+    return [cv.publication(seed, 'chosen')['title'], cv.ORIGINAL, cv.ORIGINAL, cv.ORIGINAL, cv.REVISED]
+
+
+def projection(tree, node, text, reason):
+    # WebKit may repeat one paragraph down a single chain of text nodes.
+    # Siblings are separate occurrences, even if they have the same words.
+    cv.require(not any('EDITABLE' in parent['states'] and cv.descendant(parent, node) for parent in tree), reason)
+    last = None
+    for row in [node, *cv.children(tree, node)]:
+        cv.require('EDITABLE' not in row['states'], reason)
+        if row is not node and not cv.text_values(row):
+            continue
+        cv.require('VISIBLE' in row['states'] and (row['role'] in cv.VALUES or row['role'] == node['role'])
+                   and cv.text_values(row) == {text} and (last is None or cv.descendant(last, row)), reason)
+        last = row
+    return node
+
+
+def value(tree, text, reason, roles=cv.VALUES):
+    return projection(tree, cv.exact_value(tree, text, reason, roles), text, reason)
+
+
+def matching(tree, pattern, reason):
+    row, label = history.matching_value(tree, pattern, reason)
+    return projection(tree, row, label, reason), label
+
+
+def press(window, label, reason, *, roles=cv.BUTTONS, reverse=False, verify=None, seed=None):
+    def control(tree):
+        return [cv.unique(cv.named_controls(tree, label, roles), reason)]
+
+    cv.focus_choice(window, control, reason, reverse)
+    tree = window.snapshot()
+    node = cv.focused(tree, control, reason)
+    cv.require(cv.in_view(node, window.client()), reason)
+    if verify:
+        verify(tree)
+    if seed:
+        cv.grant(seed, 1)
+    window.key('Return', reason)
+    return node['address']
+
+
+def disclosure(tree, label):
+    reason = 'pair-cv-details'
+    cv.require(label in (GENERATED, PROOF, 'Reading order'), reason)
+    return [cv.unique([row for row in tree if row['role'] in (*DISCLOSURES, 'unknown')
+                       and cv.AVAILABLE <= row['states'] and {'FOCUSABLE', 'FOCUSED'} & row['states']
+                       and (row['name'] or row['text'].removeprefix('\ufffc')) == label], reason)]
+
+
+def expand(window, label):
+    reason = 'pair-cv-details'
+    select = lambda tree: disclosure(tree, label)
+    cv.focus_choice(window, select, reason)
+    row = cv.focused(window.snapshot(), select, reason)
+    cv.require('EXPANDED' not in row['states'] and cv.in_view(row, window.client()), reason)
+    window.key('Return', reason)
+
+
+def appearance(tree, graphical):
+    reason = 'pair-cv-layout'
+    for label, chosen in (('Plain', not graphical), ('Graphical', graphical)):
+        row = cv.unique(cv.named_controls(tree, label, ('radio button',), enabled=False), reason)
+        cv.require(cv.AVAILABLE <= row['states'] and ('CHECKED' in row['states']) == chosen, reason)
+    if graphical:
+        value(tree, 'Let sections flow in their saved order.', reason)
+
+
+def preview(tree, seed, plain):
+    reason = 'pair-cv-preview'
+    appearance(tree, True)
+    title = value(tree, 'Graphical · Estimated layout', reason, {'heading'})
+    note = value(tree, 'Estimated columns. Word can wrap text and move it between pages differently.', reason)
+    groups = {'title': [title], 'estimate': [note], 'choice': [value(tree, CHOICE, reason)],
+              'photo': [value(tree, 'Photo off', reason)],
+              'source': [value(tree, f'Existing Plain file: {history.FILENAME} · Version {plain}', reason)],
+              'ready': [value(tree, 'Layout ready for revision 3. The actual pages have not been inspected.', reason)]}
+    # The four equal-height fact paragraphs split two per estimated column.
+    opening, *body = words(seed)
+    expected = [opening, 'Left column', *body[:2], 'Right column', *body[2:]]
+    order, = disclosure(tree, 'Reading order')
+    cv.require(tree.index(order) < tree.index(disclosure(tree, GENERATED)[0]), reason)
+    rows = tree[tree.index(note) + 1:tree.index(order)]
+    matches = [row for row in rows if row['role'] in cv.VALUES and cv.text_values(row)
+               and not cv.descendant(note, row) and 'VISIBLE' in row['states']]
+    lines = [row for row in matches if not any(cv.descendant(parent, row) for parent in matches)]
+    cv.require(tree.index(title) < tree.index(note) and len(lines) == len(expected), reason)
+    for i, (row, text) in enumerate(zip(lines, expected)):
+        groups[f'line-{i}'] = [projection(tree, row, text, reason)]
+    return groups
+
+
+def generated(tree):
+    reason = 'pair-cv-details'
+    summary, = disclosure(tree, GENERATED)
+    size, label = matching(tree, SIZE, reason)
+    amount = SIZE.fullmatch(label)[1]
+    length = int(amount.replace(',', ''))
+    cv.require(0 < length <= 32 * 1024 * 1024 and amount in (str(length), f'{length:,}'), reason)
+    marker = value(tree, 'SHA-256', reason)
+    digests = {text for row in tree if row['role'] in DIGEST_ROLES for text in cv.text_values(row)
+               if history.DIGEST.fullmatch(text)}
+    digest = cv.unique(list(digests), reason)
+    code = value(tree, digest, reason, DIGEST_ROLES)
+    cv.require(tree.index(summary) < tree.index(size) < tree.index(marker) < tree.index(code), reason)
+    return (length, digest), {'size': [size], 'marker': [marker], 'digest': [code]}
+
+
+def save_graphical(window, seed, plain, mark):
+    reason = 'pair-cv-layout'
+    press(window, LAYOUT, reason, seed=seed)
+    cv.arrived(window, lambda tree: cv.readonly(tree, LAYOUT, {'heading'}), reason)
+    cv.observe_exact(window, 'Plain · Single column', reason, {'heading'})
+    cv.focus_named(window, 'Plain', ('radio button',), reason)
+    appearance(window.snapshot(), False)
+    window.key('Right', reason)
+    cv.arrived_named(window, 'Graphical', ('radio button',), reason)
+    appearance(window.snapshot(), True)
+    mark('agent-layout-opened')
+    press(window, 'Preview layout', reason, verify=lambda tree: appearance(tree, True), seed=seed)
+    cv.read_groups(window, lambda tree: preview(tree, seed, plain), 'pair-cv-preview')
+    expand(window, GENERATED)
+    tree = cv.wait_details(window, generated, 'pair-cv-details')
+    identity, _ = generated(tree)
+    length, digest = identity
+
+    def checked(rows):
+        observed, details = generated(rows)
+        cv.require(observed == identity, 'pair-cv-details')
+        return {**details, **preview(rows, seed, plain)}
+
+    cv.read_groups(window, checked, 'pair-cv-details')
+    mark('agent-graphical-previewed')
+    reason = 'pair-cv-layout-review'
+    press(window, REVIEW, reason, reverse=True, verify=checked, seed=seed)
+
+    def reviewed(rows):
+        groups = checked(rows)
+        groups['status'] = [value(rows, 'Revision 3 reviewed. Save this document to create its own local file.', reason)]
+        groups['save'] = [cv.unique(cv.named_controls(rows, SAVE, cv.BUTTONS), reason)]
+        return groups
+
+    cv.read_groups(window, reviewed, reason)
+    mark('agent-graphical-reviewed')
+    press(window, SAVE, 'pair-cv-save', verify=reviewed, seed=seed)
+
+    def saved(rows):
+        reason = 'pair-cv-save'
+        groups = checked(rows)
+        groups['status'] = [value(rows, 'Two-column CV saved locally. Find this version in Document review history.', reason)]
+        groups['name'] = [value(rows, f'{history.FILENAME} · {length:,} bytes', reason)]
+        row, label = matching(rows, VERSION, reason)
+        version = label.removeprefix('Saved file version ')
+        cv.require(version not in (plain, seed['letter']['file']['fileVersionId']), reason)
+        return version, {**groups, 'version': [row]}
+
+    version, _ = saved(cv.wait_details(window, saved, 'pair-cv-save'))
+
+    def confirmed(rows):
+        observed, groups = saved(rows)
+        cv.require(observed == version, 'pair-cv-save')
+        return groups
+
+    cv.read_groups(window, confirmed, 'pair-cv-save')
+    mark('agent-graphical-saved')
+    press(window, 'Back to CV', 'pair-cv-return', reverse=True, verify=confirmed)
+    cv.arrived_named(window, LAYOUT, cv.BUTTONS, 'pair-cv-return')
+    cv.verify_draft(window, seed, (1, 0), 3, True)
+    cv.require(history.live_file(window.snapshot(), seed)[0][0] == plain, 'pair-cv-return')
+    mark('agent-layout-closed')
+    return version, length, digest
+
+
+def prepare(window, seed_receipt, mark):
+    seed = seed_receipt
+    cv.grant(seed, 386)
+    panta.enter_agent(window, seed, mark)
+    heading = lambda tree: cv.readonly(tree, 'Campaign CV draft', {'heading'})
+    cv.read_draft(window, seed, (0, 1), 1, False, heading)
+    cv.reveal_focused(window, heading, 'sourced-cv-draft')
+    mark('agent-draft-opened')
+    panta.save_order(window, seed, 0, (1, 0), 1, False, 'agent-first', mark)
+    panta.save_wording(window, seed, mark)
+    plain, length = panta.save_word_file(window, seed, mark)
+    history.inspect_and_compare(window, seed, plain, length, 'agent', mark)
+    cv.verify_draft(window, seed, (1, 0), 3, True)
+    graphical = save_graphical(window, seed, plain, mark)
+    panta.save_order(window, seed, 1, (0, 1), 3, True, 'agent-later', mark)
+    current(window, plain)
+    return plain, length, *graphical
+
+
+def current(window, version):
+    tree = window.snapshot()
+    cv.require(len(cv.named_controls(tree, 'Review CV file', cv.BUTTONS)) == 1 and
+               not cv.named_controls(tree, history.action_label('Inspect exported CV', version), cv.BUTTONS),
+               'panta-cv-current-draft')
+
+
+def check_confirmed(seed, saved):
+    reason = 'pair-cv-identity'
+    ids = (saved.saved_operation, saved.current_operation, saved.graphical_operation, saved.file_version,
+           saved.graphical_version, seed['letter']['file']['fileVersionId'])
+    cv.require(all(type(key) is str and history.ID.fullmatch(key) for key in ids) and len(set(ids)) == len(ids), reason)
+    cv.require(all(type(key) is str and history.DIGEST.fullmatch(key) for key in
+                   (saved.content_digest, saved.graphical_digest, saved.graphical_review_digest))
+               and saved.content_digest != saved.graphical_digest, reason)
+    cv.require(all(type(n) is int and 0 < n <= 32 * 1024 * 1024 for n in
+                   (saved.byte_length, saved.graphical_bytes)), reason)
+
+
+def receipt_name(seed, saved):
+    return (f'Graphical CV · {words(seed)[0]} · Saved locally · {CHOICE} · '
+            f'File version {saved.graphical_version} · Review ID {saved.graphical_operation}')
+
+
+def receipt(tree, seed, saved):
+    reason = 'pair-cv-history'
+    title, rows = history.after_heading(tree, 'Graphical CV · ' + words(seed)[0], reason)
+    entries = ['Saved locally', CHOICE, f'{history.FILENAME} · {saved.graphical_bytes:,} bytes',
+               'File version ' + saved.graphical_version, 'Review ID ' + saved.graphical_operation,
+               'Saved source ' + saved.saved_operation, f'DOCX · {saved.graphical_bytes:,} bytes · SHA-256']
+    groups = {'receipt': [projection(tree, title, 'Graphical CV · ' + words(seed)[0], reason)]}
+    for i, text in enumerate(entries):
+        groups[f'receipt-{i}'] = [value(rows, text, reason)]
+    groups['digest'] = [value(rows, saved.graphical_digest, reason, DIGEST_ROLES)]
+    groups['opener'] = [cv.unique(cv.named_controls(rows, COMPARE, cv.BUTTONS), reason)]
+    indices = [tree.index(row) for row, in groups.values()]
+    cv.require(indices == sorted(indices), reason)
+    return rows, groups
+
+
+def ordered_list(tree, owner, expected):
+    reason = 'pair-cv-words'
+    rows = cv.children(tree, owner)
+    items = [row for row in rows if row['role'] == 'list item']
+    cv.require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and len(items) == len(expected)
+               and len({row['address'] for row in rows}) == len(rows)
+               and all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states']
+                       and row['role'] not in (*TOGGLES, 'entry', 'list') for row in rows), reason)
+    cv.require([item['address'] for item in items] == sorted(item['address'] for item in items)
+               and not any(cv.descendant(a, b) for a in items for b in items), reason)
+    cv.require(all(row in items or any(cv.descendant(item, row) for item in items) or
+                   (not cv.text_values(row) and any(cv.descendant(row, item) for item in items))
+                   for row in rows), reason)
+    result = []
+    for index, (item, text) in enumerate(zip(items, expected), 1):
+        content = cv.children(rows, item)
+        projections, markers = [], []
+        for row in [item, *content]:
+            values = cv.text_values(row)
+            if not values:
+                continue
+            if values == {text} and (row is item or row['role'] in cv.VALUES):
+                cv.require(not projections or cv.descendant(projections[-1], row), reason)
+                projections.append(row)
+            else:
+                cv.require(not markers and not projections and row['address'][:-1] == item['address']
+                           and row['role'] in ('text', 'static', 'list marker', 'list item marker')
+                           and values == {f'{index}.'} and not cv.children(rows, row), reason)
+                markers.append(row)
+        cv.require(bool(projections), reason)
+        result.append(projections[-1])
+    return result
+
+
+def comparison(tree, seed, saved, opener, layout):
+    reason = 'pair-cv-identity'
+    rows, groups = receipt(tree, seed, saved)
+    cv.require(groups['opener'][0]['address'] == opener, reason)
+    title = value(rows, COMPARE, reason, {'heading'})
+    area = rows[rows.index(title) + 1:]
+    status = value(area, 'The saved wording matches in both files.', reason)
+    shared = value(area, f'Shared source revision {saved.saved_operation} · 5 paragraphs', reason)
+    heading = value(area, layout + (' · single column' if layout == 'Plain' else ' · two columns'), reason, {'heading'})
+    photo = value(area, 'No photo in this file.', reason)
+    lists = [row for row in area if row['role'] == 'list']
+    cv.require(len(lists) == 2 and not any(row['role'] == 'image' for row in area), reason)
+    files, paragraphs = lists
+    cv.require(area.index(status) < area.index(files) < area.index(shared) < area.index(heading)
+               < area.index(photo) < area.index(paragraphs)
+               and paragraphs['name'] == f'Text in the saved {layout} file', reason)
+    identities = [f'{name} · {history.FILENAME} · File version {version}' for name, version in
+                  (('Plain', saved.file_version), ('Graphical', saved.graphical_version))]
+    groups.update(status=[status], shared=[shared], layout=[heading], photo=[photo])
+    for key, owner, expected in (('file', files, identities), ('word', paragraphs, words(seed))):
+        for i, row in enumerate(ordered_list(area, owner, expected)):
+            groups[f'{key}-{i}'] = [row]
+    return groups
+
+
+def closed(tree, seed, saved, opener, viewport):
+    reason = 'pair-cv-return'
+    trigger, = receipt(tree, seed, saved)[1]['opener']
+    cv.require(trigger['address'] == opener and 'FOCUSED' in trigger['states'] and cv.in_view(trigger, viewport)
+               and not cv.readonly(tree, COMPARE, {'heading'})
+               and not cv.named_controls(tree, 'Close comparison', cv.BUTTONS, enabled=False), reason)
+
+
+def reopen(window, seed_receipt, confirmed, mark):
+    seed = seed_receipt
+    cv.grant(seed, 172)
+    check_confirmed(seed, confirmed)
+    panta.open_goal(window, seed)
+    mark('history-goal-opened')
+    reason = 'pair-cv-history'
+    press(window, 'Document review history', reason)
+    cv.observe_exact(window, 'Document review history', reason, {'heading'})
+    mark('history-opened')
+    name = receipt_name(seed, confirmed)
+    window.wait(lambda tree: bool(cv.named_controls(tree, name, cv.BUTTONS)), reason)
+    press(window, name, reason)
+    cv.arrived(window, lambda tree: cv.readonly(tree, 'Graphical CV · ' + words(seed)[0], {'heading'}), reason)
+    expand(window, PROOF)
+
+    def details(tree):
+        return receipt(tree, seed, confirmed)[1]
+
+    cv.read_groups(window, details, reason)
+    mark('history-graphical-selected')
+    opener = press(window, COMPARE, reason, verify=details)
+    cv.arrived(window, lambda tree: cv.readonly(tree, COMPARE, {'heading'}), reason)
+    plain = lambda tree: comparison(tree, seed, confirmed, opener, 'Plain')
+    graphical = lambda tree: comparison(tree, seed, confirmed, opener, 'Graphical')
+    cv.read_groups(window, plain, 'pair-cv-words')
+    mark('history-plain-read')
+    press(window, 'Graphical', 'pair-cv-words', roles=TOGGLES, verify=plain)
+    cv.read_groups(window, graphical, 'pair-cv-words')
+    mark('history-graphical-read')
+    reason = 'pair-cv-return'
+    press(window, 'Close comparison', reason, reverse=True, verify=graphical)
+    cv.arrived_named(window, COMPARE, cv.BUTTONS, reason)
+    closed(window.snapshot(), seed, confirmed, opener, window.client())
+    mark('history-comparison-closed')
+    press(window, 'Back to goal', reason, reverse=True)
+    cv.observe_exact(window, seed['goalTitle'], reason, {'heading'})
+    mark('history-goal-returned')
+    panta.enter_current_direct(window, seed, mark)
+    cv.read_draft(window, seed, (0, 1), 4, True)
+    current(window, confirmed.file_version)
+    mark('history-current-draft-verified')

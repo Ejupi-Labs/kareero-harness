@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Exercise the same installed editor in two independently retired accounts.
+# Exercise each installed editor journey in a separately retired account.
 set -euo pipefail
 umask 077
 
 [[ $# == 4 && $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_ATTEMPT == 1 ]]
 [[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness ]]
-[[ $GITHUB_REF == refs/heads/recover-wording-when-the-saved-cv-changes ]]
+paired=no
+case "$GITHUB_REF" in
+    refs/heads/recover-wording-when-the-saved-cv-changes) ;;
+    refs/heads/verify-both-saved-cv-versions-after-a-restart) paired=yes ;;
+    *) exit 1 ;;
+esac
 [[ $RUNNER_ENVIRONMENT == github-hosted && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
 [[ $(id -u) != 0 && $(uname -m) == x86_64 ]]
 grep -Fxq 'VERSION_ID="26.04"' /etc/os-release
@@ -16,8 +21,21 @@ revision=$3
 tree=$4
 driver=$(realpath "$(dirname "$0")")
 [[ $revision =~ ^[a-f0-9]{40}$ && $tree =~ ^[a-f0-9]{40}$ ]]
-[[ $GITHUB_SHA == "$revision" && $EXPECTED_REVISION == "$revision" && $PWD == "$GITHUB_WORKSPACE" ]]
-[[ $driver == "$PWD/tests/desktop-distribution" ]]
+[[ $EXPECTED_REVISION == "$revision" && $(pwd -P) == "$PWD" ]]
+product=$PWD
+if [[ $paired == yes ]]; then
+    [[ $revision == 739df2334dc1fdc50d6095880544a6907c78118e && $tree == 032069cfb1817b7d6308886e7af6d6897264609f ]]
+    [[ $GITHUB_WORKFLOW_REF == "$GITHUB_REPOSITORY/.github/workflows/linux-desktop.yml@$GITHUB_REF" ]]
+    [[ $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" && $GITHUB_SHA != "$revision" ]]
+    verifier="$GITHUB_WORKSPACE/verifier"
+    [[ $product == "$GITHUB_WORKSPACE/product" && $driver == "$verifier/tests/desktop-distribution" ]]
+    [[ $(git -C "$verifier" rev-parse HEAD) == "$GITHUB_SHA" ]]
+    [[ -z $(git -C "$verifier" status --porcelain --untracked-files=all) ]]
+    git -C "$verifier" merge-base --is-ancestor "$revision" HEAD
+else
+    [[ $GITHUB_SHA == "$revision" && $product == "$GITHUB_WORKSPACE" ]]
+    [[ $driver == "$product/tests/desktop-distribution" ]]
+fi
 [[ $(git log -1 --format='%H %T') == "$revision $tree" && -z $(git status --porcelain --untracked-files=all) ]]
 [[ $archive == "$RUNNER_TEMP"/* && $package_receipt == "$RUNNER_TEMP"/* ]]
 [[ $(basename "$archive") =~ ^[a-zA-Z0-9._-]+\.tar\.gz$ ]]
@@ -37,10 +55,14 @@ image=$(python3 -B "$driver/installed_sourced_cv_producer.py" "$PWD" "$workspace
     "$workspace/cargo.jsonl" "$target" "$revision" "$tree")
 read -r producer producer_sha extra <<<"$image"
 [[ -z $extra && $producer == "$target/debug/deps/"* && $producer_sha =~ ^[0-9a-f]{64}$ ]]
-package_pins=$(python3 -B - "$package_receipt" "$revision" "$tree" <<'PY'
+package_pins=$(python3 -B - "$package_receipt" "$revision" "$tree" "$GITHUB_SHA" <<'PY'
 import json, re, sys
 from pathlib import Path
-data = json.loads(Path(sys.argv[1]).read_bytes())
+import hashlib
+raw = Path(sys.argv[1]).read_bytes()
+data = json.loads(raw)
+if data.get("workflowRevision") != sys.argv[4] or data.get("event") != "workflow_dispatch":
+    raise SystemExit(1)
 if (data["schema"], data["outcome"], data["sourceRevision"], data["tree"], data["platform"], data["variant"]) != (
         "current-linux-package-v1", "PASS", sys.argv[2], sys.argv[3], "linux-x86_64", "default"):
     raise SystemExit(1)
@@ -48,10 +70,10 @@ pins = [data["archive"]["sha256"], data["members"]["kareero"]["sha256"],
         data["members"]["kareero-listing-host"]["sha256"]]
 if not all(re.fullmatch(r"[a-f0-9]{64}", pin) for pin in pins):
     raise SystemExit(1)
-print(*pins)
+print(*pins, hashlib.sha256(raw).hexdigest())
 PY
 )
-read -r archive_sha desktop_sha receiver_sha <<<"$package_pins"
+read -r archive_sha desktop_sha receiver_sha receipt_sha <<<"$package_pins"
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
 
@@ -116,6 +138,7 @@ run_route() (
     sudo -n install -m 0550 -g "$account" "$producer" "$stage/seed-producer"
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
     sudo -n install -m 0440 -g "$account" "$package_receipt" "$stage/package.json"
+    [[ $(sudo -n sha256sum "$stage/package.json" | cut -d' ' -f1) == "$receipt_sha" ]]
     sudo -n chgrp "$account" "$stage"
     sudo -n chmod 0750 "$stage"
     service=yes
@@ -141,7 +164,7 @@ check_application() (
     local check=$1 count=$2
     local reports="$workspace/$check"
     mkdir -m 0700 "$reports"
-    bindings=$(cd "$driver" && python3 -BS - "$GITHUB_WORKSPACE" "$check" <<'PY'
+    bindings=$(cd "$driver" && python3 -BS - "$product" "$check" <<'PY'
 from pathlib import Path
 import sys
 if sys.argv[2] == "installed_sourced_cv_check.py":
@@ -150,6 +173,8 @@ elif sys.argv[2] == "installed_panta_cv_check.py":
     from installed_panta_cv_check import FIXTURES, SOURCES, input_digest
 elif sys.argv[2] == "installed_pending_cv_check.py":
     from installed_pending_cv_check import FIXTURES, SOURCES, input_digest
+elif sys.argv[2] == "installed_pair_cv_check.py":
+    from installed_pair_cv_check import FIXTURES, SOURCES, input_digest
 else:
     raise SystemExit(1)
 
@@ -173,6 +198,10 @@ PY
     exit "$status"
 )
 
-check_application installed_sourced_cv_check.py 11
-check_application installed_panta_cv_check.py 18
-check_application installed_pending_cv_check.py 23
+if [[ $paired == yes ]]; then
+    check_application installed_pair_cv_check.py 23
+else
+    check_application installed_sourced_cv_check.py 11
+    check_application installed_panta_cv_check.py 18
+    check_application installed_pending_cv_check.py 23
+fi
