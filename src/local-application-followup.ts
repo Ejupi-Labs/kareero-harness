@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
+import { matchesOriginalApproval, type ApprovedApplicationReview } from './approved-application-review';
 import { isGoalId, waitForNativeResponse } from './local-goals';
 
+export type { ApprovedApplicationReview } from './approved-application-review';
 export type DeliveryState = 'approved' | 'stopped' | 'unconfirmed' | 'retryAvailable' | 'sent';
 export type AttemptIdentity = { attemptId: string; previewId: string };
 export type ApplicationSummary = AttemptIdentity & {
@@ -38,6 +40,7 @@ type History = {
 export type ApplicationFollowupAdapter = {
   list(): Promise<History>;
   read(attempt: AttemptIdentity): Promise<Followup>;
+  readOriginal(attempt: ApplicationSummary): Promise<ApprovedApplicationReview>;
   save(attempt: AttemptIdentity, request: FollowupRequest): Promise<void>;
   check(attempt: AttemptIdentity, request: FollowupRequest): Promise<boolean>;
 };
@@ -130,6 +133,20 @@ export function createApplicationFollowupAdapter(call: typeof invoke = invoke): 
       const value = await request('get_application_followup', expected);
       if (!record(value) || value.attemptId !== expected.attemptId || value.previewId !== expected.previewId) invalid();
       return followup(value.followup);
+    },
+    async readOriginal(attempt) {
+      const expected = { ...attempt };
+      const input = identity(expected);
+      if (!isGoalId(expected.goalId) || !isGoalId(expected.packetVersion) || !isGoalId(expected.destinationId)
+          || !nonempty(expected.vacancyId) || !nonempty(expected.role) || typeof expected.source !== 'string'
+          || !timestamp(expected.observedAt) || !nonempty(expected.destination) || !digest(expected.payloadSha256)) invalid();
+      try {
+        const value = await request('read_approved_application', input);
+        if (matchesOriginalApproval(value, expected)) return structuredClone(value);
+      } catch {
+        // Keep native details out of the follow-up surface.
+      }
+      return invalid();
     },
     async save(attempt, intent) { await mutation('save_application_followup', attempt, intent); },
     check(attempt, intent) { return mutation('check_application_followup', attempt, intent); },
