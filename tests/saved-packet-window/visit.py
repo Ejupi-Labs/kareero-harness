@@ -1,0 +1,632 @@
+"""Inspect a saved application in a running goal using physical keys only."""
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import time
+
+# Each entry fixes the next frame and the entire preceding gesture sequence.
+# Return is the only activation. An empty sequence keeps the reading anchor.
+PLAN = {
+    'goal': ('navToday', 'navSettings', 'goalEntry', '+heading', 'todayBack',
+             'browser', 'manual', 'panta', 'agent', 'historyEntry'),
+    'history': ('+heading',),
+    'refresh': ('goalBack', 'lookup', 'find', 'refresh'),
+    'entry': ('packets',),
+    'list': ('+heading',),
+    'explanation': ('historyBack',),
+    'pagination': ('older',),
+    'campaign': ('+campaign',),
+    'campaign-source': (),
+    'panta': ('pantaPacket',),
+    'panta-source': (),
+    'chosen': ('-campaign',),
+    'packet': ('+heading',),
+    'documents': ('listBack',),
+    'cv-version': ('read',),
+    'letter-version': (),
+    'original': ('-listBack', 'read'),
+    'confirmed': ('+status',),
+    'compare': ('compare',),
+    'comparison': ('+status',),
+    'compared-text': (),
+    'reader-back': ('-cvBack',),
+    'restored-reader': ('+read',),
+    'packet-back': ('-listBack',),
+    'restored-packet': ('+campaign',),
+    'history-back': ('-historyBack',),
+    'restored-history': ('+packets',),
+    'restored-refresh': ('-refresh',),
+    'goal-back': ('-find', '-lookup', '-goalBack'),
+    'restored-goal': ('+historyEntry',),
+}
+READING = {'explanation': 'note', 'campaign-source': 'campaignIdentity',
+           'panta-source': 'pantaIdentity', 'cv-version': 'cv',
+           'letter-version': 'letter', 'compared-text': 'words'}
+RETURN_PHASES = tuple(name for name, actions in PLAN.items() if actions and actions[0].startswith('-'))
+FRAMES = tuple(PLAN)
+PHASES = ('today', *FRAMES)
+SCOPES = {'original': FRAMES[:3], 'changed': FRAMES}
+KEYS = ('Tab', 'Return', 'shift+Tab', 'Up', 'Down')
+# Phase and exact cumulative call count immediately after each activation.
+ACTIVATIONS = {
+    'goalEntry': ('goal', 9), 'historyEntry': ('history', 11), 'packets': ('reviewed', 12),
+    'older': ('older', 13), 'campaign': ('checked', 14), 'read': ('read', 15),
+    'compare': ('compared', 16), 'cvBack': ('checked', 16), 'listBack': ('older', 16),
+    'historyBack': ('history', 16), 'goalBack': ('goal', 23),
+}
+ROUTE = {'today': 'today', 'goal': 'goal', 'history': 'history', 'reviewed': 'list',
+         'older': 'list', 'checked': 'detail', 'read': 'detail', 'compared': 'detail'}
+CONTROLS = {
+    'today': ('navToday', 'navSettings', 'goalEntry'),
+    'goal': ('todayBack', 'browser', 'manual', 'panta', 'agent', 'historyEntry'),
+    'history': ('goalBack', 'lookup', 'find', 'refresh'),
+    'reviewed': ('historyBack', 'older'),
+    'older': ('historyBack', 'campaign', 'pantaPacket'),
+    'checked': ('listBack', 'read'),
+    'read': ('listBack', 'read', 'details', 'cvBack', 'status', 'compare', 'sources'),
+}
+CONTROLS['compared'] = CONTROLS['read']
+
+
+def focus_plan(scope):
+    focus = {}
+    role = 'body'
+    for name in SCOPES[scope]:
+        if PLAN[name]:
+            role = PLAN[name][-1].lstrip('+-')
+        focus[name] = role
+    return focus
+
+
+FOCUS = {scope: focus_plan(scope) for scope in SCOPES}
+REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
+REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
+                    'post-capture-trace', 'final-gestures')
+REVERSE_FLAGS = (('control', 'control'), ('alt', 'alt'), ('meta', 'meta'), ('altGraph', 'alt-graph'),
+                 ('repeat', 'repeat'), ('composing', 'composing'))
+POSITIONAL_REVERSE_FAILURES = ('changed-call', 'time', 'trust-focus', 'modifiers', 'key-name',
+                               'physical-code', 'key-code', 'edge-order', 'owner', 'shift',
+                               *(reason for _, reason in REVERSE_FLAGS))
+RELEASE_CODES = {0: 'released', 81: 'keys', 82: 'mask', 83: 'unavailable'}
+RELEASE_REASONS = tuple(f'reverse-release-{reason}-4' for reason in ('unavailable', 'keys', 'mask', 'trace'))
+REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
+    f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5)
+) + RELEASE_REASONS
+DISPLAY = ':86'
+XAUTHORITY = '/visit/home/display.auth'
+X11_LIBRARY = '/usr/lib/x86_64-linux-gnu/libX11.so.6'
+FONTS = {'light': 16, 'doubled-dark': 32}
+
+
+def integer(value, low=1, high=4096):
+    return type(value) is int and low <= value <= high
+
+
+
+def expected_calls(scope):
+    ordinary = [[command, None] for command in (
+        'list_goal_campaign_shortlist', 'get_goal_browser_listings', 'list_goal_manual_listings',
+        'list_goal_vacancies', 'plugin:event|listen', 'get_goal_search', 'return_to_goal_search')]
+    calls = [['get_today', None], ['open_saved_goal_entry', None], *ordinary,
+             ['plugin:event|unlisten', None], ['list_campaign_materials', None]]
+    if scope == 'changed':
+        calls.extend([['list_campaign_document_packets', 'first'], ['list_campaign_document_packets', 'older'],
+                      ['check_campaign_document_packet', None], ['read_saved_campaign_packet_cv', None],
+                      ['compare_saved_campaign_packet_cv_text', None], *ordinary])
+    return calls
+
+
+def movement(action):
+    return {'+': 'Return', '-': 'shift+Tab'}.get(action[0], 'Tab'), action.lstrip('+-')
+
+
+def position(pair):
+    return (type(pair) is list and len(pair) == 2 and integer(pair[0], 0, 0)
+            and integer(pair[1], 0, 6_400_000))
+
+
+def owns(ids, label, value):
+    if not integer(value):
+        return False
+    if label not in ids and value not in ids.values():
+        ids[label] = value
+    return ids.get(label) == value
+
+
+def valid_ledger(proof, scope, appearance):
+    if (type(scope) is not str or scope not in SCOPES or type(appearance) is not str or appearance not in FONTS
+            or type(proof) is not dict or set(proof) != {'keys', 'calls', 'focusIds', 'positions', 'offsets'}
+            or proof['calls'] != expected_calls(scope) or type(proof['keys']) is not list
+            or not integer(len(proof['keys']), 1, 70)
+            or any(type(proof[field]) is not list or len(proof[field]) != len(SCOPES[scope])
+                   for field in ('focusIds', 'positions', 'offsets'))):
+        return False
+    owner, identity, phase = 'body', None, 'today'
+    index = 0
+    ids, seen = {}, {}
+    scroll = [0, 0]
+    for i, frame in enumerate(SCOPES[scope]):
+        end = proof['offsets'][i]
+        actions = PLAN[frame]
+        if (not integer(end, index + len(actions), len(proof['keys']))
+                or frame not in READING and end != index + len(actions)):
+            return False
+        direction = None
+        for j in range(end - index):
+            row = proof['keys'][index]
+            if type(row) is not list or len(row) != 7:
+                return False
+            key, before, previous, after, current, start, finish = row
+            if (not position(start) or not position(finish) or start != scroll or before != owner
+                    or not integer(previous) or identity is not None and previous != identity):
+                return False
+            if index == 0:
+                ids['body'] = previous
+            if j < len(actions):
+                if (key, after) != movement(actions[j]):
+                    return False
+                if key == 'Return':
+                    phase, _ = ACTIVATIONS[owner]
+            else:
+                if (key not in ('Up', 'Down') or direction not in (None, key) or after != before
+                        or current != previous or (finish[1] - start[1]) * (1 if key == 'Down' else -1) <= 0):
+                    return False
+                direction = key
+            role = ROUTE[phase] + '.' + after
+            if frame == 'restored-goal':
+                role = 'remounted.' + after
+            if not owns(ids, role, current):
+                return False
+            owner, identity, scroll = after, current, finish
+            index += 1
+        if (owner != FOCUS[scope][frame] or not integer(proof['focusIds'][i])
+                or proof['focusIds'][i] != identity or not position(proof['positions'][i])
+                or proof['positions'][i] != scroll):
+            return False
+        seen[frame] = scroll
+    return index == len(proof['keys']) and (scope == 'original' or (
+        seen['chosen'] == seen['restored-packet'] and seen['entry'] == seen['restored-history']))
+
+
+def reverse_issue(edges, before, after, *, start, end, through=4):
+    """Return only the first closed failure of the original physical gesture."""
+    if not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
+        return 'reverse-time'
+    if type(edges) is not list or not integer(through, 1, 4):
+        return 'reverse-event-count'
+    order = [('keydown', ('shift',), 'ShiftLeft', 16, True, before),
+             ('keydown', REVERSE_KEYS, 'Tab', 9, True, before),
+             ('keyup', REVERSE_KEYS, 'Tab', 9, True, after),
+             ('keyup', ('shift',), 'ShiftLeft', 16, False, after)]
+    latest = start
+    for position, edge in enumerate(edges, 1):
+        if type(edge) is dict and edge.get('kind') == 'click':
+            return 'reverse-activation'
+        if position > through:
+            return 'reverse-event-count'
+        kind, names, code, number, shift, owner = order[position - 1]
+        if type(edge) is not dict or edge.get('kind') != kind:
+            return f'reverse-edge-order-{position}'
+        if not integer(edge.get('observedAt'), latest, end):
+            return f'reverse-time-{position}'
+        latest = edge['observedAt']
+        if edge.get('trusted') is not True or edge.get('focused') is not True:
+            return f'reverse-trust-focus-{position}'
+        reported_shift = edge.get('shift')
+        if type(reported_shift) is not bool or position != 4 and reported_shift is not shift:
+            return f'reverse-shift-{position}'
+        for flag, reason in REVERSE_FLAGS:
+            if edge.get(flag) is not False:
+                return f'reverse-{reason}-{position}'
+        # A browser can omit the logical name when a physical field is wrong.
+        # Preserve the physical cause before classifying its logical name.
+        if edge.get('code') != code:
+            return f'reverse-physical-code-{position}'
+        if not integer(edge.get('keyCode'), number, number):
+            return f'reverse-key-code-{position}'
+        if edge.get('key') not in names:
+            return f'reverse-key-name-{position}'
+        if type(edge.get('identity')) is not int or (edge.get('owner'), edge.get('identity')) != owner:
+            return f'reverse-owner-{position}'
+    return None if len(edges) == through else 'reverse-event-count'
+
+
+def x11_release_code():
+    """Sample only the private display. Only a fixed exit category leaves this process."""
+    if (os.getuid() != 61004 or os.getgid() != 61004 or os.environ.get('DISPLAY') != DISPLAY
+            or os.environ.get('XAUTHORITY') != XAUTHORITY):
+        return 83
+    x11 = ctypes.CDLL(X11_LIBRARY)
+    display_t = ctypes.c_void_p
+    window_t = ctypes.c_ulong
+    point_t = ctypes.c_int
+    mask_t = ctypes.c_uint
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = display_t
+    x11.XDefaultRootWindow.argtypes = [display_t]
+    x11.XDefaultRootWindow.restype = window_t
+    x11.XQueryKeymap.argtypes = [display_t, ctypes.POINTER(ctypes.c_ubyte)]
+    x11.XQueryKeymap.restype = ctypes.c_int
+    x11.XQueryPointer.argtypes = [display_t, window_t, *([ctypes.POINTER(window_t)] * 2),
+                                  *([ctypes.POINTER(point_t)] * 4), ctypes.POINTER(mask_t)]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XCloseDisplay.argtypes = [display_t]
+    x11.XCloseDisplay.restype = ctypes.c_int
+
+    display = x11.XOpenDisplay(DISPLAY.encode('ascii'))
+    if not display:
+        return 83
+    try:
+        keys = (ctypes.c_ubyte * 32)()
+        root = x11.XDefaultRootWindow(display)
+        returned_root, child = window_t(), window_t()
+        root_x, root_y, local_x, local_y = point_t(), point_t(), point_t(), point_t()
+        mask = mask_t()
+        if x11.XQueryKeymap(display, keys) != 1:
+            return 83
+        if x11.XQueryPointer(display, root, ctypes.byref(returned_root), ctypes.byref(child),
+                             ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(local_x),
+                             ctypes.byref(local_y), ctypes.byref(mask)) != 1 or returned_root.value != root:
+            return 83
+        if any(keys):
+            return 81
+        return 82 if mask.value else 0
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def native_release(deadline):
+    if os.environ.get('DISPLAY') != DISPLAY or os.environ.get('XAUTHORITY') != XAUTHORITY:
+        return 'unavailable'
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 'deadline'
+    try:
+        result = subprocess.run(
+            ('/usr/bin/python3', '-ISB', '/visit/check/visit.py', '--read-key-release'),
+            env={'DISPLAY': DISPLAY, 'XAUTHORITY': XAUTHORITY, 'LC_ALL': 'C.UTF-8'},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=remaining, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 'deadline'
+    except OSError:
+        return 'unavailable'
+    if time.monotonic() >= deadline:
+        return 'deadline'
+    return RELEASE_CODES.get(result.returncode, 'unavailable')
+
+
+def unchanged_reverse_trace(before, after):
+    if before['observedAt'] > after['observedAt']:
+        return False
+
+    def evidence(ledger):
+        return json.dumps([ledger[field] for field in ('calls', 'count', 'events')],
+                          sort_keys=True, separators=(',', ':'), allow_nan=False)
+    try:
+        # Distinguish true from 1 even in event fields that the edge predicate
+        # does not interpret. The sample clock itself may advance.
+        return evidence(before) == evidence(after)
+    except (TypeError, ValueError):
+        return False
+
+
+def check_edges(edges, key, before, after, *, start, end):
+    """Check the product events, independently of the required live release sample."""
+    if key == 'shift+Tab':
+        return reverse_issue(edges, before, after, start=start, end=end) is None
+    if type(edges) is not list or not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
+        return False
+    if key in ('Up', 'Down') and before == after:
+        names, code, number = (key.lower(),), 'Arrow' + key, 38 if key == 'Up' else 40
+        order = [(kind, names, code, number, False, before) for kind in ('keydown', 'keyup')]
+    elif key in ('Return', 'Tab'):
+        names, code, number = (('return',), 'Enter', 13) if key == 'Return' else (('tab',), 'Tab', 9)
+        order = [('keydown', names, code, number, False, before), ('keyup', names, code, number, False, after)]
+    else:
+        return False
+    latest = start
+    for row in edges:
+        if (type(row) is not dict or not integer(row.get('observedAt'), latest, end)
+                or row.get('trusted') is not True or row.get('focused') is not True
+                or any(row.get(flag) is not False for flag in ('control', 'alt', 'meta', 'altGraph', 'repeat', 'composing'))):
+            return False
+        latest = row['observedAt']
+    nonclick = [item for item in edges if item.get('kind') != 'click']
+    if len(nonclick) != len(order):
+        return False
+    for edge, (kind, names, code, number, shift, owner) in zip(nonclick, order, strict=True):
+        if (edge.get('kind') != kind or edge.get('key') not in names or edge.get('code') != code
+                or not integer(edge.get('keyCode'), number, number) or edge.get('shift') is not shift):
+            return False
+        if not integer(edge.get('identity')) or (edge.get('owner'), edge.get('identity')) != owner:
+            return False
+    clicks = [item for item in edges if item.get('kind') == 'click']
+    if key == 'Return':
+        if len(clicks) != 1:
+            return False
+        if clicks and (not integer(clicks[0].get('identity')) or not integer(clicks[0].get('detail'), 0, 0) or clicks[0].get('shift') is not False
+                       or (clicks[0].get('owner'), clicks[0].get('identity')) != before
+                       or edges[0] is not nonclick[0] or edges[1] is not clicks[0]):
+            return False
+    elif clicks:
+        return False
+    return True
+
+
+CONTENT_FRAMES = ('campaign', 'packet')
+CONTENT_PHASES = {
+    'content-phase': CONTENT_FRAMES, 'content-owner': CONTENT_FRAMES,
+    'content-identity': CONTENT_FRAMES, 'content-status': CONTENT_FRAMES,
+    'content-files': ('packet',), 'content-capture': CONTENT_FRAMES,
+}
+
+
+def content_reason(frame, state, phase):
+    if frame not in CONTENT_FRAMES:
+        return 'content'
+    issue = state.get('issue')
+    if state.get('phase') != phase or state.get('route') != ROUTE[phase] or issue == 'phase':
+        return 'content-phase'
+    if issue == 'identity':
+        return 'content-identity'
+    if issue == 'status':
+        return 'content-status'
+    if frame == 'packet' and issue == 'files':
+        return 'content-files'
+    return 'content-owner'
+
+
+def matches(state, scope, phase, focus, owners, remounted):
+    route = ROUTE[phase]
+    names = {'heading', *CONTROLS[phase]}
+    if phase == 'history' and scope == 'changed':
+        names.add('packets')
+    controls = state.get('controls')
+    identity = state.get('identity')
+    if (state.get('qualified') is not True or state.get('issue') is not None
+            or state.get('phase') != phase or state.get('route') != route
+            or state.get('focus') != focus or not integer(state.get('focused')) or not position(state.get('scroll'))
+            or type(identity) is not list or len(identity) != 3 or not all(integer(value) for value in identity)
+            or type(controls) is not dict or set(controls) != names):
+        return False
+    label = 'remounted' if remounted else route
+    if not owns(owners, 'main', identity[0]) or not owns(owners, label + '.root', identity[1]):
+        return False
+    for name, info in controls.items():
+        if (type(info) is not dict or info.get('visible') is not True or info.get('disabled') is not False
+                or not owns(owners, label + '.' + name, info.get('id'))):
+            return False
+    if identity[2] != controls['heading']['id']:
+        return False
+    if focus == 'body':
+        return phase == 'today' and state['scroll'] == [0, 0] and owns(owners, focus, state['focused'])
+    return controls[focus]['id'] == state['focused']
+
+
+class Journey:
+    def __init__(self, ui, scope):
+        self.ui = ui
+        self.scope = scope
+        self.offset = 0
+        self.gestures = []
+        self.appearance = ui.appearance
+        self.plan = expected_calls(scope)
+        self.calls = self.plan[:1]
+        self.focus_ids = []
+        self.clock = 0
+        self.owners = {}
+        self.positions = []
+        self.offsets = []
+
+    def state(self, reason='document'):
+        value = self.ui.read('window.packetVisit?.inspect()')
+        self.ui.require(type(value) is dict and value.get('document') is True, reason)
+        if reason.startswith('reverse-') and value.get('refused') is True:
+            position = reason.rsplit('-', 1)[-1]
+            code = {'event-count': 'reverse-event-count', 'call': 'reverse-changed-call'}.get(value.get('failure'), reason)
+            if code == 'reverse-changed-call' and position in ('1', '2', '3', '4'):
+                code += '-' + position
+            self.ui.require(False, code)
+        self.ui.require(value.get('refused') is False and value.get('failure') is None, reason)
+        return value
+
+    def ready(self, predicate, reason):
+        def read():
+            state = self.state()
+            return state if predicate(state) else None
+        return self.ui.until(read, reason, 5)
+
+    def trace(self, *, reverse=False, position=None, after_capture=False):
+        def reason(code, indexed=False):
+            if not reverse:
+                return 'ledger'
+            if after_capture:
+                return 'reverse-post-capture-trace'
+            return f'reverse-{code}-{position}' if indexed and position is not None else f'reverse-{code}'
+
+        value = self.ui.read(f'window.packetVisit.trace({self.offset})')
+        self.ui.require(type(value) is dict and type(value.get('events')) is list
+                        and integer(value.get('count'), self.offset, 250)
+                        and value['count'] == self.offset + len(value['events']), reason('event-count'))
+        self.ui.require(type(value.get('calls')) is list, reason('changed-call', indexed=True))
+        failure = value.get('failure')
+        self.ui.require(value.get('refused') is False and failure is None,
+                        reason('event-count' if failure == 'event-count' else 'changed-call',
+                               indexed=failure != 'event-count'))
+        self.ui.require(integer(value.get('observedAt'), self.clock, 120_000_000), reason('time', indexed=True))
+        self.clock = value['observedAt']
+        return value
+
+    def frozen(self):
+        ledger = self.trace()
+        self.ui.require(not ledger['events'] and ledger['calls'] == self.calls, 'ledger')
+        return ledger
+
+    @staticmethod
+    def target(state, focus, disabled=False):
+        item = state['controls'].get(focus)
+        return bool(item and item['visible'] is True and item['disabled'] is disabled
+                    and integer(item['id']) and state['focus'] == focus and state['focused'] == item['id'])
+
+    def send(self, key, before, expect, phase, count):
+        self.ui.require(integer(before['focused']) and len(self.gestures) < 70, 'target')
+        start = None
+        reverse = key == 'shift+Tab'
+        first = (before['focus'], before['focused'])
+        if key == 'Return':
+            self.ui.require(self.target(before, first[0]), 'target')
+        if reverse:
+            destination = before['controls'][expect]
+            self.ui.require(self.target(before, first[0]) and destination['visible'] is True
+                            and destination['disabled'] is False and integer(destination['id']), 'reverse-owner')
+            reverse_owners = (first, (expect, destination['id']))
+
+        def preflight():
+            nonlocal start
+            self.ui.require(self.state() == before, 'target')
+            start = self.frozen()['observedAt']
+
+        released_trace = None
+
+        def reverse_edge(position):
+            nonlocal released_trace
+            state = self.state(f'reverse-trust-focus-{position}')
+            owner = reverse_owners[0 if position == 1 else 1]
+            self.ui.require((state['focus'], state['focused']) == owner and state['controls'] == before['controls']
+                            and state['identity'] == before['identity'] and state['route'] == before['route']
+                            and state['phase'] == before['phase'] and state['qualified'] is True,
+                            f'reverse-owner-{position}')
+            ledger = self.trace(reverse=True, position=position)
+            self.ui.require(ledger['calls'] == self.calls, f'reverse-changed-call-{position}')
+            issue = reverse_issue(ledger['events'], *reverse_owners,
+                                  start=start, end=ledger['observedAt'], through=position)
+            self.ui.require(issue is None, issue or 'reverse-event-count')
+            if position != 4:
+                return
+            self.ui.owner()
+            result = native_release(self.ui.deadline)
+            self.ui.require(result != 'deadline', 'reverse-time-4')
+            failures = {'keys': 'reverse-release-keys-4', 'mask': 'reverse-release-mask-4'}
+            self.ui.require(result == 'released', failures.get(result, 'reverse-release-unavailable-4'))
+            self.ui.owner()
+            current = self.state('reverse-trust-focus-4')
+            self.ui.require(current == state, 'reverse-owner-4')
+            repeated = self.trace(reverse=True, position=4)
+            self.ui.require(repeated['calls'] == self.calls, 'reverse-changed-call-4')
+            issue = reverse_issue(repeated['events'], *reverse_owners, start=start, end=repeated['observedAt'])
+            self.ui.require(issue is None, issue or 'reverse-event-count')
+            self.ui.require(unchanged_reverse_trace(ledger, repeated), 'reverse-release-trace-4')
+            self.ui.require(time.monotonic() < self.ui.deadline, 'reverse-time-4')
+            released_trace = repeated
+
+        preflight()
+        self.ui.key(key, preflight, reverse_edge if reverse else None)
+        after = self.state()
+        self.ui.require(matches(after, self.scope, phase, expect, self.owners, count == 23),
+                        content_reason(self.ui.step, after, phase))
+        if key != 'Return':
+            self.ui.require(after['identity'] == before['identity'] and after['controls'] == before['controls']
+                            and after['focused'] == before['controls'][expect]['id'], 'focus-order')
+        ledger = self.trace(reverse=reverse)
+        latest = (after['focus'], after['focused'])
+        bounds = {'start': start, 'end': ledger['observedAt']}
+        if reverse:
+            self.ui.require(released_trace is not None and unchanged_reverse_trace(released_trace, ledger)
+                            and latest == reverse_owners[1], 'reverse-release-trace-4')
+        else:
+            # Browser releases during navigation can belong to the outgoing
+            # control. Never accept a third owner or an untrusted activation.
+            valid = check_edges(ledger['events'], key, first, latest, **bounds)
+            if key == 'Return':
+                valid = valid or check_edges(ledger['events'], key, first, first, **bounds)
+            self.ui.require(valid, 'ledger')
+            self.ui.owner()
+            self.ui.require(native_release(self.ui.deadline) == 'released', 'release')
+            self.ui.owner()
+            repeated = self.trace()
+            self.ui.require(after == self.state() and unchanged_reverse_trace(ledger, repeated), 'release')
+        self.calls = self.plan[:count]
+        self.ui.require(ledger['calls'] == self.calls, 'ledger')
+        self.offset = ledger['count']
+        self.gestures.append([key, *first, *latest, before['scroll'], after['scroll']])
+        return after
+
+    def reading(self, state, name):
+        direction = None
+        while True:
+            self.ui.owner()
+            self.frozen()
+            data = self.ui.paint_geometry()[1]
+            row = data[READING[name]]
+            self.ui.require(row and data['scroll'][-2:] == state['scroll'] and self.state() == state, 'geometry')
+            _, top, _, bottom = row['box']
+            height = data['viewport'][3]
+            # Pin the start of long groups when the entire group cannot fit.
+            if 0 <= top and bottom <= height or bottom - top > height - 64 * 64 and 0 <= top <= 64 * 64:
+                return state
+            key = 'Up' if top < 0 else 'Down'
+            self.ui.require(direction in (None, key), 'geometry')
+            direction = key
+            after = self.send(key, state, state['focus'], state['phase'], len(self.calls))
+            delta = after['scroll'][1] - state['scroll'][1]
+            self.ui.require(delta > 0 if direction == 'Down' else delta < 0, 'geometry')
+            state = after
+
+    def capture(self, name, state):
+        focus = FOCUS[self.scope][name]
+        self.ui.require(self.target(state, focus), 'target')
+        origin = {'restored-packet': 'chosen', 'restored-history': 'entry'}.get(name)
+        if origin:
+            self.ui.require(state['scroll'] == self.positions[FRAMES.index(origin)], 'geometry')
+
+        def snapshot(*, after_capture=False):
+            self.ui.require(self.state() == state, 'content-capture' if name in CONTENT_FRAMES else 'content')
+            self.frozen()
+            return self.ui.paint_geometry()
+        self.ui.frame(name, focus, snapshot)
+        self.focus_ids.append(state['focused'])
+        self.positions.append(state['scroll'])
+        self.offsets.append(len(self.gestures))
+
+    def run(self):
+        self.ui.phase('today')
+        state = self.ready(lambda value: value.get('qualified') is True, 'route')
+        self.ui.require(self.ui.appearance_ready(), 'geometry')
+        phase, count = 'today', 1
+        self.ui.require(matches(state, self.scope, phase, 'body', self.owners, False), 'route')
+        self.frozen()
+        for name in SCOPES[self.scope]:
+            self.ui.phase(name)
+            for action in PLAN[name]:
+                key, role = movement(action)
+                if key == 'Return':
+                    phase, count = ACTIVATIONS[state['focus']]
+                else:
+                    self.ui.require(role in state['controls'], 'focus-order')
+                state = self.send(key, state, role, phase, count)
+            if name in READING:
+                state = self.reading(state, name)
+            self.capture(name, state)
+        self.frozen()
+        proof = {'calls': self.calls, 'keys': self.gestures, 'focusIds': self.focus_ids,
+                 'positions': self.positions, 'offsets': self.offsets}
+        self.ui.require(valid_ledger(proof, self.scope, self.appearance), 'ledger')
+        return proof
+
+
+def visit(ui, scope):
+    ui.require(type(scope) is str and scope in SCOPES, 'environment')
+    return Journey(ui, scope).run()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['--read-key-release']:
+        sys.exit(83)
+    try:
+        sys.exit(x11_release_code())
+    except (OSError, AttributeError, ValueError):
+        sys.exit(83)
