@@ -1,0 +1,85 @@
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+const script = new vm.Script(readFileSync(new URL('./peer.js',import.meta.url),'utf8'));
+const check = 'check_saved_local_model';
+
+function fixture(source='matched') {
+  const window = {modelCase:{source,revision:source==='original'?'before':'current'}};
+  let elapsed = 0;
+  const context = vm.createContext({window,structuredClone,performance:{now:()=>elapsed}});
+  script.runInContext(context);
+  const call = (name, args) => {
+    context.body = JSON.stringify(args);
+    return window.__TAURI_INTERNALS__.invoke(name, args===undefined ? undefined : vm.runInContext('JSON.parse(body)',context));
+  };
+  async function rows() {
+    await call('read_provider_connection_action',{input:{requestId:null}});
+    await call('get_provider_catalog_state');
+    const [one,two] = await call('list_provider_connections');
+    assert.equal(one.model,two.model);
+    assert.equal(one.endpoint,'http://127.0.0.1:11434');
+    assert.equal(two.endpoint,'http://127.0.0.1:11435');
+    assert.notEqual(one.id,two.id);
+    assert.notEqual(one.generation,two.generation);
+    return [one,two].map(row=>({version:1,connectionId:row.id,generation:row.generation}));
+  }
+  async function enter() { await call('get_today'); return rows(); }
+  return {call,enter,rows,window,release:window.modelVisit.release,advance:ms=>{elapsed+=ms;}};
+}
+
+for (const source of ['matched','stale']) {
+  test('holds the intended second row until release for '+source,async()=>{
+    const ui=fixture(source);
+    const [,input]=await ui.enter();
+    let done=false;
+    const pending=ui.call(check,{input}).then(answer=>{done=true;return answer;});
+    await Promise.resolve();
+    assert.equal(done,false);
+    ui.advance(400);ui.release();
+    const result=source==='stale'?{status:'stale'}:{status:'evidence_missing',reason:'owner_unverified'};
+    assert.deepEqual(structuredClone(await pending),{...input,...result});
+    assert.deepEqual((await ui.rows())[1],input);
+    await assert.rejects(ui.call(check,{input}));
+  });
+}
+
+for (const source of ['original','absent','unsupported','foreign']) {
+  test('refuses model reads for '+source,async()=>{
+    const ui=fixture(source);
+    const [,input]=await ui.enter();
+    assert.equal(ui.window.__KAREERO_SAVED_MODEL_CHECK__,source==='absent'?undefined:source==='unsupported'?2:1);
+    assert.equal(ui.window.isTauri,source==='foreign'?undefined:true);
+    if(source!=='absent') assert.throws(()=>{ui.window.__KAREERO_SAVED_MODEL_CHECK__=1;});
+    await assert.rejects(ui.call(check,{input}));
+  });
+}
+
+test('rejects crossed ports, ids, generations, extra data and repeated reads',async()=>{
+  for (const change of [(a)=>a,(a,b)=>({...b,generation:a.generation}), (a,b)=>({...b,port:11435}),
+    (a,b)=>({...b,connectionId:a.connectionId}), (a,b)=>({...b,version:2}),()=>null]) {
+    const ui=fixture();
+    const rows=await ui.enter();
+    await assert.rejects(ui.call(check,{input:change(...rows)}));
+    await assert.rejects(ui.call(check,{input:rows[1]}));
+  }
+  const ui=fixture();
+  const [,input]=await ui.enter();
+  void ui.call(check,{input});
+  await assert.rejects(ui.call(check,{input}));
+  assert.throws(ui.release);
+});
+
+test('rejects early or late release, lookup, writes and out-of-order setup',async()=>{
+  assert.throws(fixture().release);
+  for(const name of ['list_provider_models','configure_provider_connection','list_provider_connections',check]) {
+    await assert.rejects(fixture().call(name));
+  }
+  const ui=fixture();
+  const [,input]=await ui.enter();
+  void ui.call(check,{input});
+  ui.advance(9000);
+  assert.throws(ui.release);
+});

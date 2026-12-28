@@ -1,0 +1,609 @@
+"""Follow the two ports through Settings with native input and one bounded check."""
+import ctypes
+import os
+import subprocess
+import sys
+import time
+
+CONTROLS = ('settings', 'heading', 'connections', 'back', 'setup', 'port', 'find', 'cancel',
+            'first', 'check', 'firstDisconnect', 'secondDisconnect')
+ACTIVE = ('matched', 'stale')
+SOURCES = ('original', *ACTIVE, 'absent', 'foreign', 'unsupported')
+PRODUCTS = ('before', 'current')
+FONTS = {'light': 16, 'doubled-dark': 32}
+MAX_INPUT = 78
+KEYBOARD_EDGES = {'Tab': ('tab', 'Tab', 9), 'Return': ('return', 'Enter', 13)}
+KEYS = (*KEYBOARD_EDGES, 'shift+Tab')
+COMMON = {'today':'settings', 'settings':'connections', 'first-row':'firstDisconnect',
+          'second-row':'secondDisconnect', 'setup':'setup', 'editor':'port', 'discovery':'find',
+          'cancel':'cancel', 'restored':'setup'}
+CHECK = {'action':'check', 'pending':'check', 'answer':'check'}
+REOPEN = {'reopened':'heading', 'final-back':'back', 'finished-back':'connections'}
+FRAME_FOCUS = {**COMMON, **CHECK, 'back':'back', 'returned':'connections', **REOPEN}
+FRAMES = tuple(FRAME_FOCUS)
+PHASES = ('opening', 'choose', 'release', *FRAMES)
+READS = ['read_provider_connection_action', 'get_provider_catalog_state', 'list_provider_connections']
+COMMAND = 'check_saved_local_model'
+REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
+REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
+                    'post-capture-trace', 'final-gestures')
+REVERSE_FLAGS = (('control', 'control'), ('alt', 'alt'), ('meta', 'meta'), ('altGraph', 'alt-graph'),
+                 ('repeat', 'repeat'), ('composing', 'composing'))
+POSITIONAL_REVERSE_FAILURES = ('changed-call', 'time', 'trust-focus', 'modifiers', 'key-name',
+                               'physical-code', 'key-code', 'edge-order', 'owner', 'shift',
+                               *(reason for _, reason in REVERSE_FLAGS))
+RELEASE_CODES = {0: 'released', 81: 'keys', 82: 'mask', 83: 'unavailable'}
+RELEASE_REASONS = tuple(f'reverse-release-{reason}-4' for reason in ('unavailable', 'keys', 'mask', 'trace'))
+REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
+    f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5)
+) + RELEASE_REASONS
+DISPLAY = ':86'
+XAUTHORITY = '/visit/home/display.auth'
+X11_LIBRARY = '/usr/lib/x86_64-linux-gnu/libX11.so.6'
+
+
+def integer(value, low=1, high=4096):
+    return type(value) is int and low <= value <= high
+
+
+def reverse_issue(edges, before, after, *, start, end, through=4):
+    """Return only the first closed failure of the original physical gesture."""
+    if not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
+        return 'reverse-time'
+    if type(edges) is not list or not integer(through, 1, 4):
+        return 'reverse-event-count'
+    order = [('keydown', ('shift',), 'ShiftLeft', 16, True, before),
+             ('keydown', REVERSE_KEYS, 'Tab', 9, True, before),
+             ('keyup', REVERSE_KEYS, 'Tab', 9, True, after),
+             ('keyup', ('shift',), 'ShiftLeft', 16, False, after)]
+    latest = start
+    for position, edge in enumerate(edges, 1):
+        if type(edge) is dict and edge.get('kind') == 'click':
+            return 'reverse-activation'
+        if position > through:
+            return 'reverse-event-count'
+        kind, names, code, number, shift, owner = order[position - 1]
+        if type(edge) is not dict or edge.get('kind') != kind:
+            return f'reverse-edge-order-{position}'
+        if not integer(edge.get('observedAt'), latest, end):
+            return f'reverse-time-{position}'
+        latest = edge['observedAt']
+        if edge.get('trusted') is not True or edge.get('focused') is not True:
+            return f'reverse-trust-focus-{position}'
+        reported_shift = edge.get('shift')
+        if type(reported_shift) is not bool or position != 4 and reported_shift is not shift:
+            return f'reverse-shift-{position}'
+        for flag, reason in REVERSE_FLAGS:
+            if edge.get(flag) is not False:
+                return f'reverse-{reason}-{position}'
+        # A browser can omit the logical name when a physical field is wrong.
+        # Preserve the physical cause before classifying its logical name.
+        if edge.get('code') != code:
+            return f'reverse-physical-code-{position}'
+        if not integer(edge.get('keyCode'), number, number):
+            return f'reverse-key-code-{position}'
+        if edge.get('key') not in names:
+            return f'reverse-key-name-{position}'
+        if type(edge.get('identity')) is not int or (edge.get('owner'), edge.get('identity')) != owner:
+            return f'reverse-owner-{position}'
+    return None if len(edges) == through else 'reverse-event-count'
+
+
+def x11_release_code():
+    """Sample only the private display. Only a fixed exit category leaves this process."""
+    if (os.getuid() != 61004 or os.getgid() != 61004 or os.environ.get('DISPLAY') != DISPLAY
+            or os.environ.get('XAUTHORITY') != XAUTHORITY):
+        return 83
+    x11 = ctypes.CDLL(X11_LIBRARY)
+    display_t = ctypes.c_void_p
+    window_t = ctypes.c_ulong
+    point_t = ctypes.c_int
+    mask_t = ctypes.c_uint
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = display_t
+    x11.XDefaultRootWindow.argtypes = [display_t]
+    x11.XDefaultRootWindow.restype = window_t
+    x11.XQueryKeymap.argtypes = [display_t, ctypes.POINTER(ctypes.c_ubyte)]
+    x11.XQueryKeymap.restype = ctypes.c_int
+    x11.XQueryPointer.argtypes = [display_t, window_t, *([ctypes.POINTER(window_t)] * 2),
+                                  *([ctypes.POINTER(point_t)] * 4), ctypes.POINTER(mask_t)]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XCloseDisplay.argtypes = [display_t]
+    x11.XCloseDisplay.restype = ctypes.c_int
+
+    display = x11.XOpenDisplay(DISPLAY.encode('ascii'))
+    if not display:
+        return 83
+    try:
+        keys = (ctypes.c_ubyte * 32)()
+        root = x11.XDefaultRootWindow(display)
+        returned_root, child = window_t(), window_t()
+        root_x, root_y, local_x, local_y = point_t(), point_t(), point_t(), point_t()
+        mask = mask_t()
+        if x11.XQueryKeymap(display, keys) != 1:
+            return 83
+        if x11.XQueryPointer(display, root, ctypes.byref(returned_root), ctypes.byref(child),
+                             ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(local_x),
+                             ctypes.byref(local_y), ctypes.byref(mask)) != 1 or returned_root.value != root:
+            return 83
+        if any(keys):
+            return 81
+        return 82 if mask.value else 0
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def native_release(deadline):
+    if os.environ.get('DISPLAY') != DISPLAY or os.environ.get('XAUTHORITY') != XAUTHORITY:
+        return 'unavailable'
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 'deadline'
+    try:
+        result = subprocess.run(
+            ('/usr/bin/python3', '-ISB', '/visit/check/visit.py', '--read-key-release'),
+            env={'DISPLAY': DISPLAY, 'XAUTHORITY': XAUTHORITY, 'LC_ALL': 'C.UTF-8'},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=remaining, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 'deadline'
+    except OSError:
+        return 'unavailable'
+    if time.monotonic() >= deadline:
+        return 'deadline'
+    return RELEASE_CODES.get(result.returncode, 'unavailable')
+
+
+EVENT_FIELDS = {'kind', 'trusted', 'owner', 'identity', 'key', 'code', 'keyCode', 'shift', 'control',
+                'alt', 'meta', 'altGraph', 'focused', 'observedAt', 'repeat', 'composing', 'detail'}
+MOUSE_FIELDS = {'controlFocus', 'button', 'buttons', 'clientX', 'clientY'}
+
+
+def allowed(product, source, appearance):
+    return (appearance in FONTS and source in SOURCES and product in PRODUCTS
+            and (product == 'before') == (source == 'original')
+            and (source in ('original', *ACTIVE) or appearance == 'light'))
+
+
+def frame_names(product, source):
+    return FRAMES if source in ACTIVE else (*COMMON, 'back', 'returned')
+
+
+def pointer_count(product, source, appearance):
+    return int(product == 'current' and source in ACTIVE and appearance == 'doubled-dark')
+
+
+def commands(source):
+    return ['get_today', *READS] + ([COMMAND, *READS] if source in ACTIVE else [])
+
+
+def valid_calls(calls, product, source, *, complete):
+    expected = commands(source)
+    return (type(calls) is list and bool(calls) and allowed(product, source, 'light')
+            and calls == (expected if complete else expected[:len(calls)]))
+
+
+def valid_owner(owner):
+    return (type(owner) is list and len(owner) == 2 and owner[0] in (*CONTROLS, 'other')
+            and integer(owner[1]))
+
+
+def exact_events(edges, start, end):
+    if type(edges) is not list or not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000):
+        return False
+    for edge in edges:
+        if type(edge) is not dict or edge.get('kind') not in ('keydown', 'keyup', 'mousedown', 'mouseup', 'click'):
+            return False
+        mouse = not edge['kind'].startswith('key')
+        if (edge.keys() != (EVENT_FIELDS | MOUSE_FIELDS if mouse else EVENT_FIELDS)
+                or edge['trusted'] is not True or edge['focused'] is not True
+                or type(edge['shift']) is not bool or not integer(edge['observedAt'], start, end)
+                or any(edge[flag] is not False for flag, _ in REVERSE_FLAGS)
+                or not valid_owner([edge['owner'], edge['identity']])):
+            return False
+        if not mouse and not integer(edge['detail'], 0, 0):
+            return False
+        if mouse and (edge['key'] is not None or edge['code'] != '' or edge['keyCode'] is not None
+                      or type(edge['controlFocus']) is not bool
+                      or not integer(edge['button'], 0, 0) or not integer(edge['buttons'], 0, 1)
+                      or not integer(edge['detail'], 0, 1) or not integer(edge['clientX'], 0, 959)
+                      or not integer(edge['clientY'], 0, 699)):
+            return False
+        start = edge['observedAt']
+    return True
+
+
+def valid_edges(events, key, before, after, *, start, end, point=None, native=False, through=None):
+    if not valid_owner(before) or not valid_owner(after) or not exact_events(events, start, end):
+        return False
+    if through is not None and (not key.startswith('shift+') or not integer(through, 1, 4)):
+        return False
+    def owned(edge, owner):
+        return [edge['owner'], edge['identity']] == owner
+    if key == 'primary':
+        if (type(point) is not list or len(point) != 2 or not integer(point[0], 0, 599)
+                or not integer(point[1], 0, 479) or before != after or before[0] != 'check'
+                or native or len(events) != 3):
+            return False
+        return all(edge['kind'] == kind and edge['buttons'] == buttons and edge['detail'] == 1
+                   and edge['controlFocus'] is True and not edge['shift'] and owned(edge, before)
+                   and [edge['clientX'], edge['clientY']] == point
+                   for edge, kind, buttons in zip(events, ('mousedown', 'mouseup', 'click'), (1, 0, 0), strict=True))
+    if point is not None:
+        return False
+    if key == 'shift+Tab':
+        if through is None and native is not True:
+            return False
+        return reverse_issue(events, tuple(before), tuple(after), start=start, end=end,
+                             through=through if through is not None else 4) is None
+    if key not in KEYBOARD_EDGES or native:
+        return False
+    logical, code, number = KEYBOARD_EDGES[key]
+    keys = [edge for edge in events if edge['kind'] != 'click']
+    clicks = [edge for edge in events if edge['kind'] == 'click']
+    expected = [('keydown', logical, code, number, False, before),
+                ('keyup', logical, code, number, False, after)]
+    if len(keys) != len(expected):
+        return False
+    for edge, (kind, name, physical, digit, shift, owner) in zip(keys, expected, strict=True):
+        if (edge['kind'], edge['key'], edge['code'], edge['keyCode']) != (kind, name, physical, digit):
+            return False
+        if edge['shift'] is not shift:
+            return False
+        # A keyboard activation can destroy its trigger before release. It may
+        # release to the pre-action owner or the exact live successor observed.
+        if not owned(edge, owner) and not (key == 'Return' and kind == 'keyup' and owned(edge, before)):
+            return False
+    if key != 'Return':
+        return not clicks
+    return (len(clicks) == 1 and len(events) == 3 and owned(clicks[0], before)
+            and clicks[0]['controlFocus'] and clicks[0]['buttons'] == 0 and clicks[0]['detail'] == 0 and not clicks[0]['shift']
+            and events[1] is clicks[0])
+
+
+def expected_actions(product, source, appearance):
+    actions = [('Return', key) for key in ('settings', 'connections', 'setup', 'cancel')]
+    if source in ACTIVE:
+        actions += [('primary' if pointer_count(product, source, appearance) else 'Return', 'check'),
+                    ('Return','back'), ('Return','connections')]
+    return actions + [('Return','back')]
+
+
+def valid_bounds(box):
+    return (type(box) is list and len(box) == 4 and all(integer(x, -6400000, 6400000) for x in box)
+            and box[0] < box[2] and box[1] < box[3])
+
+
+def valid_gestures(rows, product, source, appearance, *, complete=True):
+    if type(rows) is not list or not int(complete) <= len(rows) <= MAX_INPUT:
+        return False
+    actions, previous, previous_key, observed_end = [], None, None, 0
+    for row in rows:
+        if (type(row) is not dict or row.keys() != {'key', 'before', 'after', 'start', 'end', 'point', 'native', 'events', 'fromBox', 'toBox'}
+                or not valid_bounds(row['fromBox']) or not valid_bounds(row['toBox'])
+                or type(row['key']) is not str or type(row['native']) is not bool
+                or not integer(row['start'], observed_end, 120_000_000)
+                or previous is not None and row['before'] != previous
+                or not valid_edges(row['events'], row['key'], row['before'], row['after'],
+                                   start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
+            return False
+        observed_end, previous, previous_key = row['end'], row['after'], row['key']
+        if row['key'] in ('Tab', 'shift+Tab'):
+            if row['before'] == row['after'] or actions == expected_actions(product, source, appearance):
+                return False
+        else:
+            if row['key'] != 'Return' and (row['after'][0] != row['before'][0] or
+                    row['after'] != row['before']):
+                return False
+            if row['before'][0] == 'check' and row['after'] != row['before']:
+                return False
+            actions.append((row['key'], row['before'][0]))
+    expected = expected_actions(product, source, appearance)
+    return (actions == expected and previous_key == 'Return' and previous[0] == 'connections'
+            if complete else actions == expected[:len(actions)])
+
+
+def shifted_state(before, fresh, key, position):
+    return key == 'shift+Tab' and all(before[k] == fresh[k] for k in before if k not in ('focus','focused','bounds'))
+
+
+class Journey:
+    def __init__(self, ui, product, source):
+        self.ui, self.product, self.source = ui, product, source
+        self.appearance = ui.appearance
+        self.offset = 0
+        self.gestures = []
+        self.calls = []
+        self.main = None
+
+    def state(self):
+        value = self.ui.read('window.modelVisit?.inspect()')
+        self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
+                        'document')
+        calls = value['calls']
+        self.ui.require(valid_calls(calls, self.product, self.source, complete=False)
+                        and calls[:len(self.calls)] == self.calls, 'ledger')
+        self.calls = calls
+        self.ui.require(integer(value.get('main')) and (self.main is None or value['main'] == self.main), 'route')
+        self.ui.require(valid_bounds(value.get('bounds')), 'geometry')
+        self.main = value['main']
+        return value
+
+    def ready(self, predicate, reason='content'):
+        def read():
+            state = self.state()
+            return state if predicate(state) else None
+        return self.ui.until(read, reason, 5)
+
+    def trace(self):
+        result = self.ui.read(f'window.modelVisit.trace({self.offset})')
+        self.ui.require(type(result) is dict and result.get('failed') is False and type(result.get('events')) is list
+                        and result.get('count') == self.offset + len(result['events'])
+                        and integer(result.get('observedAt'), 0, 120_000_000), 'ledger')
+        return result
+
+    @staticmethod
+    def owner(state):
+        return [state['focus'], state['focused']]
+
+    @staticmethod
+    def focuses(state, name):
+        target = state['controls'].get(name)
+        return bool(target and not target['disabled'] and [name, target['id']] == Journey.owner(state))
+
+    def send(self, key, before, allow=None):
+        self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
+        initial = self.owner(before)
+        if key not in ('Tab', 'shift+Tab'):
+            index = sum(row['key'] not in ('Tab', 'shift+Tab') for row in self.gestures)
+            actions = expected_actions(self.product, self.source, self.appearance)
+            self.ui.require(index < len(actions) and actions[index] == (key, initial[0])
+                            and self.focuses(before, initial[0])
+                            and not before['controls'][initial[0]]['held'], 'target')
+        start = None
+        last_prefix = []
+        release_proved = False
+        settled = None
+
+        def preflight():
+            nonlocal start
+            self.ui.require(self.state() == before, 'target')
+            trace = self.trace()
+            self.ui.require(not trace['events'], 'ledger')
+            start = trace['observedAt']
+            return True
+
+        def edge(position):
+            nonlocal settled, release_proved, last_prefix
+            fresh = self.state()
+            self.ui.require(shifted_state(before, fresh, key, position), 'target')
+            trace = self.trace()
+            result = trace['events']
+            self.ui.require(result[:len(last_prefix)] == last_prefix and len(result) == position,
+                            'ledger')
+            after = self.owner(fresh)
+            if position == 2:
+                settled = after
+            expected = initial if position == 1 else settled
+            self.ui.require(key == 'shift+Tab' and after == expected, 'target')
+            reason = reverse_issue(result, tuple(initial), tuple(after), start=start,
+                                   end=trace['observedAt'], through=position)
+            self.ui.require(exact_events(result, start, trace['observedAt']) and reason is None,
+                            reason or 'ledger')
+            if position == 4:
+                self.ui.owner()
+                native = native_release(self.ui.deadline)
+                self.ui.owner()
+                self.ui.require(native == 'released', 'reverse-release-unavailable-4' if key == 'shift+Tab' else 'input')
+                repeated = self.trace()
+                self.ui.require(repeated['events'] == result and self.state() == fresh, 'ledger')
+                release_proved = True
+            last_prefix = result
+
+        point = self.ui.primary_check(preflight) if key == 'primary' else None
+        if key != 'primary':
+            self.ui.key(key, preflight, edge)
+        after = self.state()
+        self.ui.require(allow is None or after['focus'] in allow, 'target')
+        trace = self.trace()
+        self.ui.require(trace['events'][:len(last_prefix)] == last_prefix
+                        and valid_edges(trace['events'], key, initial, self.owner(after), start=start,
+                                        end=trace['observedAt'], point=point, native=release_proved), 'ledger')
+        if initial[0] not in ('connections', 'check') or key not in ('Return', 'primary'):
+            self.ui.require(after['calls'] == before['calls'] and after['pending'] == before['pending'],
+                            'ledger')
+        self.offset = trace['count']
+        self.gestures.append({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
+                              'end': trace['observedAt'], 'point': point, 'native': release_proved,
+                              'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds']})
+        self.ui.require(valid_gestures(self.gestures, self.product, self.source, self.appearance, complete=False),
+                        'ledger')
+        return after
+
+    def focus(self, name, *, reverse=False, held=False):
+        first = self.ready(lambda s: s['controls'].get(name))
+        target = first['controls'][name]
+        self.ui.require(not target['disabled'] and target['held'] is held, 'target')
+        seen = set()
+        state = first
+        for _ in range(30):
+            self.ui.require(state['controls'].get(name) == target, 'target')
+            if self.focuses(state, name):
+                return state
+            self.ui.require(state['focused'] not in seen, 'focus-order')
+            seen.add(state['focused'])
+            state = self.send('shift+Tab' if reverse else 'Tab', state)
+        self.ui.require(False, 'focus-order')
+
+    def fire(self, name, *, frame=None, allow=None):
+        state = self.focus(name)
+        if frame:
+            state = self.frame(frame, state)
+        return self.activate(state, allow=allow)
+
+    def activate(self, state, *, allow=None, key='Return'):
+        geometry = self.ui.measure_now(state['focus'])
+        self.ui.require(geometry, 'target')
+        return self.send(key, state, allow=allow)
+
+    def frame(self, name, state):
+        initial = self.owner(state)
+        self.ui.require(initial[0] == FRAME_FOCUS[name] and self.focuses(state, initial[0]), 'target')
+        self.ui.phase(name)
+        trace = self.trace()
+        self.ui.require(not trace['events'], 'ledger')
+
+        def measure(*, after_capture=False):
+            self.ui.require(self.state() == state, 'target')
+            self.ui.require(not self.trace()['events'], 'ledger')
+            return self.ui.read('[window.modelVisit.paint(), window.modelVisit.geometry()]')
+
+        self.ui.frame(name, initial[0], measure, facts_for_frame(state, len(self.gestures)))
+        return state
+
+
+FIELDS = ('main', 'route', 'focused', 'rows', 'owners', 'setup', 'proof', 'clean', 'pending', 'messages', 'statusId')
+
+
+def facts_for_frame(state, inputs):
+    return {**{field: state[field] for field in FIELDS}, 'inputCount':inputs, 'callCount':len(state['calls']),
+            'controls':state['controls']}
+
+
+def expected_facts(name, source):
+    active = source in ACTIVE
+    route = ('today' if name == 'today' else 'settings' if name in ('settings','returned','finished-back')
+             else 'connections')
+    rows = route == 'connections'
+    setup = name in ('editor','discovery','cancel')
+    proof = active and rows and not setup
+    answer = 'pending' if name == 'pending' else source if name == 'answer' else 'empty'
+    count = (1 if name in ('today','settings') else 8 if name in REOPEN else
+             5 if active and name in ('pending','answer','back','returned') else 4)
+    if name == 'back' and active:
+        answer = source
+    return {'route':route, 'rows':rows, 'setup':setup, 'proof':proof, 'clean':not proof,
+            'pending':name == 'pending', 'messages':['empty',answer] if proof else [None,None] if rows else [],
+            'callCount':count}
+
+
+def valid_frame_facts(value, name, product, source):
+    if (type(value) is not dict or value.keys() != {*FIELDS,'inputCount','callCount','controls'}
+            or name not in frame_names(product,source) or not integer(value['main']) or not integer(value['focused'])
+            or not integer(value['inputCount'],0,MAX_INPUT) or type(value['owners']) is not list
+            or type(value['controls']) is not dict or value['controls'].keys() != set(CONTROLS)):
+        return False
+    expected = expected_facts(name,source)
+    if any(type(value[k]) is not type(v) or value[k] != v for k,v in expected.items()):
+        return False
+    required = {'settings','heading'}
+    if value['rows']:
+        required.update(('back','setup','firstDisconnect','secondDisconnect'))
+    if value['setup']:
+        required.update(('port','find','cancel'))
+    if value['proof']:
+        required.update(('first','check'))
+    if value['route'] == 'settings':
+        required.add('connections')
+    controls = value['controls']
+    ids = [value['main'], *value['owners']]
+    if len(value['owners']) != (2 if value['rows'] else 0):
+        return False
+    if value['proof']:
+        ids.append(value['statusId'])
+    elif not integer(value['statusId'],0,0):
+        return False
+    for key,control in controls.items():
+        if key not in required:
+            if control is not None:
+                return False
+            continue
+        if (type(control) is not dict or control.keys() != {'id','disabled','held'} or control['disabled'] is not False
+                or control['held'] is not (value['pending'] and key in ('first','check'))):
+            return False
+        ids.append(control['id'])
+    return (all(integer(i) for i in ids) and len(ids) == len(set(ids))
+            and controls[FRAME_FOCUS[name]]['id'] == value['focused'])
+
+
+def mirrored_position(first, second):
+    a, b = first['measurements'], second['measurements']
+    return (a['scroll'][4:] == b['scroll'][4:] and a['viewport'] == b['viewport']
+            and a['check']['box'] == b['check']['box']
+            and [row[4:] for row in a['check']['scroll']] == [row[4:] for row in b['check']['scroll']])
+
+
+def answer_fits(held, settled):
+    """Use the painted answer, including every line, in both recorded viewports."""
+    if not mirrored_position(held, settled):
+        return False
+    pending, answer = (row['measurements']['status'] for row in (held, settled))
+    if not pending or not answer or pending['box'][:2] != answer['box'][:2]:
+        return False
+    if [v[4:] for v in pending['scroll']] != [v[4:] for v in answer['scroll']]:
+        return False
+    for row in (held, settled):
+        view = row['measurements']
+        width,height = view['viewport'][2:4]
+        for field in ('check','status'):
+            left,top,right,bottom = view[field]['clip']
+            for x1,y1,x2,y2 in [answer['box'], *answer['lines']] if field == 'status' else [view[field]['box']]:
+                if not (0 <= left <= x1 < x2 <= right <= width and 0 <= top <= y1 < y2 <= bottom <= height):
+                    return False
+    return True
+
+
+def visit(ui, product, source):
+    journey = Journey(ui, product, source)
+    ui.progress = journey
+    require, ready = ui.require, journey.ready
+    ui.phase('opening')
+    ready(lambda state: state['route'] == 'today' and state['calls'] == ['get_today'])
+    require(ui.appearance_ready(), 'geometry')
+    journey.fire('settings', frame='today')
+    journey.fire('connections', frame='settings')
+    ready(lambda s: s['rows'] and s['calls'] == ['get_today', *READS])
+    journey.frame('first-row', journey.focus('firstDisconnect'))
+    journey.frame('second-row', journey.focus('secondDisconnect'))
+    journey.fire('setup', frame='setup')
+    journey.frame('editor', ready(lambda s: s['setup'] and journey.focuses(s,'port')))
+    journey.frame('discovery', journey.focus('find'))
+    journey.fire('cancel', frame='cancel')
+    restored = journey.frame('restored',ready(lambda s: s['rows'] and journey.focuses(s,'setup')))
+    require(not set(restored['owners']).intersection(ui.frames[4]['facts']['owners']), 'target')
+    if source in ACTIVE:
+        ui.phase('choose')
+        action = journey.frame('action',journey.focus('check',reverse=True))
+        journey.activate(action,key='primary' if ui.appearance == 'doubled-dark' else 'Return',allow=('check',))
+        held = ready(lambda s: s['pending'] and s['messages'] == ['empty','pending'])
+        require(same_row(action,held),'target')
+        journey.frame('pending',held)
+        ui.phase('release')
+        ui.owner()
+        require(journey.state() == held and not journey.trace()['events'],'ledger')
+        require(ui.read('window.modelVisit.release()') is True,'release')
+        settled = ready(lambda s: not s['pending'] and s['messages'] == ['empty',source])
+        require(same_row(held,settled) and settled['calls'] == held['calls'],'target')
+        journey.frame('answer',settled)
+        require(answer_fits(ui.frames[-2],ui.frames[-1]),'geometry')
+    ui.phase('back')
+    journey.activate(journey.frame('back',journey.focus('back',reverse=True)))
+    returned = journey.frame('returned',ready(lambda s: s['route'] == 'settings' and journey.focuses(s,'connections')))
+    if source in ACTIVE:
+        journey.activate(returned)
+        journey.frame('reopened',ready(lambda s: s['rows'] and journey.focuses(s,'heading')))
+        journey.fire('back',frame='final-back')
+        returned = journey.frame('finished-back',ready(lambda s: s['route'] == 'settings' and journey.focuses(s,'connections')))
+    require(not journey.trace()['events'] and valid_gestures(journey.gestures,product,source,ui.appearance)
+            and valid_calls(returned['calls'],product,source,complete=True),'ledger')
+    return {'calls':returned['calls'],'keys':journey.gestures}
+
+
+def same_row(a,b):
+    return (a['owners'] == b['owners'] and a['statusId'] == b['statusId'] and a['focused'] == b['focused']
+            and all(a['controls'][key]['id'] == b['controls'][key]['id'] for key in ('first','check')))
+
+
+if __name__ == '__main__':
+    sys.exit(x11_release_code() if sys.argv[1:] == ['--read-key-release'] else 83)

@@ -1,0 +1,281 @@
+"""Inert gesture, identity and retirement constraints for the hosted reader."""
+from copy import deepcopy
+from itertools import product
+import unittest
+from hashlib import sha256
+import io
+from pathlib import Path
+import tempfile
+from PIL import Image
+
+import frames
+from unittest.mock import patch
+
+import compare
+import receipt
+from test_window import geometry, measurement
+import visit
+import window
+
+
+def edge(kind, key, code, number, owner, shift=False):
+    item = {'kind': kind, 'trusted': True, 'owner': owner[0], 'identity': owner[1],
+            'key': key, 'code': code, 'keyCode': number, 'shift': shift, 'control': False,
+            'alt': False, 'meta': False, 'altGraph': False, 'repeat': False, 'composing': False,
+            'focused': True, 'observedAt': 10, 'detail': 0}
+    if not kind.startswith('key'):
+        item.update(controlFocus=True, button=0, buttons=int(kind == 'mousedown'), clientX=115, clientY=93)
+    return item
+
+
+def gesture(key, before, after):
+    point = None
+    if key == 'primary':
+        events = [edge(kind, None, '', None, before) for kind in ('mousedown', 'mouseup', 'click')]
+        for item in events:
+            item['detail'] = 1
+        point = [115, 93]
+    elif key == 'shift+Tab':
+        events = [edge('keydown', 'shift', 'ShiftLeft', 16, before, True),
+                  edge('keydown', 'unidentified', 'Tab', 9, before, True),
+                  edge('keyup', 'unidentified', 'Tab', 9, after, True),
+                  edge('keyup', 'shift', 'ShiftLeft', 16, after)]
+    else:
+        logical, code, number = visit.KEYBOARD_EDGES[key]
+        shifted = key.startswith('shift+')
+        events = [edge('keydown', logical, code, number, before, shifted),
+                  edge('keyup', logical, code, number, after, shifted)]
+        if shifted:
+            events = [edge('keydown', 'shift', 'ShiftLeft', 16, before, True), *events,
+                      edge('keyup', 'shift', 'ShiftLeft', 16, after)]
+        if key == 'Return':
+            events.insert(1, edge('click', None, '', None, before))
+    return {'key': key, 'before': before, 'after': after, 'start': 10, 'end': 10,
+            'fromBox': [1800, 5000, 13000, 7000], 'toBox': [1800, 5000, 13000, 7000],
+            'point': point, 'native': key.startswith('shift+'), 'events': events}
+
+
+def observation(subject='current', scope='matched', appearance='light'):
+    width,height = window.SIZES[appearance]
+    ledger = {'keys':[], 'calls':visit.commands(scope)}
+    rows = []
+    active = ['other', 1]
+    actions = visit.expected_actions(subject,scope,appearance)
+    index = 0
+
+    def send(key, target):
+        nonlocal active
+        ledger['keys'].append(gesture(key,active,target))
+        active = target
+
+    for name in visit.frame_names(subject,scope):
+        focus = visit.FRAME_FOCUS[name]
+        expect = visit.expected_facts(name,scope)
+        stage = (0 if name == 'today' else 1 if name == 'settings' else
+                 2 if name in ('first-row','second-row','setup') else 3 if expect['setup'] else
+                 5 if name == 'returned' else 6 if name in ('reopened','final-back') else
+                 7 if name == 'finished-back' else 4)
+        offset = 100 * (stage + 1)
+        controls = dict.fromkeys(visit.CONTROLS)
+        required = ['settings','heading']
+        if expect['rows']: required += ['back','setup','firstDisconnect','secondDisconnect']
+        if expect['setup']: required += ['port','find','cancel']
+        if expect['proof']: required += ['first','check']
+        if expect['route']=='settings': required += ['connections']
+        data = geometry(appearance,focus)
+        for i,k in enumerate(required):
+            controls[k] = {'id': offset+i, 'disabled':False,'held':expect['pending'] and k in ('check','first')}
+            data[k] = data[k] or measurement([1800,5000,13000,7000],data[focus]['clip'],edge=False)
+        if expect['proof']:
+            data['description'] = measurement([1800,8000,13000,9500],data[focus]['clip'],edge=False)
+            if expect['messages'][1]!='empty':
+                data['status'] = measurement([1800,10000,13000,13000],data[focus]['clip'],edge=False)
+        target = [focus,controls[focus]['id']]
+        if active != target:
+            send('shift+Tab' if name in ('action','back') else 'Tab',target)
+        facts = {**expect,'main':55,'focused':target[1],'owners':[offset+20,offset+21] if expect['rows'] else [],
+                 'statusId':offset+22 if expect['proof'] else 0,'inputCount':len(ledger['keys']),'controls':controls}
+        rows.append({'name':name,'measurements':data,'facts':facts,'layout':window.layout(data,focus),
+                     'focus':focus,'sha256':'a'*64})
+        if name in ('today','settings','setup','cancel','action','back','final-back') or (
+                name=='returned' and scope in visit.ACTIVE):
+            key,role = actions[index]
+            assert role == focus
+            index += 1
+            if name in ('back','final-back'):
+                target = ['connections',offset+102]
+            send(key,target)
+    inventory = window.SUBJECTS[subject][2]
+    return {'schema':'saved-model-window-v1','product':subject,'scope':scope,'appearance':appearance,
+            'viewport':{'width':width,'height':height},'dark':appearance!='light','defaultFont':visit.FONTS[appearance],
+            'versions':{'gtk':'3.24.0','webkit':'2.52.0'},'outcome':'observed','frames':rows,'ledger':ledger,
+            'keyCount':len(ledger['keys'])-visit.pointer_count(subject,scope,appearance),
+            'inventory':inventory,'served':inventory,'requests':list(inventory)}
+
+
+class VisitTests(unittest.TestCase):
+    def setUp(self):
+        names = ['index.html','assets/index-aaaaaaaa.js','assets/index-bbbbbbbb.css',
+                 'assets/kareero-mark-cccccccc.png','assets/vortex-dddddddd.png','assets/vortex-static-eeeeeeee.png']
+        inventories = {k:(r,t,dict.fromkeys(names,str(i)*64)) for i,(k,(r,t,_)) in enumerate(window.SUBJECTS.items())}
+        mock = patch.dict(window.SUBJECTS,inventories)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_exact_matrix_and_closed_observations(self):
+        n = 0
+        for subject,scope,appearance in product(visit.PRODUCTS,visit.SOURCES,visit.FONTS):
+            if visit.allowed(subject,scope,appearance):
+                value = observation(subject,scope,appearance)
+                self.assertEqual(receipt.checked_report(value,subject,appearance,scope),window.SIZES[appearance])
+                n += 1
+        self.assertEqual(n,9)
+
+    def test_reject_crossed_incomplete_moved_or_hidden(self):
+        value = observation()
+        for change in ('owner','generation','crossed','misplaced','early','late','hidden','focus','extra','missing',
+                       'movement','reused','keys','reply','identity','lost-focus','mismatch','back','status'):
+            with self.subTest(change=change):
+                attempt = deepcopy(value)
+                rows = {row['name']:row for row in attempt['frames']}
+                answer = rows['answer']
+                facts = answer['facts']
+                actions = attempt['ledger']['keys']
+                if change=='owner': facts['owners'].reverse()
+                if change=='generation': facts['controls']['check']['id'] += 1
+                if change=='crossed': facts['messages'] = ['empty','stale']
+                if change=='misplaced': facts['messages'].reverse()
+                if change=='early': rows['action']['facts']['callCount'] += 1
+                if change=='late': rows['returned']['facts']['messages'] = ['empty','matched']
+                if change=='hidden':
+                    answer['measurements']['status']['clip'][3] = 9000
+                    answer['layout'] = window.layout(answer['measurements'],'check')
+                if change=='focus': facts['focused'] = 1
+                if change=='extra': attempt['ledger']['calls'].append(visit.COMMAND)
+                if change=='missing': attempt['frames'].pop()
+                if change=='movement': answer['measurements']['scroll'][5] += 64
+                if change=='reused': rows['reopened']['facts']['owners'] = facts['owners']
+                if change=='keys': actions.append(actions[-1])
+                if change=='reply': facts['pending'] = True
+                if change=='identity': attempt['product'] = 'before'
+                if change=='lost-focus': actions[0]['events'][0]['focused'] = False
+                if change=='mismatch': actions[0]['events'][0]['identity'] += 1
+                if change=='back': rows['returned']['facts']['route'] = 'connections'
+                if change=='status': facts['statusId'] += 1
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(attempt,'current','light','matched')
+
+    def test_inventory_must_be_reviewed_and_distinct(self):
+        compare.pinned()
+        for inventory in ({},window.SUBJECTS['before'][2],{**window.SUBJECTS['current'][2],'other':'f'*64}):
+            with patch.dict(window.SUBJECTS,{'current':('r','t',inventory)}),self.assertRaises(compare.Stopped):
+                compare.pinned()
+
+    def test_reverse_gesture_requires_real_release(self):
+        event = gesture('shift+Tab',['setup',5],['check',9])
+        for kind in ('repeat','control','altGraph','meta','composing'):
+            copy = deepcopy(event)
+            copy['events'][1][kind] = True
+            self.assertFalse(visit.valid_edges(**{k:v for k,v in copy.items() if k not in ('fromBox','toBox')}))
+
+    def test_exact_images_and_closed_partial_refusal(self):
+        value = observation('before','original')
+        canvas = Image.new('RGB',(960,700),(31,39,47))
+        canvas.putpixel((8,8),(100,240,100))
+        output = io.BytesIO()
+        canvas.save(output,'PNG')
+        data = frames.clean(output.getvalue(),960,700)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            for row in value['frames']:
+                row['sha256'] = sha256(data).hexdigest()
+                (folder/(row['name']+'.png')).write_bytes(data)
+            result = folder/'result.json'
+            status = folder/'status'
+            result.write_bytes(window.json_line(value))
+            status.write_bytes(window.json_line({'phase':'finished','reason':'success'}))
+            self.assertEqual(receipt.read_case(folder,'before','light','original')[0], value)
+            (folder/'extra').write_bytes(b'unknown')
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder,'before','light','original')
+            (folder/'extra').unlink()
+            (folder/'today.png').write_bytes(b'malformed')
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder,'before','light','original')
+            (folder/'today.png').write_bytes(data)
+            for row in value['frames'][1:]:
+                (folder/(row['name']+'.png')).unlink()
+            result.unlink()
+            partial = {k:value[k] for k in ('product','appearance','scope','inventory','requests','served')}
+            partial.update(phase='settings',reason='target',frames=value['frames'][:1],
+                           ledger={'keys':value['ledger']['keys'][:1],'calls':['get_today']})
+            (folder/'partial.json').write_bytes(window.json_line(partial))
+            status.write_bytes(window.json_line({'phase':'settings','reason':'target'}))
+            self.assertEqual(receipt.read_partial(folder,'before','light','original')[0],partial)
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_case(folder,'before','light','original')
+            status.write_bytes(window.json_line({'phase':'finished','reason':'success'}))
+            with self.assertRaises(receipt.ReceiptError):
+                receipt.read_partial(folder,'before','light','original')
+
+    def test_one_primary_click_requires_the_same_measured_center(self):
+        value = observation('current','stale','doubled-dark')
+        key = next(item for item in value['ledger']['keys'] if item['key']=='primary')
+        key['point'][0] += 1
+        for item in key['events']:
+            item['clientX'] += 1
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_report(value,'current','doubled-dark','stale')
+
+    def test_inventory_stage_never_enters_a_visit_or_emits_application_bytes(self):
+        revision = 'a'*40
+        env = {'MODEL_MODE':'inventory','GITHUB_JOB':'saved-model-inventory','GITHUB_RUN_ID':'1234',
+               'GITHUB_WORKFLOW_REF':'workflow'}
+        inventory = window.SUBJECTS['current'][2]
+        with (patch.dict(compare.os.environ,env,clear=True),
+              patch.object(compare,'identity',return_value=revision),
+              patch.object(compare,'build',return_value=inventory) as build,
+              patch.object(compare,'publish') as publish,
+              patch.object(compare,'verify_run') as run,
+              patch('builtins.print')):
+            self.assertEqual(compare.main(['inventory','current','first']),0)
+            self.assertEqual(compare.main(['current','light','matched']),1)
+            self.assertEqual(compare.main(['inventory','current','third']),1)
+            build.assert_called_once()
+            self.assertEqual(build.call_args.kwargs,{'discovery':True})
+            publish.assert_called_once()
+            files = publish.call_args.args[1]
+            self.assertEqual(set(files),{'report.json'})
+            report = compare.json.loads(files['report.json'])
+            self.assertEqual(report['inventory'],inventory)
+            self.assertEqual((report['run'],report['job'],report['verifier'],report['lock']),
+                             ('1234','saved-model-inventory',revision,compare.LOCK))
+            run.assert_not_called()
+
+    def test_missing_pins_block_build_and_display(self):
+        env = {'MODEL_MODE':'visit','GITHUB_JOB':'saved-model-window'}
+        with (patch.dict(compare.os.environ,env,clear=True),
+              patch.dict(window.SUBJECTS,{'current':('r','t',{})}),
+              patch.object(compare,'identity',return_value='a'*40),
+              patch.object(compare,'build') as build, patch.object(compare,'verify_run') as run,
+              patch('builtins.print')):
+            self.assertEqual(compare.main(['current','light','matched']),1)
+            self.assertEqual(compare.main(['inventory','current','first']),1)
+            self.assertEqual(compare.main(['check']),1)
+            build.assert_not_called()
+            run.assert_not_called()
+
+    def test_answer_must_already_fit_the_pending_view(self):
+        for appearance in visit.FONTS:
+            for source in visit.ACTIVE:
+                data = observation('current',source,appearance)
+                by_name = {r['name']:r for r in data['frames']}
+                held = by_name['pending']
+                held['measurements']['status']['box'][3] = 11000
+                held['measurements']['status']['lines'][0][3] = 11000
+                held['measurements']['status']['clip'] = [0,0,18000,12000]
+                held['layout'] = window.layout(held['measurements'],'check')
+                self.assertTrue(held['layout']['statusWhole'])
+                self.assertTrue(by_name['answer']['layout']['statusWhole'])
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.checked_report(data,'current',appearance,source)
