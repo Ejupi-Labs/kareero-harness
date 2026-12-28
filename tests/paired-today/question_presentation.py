@@ -1,12 +1,13 @@
 """Observe the native question before comparing either complete offer."""
 
 from contextlib import contextmanager
+import re
 import time
 
 from pyatspi.appevent import EventType
 
 from installed_firefox_popup import native_menu_tree, popup_event_loop
-from installed_inbox_check import CheckFailure, PRESENTATION_CAUSES, require
+from installed_inbox_check import CheckFailure, PRESENTATION_CAUSES, SETTLING_NULL_ADDITIONS, require
 
 
 PREFIX = "firefox-permission-request-presentation-"
@@ -30,13 +31,17 @@ LIMIT = 512
 
 
 def event_kind(raw):
+    return classify(raw)[0]
+
+
+def classify(raw):
     if type(raw) is EventType:
         # The binding parses stripped components. Only its original string is evidence.
         raw = str.__str__(raw)
     require(type(raw) is str and 0 < len(raw) <= 128, PREFIX + "kind-invalid")
     kind = SYSTEM_EVENTS.get(raw, raw)
     if kind in EVENTS:
-        return kind
+        return kind, kind != raw
     # These distinctions describe a refusal only. Never trim a detail to
     # make a signal eligible or subscribe twice to the same transition.
     if raw.endswith(":"):
@@ -109,13 +114,14 @@ class QuestionPresentation:
             self.events += 1
             require(self.events <= LIMIT, PREFIX + "limit")
             self.cause = "kind-invalid"
-            self.record(event, event_kind(event.type))
+            self.record(event, *classify(event.type))
             return
         except CheckFailure as failed:
             self.cause = failed.reason.removeprefix(PREFIX) if isinstance(failed.reason, str) else "unknown"
         except Exception:
             pass
-        cause = self.cause if self.cause in PRESENTATION_CAUSES else "unknown"
+        recognized = self.cause in PRESENTATION_CAUSES or (phase == "settle" and self.cause in SETTLING_NULL_ADDITIONS)
+        cause = self.cause if recognized else "unknown"
         self.failure = self.failure or PREFIX + phase + "-" + cause
 
     def departing_popup(self, source, node, position):
@@ -140,7 +146,26 @@ class QuestionPresentation:
         self.popup_departed = True
         return True
 
-    def record(self, event, kind):
+    def addition_owner(self, source):
+        # The registration was already verified. Only use the binding's local path
+        # and held objects, even when the child that caused the event is gone.
+        try:
+            path = source.path
+            if (type(path) is not str or not re.fullmatch(r"(/[A-Za-z0-9_]+)+", path)
+                    or path == "/org/a11y/atspi/null" or not self.lineage):
+                return "unknown"
+            root = source == self.root
+            if root or path == self.lineage[0]:
+                return "root" if root and path == self.lineage[0] else "unknown"
+            if self.child:
+                child = source == self.child[0]
+                if child or path == self.child[1][0]:
+                    return "child" if child and path == self.child[1][0] else "unknown"
+            return "ancestor" if path in self.lineage[1:] else "other"
+        except Exception:
+            return "unknown"
+
+    def record(self, event, kind, system):
         self.cause = "source"
         source = event.source
         require(isinstance(source, self.accessible) and source.get_application() == self.registration,
@@ -159,10 +184,14 @@ class QuestionPresentation:
             change = "add" if added else "remove"
             self.cause = change + "-read"
             node = event.any_data
-            if isinstance(node, self.value):
+            wrapped = isinstance(node, self.value)
+            if wrapped:
                 self.cause = change + "-unwrap"
                 node = node.get_value()
             self.cause = change + "-type"
+            if added and node is None and self.presented is not None:
+                payload, detail = ("w" if wrapped else "d"), ("s" if system else "e")
+                raise CheckFailure(PREFIX + f"add-{payload}-{detail}-{self.addition_owner(source)}")
             require(node is not None, PREFIX + change + "-absent")
             require(isinstance(node, self.accessible), PREFIX + self.cause)
         hidden = False

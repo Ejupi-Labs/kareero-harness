@@ -247,7 +247,7 @@ class FirefoxDecision(unittest.TestCase):
         self.assertEqual(inventory.call_count, 1)
         self.assertEqual(evidence.call_count, 1)
 
-    def question(self, fault="none", *, cleanup=True, kinds=None, wrapped=False, stop=None):
+    def question(self, fault="none", *, cleanup=True, kinds=None, wrapped=False, stop=None, addition=None):
         today = self.stage(False)
         import installed_firefox_popup as popup
         import question_presentation as proof
@@ -384,6 +384,12 @@ class FirefoxDecision(unittest.TestCase):
             child_event = signal in ("add", "remove")
             family = "children-changed" if child_event else "state-changed"
             queue.append((0.2, f"object:{family}:{signal}", root, 1))
+            sender, spelling = root, queue[-1][1]
+            if addition:
+                owner, spelling = addition
+                queue[0] = (0.01, show, child, 1)
+                sender = {"root": root, "child": child, "ancestor": frame, "other": alert,
+                          "unknown": Node(None, "label"), "conflict": Node(root.path, "notification")}[owner]
             self.fields = []
             self.invalid = Mock()
             self.nested = Box(child)
@@ -392,8 +398,13 @@ class FirefoxDecision(unittest.TestCase):
                 self.box.get_value.side_effect = RuntimeError("private")
 
             class Signal:
-                source = root
-                type = queue[-1][1]
+                source = sender
+
+                @property
+                def type(event):
+                    if addition:
+                        self.fields.append("type")
+                    return spelling
 
                 @property
                 def any_data(event):
@@ -426,6 +437,8 @@ class FirefoxDecision(unittest.TestCase):
                 if stop and not queue:
                     event = Signal()
                 for _ in range(proof.LIMIT + 1 if fault == "limit" else 1):
+                    create.call_args.args[0](event, None)
+                if addition and not queue:
                     create.call_args.args[0](event, None)
                 return True
             return False
@@ -575,6 +588,8 @@ class FirefoxDecision(unittest.TestCase):
             with self.subTest(signal=signal, issue=issue):
                 reason = self.question(stop=(signal, issue))
                 cause = "type" if issue == "nested" else issue.removeprefix("wrapped-")
+                if signal == "add" and cause == "absent":
+                    cause = "w-e-root" if issue == "wrapped-absent" else "d-e-root"
                 self.assertEqual(reason, f"firefox-permission-request-presentation-settle-{signal}-{cause}")
                 self.assertEqual(self.fields, ["payload" if signal in ("add", "remove") else "detail"])
                 self.assertEqual(self.box.get_value.call_count, int(issue in (
@@ -588,6 +603,38 @@ class FirefoxDecision(unittest.TestCase):
                 self.assertIsNotNone(self.read(**data))
                 self.assertIsNone(self.read(**{**data, "reason": reason + "-private"}))
                 self.assertIsNone(self.read(**{**data, "observations": data["observations"][:-1]}))
+
+    def test_null_additions_only_refine_the_first_settling_refusal(self):
+        prefix = "firefox-permission-request-presentation-"
+        add = "object:children-changed:add"
+        reasons = {prefix + "settle-add-absent"}
+        for owner in ("root", "child", "ancestor", "other", "unknown", "conflict"):
+            for detail, raw in (("e", add), ("s", add + ":system")):
+                for payload, issue in (("w", "wrapped-absent"), ("d", "absent")):
+                    with self.subTest(owner=owner, detail=detail, payload=payload):
+                        spelling = BindingEventType(raw) if payload == "w" else raw
+                        reason = self.question(stop=("add", issue), addition=(owner, spelling), cleanup=False)
+                        category = "unknown" if owner == "conflict" else owner
+                        self.assertEqual(reason, prefix + f"settle-add-{payload}-{detail}-{category}")
+                        self.assertLess(len(reason), 64)
+                        self.assertEqual(self.fields, ["type", "payload"])
+                        self.assertEqual(self.box.get_value.call_count, int(payload == "w"))
+                        self.assertEqual((self.keys, self.samples), (["Return"], []))
+                        self.assertTrue(self.session.question_cleanup_failed)
+                        self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+                        reasons.add(reason)
+        for review in (False, True):
+            self.stage(review)
+            self.assertEqual(len(reasons), 21)
+            for reason in reasons:
+                data = dict(reason=reason, observations=list(self.check.FIREFOX_VISIT[:16]), outcome="FAIL",
+                            viewports=[dict(width=960, height=700)] * (1 if review else 2))
+                self.assertEqual(self.read(**data) is None, review)
+                for bad in (reason + "-extra", reason.replace("settle", "before"), reason.replace("settle", "await")):
+                    if bad not in (prefix + "before-add-absent", prefix + "await-add-absent"):
+                        self.assertIsNone(self.read(**{**data, "reason": bad}))
+                self.assertIsNone(self.read(**{**data, "observations": data["observations"][:-1]}))
+                self.assertIsNone(self.read(**{**data, "outcome": "PASS"}))
 
     def test_unknown_details_never_become_a_positive_signal(self):
         add = "object:children-changed:add"

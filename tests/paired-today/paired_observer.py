@@ -36,12 +36,12 @@ ORIGINAL = {
 }
 REVISED = {
     "installed_firefox_popup.py": "702b2a512ea4e6dca4b7a4587ae6bc95c78592ba0d7985eb76c9cce15e680e38",
-    "installed_inbox_check.py": "308f639bc68d49a969661601cf84369cc9af0eb65f59b4ac0114e0872c8f7321",
+    "installed_inbox_check.py": "f560df2557d8371f0ca8132298f3bedd8b9bb37feca38dc545b71519e7deafe4",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
     "run_installed_inbox.sh": "f49316a2ee3f2930023b22d6e4f051c2e0cb88b5a9b0975eb773aa0d6392c2be"
 }
 JOURNEY = "c3ccab3a6ef4b759876dff93da523d88fbb4ec5490452fd5a6040a97840b99de"
-PRESENTATION = "c32511210dd26b13adda39d4d7182ddfd78fa2dc47906a7351c759eb64669913"
+PRESENTATION = "84c71ec64ba7c9e0436599a2f03dc73b49882cac6f64cec098e65ccc7b81139e"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY, "question_presentation.py": PRESENTATION}
 
 # These are the only edits to the private copy of the frozen test sources.
@@ -179,7 +179,11 @@ TODAY_FAILURE_AT = {
 ''',
          ""),
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
-         r'''PRESENTATION_CAUSES = (
+         r'''# Null child additions only: direct/wrapped payload, exact/system detail.
+SETTLING_NULL_ADDITIONS = frozenset(
+    f'add-{payload}-{detail}-{owner}' for payload in ('d', 'w') for detail in ('e', 's')
+    for owner in ('root', 'child', 'ancestor', 'other', 'unknown'))
+PRESENTATION_CAUSES = (
     'limit', 'kind', 'kind-empty', 'kind-system', 'kind-invalid',
     'source', 'identity', 'parent', 'role', 'state', 'removal', 'showing-read', 'visible-read',
     *(change + '-' + issue for change in ('add', 'remove') for issue in ('read', 'unwrap', 'absent', 'type')),
@@ -189,7 +193,8 @@ if not REVIEW_ONLY:
         'firefox-permission-request-presentation-' + reason for reason in (
             'registration', 'stale', 'context', 'signal', 'identity', 'movement', 'departed', 'changed',
             'timeout', 'cleanup', 'iteration', 'pump', 'drain',
-            *(phase + '-' + cause for phase in ('before', 'await', 'settle') for cause in PRESENTATION_CAUSES))
+            *(phase + '-' + cause for phase in ('before', 'await', 'settle') for cause in PRESENTATION_CAUSES),
+            *('settle-' + cause for cause in SETTLING_NULL_ADDITIONS))
     }
     FIREFOX_FAILURES.update(FIREFOX_PERMISSION_REQUEST_REFUSALS)
 if REVIEW_ONLY:
@@ -472,7 +477,7 @@ def adapt(name, raw):
     return raw
 
 
-REVIEW_CHECK = "6323ba6cfabd96d2e277d801fe047b5369c6296d40845b67b46faed1ef38e8a6"
+REVIEW_CHECK = "18f693ebee515e7bb4ebe6191948d5b01e6a93149f08bb17b3201820e794ae98"
 
 
 def stage_pins(review):
