@@ -2,7 +2,18 @@
   'use strict';
   const changed = window.compareDueSearch;
   const loseReply = window.loseDueReply;
-  const saved = { title: 'Rail assistant', domain: 'jobs.example.org' };
+  const saved = { title: 'Rail assistant', domain: changed === true ? 'boards.greenhouse.io' : 'jobs.example.org' };
+  const sourceUrl = 'https://boards.greenhouse.io/example/jobs/1';
+  const apiUrl = 'https://boards-api.greenhouse.io/v1/boards/example/jobs/1';
+  const matching = {
+    criteria: [{ key: 'hours', label: 'Weekly hours', mode: 'required', rule: {
+      kind: 'offer', accepted: '20 hours', values: { kind: 'number', unit: 'hours', rangeSeparator: ' to ' },
+      phrases: [{ kind: 'capture', prefix: 'Weekly hours: ', suffix: '' }],
+    } }],
+    selectedFacts: [], unknownEvidence: 'ask', coverage: {
+      headings: ['Requirements'], obligationMarkers: ['must'], contextSentences: [], noRequirementsSentences: ['None'],
+    },
+  };
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
   const key = number => '123e4567-e89b-42d3-a456-' + String(number).padStart(12, '0');
   const firstGoal = { id: key(1), title: 'Support', createdAt: '2026-04-19T09:00:00.000Z' };
@@ -21,6 +32,7 @@
   let nextIdentity = 0, nextCallback = 0, failure = null;
   let paint = 0, pending = null, completed = null, pendingResult = null;
   let checkActivation = null, resultDelivered = false;
+  let entry = null, held = null, candidateOwner = null, candidateDelivered = false;
   function rememberPaint() {
     paint++;
     window.requestAnimationFrame(rememberPaint);
@@ -57,6 +69,7 @@
     ...(changed === true ? [
       ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
       ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'run_results'],
+      ['read_campaign_activity', 'run_results'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'recorded_candidates'],
       ['read_campaign_activity', 'after'],
     ] : []),
     ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
@@ -72,7 +85,7 @@
     async invoke(command, args = {}) {
       if (failure || typeof changed !== 'boolean' || typeof loseReply !== 'boolean' || (loseReply && !changed)) return deny();
       const scheduled = routeCalls[calls.length];
-      if (!scheduled || command !== scheduled[0] || pending || pendingResult) return deny();
+      if (!scheduled || command !== scheduled[0] || pending || pendingResult || held) return deny();
       const label = scheduled[1];
       const input = args?.input;
       const checkedAt = checkedTime();
@@ -94,14 +107,18 @@
             if (!exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision')) return deny();
             value = { version: 1, status: 'selection', checkedAt, row: activityRow(true) };
           } else if (label === 'run_results') {
-            if (!completed || !checkActivation || checkActivation !== targets().checkNode ||
+            const view = targets();
+            if (!completed || !checkActivation || checkActivation !== view.checkNode ||
                 !exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision', 'operationId', 'recordKey') ||
                 input.operationId !== completed.operationId || input.recordKey !== completed.recordKey) return deny();
+            value = { version: 1, status: 'run_results', checkedAt, row: activityRow(true), run: completed, candidates: [saved] };
+            if (calls.length === 8) {
+              if (!rechecking(view)) return deny();
+              calls.push([command, label]);
+              return structuredClone(value);
+            }
             calls.push([command, label]);
-            return new Promise(resolve => {
-              pendingResult = { resolve, value: { version: 1, status: 'run_results', checkedAt,
-                row: activityRow(true), run: completed, candidates: [saved] } };
-            });
+            return new Promise(resolve => { pendingResult = { resolve, value }; });
           } else {
             const reviewRead = changed && calls.length === 6;
             if (reviewRead && (!completed || !checkActivation || checkActivation !== targets().checkNode)) return deny();
@@ -118,15 +135,28 @@
             || request.campaignId !== secondId) return deny();
         if (label === 'status') {
           if (!exact(request, 'version', 'campaignId', 'includeChoices') || request.includeChoices !== true) return deny();
+          if (calls.length === 9 && !rechecking(targets())) return deny();
           const plan = { goalId: secondGoal.id, query: secondQuery, connectionId: connection.id,
             connectionGeneration: connection.generation, intervalMinutes: interval, maxCandidates: 3,
-            maxRuns, expiresAt: expires, allowedDomains: ['jobs.example.org'], sourcePolicy: 'official_boards_v1' };
+            maxRuns, expiresAt: expires, allowedDomains: [saved.domain], sourcePolicy: 'official_boards_v1', matching };
+          const attempts = completed ? [{ operationId: completed.operationId, revision, startedAt: completed.startedAt,
+            status: 'completed', leads: [{ title: saved.title, sourceUrl }], postings: [{ sourceUrl, status: 'verified' }] }] : [];
+          const { nextDue, used } = activityRow(true);
           value = { version: 1, status: 'ok', campaigns: [{ campaignId: secondId, revision, plan,
-            status: 'active', nextDue: due, used: 0, attempts: [], effectiveSearchBudget }], choices: { connections: [connection] } };
+            status: 'active', nextDue, used, attempts, effectiveSearchBudget }], choices: { connections: [connection] } };
+        } else if (label === 'recorded_candidates') {
+          if (!entry || !completed || !exact(request, 'version', 'campaignId', 'expectedRevision', 'operationId', 'recordKey', 'step') ||
+              request.expectedRevision !== revision || request.operationId !== completed.operationId ||
+              request.recordKey !== completed.recordKey || request.step !== 'candidate_status') return deny();
+          const view = targets();
+          if (!focusedReview(view)) return deny();
+          candidateOwner = reviewNodes(view);
+          calls.push([command, label]);
+          return new Promise(resolve => { held = resolve; });
         } else {
           if (!exact(request, 'version', 'campaignId', 'requestId', 'expectedRevision', 'expectedDue')
               || typeof request.requestId !== 'string' || !uuid.test(request.requestId) || priorId === request.requestId
-              || [firstGoal.id, secondGoal.id, firstId, secondId, connection.id, connection.generation].includes(request.requestId)
+              || [firstGoal.id, secondGoal.id, firstId, secondId, connection.id, connection.generation, key(401), key(402)].includes(request.requestId)
               || request.expectedRevision !== revision || request.expectedDue !== due) return deny();
           calls.push([command, label]);
           return new Promise((resolve, reject) => {
@@ -158,6 +188,45 @@
     pendingResult = null;
     resultDelivered = true;
     resolve(structuredClone(value));
+    return true;
+  }
+
+  function entryNodes(view) {
+    return [view.main, view.root, view.heading, view.status, view.checkNode, view.controls.listing,
+      view.savedListing, view.entryScope, view.controls.candidateEntry];
+  }
+  function sameNodes(nodes, expected) {
+    return expected && nodes.length === expected.length && nodes.every((node, i) => node && node === expected[i]);
+  }
+  function rechecking(view) {
+    return resultDelivered && view.route === 'review' && view.checkProgress === 'checked' &&
+      sameNodes(entryNodes(view), entry) && view.entryBusy && document.hasFocus() &&
+      document.activeElement === view.controls.candidateEntry;
+  }
+  function reviewNodes(view) {
+    return [view.main, view.root, view.heading, view.status, view.candidate.steps, view.controls.candidateBack,
+      view.controls.candidateCheck, view.candidate.candidateGoal, view.candidate.candidateCoverage];
+  }
+  function focusedReview(view) {
+    return view.route === 'candidates' && view.candidate?.phase === 'pending' &&
+      document.hasFocus() && document.visibilityState === 'visible' && document.activeElement === view.heading &&
+      reviewNodes(view).every(Boolean);
+  }
+  function releaseCandidate() {
+    if (failure || !held || candidateDelivered || !completed || !entry) return deny('release-candidate');
+    const view = targets();
+    if (!focusedReview(view) || !sameNodes(reviewNodes(view), candidateOwner)) return deny('release-candidate');
+    checkedTime();
+    const resolve = held;
+    held = null;
+    candidateDelivered = true;
+    resolve(structuredClone({
+      version: 1, goalId: secondGoal.id, campaignId: secondId, expectedRevision: revision,
+      operationId: completed.operationId, recordKey: completed.recordKey, reviewDigest: 'c'.repeat(64),
+      status: 'shortlisted', authorized: true, expiresAt: expires, hasMatching: true, matching,
+      candidates: [{ title: saved.title, sourceUrl, apiUrl, stage: 'eligible', reason: 'eligible',
+        verificationId: key(401), assessmentId: key(402), rank: 0 }], shortlist: [key(402)],
+    }));
     return true;
   }
 
@@ -194,7 +263,7 @@
       ]],
       ['Search destination', [
         ['Provider', 'OpenAI web search · api.openai.com'], ['Model', connection.model],
-        ['Search domains', 'jobs.example.org'],
+        ['Search domains', saved.domain],
       ]],
       ['Search limits', [
         ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
@@ -217,9 +286,9 @@
     const [query, destination, charge] = terms.children;
     return terms.children.length === 3 && visible(query) && visible(destination) && visible(charge) &&
       query.tagName === 'STRONG' && named(query, secondQuery) &&
-      destination.tagName === 'SPAN' && named(destination, 'OpenAI · jobs.example.org') &&
+      destination.tagName === 'SPAN' && named(destination, 'OpenAI · ' + saved.domain) &&
       charge.tagName === 'SPAN' && named(charge, chargeNotice) &&
-      named(terms, secondQuery + ' OpenAI · jobs.example.org ' + chargeNotice);
+      named(terms, secondQuery + ' OpenAI · ' + saved.domain + ' ' + chargeNotice);
   }
   function references(node, goal, campaign) {
     const children = [...(node?.querySelectorAll(':scope > p') ?? [])];
@@ -275,6 +344,14 @@
   const listingText = 'Saved results for this run';
   const checkingText = 'Checking saved results…';
   const checkedText = '1 saved listing';
+  const activeSelector = 'a, button, input, textarea, select, [tabindex]';
+  function button(node, name, locked = false) {
+    return visible(node) && node.tagName === 'BUTTON' && node.type === 'button' && !node.disabled &&
+      node.tabIndex === 0 && node.getAttribute('aria-disabled') === (locked ? 'true' : null) && named(node, name);
+  }
+  function line(node, tag, text) {
+    return visible(node) && node.tagName === tag && !node.children.length && named(node, text);
+  }
   function savedListing(area, evidence, title, run) {
     const list = one(evidence, ':scope > ul');
     const item = list?.firstElementChild;
@@ -282,14 +359,83 @@
     if (!run || !visible(item) || list.children.length !== 1 || item.tagName !== 'LI' ||
         item.children.length !== 2 || ![...item.children].every(node => node.tagName === 'SPAN' && visible(node)) ||
         !named(item.children[0], saved.title) || !named(item.children[1], saved.domain) ||
-        !named(item, saved.title + ' ' + saved.domain) || evidence.children.length !== 4 ||
+        !named(item, saved.title + ' ' + saved.domain) || evidence.children.length !== 5 ||
         evidence.firstElementChild !== list || copies.length !== 3 ||
         !copies.every(visible) || !named(copies[0], 'These listings have not been checked again.') ||
         !named(copies[1], 'Recorded start: ' + instant(run.startedAt)) ||
         !named(copies[2], 'Recorded outcome: Search completed') ||
-        title.tabIndex !== 0 || title.getAttribute('tabindex') !== '0' ||
-        area.querySelectorAll('a, button, input, textarea, select, [tabindex]').length !== 1) return null;
+        title.tabIndex !== 0 || title.getAttribute('tabindex') !== '0') return null;
+    const choice = evidence.children[4];
+    const [context, action, notice] = choice.children;
+    const busy = choice.getAttribute('aria-busy');
+    if (!visible(choice) || choice.tagName !== 'DIV' || choice.className !== 'recorded-candidate-choice' ||
+        choice.children.length !== 3 || !(busy === null || (entry && busy === 'true')) ||
+        !line(context, 'P', 'One saved candidate from this run. You decide whether to process them.') ||
+        !button(action, 'Review candidates', busy === 'true') ||
+        action.getAttribute('aria-label') !== 'Review candidates · ' + secondQuery + ' · ' + instant(run.startedAt) ||
+        notice.tagName !== 'P' || notice.getAttribute('role') !== 'status' || notice.children.length ||
+        !named(notice, busy ? 'Checking this saved run…' : '') ||
+        !sameNodes([...area.querySelectorAll(activeSelector)], [title, action])) return null;
     return item;
+  }
+
+  function matchingEvidence(group) {
+    if (!visible(group) || group.tagName !== 'SECTION' || group.children.length !== 5) return false;
+    const [title, list, policy, coverage, facts] = group.children;
+    const item = list.firstElementChild, details = item?.firstElementChild;
+    if (!line(title, 'H3', 'Matching criteria') || list.tagName !== 'UL' || list.children.length !== 1 ||
+        !visible(item) || item.tagName !== 'LI' || item.children.length !== 1 ||
+        item.firstChild?.textContent !== 'Weekly hours · required · 20 hours' ||
+        details.tagName !== 'DETAILS' || details.open !== false || details.getAttribute('data-comparison') !== 'hours' ||
+        details.children.length !== 3) return false;
+    const [summary, phrase, unit] = details.children;
+    return line(summary, 'SUMMARY', 'Comparison details') &&
+      phrase.tagName === 'P' && named(phrase, 'Posting text: “Weekly hours: [value]”') &&
+      unit.tagName === 'P' && named(unit, 'Unit: hours · Range separator: “ to ”') &&
+      line(policy, 'P', 'Unknown required evidence: keep for review.') &&
+      line(coverage, 'P', 'Requirements: Requirements. Obligation markers: must.') &&
+      line(facts, 'P', 'No confirmed contributions selected.');
+  }
+
+  function assessment(content) {
+    if (!visible(content) || content.children.length !== 5) return null;
+    const [candidateOutcome, description, expiry, list, candidateMatching] = content.children;
+    const item = list.firstElementChild;
+    if (!line(candidateOutcome, 'H3', 'Assessment complete') ||
+        !line(description, 'P', 'Processing reads the listed sources and compares verified postings with the reviewed criteria.') ||
+        !line(expiry, 'P', 'Authorization expires ' + new Date(expires * 1000).toUTCString()) ||
+        list.tagName !== 'OL' || list.children.length !== 1 || !visible(item) || item.tagName !== 'LI' ||
+        item.children.length !== 7 || !matchingEvidence(candidateMatching)) return null;
+    const [candidateName, candidateSource, candidateApi, candidateStage, candidateReason, candidateRank, prepare] = item.children;
+    if (!line(candidateName, 'STRONG', saved.title) || !line(candidateSource, 'P', sourceUrl) ||
+        !line(candidateApi, 'P', apiUrl) || !line(candidateStage, 'P', 'eligible') ||
+        !line(candidateReason, 'P', 'eligible') || !line(candidateRank, 'P', 'Rank 0') ||
+        !button(prepare, 'Prepare application') || prepare.getAttribute('aria-label') !== 'Prepare application · ' + saved.title) return null;
+    return { candidateOutcome, candidateMatching, candidateName, candidateSource, candidateApi,
+      candidateStage, candidateReason, candidateRank, prepare };
+  }
+
+  function candidateReview(panel, heading) {
+    if (!entry || !completed || !visible(panel) || panel.children.length !== 4 || !entry[1].hidden ||
+        entry[1].nextElementSibling !== panel || !entry[1].contains(entry.at(-1))) return null;
+    const [candidateGoal, title, candidateCoverage, host] = panel.children;
+    const steps = host.firstElementChild;
+    if (!line(candidateGoal, 'P', secondGoal.title + ' · ' + instant(completed.startedAt)) ||
+        title !== heading || !line(title, 'H1', secondQuery) || title.getAttribute('tabindex') !== '-1' ||
+        !line(candidateCoverage, 'P', 'Completed search · 1 candidate. Processing applies to this entire run and may contact the listed sources.') ||
+        host.tagName !== 'DIV' || host.children.length !== 1 || !visible(steps) || steps.tagName !== 'SECTION' ||
+        steps.className !== 'recorded-candidate-steps' || steps.children.length !== 5) return null;
+    const [subtitle, candidateBack, status, candidateCheck, content] = steps.children;
+    const result = candidateDelivered ? assessment(content) : null;
+    if (!line(subtitle, 'H2', 'Retained candidates') || subtitle.getAttribute('tabindex') !== '-1' ||
+        !button(candidateBack, 'Back to saved results') || status.getAttribute('role') !== 'status' ||
+        !line(status, 'P', candidateDelivered ? 'Processing approved for this run. This view does not continue automatically.'
+          : 'Reading candidate status…') || !button(candidateCheck, 'Check candidate status', !candidateDelivered) ||
+        content.tagName !== 'DIV' || (candidateDelivered ? !result : content.children.length || content.textContent) ||
+        !sameNodes([...panel.querySelectorAll(activeSelector)], [title, subtitle, candidateBack, candidateCheck,
+          ...(result ? [result.prepare] : [])])) return null;
+    return { candidateGoal, candidateCoverage, steps, candidateBack, candidateCheck, status,
+      phase: candidateDelivered ? 'eligible' : 'pending', ...result };
   }
 
   function checkSection(review) {
@@ -322,12 +468,14 @@
     const activity = one(main, 'section.campaign-activity:not(.campaign-run-history):not([hidden])');
     const review = one(main, 'section.campaign-due-review:not([hidden])');
     const history = one(main, 'section.campaign-run-history:not([hidden])');
-    const roots = [activity, review, history].filter(Boolean);
+    const panel = one(main, 'section.recorded-candidate-review:not([hidden])');
+    const roots = [activity, review, history, panel].filter(Boolean);
     const root = roots.length === 1 ? roots[0] : roots.length === 0 ? main : null;
     const heading = one(root, 'h1');
     const route = root && root === activity && named(heading, 'Campaign activity') && heading.id === 'campaign-activity-heading' ? 'activity'
       : root && root === review && named(heading, 'Review due search') && heading.id === 'due-search-heading' ? 'review'
       : root && root === history && named(heading, 'Recorded runs') && heading.id === 'recorded-search-runs' ? 'history'
+      : root && root === panel && named(heading, secondQuery) ? 'candidates'
       : root === main && named(heading, 'Today') ? 'today' : 'other';
     const card = one(activity, ':scope > .campaign-schedules > section.agent-section');
     const cardTitle = one(card, ':scope > .campaign-summary > h2');
@@ -358,7 +506,11 @@
       return cardOwner && named(node, name) && node.getAttribute('aria-label') ===
         name + ' · ' + cardGoal.title + ' · ' + expectedCardQuery + ' · ' + compactId(cardId) ? node : null;
     };
-    const status = one(root, route === 'review' ? 'p[role="status"]' : '.campaign-checks > p[role="status"]');
+    const candidate = route === 'candidates' ? candidateReview(panel, heading) : null;
+    const status = candidate?.status ?? (route === 'review'
+      ? root.querySelectorAll('p[role="status"]').length === (resultDelivered ? 2 : 1)
+        ? one(root, '.due-search-decision > p[role="status"], .due-search-check-feedback > p[role="status"]') : null
+      : one(root, '.campaign-checks > p[role="status"]'));
     const reviewQuery = one(review, '.due-search-summary > #due-search-query');
     const reviewDetails = one(review, ':scope > details.campaign-activity-references');
     const decision = one(review, ':scope > .due-search-decision');
@@ -394,6 +546,7 @@
       named(one(history, '.intro > .campaign-search-name'), 'Current query · ' + secondQuery) &&
       references(historyDetails, secondGoal.id, secondId) &&
       history?.getAttribute('aria-labelledby') === heading?.id && firstRun !== null;
+    const choice = checkProgress === 'checked' ? check.evidence.children[4] : null;
     const controls = {
       activity: route === 'today' ? namedControl(main, 'Campaign activity', 'button[data-action="campaign-activity"]') : null,
       heading, status, cardTitle: cardOwner ? cardTitle : null,
@@ -405,6 +558,8 @@
       authorization: reviewPlan ? groups[0] : null, destination: reviewPlan ? groups[1] : null,
       requestLimits: reviewPlan ? groups[2] : null, run: reviewPlan ? run : null,
       check: checkNode, listing: checkProgress === 'checked' ? check.title : null,
+      candidateEntry: choice?.children[1] ?? null, candidateBack: candidate?.candidateBack ?? null,
+      candidateCheck: candidate?.candidateCheck ?? null, prepare: candidate?.prepare ?? null,
       historyBack: namedControl(history, 'Back to activity'), historyRefs: one(historyDetails, ':scope > summary'),
       historyUnconfirmed: namedControl(historyNavigation, 'Unconfirmed', ':scope > button'),
       historyAll: namedControl(historyNavigation, 'All runs', ':scope > button'),
@@ -414,16 +569,20 @@
     const dueExpected = changed === true && second && !completed;
     const dueButtons = [...(card?.querySelectorAll('button') ?? [])].filter(node => named(node, 'Review due search'));
     const dueEvidence = dueExpected ? dueButtons.length === 1 && controls.due === dueButtons[0] : dueButtons.length === 0;
-    return { main, root, heading, card, route, controls, firstRun, active: document.activeElement,
+    const view = { main, root, heading, card, route, controls, firstRun, active: document.activeElement,
+      candidate, entryScope: choice?.firstElementChild ?? null, entryBusy: choice?.getAttribute('aria-busy') === 'true',
       page: cardOwner ? second ? 'second' : 'first' : 'none', cardQuery, reviewQuery, note, status,
       limits, runTitle: one(runOutcome, ':scope > h3'), runOutcome, checkNode, checkProgress,
       localNote: check?.localNote ?? null, savedListing: checkProgress === 'checked' ? item : null,
-      qualified: { card: !!cardOwner && dueEvidence, review: !!reviewPlan, history: !!historyOwner },
+      qualified: { card: !!cardOwner && dueEvidence, review: !!reviewPlan, history: !!historyOwner, candidates: !!candidate },
       historyOutcome: historyOwner ? completed ? 'current-completed' : 'earlier-completed' : 'none',
       progress: reviewPlan && visible(status) && named(status, readyText) && !runDisabled && !pending && !completed
         ? 'ready' : reviewPlan && visible(status) && runDisabled && pending && named(status, runningText)
           ? 'pending' : reviewPlan && originalReply ? loseReply ? 'unconfirmed' : 'completed' : 'other',
     };
+    if (candidate && candidateOwner && !sameNodes(reviewNodes(view), candidateOwner)) failure ??= 'candidate-owner';
+    if (entry && review && !sameNodes(entryNodes(view), entry)) failure ??= 'entry-owner';
+    return view;
   }
 
   function owner(node, controls) {
@@ -443,11 +602,12 @@
       document: document.hasFocus() && document.visibilityState === 'visible' && window === top,
       route: view.route, page: view.page, qualified: view.qualified,
       progress: view.progress, checkProgress: view.checkProgress, historyOutcome: view.historyOutcome,
+      candidatePhase: view.candidate?.phase ?? 'none',
       focus: owner(view.active, view.controls), focused: id(view.active),
       controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
         node && { id: id(node), visible: visible(node),
           disabled: node.disabled === true || node.getAttribute('aria-disabled') === 'true' }])),
-      identity: [view.main, view.root, view.heading, view.card ?? view.firstRun].map(id),
+      identity: [view.main, view.root, view.heading, view.card ?? view.firstRun ?? view.candidate?.steps].map(id),
       refused: failure !== null, failure,
     };
   }
@@ -478,6 +638,18 @@
         ? (mouse ? event.target.closest('button,summary,a') : event.target) : null;
       const checkClick = kind === 'click' && node !== null && node === view.checkNode;
       const controlFocus = node !== null && node === view.checkNode && document.activeElement === node;
+      if (kind === 'click' && node && node === view.controls.candidateEntry) {
+        const down = events.at(-1);
+        if (entry || !resultDelivered || calls.length !== 8 || view.checkProgress !== 'checked' ||
+            view.entryBusy || !entryNodes(view).every(Boolean) || document.activeElement !== node ||
+            !event.isTrusted || !document.hasFocus() || event.detail !== 0 || event.button !== 0 || event.buttons !== 0 ||
+            event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.getModifierState?.('AltGraph') ||
+            down?.kind !== 'keydown' || !down.trusted || !down.focused || down.owner !== 'candidateEntry' ||
+            down.identity !== id(node) || down.key !== 'return' || down.code !== 'Enter' || down.keyCode !== 13 ||
+            down.shift || down.control || down.alt || down.meta || down.altGraph || down.repeat || down.composing) {
+          failure ??= 'candidate-event';
+        } else entry = entryNodes(view);
+      }
       if (checkClick) {
         if (view.checkProgress !== 'ready' || checkActivation || !event.isTrusted ||
             !document.hasFocus() || !controlFocus || event.detail !== (loseReply ? 1 : 0) ||
@@ -609,10 +781,14 @@
       cardQuery: measure(v.cardQuery), reviewQuery: measure(v.reviewQuery),
       disclosure: measure(v.note), limits: measure(v.limits), historyTitle: measure(v.runTitle),
       runOutcome: measure(v.runOutcome), localNote: measure(v.localNote), savedListing: measure(v.savedListing),
+      entryScope: measure(v.entryScope),
+      ...Object.fromEntries(['candidateGoal', 'candidateCoverage', 'candidateOutcome', 'candidateName',
+        'candidateSource', 'candidateApi', 'candidateStage', 'candidateReason', 'candidateRank', 'candidateMatching']
+        .map(key => [key, measure(v.candidate?.[key])])),
     };
   }
   Object.defineProperty(window, 'dueVisit', { value: Object.freeze({
-    inspect, geometry, paint: () => paint, release, releaseResult,
+    inspect, geometry, paint: () => paint, release, releaseResult, releaseCandidate,
     trace: offset => Number.isInteger(offset) && offset >= 0 && offset <= events.length
       ? { events: events.slice(offset), count: events.length, calls: calls.map(row => [...row]),
         refused: failure !== null, failure,

@@ -125,9 +125,13 @@ FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256'})
 
 
 def required_context(name):
-    if name in ('check-action', 'checking', 'checked', 'listing'):
+    if name in ('check-action', 'checking', 'checked', 'listing', 'candidate-entry', 'candidate-return', 'listing-return', 'back'):
         context = ('reviewQuery', 'disclosure', 'status', 'localNote', 'check')
-        return context + (('listing', 'savedListing') if name in ('checked', 'listing') else ())
+        if name in ('check-action', 'checking'):
+            return context
+        return (*context, 'listing', 'savedListing', *window.candidate_context(name))
+    if name in visit.CANDIDATES:
+        return ('heading', 'status', *window.candidate_context(name))
     if name in ('authorization', 'destination', 'request-limits', 'decision', 'pending', 'settled'):
         return ('authorization', 'destination', 'requestLimits', 'limits', 'disclosure', 'reviewQuery', 'status')
     if name == 'history-run':
@@ -189,6 +193,7 @@ def checked_report(value, product, appearance, scope):
     rows = value['frames']
     names = visit.SCOPES[scope]
     insist(type(rows) is list and len(rows) == len(names))
+    pending = None
     for row, name in zip(rows, names, strict=True):
         focus = visit.FOCUS[scope][name]
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focus
@@ -197,6 +202,9 @@ def checked_report(value, product, appearance, scope):
                and all(row['measurements'][label] is not None for label in required_context(name))
                and type(row['layout']) is dict and all(type(flag) is bool for flag in row['layout'].values())
                and row['layout'] == window.layout(row['measurements'], focus))
+        insist(window.candidate_evidence(name, row['measurements'], row['layout'], pending) is None)
+        if name == 'candidate-pending':
+            pending = row['measurements']
     if scope == 'changed':
         confirm_local_answer(rows)
     return width, height

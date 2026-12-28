@@ -25,6 +25,30 @@ function load(changed, loseDueReply = false) {
       return { checkNode, event: (kind, fields) => handlers.get(kind)(point(checkNode, fields)),
         phase: checkProgress => { window.testTargets.checkProgress = checkProgress; } };
     },
+    entry() {
+      const candidateEntry = new Element();
+      const view = window.testTargets;
+      Object.assign(view, { checkProgress: 'checked', main: {}, root: {}, heading: {}, status: {},
+        savedListing: {}, entryScope: {} });
+      Object.assign(view.controls, { candidateEntry, listing: {} });
+      document.activeElement = candidateEntry;
+      return {
+        view,
+        activate(key = {}, click = {}) {
+          handlers.get('keydown')(point(candidateEntry, { key: 'Enter', code: 'Enter', keyCode: 13, ...key }));
+          handlers.get('click')(point(candidateEntry, { detail: 0, ...click }));
+          view.entryBusy = true;
+        },
+        open() {
+          const heading = new Element();
+          document.activeElement = heading;
+          window.testTargets = { main: view.main, root: {}, heading, status: {}, route: 'candidates',
+            candidate: { phase: 'pending', steps: {}, candidateGoal: {}, candidateCoverage: {} },
+            controls: { candidateBack: {}, candidateCheck: {} } };
+          return window.testTargets;
+        },
+      };
+    },
     advance(seconds) { wall += seconds * 1000; } };
 }
 
@@ -49,6 +73,8 @@ async function begin(peer) {
   const operationId = '423e4567-e89b-42d3-a456-000000000001';
   const results = { input: { version: 1, action: 'run_results', ...binding, operationId, recordKey: 'b'.repeat(64) } };
   return { before, after, select, history, results, status: request('status', { includeChoices: true }),
+    candidates: request('recorded_candidates', { expectedRevision: binding.revision, operationId,
+      recordKey: results.input.recordKey, step: 'candidate_status' }),
     run: request('run_due', { requestId: operationId,
       expectedRevision: binding.revision, expectedDue: before.nextDue }) };
 }
@@ -62,6 +88,8 @@ async function reviewed(peer) {
   assert.equal(status.campaigns[0].plan.connectionGeneration, status.choices.connections[0].generation);
   assert.equal(status.campaigns[0].nextDue, fixture.before.nextDue);
   assert.equal(status.campaigns[0].used, fixture.before.used);
+  assert.deepEqual(status.campaigns[0].plan.allowedDomains, ['boards.greenhouse.io']);
+  fixture.plan = status.campaigns[0].plan;
   return fixture;
 }
 
@@ -82,7 +110,7 @@ test('original visits the later saved campaign and returns from earlier complete
 
 test('one prepared occurrence waits for release and the same result is recorded on the original campaign', async () => {
   const peer = load(true);
-  const { history, before, after, run, results } = await reviewed(peer);
+  const { history, before, after, run, results, status, candidates, plan } = await reviewed(peer);
   let settled = false;
   const waiting = peer.invoke('goal_campaign_search', run).then(reply => { settled = true; return reply; });
   await Promise.resolve();
@@ -104,6 +132,30 @@ test('one prepared occurrence waits for release and the same result is recorded 
   assert.equal(peer.releaseResult(), true);
   assert.deepEqual((await reading).run, checked.runs[0]);
   assert.equal(checked.runs[0].candidateCount, 1);
+  const entry = peer.entry();
+  entry.activate();
+  assert.deepEqual(await peer.invoke('read_campaign_activity', results), await reading);
+  const current = (await peer.invoke('goal_campaign_search', status)).campaigns[0];
+  assert.deepEqual(current.plan, plan);
+  assert.equal(current.used, 1);
+  assert.equal(current.nextDue, checked.row.nextDue);
+  assert.equal(current.attempts[0].operationId, reply.operationId);
+  entry.open();
+  let arrived = false;
+  const candidate = peer.invoke('goal_campaign_search', candidates).then(value => { arrived = true; return value; });
+  await Promise.resolve();
+  assert.equal(arrived, false);
+  assert.equal(peer.releaseCandidate(), true);
+  const result = await candidate;
+  assert.equal(result.authorized, true);
+  assert.equal(result.status, 'shortlisted');
+  assert.deepEqual(result.matching, plan.matching);
+  assert.equal(result.operationId, reply.operationId);
+  assert.equal(result.recordKey, checked.runs[0].recordKey);
+  assert.deepEqual(result.candidates, [{ title: 'Rail assistant', sourceUrl: 'https://boards.greenhouse.io/example/jobs/1',
+    apiUrl: 'https://boards-api.greenhouse.io/v1/boards/example/jobs/1', stage: 'eligible', reason: 'eligible',
+    verificationId: '123e4567-e89b-42d3-a456-000000000401', assessmentId: '123e4567-e89b-42d3-a456-000000000402', rank: 0 }]);
+  assert.deepEqual(result.shortlist, [result.candidates[0].assessmentId]);
   const afterRun = (await peer.invoke('read_campaign_activity', after)).rows[0];
   assert.equal(afterRun.nextDue, before.nextDue + 3600);
   assert.equal(afterRun.used, before.used + 1);
@@ -118,11 +170,93 @@ test('one prepared occurrence waits for release and the same result is recorded 
     ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
     ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
     ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'run_results'],
+    ['read_campaign_activity', 'run_results'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'recorded_candidates'],
     ['read_campaign_activity', 'after'], ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
   ]);
   assert.equal(peer.trace(0).refused, false);
   assert.throws(() => peer.release());
   assert.equal(peer.trace(0).failure, 'release');
+});
+
+async function retained() {
+  const peer = load(true);
+  const { history, run, results, status, candidates } = await reviewed(peer);
+  const waiting = peer.invoke('goal_campaign_search', run);
+  peer.release();
+  await waiting;
+  const aim = peer.aim();
+  aim.event('click');
+  await peer.invoke('read_campaign_activity', history);
+  const read = peer.invoke('read_campaign_activity', results);
+  aim.phase('checking');
+  peer.releaseResult();
+  await read;
+  return { peer, entry: peer.entry(), results, status, candidates };
+}
+
+test('only the original focused trusted Return releases the second result read', async () => {
+  for (const change of [
+    () => {},
+    entry => entry.activate({ repeat: true }),
+    entry => entry.activate({ isTrusted: false }),
+    entry => entry.activate({ key: ' ' }),
+    entry => entry.activate({}, { isTrusted: false }),
+    entry => entry.activate({}, { detail: 1 }),
+    entry => { entry.activate(); entry.view.controls.candidateEntry = {}; },
+    entry => { entry.activate(); entry.view.savedListing = {}; },
+    entry => { entry.activate(); entry.activate(); },
+    entry => { entry.activate(); entry.view.entryBusy = false; },
+    (entry, results) => { entry.activate(); results.input.recordKey = 'a'.repeat(64); },
+  ]) {
+    const { entry, results, peer } = await retained();
+    change(entry, results);
+    await assert.rejects(peer.invoke('read_campaign_activity', results));
+    assert.equal(peer.trace(0).calls.length, 8);
+  }
+});
+
+async function opening() {
+  const { entry, results, peer, status, candidates } = await retained();
+  entry.activate();
+  await peer.invoke('read_campaign_activity', results);
+  await peer.invoke('goal_campaign_search', status);
+  return { peer, candidates, panel: entry.open() };
+}
+
+test('candidate status refuses wrong authority, operation, key and unplanned inputs', async () => {
+  for (const change of [
+    input => { input.action = 'candidate_status'; },
+    input => { input.request.step = 'advance_candidates'; },
+    input => { input.request.step = 'review_candidates'; },
+    input => { input.request.reviewDigest = 'c'.repeat(64); },
+    input => { input.request.operationId = input.goalId; },
+    input => { input.request.recordKey = 'a'.repeat(64); },
+    input => { input.request.expectedRevision++; },
+    input => { input.request.campaignId = input.goalId; },
+    input => { input.goalId = input.request.campaignId; },
+    input => { input.request.authorized = true; },
+  ]) {
+    const { peer, candidates } = await opening();
+    change(candidates.input);
+    await assert.rejects(peer.invoke('goal_campaign_search', candidates));
+    assert.equal(peer.trace(0).calls.length, 10);
+  }
+});
+
+test('held assessment needs the same heading, original steps, focus and one release', async () => {
+  for (const fault of ['early', 'focus', 'steps', 'status', 'settled', 'expired', 'again', 'extra']) {
+    const { peer, candidates, panel } = await opening();
+    if (fault !== 'early') void peer.invoke('goal_campaign_search', candidates);
+    if (fault === 'focus') peer.document.activeElement = panel.controls.candidateBack;
+    if (fault === 'steps') panel.candidate.steps = {};
+    if (fault === 'status') panel.status = {};
+    if (fault === 'settled') panel.candidate.phase = 'eligible';
+    if (fault === 'expired') peer.advance(180);
+    if (fault === 'again') assert.equal(peer.releaseCandidate(), true);
+    if (fault === 'extra') await assert.rejects(peer.invoke('goal_campaign_search', candidates));
+    assert.throws(() => peer.releaseCandidate(), /fixture-refused/u);
+    assert.equal(peer.trace(0).calls.length, fault === 'early' ? 10 : 11);
+  }
 });
 
 test('crossed, unscoped, repeated or out-of-order operations refuse before another receipt', async () => {
@@ -267,8 +401,16 @@ test('fractional rounded arcs stay painted under integer floor and ceil', () => 
 function visibleReviewFixtures(loseDueReply = false) {
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {',
-      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, checkSection, originalReplyOwned, instant, expires, prior };\n  function targets() {');
-  const window = { addEventListener() {}, loseDueReply };
+      `  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, assessment,
+        checkSection, originalReplyOwned, instant, expires, prior,
+        pendingPanel(source, panel, heading) {
+          completed = prior;
+          entry = [null, source, source.action];
+          return candidateReview(panel, heading);
+        },
+      };
+      function targets() {`);
+  const window = { addEventListener() {}, loseDueReply, compareDueSearch: true };
   const idMatches = [];
   const document = { querySelectorAll: () => idMatches, getElementById: name => idMatches.find(node => node.id === name) };
   const getComputedStyle = node => ({ visibility: node.hidden ? 'hidden' : 'visible', display: 'block' });
@@ -289,7 +431,10 @@ function fixtureElement(tagName, textContent = '', ...children) {
       case ':scope > button': return children.filter(child => child.tagName === 'BUTTON');
       case ':scope > ul': return children.filter(child => child.tagName === 'UL');
       case 'a, button, input, textarea, select, [tabindex]':
-        return children.filter(child => child.tagName === 'A' || child.tagName === 'BUTTON' || child.attrs.tabindex != null);
+        return children.flatMap(child => [
+          ...(['A', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT'].includes(child.tagName) || child.attrs.tabindex != null ? [child] : []),
+          ...child.querySelectorAll(selector),
+        ]);
       case ':scope > p': return children.filter(child => child.tagName === 'P');
       case ':scope > .campaign-run-title > h3': return children[0].children.filter(child => child.tagName === 'H3');
       case ':scope > .campaign-run-title > .campaign-identity': return children[0].children.filter(child => child.tagName === 'P');
@@ -317,7 +462,7 @@ test('all three named groups require the ordered visible native term and value p
     ['Runs remaining', '4 of 4'], ['Authorization expires', instant(expires)],
   ]);
   const destination = group('Search destination', [
-    ['Provider', 'OpenAI web search · api.openai.com'], ['Model', 'reviewed-search-model'], ['Search domains', 'jobs.example.org'],
+    ['Provider', 'OpenAI web search · api.openai.com'], ['Model', 'reviewed-search-model'], ['Search domains', 'boards.greenhouse.io'],
   ]);
   const limits = group('Search limits', [
     ['Maximum web searches', '2'], ['Maximum output tokens', '1024'], ['Maximum leads', '3'],
@@ -341,7 +486,7 @@ test('all three named groups require the ordered visible native term and value p
 test('the entire decision block is a unique visible description beside the original Run', () => {
   const { decisionTerms, idMatches } = visibleReviewFixtures();
   const query = fixtureElement('STRONG', 'Rail support jobs');
-  const destination = fixtureElement('SPAN', 'OpenAI · jobs.example.org');
+  const destination = fixtureElement('SPAN', 'OpenAI · boards.greenhouse.io');
   const charge = fixtureElement('SPAN', 'Charges may apply. No application will be sent.');
   const terms = fixtureElement('DIV', [query, destination, charge].map(node => node.textContent).join(' '), query, destination, charge);
   terms.id = 'due-search-terms';
@@ -425,7 +570,7 @@ test('compact visit loses only the reply and preserves the exact saved operation
   assert.equal(peer.releaseResult(), true);
   const answer = await waiting;
   assert.deepEqual(answer.run, page.runs[0]);
-  assert.deepEqual(answer.candidates, [{ title: 'Rail assistant', domain: 'jobs.example.org' }]);
+  assert.deepEqual(answer.candidates, [{ title: 'Rail assistant', domain: 'boards.greenhouse.io' }]);
   assert.deepEqual([...peer.trace(0).events].map(edge => [
     edge.kind, edge.owner, edge.trusted, edge.controlFocus, edge.button, edge.buttons, edge.clientX, edge.clientY,
   ]), [
@@ -469,18 +614,33 @@ test('saved listing requires the sole inert row and exact independently displaye
   title.tabIndex = 0;
   title.attrs.tabindex = '0';
   const position = fixtureElement('SPAN', 'Rail assistant');
-  const domain = fixtureElement('SPAN', 'jobs.example.org');
-  const item = fixtureElement('LI', 'Rail assistant jobs.example.org', position, domain);
+  const domain = fixtureElement('SPAN', 'boards.greenhouse.io');
+  const item = fixtureElement('LI', 'Rail assistant boards.greenhouse.io', position, domain);
   const list = fixtureElement('UL', '', item);
   const disclaimer = fixtureElement('P', 'These listings have not been checked again.');
   const time = fixtureElement('P', 'Recorded start: ' + instant(prior.startedAt));
   const outcome = fixtureElement('P', 'Recorded outcome: Search completed');
-  const evidence = fixtureElement('DIV', '', list, disclaimer, time, outcome);
+  const context = fixtureElement('P', 'One saved candidate from this run. You decide whether to process them.');
+  const action = fixtureElement('BUTTON', 'Review candidates');
+  action.type = 'button';
+  action.tabIndex = 0;
+  action.attrs['aria-label'] = 'Review candidates · Rail support jobs · ' + instant(prior.startedAt);
+  const status = fixtureElement('P');
+  status.attrs.role = 'status';
+  const region = fixtureElement('DIV', '', context, action, status);
+  region.className = 'recorded-candidate-choice';
+  const evidence = fixtureElement('DIV', '', list, disclaimer, time, outcome, region);
   const area = fixtureElement('SECTION', '', title, evidence);
   assert.equal(savedListing(area, evidence, title, prior), item);
   domain.textContent = 'wrong.example.org';
   assert.equal(savedListing(area, evidence, title, prior), null);
-  domain.textContent = 'jobs.example.org';
+  domain.textContent = 'boards.greenhouse.io';
+  context.hidden = true;
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  context.hidden = false;
+  action.attrs['aria-label'] += ' unrelated';
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  action.attrs['aria-label'] = 'Review candidates · Rail support jobs · ' + instant(prior.startedAt);
   list.children.push(item);
   assert.equal(savedListing(area, evidence, title, prior), null);
   list.children.pop();
@@ -494,6 +654,81 @@ test('saved listing requires the sole inert row and exact independently displaye
   assert.equal(savedListing(area, evidence, title, prior), null);
 });
 
+
+test('pending status belongs to one focused-heading panel beside its retained hidden source', () => {
+  const { pendingPanel, instant, prior } = visibleReviewFixtures();
+  const el = fixtureElement;
+  const back = el('BUTTON', 'Back to saved results'), check = el('BUTTON', 'Check candidate status');
+  for (const control of [back, check]) {
+    control.tabIndex = 0;
+    control.type = 'button';
+  }
+  check.attrs['aria-disabled'] = 'true';
+  const heading = el('H1', 'Rail support jobs'), title = el('H2', 'Retained candidates');
+  heading.attrs.tabindex = title.attrs.tabindex = '-1';
+  const status = el('P', 'Reading candidate status…');
+  status.attrs.role = 'status';
+  const content = el('DIV');
+  const steps = el('SECTION', '', title, back, status, check, content);
+  steps.className = 'recorded-candidate-steps';
+  const panel = el('SECTION', '', el('P', 'Support · ' + instant(prior.startedAt)), heading,
+    el('P', 'Completed search · 1 candidate. Processing applies to this entire run and may contact the listed sources.'),
+    el('DIV', '', steps));
+  const source = { hidden: true, nextElementSibling: panel, action: {}, contains(node) { return node === this.action; } };
+  const read = () => pendingPanel(source, panel, heading);
+  assert.equal(read().phase, 'pending');
+  assert.equal(read().status, status);
+  assert.equal(pendingPanel(source, panel, { ...heading }), null);
+  assert.equal(pendingPanel({ ...source, hidden: false }, panel, heading), null);
+  assert.equal(pendingPanel({ ...source, nextElementSibling: {} }, panel, heading), null);
+  status.textContent = 'Processing approved for this run.';
+  assert.equal(read(), null);
+  status.textContent = 'Reading candidate status…';
+  delete check.attrs['aria-disabled'];
+  assert.equal(read(), null);
+  check.attrs['aria-disabled'] = 'true';
+  content.children.push(el('BUTTON', 'Prepare application'));
+  assert.equal(read(), null);
+});
+
+test('one visible assessment binds the source, eligibility, matching disclosure and preparation control', () => {
+  const { assessment, expires } = visibleReviewFixtures();
+  const el = fixtureElement;
+  const p = text => el('P', text);
+  const details = el('DETAILS', '', el('SUMMARY', 'Comparison details'),
+    p('Posting text: “Weekly hours: [value]”'), p('Unit: hours · Range separator: “ to ”'));
+  details.open = false;
+  details.attrs['data-comparison'] = 'hours';
+  const criterion = el('LI', '', details);
+  criterion.firstChild = { textContent: 'Weekly hours · required · 20 hours' };
+  const matching = el('SECTION', '', el('H3', 'Matching criteria'), el('UL', '', criterion),
+    p('Unknown required evidence: keep for review.'), p('Requirements: Requirements. Obligation markers: must.'),
+    p('No confirmed contributions selected.'));
+  const prepare = el('BUTTON', 'Prepare application');
+  prepare.type = 'button';
+  prepare.tabIndex = 0;
+  prepare.attrs['aria-label'] = 'Prepare application · Rail assistant';
+  const item = el('LI', '', el('STRONG', 'Rail assistant'), p('https://boards.greenhouse.io/example/jobs/1'),
+    p('https://boards-api.greenhouse.io/v1/boards/example/jobs/1'), p('eligible'), p('eligible'), p('Rank 0'), prepare);
+  const content = el('DIV', '', el('H3', 'Assessment complete'),
+    p('Processing reads the listed sources and compares verified postings with the reviewed criteria.'),
+    p('Authorization expires ' + new Date(expires * 1000).toUTCString()), el('OL', '', item), matching);
+  assert.equal(assessment(content).prepare, prepare);
+  for (const line of [...item.children, criterion.firstChild, ...details.children, ...matching.children.slice(2)]) {
+    const text = line.textContent;
+    line.textContent += ' changed';
+    assert.equal(assessment(content), null);
+    line.textContent = text;
+  }
+  prepare.attrs['aria-disabled'] = 'true';
+  assert.equal(assessment(content), null);
+  delete prepare.attrs['aria-disabled'];
+  prepare.attrs['aria-label'] = 'Prepare application · Other';
+  assert.equal(assessment(content), null);
+  prepare.attrs['aria-label'] = 'Prepare application · Rail assistant';
+  content.children.push(el('BUTTON', 'Approve candidate processing'));
+  assert.equal(assessment(content), null);
+});
 
 test('original reply and unique atomic status stay on their exact decision and feedback owners', () => {
   const { originalReplyOwned } = visibleReviewFixtures();

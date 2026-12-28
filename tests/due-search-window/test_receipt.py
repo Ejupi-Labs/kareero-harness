@@ -12,7 +12,7 @@ from PIL import Image
 import frames
 import receipt
 from test_visit import ledger
-from test_window import geometry
+from test_window import geometry, measurement
 import visit
 import window
 
@@ -31,7 +31,7 @@ def observation(scope='original', appearance='light'):
         data = geometry(appearance=appearance, focus=focus)
         for label in receipt.required_context(name):
             if data[label] is None:
-                data[label] = deepcopy(data['heading'])
+                data[label] = measurement([1800, 1000, 13000, 2500], data[focus]['clip'], edge=False)
         rows.append({'name': name, 'focus': focus, 'measurements': deepcopy(data),
                      'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
     evidence = ledger(scope, appearance)
@@ -51,6 +51,51 @@ def write_case(folder, report, image):
 
 
 class ReceiptTests(unittest.TestCase):
+    def setUp(self):
+        revision, tree, pins = window.SUBJECTS['changed']
+        if not pins:
+            synthetic = {name: sha256(('inert-' + name).encode()).hexdigest() for name in
+                         ('index.html', 'assets/test.js', 'assets/test.css', 'assets/one.png',
+                          'assets/two.png', 'assets/three.png')}
+            identity = patch.dict(window.SUBJECTS, {'changed': (revision, tree, synthetic)})
+            identity.start()
+            self.addCleanup(identity.stop)
+
+    def test_candidate_frames_do_not_accept_replaced_measurements_or_clipped_actions(self):
+        for appearance in window.SIZES:
+            original, _ = observation('changed', appearance)
+            for name, key, defect in (
+                ('candidate-entry', 'entryScope', 'covered'), ('candidate-return', 'entryScope', 'clipped'),
+                ('candidate-pending', 'prepare', 'early'), ('candidate-selected', 'candidateCoverage', 'drift'),
+                ('candidate-selected', 'heading', 'scroll'), ('candidate-prepare', 'prepare', 'outline'),
+                ('candidate-prepare', 'candidateReason', 'covered'), ('candidate-prepare', 'candidateRank', 'clipped'),
+                ('candidate-reverse-check', 'candidateCheck', 'clipped'), ('candidate-back', 'candidateBack', 'covered'),
+                ('candidate-reverse-back', 'candidateSource', 'absent'), ('listing-return', 'savedListing', 'clipped'),
+                ('candidate-selected', 'candidateMatching', 'absent'), ('candidate-check', 'candidateApi', 'absent'),
+            ):
+                with self.subTest(appearance=appearance, name=name, key=key, defect=defect):
+                    report = deepcopy(original)
+                    frame = report['frames'][visit.SCOPES['changed'].index(name)]
+                    data = frame['measurements']
+                    if defect == 'covered':
+                        data[key]['paintedHits'][1] = data[key]['rectangleHits'][1] = data[key]['unobscured'] = False
+                    elif defect == 'early':
+                        data[key] = deepcopy(data['candidateCheck'])
+                    elif defect == 'absent':
+                        data[key] = None
+                    elif defect == 'drift':
+                        data[key]['box'][0] += 1
+                    elif defect == 'scroll':
+                        data['scroll'][-1] += 1
+                    elif defect == 'outline':
+                        data[key]['focusVisible'] = False
+                    else:
+                        data[key]['clip'][3] = data[key]['box'][3] - 1
+                    self.assertTrue(window.valid_geometry(data, appearance))
+                    frame['layout'] = window.layout(data, frame['focus'])
+                    with self.assertRaises(receipt.ReceiptError):
+                        receipt.checked_report(report, 'changed', appearance, 'changed')
+
     def test_context_must_exist_even_if_the_remaining_layout_matches(self):
         for scope in ('original', 'changed'):
             report, _ = observation(scope)

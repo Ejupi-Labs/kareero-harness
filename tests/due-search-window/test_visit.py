@@ -29,7 +29,8 @@ def ledger(scope, appearance='light'):
     send('Tab', 'previous', 8)
     if scope == 'changed':
         calls.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'],
-                      [activity, 'runs'], [activity, 'run_results'], [activity, 'after']])
+                      [activity, 'runs'], [activity, 'run_results'], [activity, 'run_results'],
+                      [service, 'status'], [service, 'recorded_candidates'], [activity, 'after']])
         send('Tab', 'due', 9)
         send('Return', 'heading', 10)
         send('Tab', 'reviewBack', 11)
@@ -42,6 +43,15 @@ def ledger(scope, appearance='light'):
         send('Tab', 'check', 26)
         send('primary' if appearance == 'doubled-dark' else 'Return', 'check', 26)
         send('Tab', 'listing', 27)
+        send('Tab', 'candidateEntry', 28)
+        send('Return', 'heading', 29)
+        send('Tab', 'candidateBack', 30)
+        send('Tab', 'candidateCheck', 31)
+        send('Tab', 'prepare', 32)
+        send('shift+Tab', 'candidateCheck', 31)
+        send('shift+Tab', 'candidateBack', 30)
+        send('Return', 'candidateEntry', 28)
+        send('shift+Tab', 'listing', 27)
         send('shift+Tab', 'check', 26)
         send('shift+Tab', 'run', 13)
         send('shift+Tab', 'requestLimits', 21)
@@ -50,7 +60,8 @@ def ledger(scope, appearance='light'):
         send('shift+Tab', 'reviewRefs', 12)
         send('shift+Tab', 'reviewBack', 11)
         send('Return', 'runs', 14)
-        ids = [6, 3, 9, 10, 12, 19, 20, 21, 13, 13, 13, 26, 26, 26, 27, 11, 14]
+        ids = [6, 3, 9, 10, 12, 19, 20, 21, 13, 13, 13, 26, 26, 26, 27,
+               28, 29, 29, 30, 31, 32, 31, 30, 28, 27, 11, 14]
     else:
         send('Tab', 'settings', 15)
         send('Tab', 'runs', 14)
@@ -83,6 +94,65 @@ def check(edges, key, before, after):
 
 
 class DueVisitTests(unittest.TestCase):
+    def test_candidate_handoff_only_releases_one_held_status_and_reverses_the_same_owners(self):
+        from unittest.mock import Mock
+        import window
+
+        def control(number, disabled=False):
+            return {'id': number, 'visible': True, 'disabled': disabled}
+
+        def focused(state, name):
+            return {**state, 'focus': name, 'focused': state['controls'][name]['id']}
+
+        for fault in ('none', 'premature', 'unqualified', 'lost-focus', 'aliased', 'replaced', 'lost-return'):
+            ui = Mock(appearance='light', require=window.require)
+            route = visit.Journey(ui, 'changed')
+            route.calls = route.plan[:8]
+            listing = focused({'controls': {'listing': control(27), 'candidateEntry': control(28)},
+                               'identity': [1, 2, 3, None], 'candidatePhase': 'none'}, 'listing')
+            entry = focused(listing, 'candidateEntry')
+            pending = focused({'route': 'candidates', 'candidatePhase': 'pending',
+                               'qualified': {'candidates': fault != 'unqualified'}, 'identity': [1, 4, 29, 5],
+                               'controls': {'heading': control(29), 'status': control(6),
+                                            'candidateBack': control(30), 'candidateCheck': control(31, True),
+                                            'prepare': control(32) if fault == 'premature' else None}}, 'heading')
+            if fault == 'aliased':
+                pending['controls']['candidateBack']['id'] = 27
+            if fault == 'lost-focus':
+                pending = focused(pending, 'candidateBack')
+            selected = {**pending, 'candidatePhase': 'eligible', 'controls': {
+                **pending['controls'], 'candidateCheck': control(41 if fault == 'replaced' else 31), 'prepare': control(32)}}
+            restored = deepcopy(entry)
+            if fault == 'lost-return':
+                restored['controls']['candidateEntry']['id'] = restored['focused'] = 42
+            moves = []
+            def send(key, before, *, expect, add=0):
+                moves.append((key, expect, add))
+                if add:
+                    route.calls = route.plan[:8 + add]
+                    return pending
+                return restored if key == 'Return' else focused(before, expect)
+
+            route.send, route.capture = send, Mock()
+            route.frozen, route.state, route.ready = Mock(), Mock(return_value=pending), Mock(return_value=selected)
+            ui.read.return_value = True
+            if fault == 'none':
+                self.assertEqual(route.candidate_review(listing), listing)
+                self.assertEqual([args[0] for args, _ in route.capture.call_args_list], list(visit.CANDIDATES))
+                self.assertEqual(moves, [('Tab', 'candidateEntry', 0), ('Return', 'heading', 3),
+                                         ('Tab', 'candidateBack', 0), ('Tab', 'candidateCheck', 0),
+                                         ('Tab', 'prepare', 0), ('shift+Tab', 'candidateCheck', 0),
+                                         ('shift+Tab', 'candidateBack', 0), ('Return', 'candidateEntry', 0),
+                                         ('shift+Tab', 'listing', 0)])
+            else:
+                with self.assertRaises(window.Refused):
+                    route.candidate_review(listing)
+            if fault in ('none', 'replaced', 'lost-return'):
+                ui.read.assert_called_once_with('window.dueVisit.releaseCandidate()')
+            else:
+                ui.read.assert_not_called()
+                self.assertEqual(len(moves), 2)
+
     def test_exact_transitions_and_each_called_route(self):
         for scope in ('changed', 'original'):
             proof = ledger(scope)

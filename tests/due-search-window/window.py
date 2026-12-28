@@ -32,12 +32,18 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
+           'snapshot-viewport-changed', 'unexpected', 'candidate-owner', 'candidate-result',
+           'candidate-focus', 'candidate-context', 'candidate-drift', *journey.REVERSE_REASONS)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
-    **{reason: ('return-controls', 'return-history') for reason in journey.REVERSE_REASONS},
+    'candidate-focus': tuple(journey.CANDIDATES), 'candidate-context': journey.FRAMES,
+    'candidate-drift': ('candidate-selected',),
+    'candidate-result': ('candidate-open', 'candidate-release'),
+    'candidate-owner': ('listing', 'candidate-open', 'candidate-release', 'candidate-selected', 'candidate-back',
+                        'candidate-check', 'candidate-reverse', 'candidate-close', 'listing-reverse'),
+    **{reason: journey.RETURN_PHASES for reason in journey.REVERSE_REASONS},
 }
 
 class Refused(Exception):
@@ -276,10 +282,12 @@ def valid_hits(hits):
     return type(hits) is list and len(hits) == 9 and all(type(hit) is bool for hit in hits)
 
 
+MEASURE_FIELDS = ('box', 'lines', 'clip', 'scroll', 'outline', 'focusVisible', 'unobscured',
+                  'rectangleHits', 'paintedHits')
+
+
 def valid_measure(value, max_lines=24):
-    return (type(value) is dict and value.keys() == {'box', 'lines', 'clip', 'scroll', 'outline',
-                                                     'focusVisible', 'unobscured',
-                                                     'rectangleHits', 'paintedHits'}
+    return (type(value) is dict and value.keys() == set(MEASURE_FIELDS)
             and valid_box(value['box']) and valid_box(value['clip'], empty=True) and type(value['lines']) is list
             and 1 <= len(value['lines']) <= max_lines and all(valid_box(line) for line in value['lines'])
             and type(value['scroll']) is list and len(value['scroll']) <= 12
@@ -294,17 +302,23 @@ def valid_measure(value, max_lines=24):
             and value['unobscured'] is all(value['paintedHits']))
 
 
+CANDIDATE_CONTROLS = ('candidateEntry', 'candidateBack', 'candidateCheck', 'prepare')
+CANDIDATE_DETAILS = ('candidateOutcome', 'candidateName', 'candidateSource', 'candidateApi',
+                     'candidateStage', 'candidateReason', 'candidateRank', 'candidateMatching')
+CANDIDATE_CONTEXT = ('entryScope', 'candidateGoal', 'candidateCoverage', *CANDIDATE_DETAILS)
 MEASUREMENTS = ('activity', 'heading', 'status', 'cardTitle', 'activityBack', 'refresh', 'firstPage',
                 'previous', 'next', 'due', 'settings', 'runs', 'cardRefs', 'reviewBack', 'reviewRefs',
                 'authorization', 'destination', 'requestLimits', 'run', 'historyBack', 'historyRefs',
                 'historyUnconfirmed', 'historyAll', 'historyRefresh', 'historyRun', 'cardQuery',
-                'reviewQuery', 'disclosure', 'limits', 'historyTitle', 'runOutcome', 'check', 'listing', 'localNote', 'savedListing')
+                'reviewQuery', 'disclosure', 'limits', 'historyTitle', 'runOutcome', 'check', 'listing', 'localNote', 'savedListing',
+                *CANDIDATE_CONTROLS, *CANDIDATE_CONTEXT)
 CONTEXT = ('heading', 'cardQuery', 'reviewQuery', 'disclosure', 'limits', 'status', 'historyTitle',
-           'authorization', 'destination', 'requestLimits', 'runOutcome', 'localNote', 'savedListing')
+           'authorization', 'destination', 'requestLimits', 'runOutcome', 'localNote', 'savedListing', *CANDIDATE_CONTEXT)
 BUTTONS = {'activity', 'activityBack', 'refresh', 'firstPage', 'previous', 'next', 'due', 'settings',
-           'runs', 'reviewBack', 'run', 'check', 'historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh'}
+           'runs', 'reviewBack', 'run', 'check', 'historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh',
+           *CANDIDATE_CONTROLS}
 FOCUS = {'heading', 'next', 'due', 'runs', 'reviewRefs', 'run', 'historyRefs', 'reviewBack', 'historyBack',
-         'authorization', 'destination', 'requestLimits', 'historyRun', 'check', 'listing'}
+         'authorization', 'destination', 'requestLimits', 'historyRun', 'check', 'listing', *CANDIDATE_CONTROLS}
 
 
 def valid_appearance(value, appearance):
@@ -355,7 +369,11 @@ def layout(value, focus):
               'authorization': ('destination',), 'destination': ('authorization', 'requestLimits'),
               'requestLimits': ('destination', 'disclosure'), 'historyRun': ('runOutcome',),
               'reviewRefs': ('reviewQuery',), 'historyRefs': ('historyTitle',),
-              'check': ('localNote',), 'listing': ('savedListing',)}
+              'check': ('localNote',), 'listing': ('savedListing',), 'candidateEntry': ('entryScope',),
+              'candidateBack': ('status',), 'candidateCheck': ('status', 'candidateOutcome'),
+              'prepare': ('candidateRank', 'candidateReason')}
+    if focus == 'heading' and value['candidateGoal'] is not None:
+        nearby['heading'] = ('candidateGoal', 'candidateCoverage')
     def separated(item):
         x1, y1, x2, y2 = item['box']
         return ring[2] <= x1 or x2 <= ring[0] or ring[3] <= y1 or y2 <= ring[1]
@@ -372,6 +390,41 @@ def layout(value, focus):
         if value[name] is not None:
             result[name + 'Whole'] = whole(value[name])
     return result
+
+
+def candidate_context(name):
+    if name in ('checked', 'listing', 'candidate-entry', 'candidate-return', 'listing-return', 'back'):
+        return ('entryScope', 'candidateEntry')
+    if name not in journey.CANDIDATES:
+        return ()
+    common = ('candidateGoal', 'candidateCoverage', 'candidateBack', 'candidateCheck')
+    return common if name == 'candidate-pending' else (*common, *CANDIDATE_DETAILS, 'prepare')
+
+
+def candidate_evidence(name, data, flags, pending=None):
+    # Text can extend beyond one viewport. Measure every group on the same
+    # route, and require complete local context at the relevant focused stop.
+    present = {key for key in (*CANDIDATE_CONTROLS, *CANDIDATE_CONTEXT) if data[key] is not None}
+    if present != set(candidate_context(name)):
+        return 'candidate-context'
+    if name not in journey.CANDIDATES:
+        return None
+    if not all(flags[field] for field in ('actionWhole', 'focusOutline', 'clearSeparation', 'noHorizontalOverflow')):
+        return 'candidate-focus'
+    context = {
+        'candidate-entry': ('entryScope',), 'candidate-return': ('entryScope',),
+        'candidate-pending': ('candidateGoal',), 'candidate-selected': ('candidateGoal',),
+        'candidate-prepare': ('candidateReason', 'candidateRank'), 'listing-return': ('savedListing',),
+    }
+    if any(not flags.get(key + 'Whole') or not data[key]['unobscured'] for key in context.get(name, ())):
+        return 'candidate-context'
+    if name == 'candidate-selected':
+        if pending is None or data['scroll'][-2:] != pending['scroll'][-2:]:
+            return 'candidate-drift'
+        for key in ('heading', 'candidateGoal', 'candidateCoverage', 'candidateBack'):
+            if any(data[key][prop] != pending[key][prop] for prop in ('box', 'lines', 'clip')):
+                return 'candidate-drift'
+    return None
 
 
 class Window:
@@ -645,8 +698,8 @@ class Window:
     def key(self, key, checkpoint, reverse_edge):
         require(key in journey.KEYS and self.keys < MAX_INPUT, 'input')
         if key == 'shift+Tab':
-            require((self.scope, self.step) in {('changed', 'return-controls'), ('changed', 'return-history'),
-                                                ('original', 'return-history')}, 'input')
+            require(self.scope == 'changed' and self.step in journey.RETURN_PHASES or
+                    self.scope == 'original' and self.step == 'return-history', 'input')
         # Explicit edges keep Shift pressed across the physical reverse Tab.
         sequence = (('keydown', 'Shift_L'), ('keydown', 'Tab'),
                     ('keyup', 'Tab'), ('keyup', 'Shift_L'))
@@ -712,6 +765,30 @@ class Window:
         self.settings()
         return valid_appearance(self.read('window.dueVisit?.geometry()'), self.appearance)
 
+    def paint_geometry(self):
+        # Send repeated property names once through the same bounded JS channel.
+        # Retain every measurement, every null and the full outer key check.
+        sample = self.read("""(() => {
+          const serial = window.dueVisit.paint(), data = window.dueVisit.geometry();
+          const fields = """ + json.dumps(MEASURE_FIELDS) + """;
+          for (const [key, row] of Object.entries(data)) {
+            if (['viewport', 'scroll', 'font', 'dark', 'timeZone'].includes(key) || row === null) continue;
+            if (typeof row !== 'object' || Array.isArray(row) || Reflect.ownKeys(row).length !== fields.length ||
+                !fields.every(field => Object.hasOwn(row, field))) return null;
+            data[key] = fields.map(field => row[field]);
+          }
+          return [serial, data];
+        })()""")
+        require(type(sample) is list and len(sample) == 2 and valid_appearance(sample[1], self.appearance), 'geometry')
+        data = sample[1]
+        for key in MEASUREMENTS:
+            row = data[key]
+            if row is not None:
+                require(type(row) is list and len(row) == len(MEASURE_FIELDS), 'geometry')
+                data[key] = dict(zip(MEASURE_FIELDS, row, strict=True))
+        require(valid_geometry(data, self.appearance), 'geometry')
+        return sample
+
     def frame(self, name, focus, observe):
         from frames import clean, MAX_FILE
         require(len(self.frames) < len(self.frame_names) and name == self.frame_names[len(self.frames)], 'export')
@@ -756,7 +833,11 @@ class Window:
             raise Refused('snapshot-image') from None
         self.owner()
         self.output.put(name + '.png', data)
-        self.frames.append({'name': name, 'focus': focus, 'measurements': before, 'layout': layout(before, focus),
+        flags = layout(before, focus)
+        pending = self.frames[-1]['measurements'] if name == 'candidate-selected' else None
+        problem = candidate_evidence(name, before, flags, pending)
+        require(problem is None, problem or 'candidate-context')
+        self.frames.append({'name': name, 'focus': focus, 'measurements': before, 'layout': flags,
                             'sha256': sha256(data).hexdigest()})
 
 

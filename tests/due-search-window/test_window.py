@@ -33,6 +33,36 @@ def geometry(appearance='light', focus='heading'):
 
 
 class DueWindowTests(unittest.TestCase):
+    def test_lossless_geometry_uses_the_same_closed_measurement_fields(self):
+        viewer = object.__new__(window.Window)
+        viewer.appearance = 'doubled-dark'
+        data = geometry(viewer.appearance, 'prepare')
+        data['candidateMatching'] = measurement([1800, 1000, 13000, 2500], data['prepare']['clip'])
+        packed = {**data, **{k: [data[k][field] for field in window.MEASURE_FIELDS]
+                            for k in window.MEASUREMENTS if data[k] is not None}}
+        viewer.read = Mock(return_value=[12, packed.copy()])
+        self.assertEqual(viewer.paint_geometry(), [12, data])
+        for bad in (None, {**packed, 'other': None}, {**packed, 'prepare': packed['prepare'][:-1]},
+                    {**packed, 'prepare': packed['prepare'] + [False]},
+                    {**packed, 'prepare': [False, *packed['prepare'][1:]]}):
+            viewer.read = Mock(return_value=[12, bad])
+            with self.assertRaises(window.Refused):
+                viewer.paint_geometry()
+
+    def test_only_the_changed_subject_can_return_through_candidate_controls(self):
+        for step in ('candidate-reverse', 'listing-reverse'):
+            viewer = object.__new__(window.Window)
+            viewer.step, viewer.scope, viewer.keys = step, 'original', 0
+            viewer.deadline = time.monotonic() + 42
+            viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+            with self.assertRaises(window.Refused):
+                viewer.key('shift+Tab', Mock(), Mock())
+            viewer.xdo.assert_not_called()
+            viewer.scope = 'changed'
+            check = Mock()
+            viewer.key('shift+Tab', Mock(), check)
+            self.assertEqual(check.call_args_list, [call(1), call(2), call(3), call(4)])
+
     def test_owned_reverse_uses_physical_shift_and_tab_release_order(self):
         viewer = object.__new__(window.Window)
         viewer.scope, viewer.step = 'changed', 'return-controls'

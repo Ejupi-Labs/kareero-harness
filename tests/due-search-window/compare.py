@@ -21,7 +21,7 @@ BRANCH = 'inspect-the-final-search-decision-and-its-recorded-run'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('original', 'changed')
 REVISIONS = {'original': 'd68e0ef409236259a6db36eeaf871ccb3e2b154c',
-             'changed': '79399e70f365e2c7750dcf0bb4ebdf62cb692043'}
+             'changed': '3f7ce77925d7d79f1c9c8a55b2e82b75b4bc870e'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -50,12 +50,14 @@ def git(folder, *args):
 def identity():
     head = os.environ.get('GITHUB_SHA', '')
     require(os.environ.get('GITHUB_REPOSITORY') == 'Ejupi-Labs/kareero-harness'
+            and os.environ.get('GITHUB_REPOSITORY_OWNER') == 'Ejupi-Labs'
             and os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
             and os.environ.get('GITHUB_REF') == 'refs/heads/' + BRANCH
             and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
             and os.environ.get('GITHUB_WORKFLOW_REF') ==
             'Ejupi-Labs/kareero-harness/.github/workflows/check.yml@refs/heads/' + BRANCH
-            and os.environ.get('GITHUB_WORKFLOW_SHA') == head == os.environ.get('DUE_VERIFIER_REVISION')
+            and os.environ.get('GITHUB_WORKFLOW_SHA') == os.environ.get('DUE_VERIFIER_WORKFLOW') == head
+            and head == os.environ.get('DUE_VERIFIER_REVISION')
             and re.fullmatch('[a-f0-9]{40}', head) and head == git(REPO, 'rev-parse', 'HEAD')
             and git(REPO, 'status', '--porcelain', '--ignored') == '')
     require(set(SUBJECTS) == set(REVISIONS) and
@@ -69,6 +71,7 @@ def identity():
             == SUBJECTS['original'][0])
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/review-the-due-search-from-campaign-activity')
             == SUBJECTS['changed'][0])
+    require(git(REPO, 'rev-parse', 'refs/remotes/origin/' + BRANCH) == head)
     return head
 
 
@@ -87,7 +90,56 @@ def check_app(directory, inventory):
         checked_file(directory / name, digest)
 
 
-def build(root, product):
+def validate_manifest(items):
+    require(type(items) is dict and len(items) == 6 and 'index.html' in items)
+    require(all(type(key) is str and type(digest) is str and re.fullmatch('[a-f0-9]{64}', digest)
+                for key, digest in items.items()))
+    patterns = [r'index-[a-zA-Z0-9_-]{8}\.js', r'index-[a-zA-Z0-9_-]{8}\.css',
+                r'kareero-mark-[a-zA-Z0-9_-]{8}\.png', r'vortex-[a-zA-Z0-9_-]{8}\.png',
+                r'vortex-static-[a-zA-Z0-9_-]{8}\.png']
+    for pattern in patterns:
+        require(sum(bool(re.fullmatch('assets/' + pattern, key)) for key in items) == 1)
+
+
+def pinned():
+    for _, _, inventory in SUBJECTS.values():
+        validate_manifest(inventory)
+    require(SUBJECTS['original'][2] != SUBJECTS['changed'][2])
+
+
+def discover(directory):
+    require(stat.S_ISDIR(directory.lstat().st_mode) and stat.S_ISDIR((directory / 'assets').lstat().st_mode))
+    files = ['index.html'] + ['assets/' + f.name for f in (directory / 'assets').iterdir()]
+    names = dict.fromkeys(files, '0' * 64)
+    validate_manifest(names)
+    for name in names:
+        file = directory / name
+        info = file.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 16 * 1024 * 1024)
+        names[name] = sha256(file.read_bytes()).hexdigest()
+    check_app(directory, names)
+    return names
+
+
+def identify(product, replica, revision):
+    require(os.environ.get('DUE_MODE') == 'inventory' and os.environ.get('GITHUB_JOB') == 'due-search-inventory')
+    require(product in SUBJECTS and replica in ('first', 'second'))
+    run = os.environ.get('GITHUB_RUN_ID', '')
+    require(re.fullmatch('[1-9][0-9]{0,20}', run))
+    with tempfile.TemporaryDirectory() as work:
+        inventory = build(Path(work), product, discovery=True)
+    validate_manifest(inventory)
+    if product == 'original':
+        require(inventory == SUBJECTS['original'][2])
+    require(identity() == revision)
+    report = {'schema': 'due-search-inventory-v1', 'subject': SUBJECTS[product][0], 'tree': SUBJECTS[product][1],
+              'product': product, 'replica': replica, 'run': run, 'attempt': 1, 'job': os.environ['GITHUB_JOB'],
+              'workflow': os.environ['GITHUB_WORKFLOW_REF'], 'workflowSha': revision, 'verifier': revision,
+              'node': '24.18.1', 'lock': LOCK, 'inventory': inventory}
+    publish(REPO / 'checked-inventory', {'report.json': (json.dumps(report, sort_keys=True) + chr(10)).encode('ascii')})
+
+
+def build(root, product, *, discovery=False):
     revision, tree, inventory = SUBJECTS[product]
     subject = root / 'subject'
     git(REPO, 'worktree', 'add', '--detach', '--quiet', str(subject), revision)
@@ -95,10 +147,13 @@ def build(root, product):
         require(git(subject, 'log', '-1', '--format=%H %T') == revision + ' ' + tree)
         require(not git(subject, 'status', '--porcelain', '--ignored'))
         checked_file(subject / 'package-lock.json', LOCK)
-        command(('npm', 'ci', '--no-fund', '--no-audit'), subject, 180)
+        require(command(('node', '--version'), subject, 10, True).strip() == b'v24.18.1')
+        command(('npm', 'ci', '--cache', str(root / 'empty-cache'), '--no-fund', '--no-audit'), subject, 180)
         command(('npm', 'run', 'build'), subject, 120)
         require(not git(subject, 'status', '--porcelain'))
         checked_file(subject / 'package-lock.json', LOCK)
+        if discovery:
+            return discover(subject / 'dist')
         check_app(subject / 'dist', inventory)
         (subject / 'dist').rename(root / 'renderer')
     finally:
@@ -178,10 +233,18 @@ def main(args):
     try:
         revision = identity()
         if args == ['check']:
-            print('Pinned input identities verified')
+            require(os.environ.get('DUE_MODE') in ('inventory', 'visit'))
+            if os.environ['DUE_MODE'] == 'visit':
+                pinned()
+            print('Source identities verified')
             return 0
+        if len(args) == 3 and args[0] == 'inventory':
+            identify(args[1], args[2], revision)
+            return 0
+        require(os.environ.get('DUE_MODE') == 'visit' and os.environ.get('GITHUB_JOB') == 'due-search-window')
         require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES
                 and args[2] in SCOPES and args[2] == args[0] and args[2] in visit.SCOPES)
+        pinned()
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
         stage = 'renderer'

@@ -11,17 +11,24 @@ import time
 COMMON = {'first-page': 'next', 'second-page': 'heading'}
 HISTORY = {'history': 'heading', 'history-owner': 'historyRefs',
            'history-back': 'historyBack', 'history-run': 'historyRun', 'resumed': 'runs'}
+CANDIDATES = {'candidate-entry': 'candidateEntry', 'candidate-pending': 'heading',
+              'candidate-selected': 'heading', 'candidate-back': 'candidateBack',
+              'candidate-check': 'candidateCheck', 'candidate-prepare': 'prepare',
+              'candidate-reverse-check': 'candidateCheck', 'candidate-reverse-back': 'candidateBack',
+              'candidate-return': 'candidateEntry', 'listing-return': 'listing'}
+RETURN_PHASES = ('candidate-reverse', 'listing-reverse', 'return-controls', 'return-history')
 REVIEW = {'campaign': 'due', 'review': 'heading', 'terms': 'reviewRefs',
           'authorization': 'authorization', 'destination': 'destination', 'request-limits': 'requestLimits',
           'decision': 'run', 'pending': 'run', 'settled': 'run',
           'check-action': 'check', 'checking': 'check', 'checked': 'check', 'listing': 'listing',
-          'back': 'reviewBack', 'returned': 'runs'}
+          **CANDIDATES, 'back': 'reviewBack', 'returned': 'runs'}
 FOCUS = {'original': {**COMMON, 'campaign': 'runs', **HISTORY},
          'changed': {**COMMON, **REVIEW, **HISTORY}}
 SCOPES = {key: tuple(value) for key, value in FOCUS.items()}
 FRAMES = SCOPES['changed']
 PHASES = ('today', 'open-activity', 'advance', 'inspect', 'submit', 'reply',
-          'local-read', 'read-answer', 'return-controls', 'return-activity', 'records', 'return-history', *FRAMES)
+          'local-read', 'read-answer', 'candidate-open', 'candidate-release', 'candidate-close',
+          *RETURN_PHASES, 'return-activity', 'records', *FRAMES)
 KEYS = ('Tab', 'Return', 'shift+Tab')
 REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
 REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
@@ -51,7 +58,8 @@ def expected_calls(scope):
     route = [['get_today', None], [activity, 'first'], [activity, 'after']]
     if scope == 'changed':
         route.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'],
-                      [activity, 'runs'], [activity, 'run_results'], [activity, 'after']])
+                      [activity, 'runs'], [activity, 'run_results'], [activity, 'run_results'],
+                      [service, 'status'], [service, 'recorded_candidates'], [activity, 'after']])
     return route + [[activity, 'runs'], [activity, 'after']]
 
 
@@ -67,7 +75,11 @@ def movements(scope, appearance='light'):
         moves += [('Tab', 'due'), ('Return', 'reviewTitle'), *forward('reviewBack', 'reviewRefs', 'authorization', 'destination', 'requestLimits', 'run'),
                   ('Return', 'run'), ('Tab', 'check'),
                   ('primary' if appearance == 'doubled-dark' else 'Return', 'check'),
-                  ('Tab', 'listing'), ('shift+Tab', 'check'), ('shift+Tab', 'run'),
+                  *forward('listing', 'candidateEntry'), ('Return', 'candidateTitle'),
+                  *forward('candidateBack', 'candidateCheck', 'prepare'),
+                  ('shift+Tab', 'candidateCheck'), ('shift+Tab', 'candidateBack'),
+                  ('Return', 'candidateEntry'), ('shift+Tab', 'listing'),
+                  ('shift+Tab', 'check'), ('shift+Tab', 'run'),
                   ('shift+Tab', 'requestLimits'), ('shift+Tab', 'destination'),
                   ('shift+Tab', 'authorization'), ('shift+Tab', 'reviewRefs'), ('shift+Tab', 'reviewBack'),
                   ('Return', 'runs')]
@@ -80,7 +92,7 @@ def movements(scope, appearance='light'):
 
 
 def role(label):
-    return 'heading' if label in ('activityTitle', 'reviewTitle', 'historyTitle') else label
+    return 'heading' if label in ('activityTitle', 'reviewTitle', 'candidateTitle', 'historyTitle') else label
 
 
 def valid_ledger(ledger, scope, appearance='light'):
@@ -117,7 +129,8 @@ def valid_ledger(ledger, scope, appearance='light'):
         last = row[3:]
     if len(set(owners.values())) != len(owners) or initial.intersection(owners.values()):
         return False
-    headings = {'second-page': 'activityTitle', 'history': 'historyTitle', 'review': 'reviewTitle'}
+    headings = {'second-page': 'activityTitle', 'history': 'historyTitle', 'review': 'reviewTitle',
+                'candidate-pending': 'candidateTitle', 'candidate-selected': 'candidateTitle'}
     return focus_ids == [owners[headings.get(name, target)] for name, target in FOCUS[scope].items()]
 
 
@@ -376,14 +389,18 @@ class Journey:
         if key == 'Return':
             self.ui.require(self.target(before, first[0]), 'target')
         if reverse:
-            review_edges = {'listing': 'check', 'check': 'run', 'run': 'requestLimits', 'requestLimits': 'destination',
+            review_edges = {'candidateEntry': 'listing', 'listing': 'check', 'check': 'run', 'run': 'requestLimits', 'requestLimits': 'destination',
                             'destination': 'authorization', 'authorization': 'reviewRefs', 'reviewRefs': 'reviewBack'}
             history_edges = {'historyRun': 'historyRefresh', 'historyRefresh': 'historyAll',
                              'historyAll': 'historyUnconfirmed', 'historyUnconfirmed': 'historyBack'}
             review = before.get('route') == 'review' and self.scope == 'changed' and before.get('progress') == (
                 'unconfirmed' if self.appearance == 'doubled-dark' else 'completed') and before.get('qualified', {}).get('review') is True
             history = before.get('route') == 'history' and before.get('qualified', {}).get('history') is True
+            candidates = self.scope == 'changed' and before.get('route') == 'candidates' and (
+                before.get('candidatePhase') == 'eligible' and before.get('qualified', {}).get('candidates') is True)
             allowed = review_edges if review else history_edges if history else {}
+            if candidates:
+                allowed = {'prepare': 'candidateCheck', 'candidateCheck': 'candidateBack'}
             destination = before['controls'].get(expect)
             self.ui.require(first[0] in allowed and expect == allowed[first[0]] and destination
                             and destination['visible'] and destination['disabled'] is (expect == 'run') and integer(destination['id'])
@@ -405,6 +422,8 @@ class Journey:
             self.ui.require((state['focus'], state['focused']) == owner and state['controls'] == before['controls']
                             and state['identity'] == before['identity'] and state['route'] == before['route']
                             and state['progress'] == before['progress'] and state['qualified'] == before['qualified']
+                            and state.get('candidatePhase') == before.get('candidatePhase')
+                            and state.get('checkProgress') == before.get('checkProgress')
                             and state.get('historyOutcome') == before.get('historyOutcome'), f'reverse-owner-{position}')
             ledger = self.trace(reverse=True, position=position)
             self.ui.require(ledger['calls'] == self.calls, f'reverse-changed-call-{position}')
@@ -483,7 +502,7 @@ class Journey:
         def snapshot(*, after_capture=False):
             self.ui.require(self.state() == state, 'content')
             self.frozen()
-            return self.ui.read('[window.dueVisit.paint(), window.dueVisit.geometry()]')
+            return self.ui.paint_geometry()
         self.ui.frame(name, focus, snapshot)
         self.focus_ids.append(state['focused'])
 
@@ -538,14 +557,77 @@ class Journey:
         checked = self.ready(lambda value: value.get('checkProgress') == 'checked', 'content')
         self.reviewed(checked, original)
         listing = checked['controls']['listing']
+        entry = checked['controls']['candidateEntry']
         self.ui.require(checked['identity'] == state['identity'] and listing and listing['visible']
-                        and not listing['disabled'] and checked['controls'] == {**state['controls'], 'listing': listing},
+                        and entry and entry['visible'] and not entry['disabled'] and state['controls']['candidateEntry'] is None
+                        and not listing['disabled'] and checked['controls'] == {
+                            **state['controls'], 'listing': listing, 'candidateEntry': entry},
                         'content')
         self.capture('checked', checked)
         state = self.forward(checked, 'listing')
         self.capture('listing', state)
         self.reverse_ids.update({name: state['controls'][name]['id'] for name in ('check', 'listing')})
-        return state
+        return self.candidate_review(state)
+
+    def candidate_review(self, listing):
+        entry = self.forward(listing, 'candidateEntry')
+        self.ui.require(entry == {**listing, 'focus': 'candidateEntry', 'focused': entry['focused']}
+                        and entry['candidatePhase'] == 'none' and len(self.calls) == 8, 'candidate-owner')
+        self.capture('candidate-entry', entry)
+        self.ui.phase('candidate-open')
+        pending = self.send('Return', entry, expect='heading', add=3)
+        self.candidate_state(pending, entry, 'pending')
+        self.capture('candidate-pending', pending)
+        self.ui.phase('candidate-release')
+        self.ui.owner()
+        self.frozen()
+        self.ui.require(self.state() == pending and self.ui.read('window.dueVisit.releaseCandidate()') is True,
+                        'release')
+        selected = self.ready(lambda value: value.get('candidatePhase') == 'eligible', 'candidate-result')
+        self.candidate_state(selected, entry, 'eligible')
+        controls = pending['controls']
+        self.ui.require(selected['identity'] == pending['identity'] and selected['focused'] == pending['focused']
+                        and selected['controls'] == {**controls, 'prepare': selected['controls']['prepare'],
+                            'candidateCheck': {**controls['candidateCheck'], 'disabled': False}}, 'candidate-owner')
+        self.capture('candidate-selected', selected)
+        state = selected
+        self.reverse_ids['candidateEntry'] = entry['focused']
+        for label, role in (('back', 'candidateBack'), ('check', 'candidateCheck'), ('prepare', 'prepare')):
+            state = self.forward(state, role)
+            self.ui.require(state == {**selected, 'focus': role, 'focused': state['focused']}, 'candidate-owner')
+            self.reverse_ids[role] = state['focused']
+            self.capture('candidate-' + label, state)
+        for label, role in (('check', 'candidateCheck'), ('back', 'candidateBack')):
+            self.ui.phase('candidate-reverse')
+            state = self.send('shift+Tab', state, expect=role)
+            self.ui.require(state == {**selected, 'focus': role, 'focused': self.reverse_ids[role]}, 'candidate-owner')
+            self.capture('candidate-reverse-' + label, state)
+        self.ui.phase('candidate-close')
+        returned = self.send('Return', state, expect='candidateEntry')
+        self.ui.require(returned == entry, 'candidate-owner')
+        self.capture('candidate-return', returned)
+        self.ui.phase('listing-reverse')
+        restored = self.send('shift+Tab', returned, expect='listing')
+        self.ui.require(restored == listing, 'candidate-owner')
+        self.capture('listing-return', restored)
+        return restored
+
+    def candidate_state(self, state, entry, phase):
+        controls = state['controls']
+        names = {'heading', 'status', 'candidateBack', 'candidateCheck'}
+        if phase == 'eligible':
+            names.add('prepare')
+        identity = state['identity']
+        self.ui.require(state['route'] == 'candidates' and state['candidatePhase'] == phase
+                        and state['qualified']['candidates'] is True and self.target(state, 'heading')
+                        and len(self.calls) == 11 and {k for k, v in controls.items() if v is not None} == names
+                        and all(controls[k]['visible'] is True and controls[k]['disabled'] is
+                                (k == 'candidateCheck' and phase == 'pending') for k in names), 'candidate-result')
+        old = {item['id'] for item in entry['controls'].values() if item} | set(entry['identity'])
+        fresh = identity[1:] + [controls[k]['id'] for k in names - {'heading'}]
+        self.ui.require(len(identity) == 4 and identity[0] == entry['identity'][0] and identity[2] == state['focused']
+                        and all(integer(item) for item in fresh) and len(set(fresh)) == len(fresh)
+                        and old.isdisjoint(fresh), 'candidate-owner')
 
     def review(self, state):
         self.ui.phase('inspect')

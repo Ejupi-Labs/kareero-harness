@@ -56,13 +56,15 @@ class ComparisonTests(unittest.TestCase):
 
     def test_identity_rejects_wrong_event_head_tree_ancestry_or_branch(self):
         head = 'a' * 40
-        environment = {'GITHUB_SHA': head, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
+        environment = {'GITHUB_REPOSITORY_OWNER': 'Ejupi-Labs', 'DUE_VERIFIER_WORKFLOW': head,
+                       'GITHUB_SHA': head, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
                        'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/' + compare.BRANCH,
                        'GITHUB_RUN_ATTEMPT': '1', 'DUE_VERIFIER_REVISION': head,
                        'GITHUB_WORKFLOW_SHA': head, 'GITHUB_WORKFLOW_REF':
                        'Ejupi-Labs/kareero-harness/.github/workflows/check.yml@refs/heads/' + compare.BRANCH}
         orig, changed = compare.SUBJECTS['original'], compare.SUBJECTS['changed']
         def git(_folder, *args):
+            if args == ('rev-parse', 'refs/remotes/origin/' + compare.BRANCH): return head
             if args == ('rev-parse', 'HEAD'): return head
             if args == ('status', '--porcelain', '--ignored'): return ''
             if args == ('rev-parse', orig[0] + '^{tree}'): return orig[1]
@@ -76,6 +78,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(compare.identity(), head)
             for field, value in (('GITHUB_SHA', 'b' * 40), ('GITHUB_REF', 'refs/heads/main'),
                                  ('GITHUB_WORKFLOW_SHA', 'e' * 40), ('DUE_VERIFIER_REVISION', 'f' * 40),
+                                 ('GITHUB_REPOSITORY_OWNER', 'elsewhere'), ('DUE_VERIFIER_WORKFLOW', 'd' * 40),
                                  ('GITHUB_WORKFLOW_REF', 'other'),
                                  ('GITHUB_RUN_ATTEMPT', '2'), ('GITHUB_EVENT_NAME', 'push')):
                 with self.subTest(field=field), patch.dict(compare.os.environ, {field: value}), self.assertRaises(compare.Stopped):
@@ -115,11 +118,70 @@ class ComparisonTests(unittest.TestCase):
                 compare.run_private(Path(temporary), Path('/synthetic'), ('original', 'light', 'original'))
             read.assert_not_called()
 
+    def test_inventory_may_build_only_on_its_own_job_and_never_opens_a_display(self):
+        rev = 'a' * 40
+        inputs = compare.SUBJECTS['original'][2]
+        for product, replica in combinations(compare.SUBJECTS, ('first', 'second')):
+            with (self.subTest(product=product, replica=replica), tempfile.TemporaryDirectory() as work,
+                  patch.object(compare, 'REPO', Path(work)), patch.object(compare, 'identity', return_value=rev),
+                  patch.object(compare, 'build', return_value=inputs) as build,
+                  patch.object(compare, 'run_private') as display,
+                  patch.dict(compare.os.environ, DUE_MODE='inventory', GITHUB_JOB='due-search-inventory',
+                             GITHUB_RUN_ID='12', GITHUB_WORKFLOW_REF='fixture')):
+                self.assertEqual(compare.main(['inventory', product, replica]), 0)
+                build.assert_called_once()
+                self.assertEqual(build.call_args.kwargs, {'discovery': True})
+                display.assert_not_called()
+                path = Path(work) / 'checked-inventory'
+                self.assertEqual([entry.name for entry in path.iterdir()], ['report.json'])
+                report = json.loads((path / 'report.json').read_bytes())
+                self.assertEqual((report['verifier'], report['subject'], report['tree'], report['replica']),
+                                 (rev, *compare.SUBJECTS[product][:2], replica))
+                self.assertEqual(report['inventory'], inputs)
+
+    def test_no_visit_without_two_distinct_pins_and_the_specific_job(self):
+        revision, tree, _ = compare.SUBJECTS['changed']
+        original = compare.SUBJECTS['original'][2]
+        for items in ({}, original, dict(original, extra='f' * 64), {**original, 'index.html': 'invalid'}):
+            with (self.subTest(size=len(items)), patch.object(compare, 'identity', return_value='b' * 40),
+                  patch.dict(compare.SUBJECTS, changed=(revision, tree, items)),
+                  patch.dict(compare.os.environ, DUE_MODE='visit', GITHUB_JOB='due-search-window'),
+                  patch.object(compare, 'build') as build, patch('builtins.print')):
+                self.assertEqual(compare.main(['original', 'light', 'original']), 1)
+                build.assert_not_called()
+        for mode, job, args in (
+            ('inventory', 'due-search-window', ['original', 'light', 'original']),
+            ('visit', 'due-search-inventory', ['changed', 'light', 'changed']),
+            ('visit', 'due-search-window', ['inventory', 'original', 'first']),
+            ('inventory', 'due-search-inventory', ['inventory', 'original', 'third']),
+            ('inventory', 'due-search-inventory', ['inventory', 'unknown', 'first']),
+        ):
+            with (self.subTest(args=args), patch.object(compare, 'identity', return_value='b' * 40),
+                  patch.object(compare, 'pinned'), patch.dict(compare.os.environ, DUE_MODE=mode, GITHUB_JOB=job),
+                  patch.object(compare, 'build') as build, patch('builtins.print')):
+                self.assertEqual(compare.main(args), 1)
+                build.assert_not_called()
+
+    def test_only_the_four_reviewed_visits_reach_a_pinned_build(self):
+        revision, tree, _ = compare.SUBJECTS['changed']
+        files = {**compare.SUBJECTS['original'][2], 'index.html': 'f' * 64}
+        for product, appearance, scope in combinations(compare.SUBJECTS, compare.APPEARANCES, compare.SCOPES):
+            with (self.subTest(product=product, scope=scope), tempfile.TemporaryDirectory() as work,
+                  patch.object(compare, 'REPO', Path(work)), patch.object(compare, 'identity', return_value='a' * 40),
+                  patch.dict(compare.SUBJECTS, changed=(revision, tree, files)),
+                  patch.object(compare, 'build', side_effect=compare.Stopped('fixture')) as build,
+                  patch.dict(compare.os.environ, DUE_MODE='visit', GITHUB_JOB='due-search-window'),
+                  patch('builtins.print')):
+                self.assertEqual(compare.main([product, appearance, scope]), 1)
+                self.assertEqual(build.call_count, int(product == scope))
+
     def test_failed_or_wrong_case_is_never_exported(self):
         for failure in (compare.Stopped('changed-refused'), compare.receipt.ReceiptError('unconfirmed')):
             with self.subTest(failure=type(failure)), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 with patch.object(compare, 'REPO', root), patch.object(compare, 'identity', return_value='a' * 40), \
+                     patch.dict(compare.os.environ, DUE_MODE='visit', GITHUB_JOB='due-search-window'), \
+                     patch.object(compare, 'pinned'), \
                      patch.object(compare, 'build'), patch.object(compare, 'verify_run', side_effect=failure), \
                      patch('builtins.print'):
                     self.assertEqual(compare.main(['changed', 'light', 'changed']), 1)
