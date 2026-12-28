@@ -139,12 +139,13 @@ export function mountSavedApplicationPackets(host: HTMLElement, goalId: string, 
 
   function loadPage(trigger?: HTMLButtonElement) {
     if (pending || !live(list) || reading.isReading()) return;
-    const owns = trigger && reading.checkpoint();
     const boundary = before;
     more.setAttribute('aria-disabled', 'true');
     status.textContent = boundary ? 'Loading older packets…' : 'Loading saved packets…';
     const existing = rows.querySelectorAll('button');
     for (const action of existing) action.setAttribute('aria-disabled', 'true');
+    // The shorter loading message can clamp the scroll position at the bottom of the page.
+    const owns = trigger && reading.checkpoint();
     request(list, async () => {
       const result = await service.list(boundary, new Set(seen));
       if (!result) return null;

@@ -127,6 +127,65 @@ describe('Saved application packets', () => {
     expect(buttons('Show older packets')).toHaveLength(0);
   });
 
+  it.each(['unchanged', 'scroll', 'wheel', 'departure'])(
+    'checks who still owns the older page after the loading message shortens it (%s)', async action => {
+      const later = deferred<ReturnType<typeof page>>();
+      const versions = Array.from({ length: 50 }, (_, i) => id(100 + i));
+      const list = vi.fn().mockResolvedValueOnce({ packets: [], versions, nextBefore: id(149) })
+        .mockReturnValueOnce(later.promise);
+      const { back } = setup(list);
+      await flush();
+      const status = host.querySelector<HTMLElement>('[role=status]')!;
+      expect(status.textContent).toBe('This page contains only reviews. No packets were saved on this page.');
+      const scroller = document.scrollingElement ?? document.documentElement;
+      scroller.scrollTop = 320;
+      // jsdom has no layout. Model the clamp at the write, before the queued scroll event.
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!;
+      Object.defineProperty(status, 'textContent', {
+        get: text.get,
+        set(value: string) {
+          text.set!.call(status, value);
+          if (value === 'Loading older packets…') scroller.scrollTop = 240;
+        },
+      });
+      const trigger = press('Show older packets');
+      expect(scroller.scrollTop).toBe(240);
+      expect(list.mock.calls[1]).toEqual([id(149), new Set(versions)]);
+      await flush();
+      document.dispatchEvent(new Event('scroll'));
+      if (action === 'scroll') {
+        scroller.scrollTop = 125;
+        document.dispatchEvent(new Event('scroll'));
+      } else if (action === 'wheel') {
+        document.dispatchEvent(new WheelEvent('wheel'));
+      } else if (action === 'departure') {
+        press('Back to document review history');
+        expect(back).toHaveBeenCalledOnce();
+        host.tabIndex = -1;
+        host.focus();
+      }
+      later.resolve(page(receipt(2), receipt(3, true)));
+      await flush();
+      expect(list).toHaveBeenCalledTimes(2);
+      if (action === 'departure') {
+        expect(host.childElementCount).toBe(0);
+        expect(document.activeElement).toBe(host);
+        return;
+      }
+      const rows = buttons('View packet');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].getAttribute('aria-describedby')).toBe('packet-history-' + id(2));
+      if (action === 'unchanged') {
+        expect(document.activeElement).toBe(rows[0]);
+        expect(trigger.hidden).toBe(true);
+      } else {
+        expect(document.activeElement).toBe(trigger);
+        expect(trigger.getAttribute('aria-disabled')).toBe('true');
+        expect(scroller.scrollTop).toBe(action === 'scroll' ? 125 : 240);
+      }
+    },
+  );
+
   it('keeps already loaded rows on a refused page and ignores a late page after leaving', async () => {
     const later = deferred<ReturnType<typeof page>>();
     const versions = Array.from({ length: 50 }, (_, i) => id(200 + i));
