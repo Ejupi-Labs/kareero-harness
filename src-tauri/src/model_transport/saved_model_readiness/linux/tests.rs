@@ -392,6 +392,30 @@ async fn truncated_properties_and_oversized_inventory_are_never_model_evidence()
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn dropping_a_pending_check_closes_its_only_socket_without_another_executor_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let (listener, port) = listener();
+    let selected = setup(directory.path(), port);
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let peer = thread::spawn(move || {
+        let mut socket = take_peer(&listener);
+        exact_get(&mut socket, "/props?autoload=false", port);
+        sent.send(()).unwrap();
+        assert_closed(&mut socket);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    });
+    let mut pending = Box::pin(inspect_fixture(directory.path(), input(&selected)));
+    tokio::select! {
+        result = &mut pending => panic!("the silent peer cannot complete the check: {result:?}"),
+        signal = tokio::time::timeout(CHECK_TIME, received) => signal.unwrap().unwrap(),
+    }
+    drop(pending);
+    // Deliberately block this thread. An abort that only schedules the HTTP
+    // driver for later disposal cannot satisfy the peer.
+    peer.join().unwrap();
+}
+
 #[tokio::test]
 async fn a_silent_properties_peer_is_released_at_the_first_read_deadline() {
     let directory = tempfile::tempdir().unwrap();
