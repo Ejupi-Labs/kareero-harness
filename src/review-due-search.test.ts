@@ -284,6 +284,14 @@ it.each([
   ]);
   const results = view.host.querySelector<HTMLElement>('[aria-label="Saved results for this run"]')!;
   expect(results).toBeTruthy();
+  const reply = view.host.querySelector('.due-search-run-reply');
+  const result = view.host.querySelector('.due-search-check [role="status"]');
+  expect(reply?.textContent).toContain(outcome === 'partial' ? 'first reply reported a partial search' : 'first reply confirmed the search finished');
+  expect(reply?.textContent).not.toContain('recorded runs');
+  expect(result?.getAttribute('aria-atomic')).toBe('true');
+  expect(result?.textContent).toBe(outcome === 'partial' ? 'Partial · 1 saved listing' : 'No saved listings');
+  expect(result?.closest('.due-search-check')?.contains(check)).toBe(true);
+  expect(results.querySelector('[role="status"]')).toBeNull();
   if (outcome === 'partial') {
     expect(results.textContent?.toLowerCase()).toContain('partial');
     expect(results.textContent).toContain('Loading assistant');
@@ -295,6 +303,30 @@ it.each([
   expect(view.online.mock.calls.map(([, args]) => (args?.input as { action: string }).action)).toEqual(['status', 'run_due']);
   original.click(); await flush();
   expect(view.online).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['missing', 'No recent match'],
+  ['uncertain', 'Still unconfirmed'],
+  ['rejected', 'Run unsuccessful'],
+  ['completed', 'Results unavailable'],
+] as const)('reports the %s state beside Check without suggesting zero results', async (outcome, label) => {
+  const run = checkedRun('completed', 1);
+  const runs = outcome === 'missing' ? [newerRun] :
+    [newerRun, { ...run, outcome, candidateCount: null, recordKey: null }];
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce({
+      ...savedPage(run), row: { ...advanced, unresolvedCurrent: outcome === 'uncertain' }, runs,
+    });
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockRejectedValueOnce(Error('lost'));
+  const view = await openSubmittedReview(activity, discovery);
+  await view.press(view.button('Run due search'));
+  const check = view.button('Check this run');
+  await view.press(check);
+  expect(check.closest('.due-search-check')?.querySelector('[role="status"]')?.textContent).toBe(label);
+  expect(view.host.textContent).not.toContain('No saved listings');
+  expect(view.native.mock.calls).toHaveLength(4);
+  expect(view.online.mock.calls).toHaveLength(2);
 });
 
 it.each(['lost', 'malformed', 'read unavailable'] as const)(
@@ -312,7 +344,15 @@ it.each(['lost', 'malformed', 'read unavailable'] as const)(
     const view = await openSubmittedReview(activity, discovery);
     await view.press(view.button('Run due search'));
     const check = view.button('Check this run'); expect(check).toBeTruthy();
+    const review = check.closest('.campaign-due-review')!;
+    const feedback = review.querySelector('[role="status"]')!;
+    const initial = feedback.textContent;
+    if (scenario !== 'read unavailable') expect(initial).toContain('could not confirm this run at first');
     await view.press(check);
+    expect([...review.querySelectorAll('[role="status"]')]).toEqual([feedback]);
+    expect(review.querySelector('.due-search-run-reply')?.textContent).toBe(initial);
+    expect(feedback.closest('.due-search-check')?.contains(check)).toBe(true);
+    expect(feedback.textContent).toBe(scenario === 'read unavailable' ? 'History unavailable' : 'Partial · 1 saved listing');
     const region = view.host.querySelector<HTMLElement>('[aria-label="Saved results for this run"]')!;
     expect(region).toBeTruthy();
     expect(view.host.textContent).not.toContain('private provider details');
@@ -370,7 +410,7 @@ it('prevents repeated or late checks from reading another decision after Back', 
     { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false);
   await flush(); expect(view.native).toHaveBeenCalledTimes(3);
   check.click(); check.click(); await flush();
-  expect(view.host.textContent).toContain('Checking saved results');
+  expect(view.host.querySelector('.due-search-check [role="status"]')?.textContent).toBe('Checking saved results…');
   expect(view.native).toHaveBeenCalledTimes(4);
   await view.press(view.button('Back to campaign activity'));
   const focus = document.activeElement, text = view.host.textContent;

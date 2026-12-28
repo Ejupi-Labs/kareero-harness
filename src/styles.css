@@ -920,6 +920,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-due-review .due-search-decision [role="status"]:not(:empty),
 .campaign-due-review .due-search-run-reply {
   flex: 1 1 24rem;
+  font-weight: 600;
   margin: 0;
   max-inline-size: 62ch;
 }
@@ -939,8 +940,21 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   outline: 3px solid var(--focus);
   outline-offset: 4px;
 }
-.campaign-due-review .due-search-results [role="status"] { margin: 0; }
-.due-search-results > .button { justify-self: start; scroll-margin-block: .75rem; }
+.due-search-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem 1rem;
+  align-items: center;
+  min-inline-size: 0;
+}
+.due-search-check > p { flex: 1 1 100%; }
+.due-search-check > .button { scroll-margin-block: .75rem; }
+.due-search-check-feedback {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+  min-block-size: 1.5em;
+  line-height: 1.5;
+}
 .due-search-recorded-evidence:empty { display: none; }
 .due-search-recorded-evidence { display: grid; gap: .5rem; }
 .due-search-recorded-evidence ul { padding-inline-start: 1.5rem; }
@@ -956,6 +970,11 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-activity-settings .campaign-search-name { font-weight: 650; }
 .campaign-activity-settings .campaign-policy { margin-top: .65rem; }
 .campaign-activity-settings [role="status"]:not(:empty) { margin-top: 1rem; font-weight: 600; }
+.campaign-due-review .due-search-check-feedback > [role="status"] {
+  margin: 0;
+  line-height: 1.5;
+  font-weight: 650;
+}
 .campaign-activity-settings .campaign-controls { margin-top: 1.5rem; }
 .campaign-controls > section {
   border-top: 1px solid var(--border);
