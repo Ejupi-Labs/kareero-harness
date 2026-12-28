@@ -1,0 +1,62 @@
+.saved-sources, .save-checked-source {
+  margin-block-start: 1.15rem;
+  padding-block: .35rem;
+  border-block: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.saved-sources[open] { padding-block-end: 1.1rem; }
+.saved-sources summary {
+  cursor: pointer;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  color: var(--action);
+  font-weight: 650;
+  padding-block: .6rem;
+  scroll-margin-block: .65rem;
+}
+.saved-sources summary::marker { font-size: .85em; }
+.saved-source-tools {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  margin-block-start: .8rem;
+}
+.saved-source-tools .field, .saved-source-tools label { margin: 0; min-width: 0; }
+.saved-source-tools input { display: block; margin-top: .35rem; min-height: 2.85rem; }
+.saved-source-tools .button { min-height: 2.85rem; justify-self: start; }
+.saved-source-items article {
+  min-width: 0;
+  margin-block-start: .9rem;
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+.saved-source-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2rem .65rem;
+}
+.saved-source-title h3 { margin: 0; font-size: 1.075rem; line-height: 1.4; }
+.saved-source-origin, .saved-version {
+  color: var(--muted);
+  font-size: .925rem;
+}
+.saved-source-origin { margin-top: .2rem; }
+.saved-version { font-variant-numeric: tabular-nums; }
+.saved-source-title h3, .saved-source-origin, .saved-source-mapping p { unicode-bidi: plaintext; }
+.saved-source-mapping summary { font-weight: 550; font-size: .95rem; }
+.saved-source-mapping[open] { padding-bottom: .75rem; }
+.saved-source-items .actions { margin-top: .5rem; }
+.saved-source-decision {
+  margin-top: .85rem;
+  padding: .8rem 1rem;
+  border-inline-start: .2rem solid var(--action);
+  background: var(--soft);
+}
+.saved-source-notice { color: var(--ink); margin-top: .65rem; }
+.save-checked-source { border-bottom: 0; padding-block-start: .85rem; }
+.save-checked-source .hint { margin: 0; max-width: 61ch; }
+@media (min-width: 38rem) {
+  .saved-source-tools { grid-template-columns: minmax(0, 1fr) auto; }
+}

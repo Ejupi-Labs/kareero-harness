@@ -442,3 +442,56 @@ fn employer_exclusion_is_limited_to_local_main_window_access_status() {
     );
     assert!(registered_main_commands().contains("get_employer_exclusion_access"));
 }
+
+#[test]
+fn vacancy_source_trial_permission_grants_only_the_bundled_preview() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-vacancy-source-trial";
+    let command = "preview_vacancy_source";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(
+        HOST.matches("vacancy_source_trial::preview_vacancy_source")
+            .count(),
+        1
+    );
+    for (id, capability) in capabilities.as_object().unwrap() {
+        if id != "main-window" {
+            assert!(
+                !capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| {
+                        entry.as_str().or_else(|| entry["identifier"].as_str()) == Some(permission)
+                    })
+            );
+        }
+    }
+}
+
+#[test]
+fn source_library_has_its_own_local_main_only_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let command = "visit_saved_vacancy_sources";
+    let permission = "allow-saved-vacancy-sources";
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    assert!(registered_main_commands().contains(command));
+    for (id, capability) in capabilities.as_object().unwrap() {
+        let grants = capability["permissions"].as_array().unwrap();
+        assert_eq!(
+            grants.iter().any(|entry| {
+                entry.as_str().or_else(|| entry["identifier"].as_str()) == Some(permission)
+            }),
+            id == "main-window"
+        );
+        if id == "main-window" {
+            assert!(
+                capability
+                    .get("remote")
+                    .is_none_or(serde_json::Value::is_null)
+            );
+        }
+    }
+}

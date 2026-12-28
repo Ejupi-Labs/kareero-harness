@@ -1,0 +1,49 @@
+{
+  "pages": [
+    {
+      "state": "more",
+      "items": [
+        {
+          "id": "H-201",
+          "title": "Guest services agent",
+          "employer": "Blue Kestrel House",
+          "location": "Galway, Ireland",
+          "status": "open"
+        },
+        {
+          "id": "H-202",
+          "title": "Guest services agent",
+          "employer": "Blue Kestrel House",
+          "location": "Cork, Ireland",
+          "status": "open"
+        },
+        {
+          "id": "H-203",
+          "title": "Night porter — part-time",
+          "employer": "Fox & Lantern Inn",
+          "location": "Limerick, Ireland",
+          "status": "closed"
+        }
+      ]
+    },
+    {
+      "state": "complete",
+      "items": [
+        {
+          "id": "H-201",
+          "title": "Guest services agent",
+          "employer": "Blue Kestrel House",
+          "location": "Galway, Ireland",
+          "status": "open"
+        },
+        {
+          "id": "H-202",
+          "title": "Guest services agent",
+          "employer": "Blue Kestrel House",
+          "location": "Kinsale, Ireland",
+          "status": "open"
+        }
+      ]
+    }
+  ]
+}
