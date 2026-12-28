@@ -5,7 +5,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -129,6 +129,62 @@ class ReceiptTests(unittest.TestCase):
         pins = patch.dict(window.SUBJECTS, current=(revision, tree, fixture))
         pins.start()
         self.addCleanup(pins.stop)
+
+    def test_only_initial_today_can_wait_for_paint_under_one_deadline(self):
+        report, images = observation('current', 'campaign', 'doubled-dark')
+        today, role = report['frames'][:2]
+        good = today['measurements']
+        moved = deepcopy(good)
+        moved['scroll'][5] += 64
+
+        def capture(row, samples, failure=None):
+            ui = object.__new__(window.Window)
+            ui.product, ui.source, ui.appearance = 'current', 'campaign', 'doubled-dark'
+            ui.frame_names = visit.frame_names(ui.product, ui.source)
+            ui.frames = [] if row is today else [today]
+            ui.width, ui.height = window.SIZES[ui.appearance]
+            ui.owner, ui.settings, ui.output, ui.webkit = Mock(), Mock(), Mock(), Mock()
+            surface = Mock()
+            surface.get_width.return_value, surface.get_height.return_value = ui.width, ui.height
+            surface.write_to_png.side_effect = lambda out: out.write(images['today'])
+            ui.async_result = Mock(return_value=surface)
+            observe = Mock(side_effect=samples)
+
+            def bounded(condition, reason, seconds):
+                self.assertEqual((reason, seconds), ('snapshot-viewport-changed', 2))
+                for _ in samples:
+                    if result := condition():
+                        return result
+                raise window.Refused(reason)
+
+            ui.until = Mock(side_effect=bounded)
+            args = row['name'], row['focus'], observe, row['facts']
+            if failure:
+                with self.assertRaisesRegex(window.Refused, failure):
+                    ui.frame(*args)
+                ui.output.put.assert_not_called()
+            else:
+                ui.frame(*args)
+                self.assertEqual(ui.frames[-1]['measurements'], good)
+                ui.output.put.assert_called_once()
+            ui.until.assert_called_once()
+            self.assertEqual(observe.call_count, len(samples))
+            return [call.kwargs['after_capture'] for call in observe.call_args_list]
+
+        for start in ([], [[0, good], [0, moved]]):
+            self.assertEqual(capture(today, start + [[1, good], [2, good], [2, good]]),
+                             [False] * (len(start) + 2) + [True])
+        self.assertEqual(capture(today, [[0, good], [1, good], [1, good], [2, moved], [3, good], [4, good], [5, good]]),
+                         [False] * 6 + [True])
+        for samples in ([[0, good]], [[0, good], [1, good]]):
+            self.assertNotIn(True, capture(today, samples, 'snapshot-viewport-changed'))
+        for samples in ([[0, None]], [[0, dict(good, goal=None)]], [[False, good]], [[-1, good]],
+                        [[1, good], [0, good]], [[2, good], [1, good]], [[1, good], [2, good], [0, good]]):
+            capture(today, samples, 'geometry')
+        capture(role, [[0, role['measurements']]], 'geometry')
+        capture(today, [[0, good], [1, good], [2, good], [3, moved]], 'snapshot-viewport-changed')
+        for reason in ('target', 'trace', 'ownership'):
+            capture(today, [[0, good], window.Refused(reason)], reason)
 
     def test_exact_files_geometry_and_receipt_for_all_eight_cases(self):
         for product in visit.PRODUCTS:

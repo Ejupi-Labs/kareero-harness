@@ -796,7 +796,8 @@ class Window:
 
         def measure(*, after_capture=False):
             observed = observe(after_capture=after_capture)
-            require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 1, 20000)
+            initial = name == 'today' and not self.frames and previous is None and not after_capture
+            require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 0 if initial else 1, 20000)
                     and valid_geometry(observed[1], self.appearance)
                     and focus in FOCUS and valid_measure(observed[1][focus]), 'geometry')
             return observed
@@ -804,6 +805,9 @@ class Window:
         def stable():
             nonlocal previous
             current = measure()
+            # Validate the initial observation but never count it as a paint.
+            if current[0] == 0:
+                return None
             if previous is not None:
                 require(current[0] >= previous[0], 'geometry')
                 if current[0] > previous[0] and current[1] == previous[1]:
