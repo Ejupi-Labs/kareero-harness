@@ -84,19 +84,33 @@ mod vacancy_commands;
 pub mod vacancy_service;
 mod vacancy_store;
 
-// The native ordering tests exercise the same state engine as the isolated
-// inspection target, with the real profile custody and Materials writers.
+// The native writers and the saved page reader share the original contract
+// and state engine. Only the installed worker and tests need the Word order checks.
 #[cfg(any(
     all(test, unix),
     all(target_os = "linux", feature = "cv-inspection-workspace")
 ))]
 use saved_cv_inspection::contract;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "cv-inspection-workspace"
+    )
+))]
 use saved_cv_inspection::{plain_content, role_evidence};
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "cv-inspection-workspace"
+    )
+))]
 #[path = "saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
 #[cfg(any(

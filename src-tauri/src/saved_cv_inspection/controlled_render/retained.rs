@@ -4,7 +4,6 @@ use crate::saved_cv_inspection::contract::{
     AdmissionReservation, PageSet, SavedBinding, TextEvidence, coverage_commitment,
     page_manifest_digest, sha256,
 };
-#[cfg(test)]
 use crate::saved_cv_inspection::controlled_render::Work;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -153,7 +152,6 @@ impl Held {
         })
     }
 
-    #[cfg(test)]
     fn sync(&self, root: &File, parent: &File) -> Result<(), Failure> {
         for file in self.files.values() {
             file.sync_all()?;
@@ -210,14 +208,12 @@ fn exact_names(directory: &File, expected: &[&str]) -> Result<(), Failure> {
     Ok(())
 }
 
-#[cfg(test)]
 pub(in crate::saved_cv_inspection) struct Sealed {
     root: File,
     staging_parent: File,
     sealed: Held,
 }
 
-#[cfg(test)]
 impl Sealed {
     pub(in crate::saved_cv_inspection) fn capture(work: &Work) -> Result<Self, Failure> {
         let staging_parent =
@@ -311,7 +307,6 @@ impl Sealed {
     }
 }
 
-#[cfg(test)]
 fn rename_without_replacement(
     from: &File,
     to: &File,
@@ -355,7 +350,6 @@ impl Evidence {
         Ok((root, held))
     }
 
-    #[cfg(test)]
     pub(in crate::saved_cv_inspection) fn pdf_path(
         &self,
         parent: &File,
@@ -364,7 +358,6 @@ impl Evidence {
         Ok(descriptor_path(parent).join("pages/render/saved.pdf"))
     }
 
-    #[cfg(test)]
     pub(crate) fn validate(
         &self,
         parent: &File,

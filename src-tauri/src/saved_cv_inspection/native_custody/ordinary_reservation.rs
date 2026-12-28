@@ -40,8 +40,11 @@ mod pages;
     any(test, feature = "cv-inspection-workspace")
 ))]
 pub(crate) use pages::read_recorded_page_child;
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use pages::{PagePublication, publish_recorded_pages_child};
+#[cfg(all(
+    target_arch = "aarch64",
+    any(test, feature = "cv-inspection-workspace")
+))]
+pub(crate) use pages::{PagePublication, WorkerPublication, publish_recorded_pages_child};
 
 const LOCK: &CStr = c"saved-cv-inspection.lock";
 
@@ -68,9 +71,15 @@ struct Child<'a> {
         any(test, feature = "cv-inspection-workspace")
     ))]
     result_present: Cell<bool>,
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     result_moving: Cell<bool>,
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     result_cookie: Cell<Option<u32>>,
 }
 
@@ -91,7 +100,10 @@ impl Child<'_> {
             named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
             require(manifest(self.provision)? == self.profile.record)?;
             let events = |mask, cookie, name: &[u8]| {
-                #[cfg(all(test, target_arch = "aarch64"))]
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    any(test, feature = "cv-inspection-workspace")
+                ))]
                 if name == pages::RESULT_LEAF.to_bytes() && self.result_moving.get() {
                     if self.result_present.get() || !pages::arrival(mask, cookie) {
                         return false;
@@ -292,9 +304,15 @@ fn with_child_for_read<T>(
                         any(test, feature = "cv-inspection-workspace")
                     ))]
                     result_present: Cell::new(result),
-                    #[cfg(all(test, target_arch = "aarch64"))]
+                    #[cfg(all(
+                        target_arch = "aarch64",
+                        any(test, feature = "cv-inspection-workspace")
+                    ))]
                     result_moving: Cell::new(false),
-                    #[cfg(all(test, target_arch = "aarch64"))]
+                    #[cfg(all(
+                        target_arch = "aarch64",
+                        any(test, feature = "cv-inspection-workspace")
+                    ))]
                     result_cookie: Cell::new(None),
                     launch_events: Cell::new(if claimed {
                         publication::LaunchEvents::Ready
@@ -504,7 +522,10 @@ pub(crate) struct RecordedReservation {
     reservation: AdmissionReservation,
     completion: bound_publication::Completion<ObjectWitness>,
     claim: Option<bound_publication::LaunchClaim<ObjectWitness>>,
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(test, feature = "cv-inspection-workspace")
+    ))]
     pub(crate) passages: InspectionPassageEvidence,
     #[cfg(all(
         target_arch = "aarch64",
@@ -655,7 +676,10 @@ fn read_recorded_ledger(
             reservation,
             completion: publication.completion,
             claim: publication.claim,
-            #[cfg(all(test, target_arch = "aarch64"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                any(test, feature = "cv-inspection-workspace")
+            ))]
             passages: evidence,
             #[cfg(all(
                 target_arch = "aarch64",

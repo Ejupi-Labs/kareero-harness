@@ -1877,8 +1877,12 @@ pub(crate) use ordinary::{
     claim_recorded_child, create_reserved_child, publish_bound_first_child, read_required_passages,
     read_settled_child, reserve_bound_first_child,
 };
-#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
-pub(crate) use ordinary::{PagePublication, publish_recorded_pages_child};
+#[cfg(all(
+    any(test, feature = "cv-inspection-workspace"),
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+pub(crate) use ordinary::{PagePublication, WorkerPublication, publish_recorded_pages_child};
 #[cfg(all(
     target_os = "linux",
     target_arch = "aarch64",

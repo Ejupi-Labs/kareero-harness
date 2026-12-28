@@ -1,5 +1,7 @@
+#[cfg(test)]
+use super::Observation;
 use super::{
-    Failure, Limits, Observation, Work,
+    Failure, Limits, Work,
     pdf::{Pdf, WORKER_PDF},
 };
 use crate::{
@@ -25,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 const TOOLS: [(&str, &str); 13] = [
     (
         "/usr/bin/bwrap",
@@ -80,15 +83,18 @@ const TOOLS: [(&str, &str); 13] = [
     ),
 ];
 
+pub(super) const FONT_NAMES: [&str; 2] = ["LiberationSerif", "LiberationSerif-Bold"];
+
+#[cfg(test)]
 pub(super) const FONTS: [(&str, &str, &str); 2] = [
     (
         "/inspection-fonts/LiberationSerif-Regular.ttf",
-        "LiberationSerif",
+        FONT_NAMES[0],
         "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74",
     ),
     (
         "/inspection-fonts/LiberationSerif-Bold.ttf",
-        "LiberationSerif-Bold",
+        FONT_NAMES[1],
         "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce",
     ),
 ];
@@ -99,7 +105,9 @@ pub(super) const FONT_CONFIG: &str = r#"<?xml version="1.0"?>
 </fontconfig>
 "#;
 
+#[cfg(test)]
 pub(super) const WRITER_VERSION: &str = "26.8.0.0.alpha0 2c87e51eeaa2b413ff4ae097b2705eea1995d8e5";
+#[cfg(test)]
 pub(super) const POPPLER_VERSION: &str = "26.08.0";
 
 #[derive(Clone, Copy)]
@@ -125,11 +133,23 @@ impl Tool {
         }
     }
 
-    fn launch(self) -> (&'static str, &'static [&'static str], &'static str) {
+    #[cfg(test)]
+    fn controlled_binary(self) -> &'static str {
+        TOOLS[match self {
+            Self::Writer => 1,
+            Self::Info => 7,
+            Self::Raw | Self::Positions => 8,
+            Self::Raster => 9,
+            Self::Fonts => 10,
+            Self::Runs => 11,
+        }]
+        .0
+    }
+
+    fn launch(self) -> (&'static [&'static str], &'static str) {
         use Tool::*;
         match self {
             Writer => (
-                TOOLS[1].0,
                 &[
                     "-env:UserInstallation=file:///work/profile",
                     "--headless",
@@ -145,17 +165,12 @@ impl Tool {
                 ],
                 "writer",
             ),
-            Info => (TOOLS[7].0, &[], "info"),
-            Raw => (TOOLS[8].0, &["-raw", "-enc", "UTF-8"], "raw"),
-            Positions => (
-                TOOLS[8].0,
-                &["-bbox-layout", "-cropbox", "-enc", "UTF-8"],
-                "positions",
-            ),
-            Raster => (TOOLS[9].0, &["-cropbox", "-r", "144", "-png"], "raster"),
-            Fonts => (TOOLS[10].0, &[], "fonts"),
+            Info => (&[], "info"),
+            Raw => (&["-raw", "-enc", "UTF-8"], "raw"),
+            Positions => (&["-bbox-layout", "-cropbox", "-enc", "UTF-8"], "positions"),
+            Raster => (&["-cropbox", "-r", "144", "-png"], "raster"),
+            Fonts => (&[], "fonts"),
             Runs => (
-                TOOLS[11].0,
                 &[
                     "-xml",
                     "-fontfullname",
@@ -170,6 +185,7 @@ impl Tool {
     }
 }
 
+#[cfg(test)]
 pub(super) fn configuration() -> io::Result<String> {
     for (path, expected) in TOOLS
         .into_iter()
@@ -194,12 +210,15 @@ pub(super) fn configuration() -> io::Result<String> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn renderer_digest() -> &'static str {
     TOOLS[4].1
 }
+#[cfg(test)]
 pub(super) fn decoder_digest() -> String {
     crate::contract::sha256(&serde_json::to_vec(&TOOLS[7..12]).expect("fixed decoder identities"))
 }
+#[cfg(test)]
 pub(super) fn decoder_library_digest() -> &'static str {
     TOOLS[12].1
 }
@@ -212,13 +231,23 @@ type FontIdentity<'a> = (&'a str, &'a str, &'a str);
 
 #[derive(Clone, Copy)]
 pub(super) enum Runtime<'a> {
+    #[cfg(test)]
     Controlled,
     Installed(InstalledWorker<'a>),
 }
 
-impl Runtime<'_> {
+impl<'a> Runtime<'a> {
+    pub(super) fn installed(self) -> Option<InstalledWorker<'a>> {
+        match self {
+            #[cfg(test)]
+            Self::Controlled => None,
+            Self::Installed(profile) => Some(profile),
+        }
+    }
+
     pub(super) fn configuration(self) -> Result<String, Failure> {
         match self {
+            #[cfg(test)]
             Self::Controlled => configuration().map_err(|_| Failure::evidence()),
             Self::Installed(profile) => profile
                 .configuration()
@@ -228,9 +257,10 @@ impl Runtime<'_> {
     }
 
     pub(super) fn font(self, index: usize) -> FontIdentity<'static> {
-        let (_, name, controlled) = FONTS[index];
+        let name = FONT_NAMES[index];
         match self {
-            Self::Controlled => (name, "Liberation Serif 2.1.5", controlled),
+            #[cfg(test)]
+            Self::Controlled => (name, "Liberation Serif 2.1.5", FONTS[index].2),
             Self::Installed(profile) => {
                 let (font, _) = profile.member(FONT_ROLES[index]);
                 (name, font.package, font.digest)
@@ -240,6 +270,7 @@ impl Runtime<'_> {
 
     fn font_bytes(self, index: usize) -> io::Result<(&'static str, Vec<u8>)> {
         match self {
+            #[cfg(test)]
             Self::Controlled => {
                 let (path, _, _) = FONTS[index];
                 Ok((path, read_bounded(Path::new(path), FONT_LIMIT)?))
@@ -263,6 +294,7 @@ impl Runtime<'_> {
     pub(super) fn render_tools(self) -> (ComponentIdentity, ComponentIdentity, ComponentIdentity) {
         use super::identity;
         match self {
+            #[cfg(test)]
             Self::Controlled => (
                 identity("LibreOffice Writer", WRITER_VERSION, renderer_digest()),
                 identity("Poppler utilities", POPPLER_VERSION, &decoder_digest()),
@@ -669,9 +701,12 @@ pub(super) fn run(
     if interrupted.load(Ordering::Acquire) {
         return Err(Failure::exited(EndReason::Interrupted));
     }
-    let (controlled_binary, options, tool_label) = tool.launch();
+    #[cfg(test)]
+    let controlled_binary = tool.controlled_binary();
+    let (options, tool_label) = tool.launch();
     let writer = matches!(tool, Tool::Writer);
     let (binary, actual, mut child, mounts) = match work.runtime {
+        #[cfg(test)]
         Runtime::Controlled => (
             controlled_binary.to_owned(),
             if writer {
@@ -695,7 +730,7 @@ pub(super) fn run(
             )
         }
     };
-    if writer && matches!(work.runtime, Runtime::Installed(_)) != original.is_some() {
+    if writer && work.runtime.installed().is_some() != original.is_some() {
         return Err(Failure::custody());
     }
     let stdout = work.file(&format!("decode/{label}.stdout"))?;
@@ -729,6 +764,7 @@ pub(super) fn run(
         "/tmp",
     ]);
     match work.runtime {
+        #[cfg(test)]
         Runtime::Controlled => {
             child.args(["--ro-bind", "/inspection-writer", "/inspection-writer"]);
         }
@@ -741,8 +777,19 @@ pub(super) fn run(
             }
         }
     }
-    child.arg("--bind").arg(&work.path).arg("/work");
     let mut inherited: Vec<_> = mounts.iter().map(|(fd, _)| *fd).collect();
+    // The writable mount must remain the freshly created worker directory.
+    // Only its descriptor is inherited, never the staging or workspace parent.
+    let work_root = match work.runtime {
+        #[cfg(test)]
+        Runtime::Controlled => work.path.clone(),
+        Runtime::Installed(_) => {
+            let fd = work.directory()?.as_raw_fd();
+            inherited.push(fd);
+            std::path::PathBuf::from(format!("/proc/self/fd/{fd}"))
+        }
+    };
+    child.arg("--bind").arg(&work_root).arg("/work");
     if let Some(input) = &original {
         for (file, mount) in [
             (input.source, "/work/saved.docx"),
@@ -756,9 +803,9 @@ pub(super) fn run(
     } else {
         child
             .arg("--ro-bind")
-            .arg(work.path.join("saved.docx"))
+            .arg(work_root.join("saved.docx"))
             .args(["/work/saved.docx", "--ro-bind"])
-            .arg(work.path.join("fonts"))
+            .arg(work_root.join("fonts"))
             .arg("/work/fonts");
     }
     let descriptor = pdf.map(Pdf::descriptor);
@@ -832,7 +879,7 @@ pub(super) fn run(
             Ok(())
         });
     }
-    if let Runtime::Installed(profile) = work.runtime {
+    if let Some(profile) = work.runtime.installed() {
         if let Some(input) = &original {
             (input.current)()?;
             input.fonts.verify_directory(input.directory)?;
@@ -842,12 +889,17 @@ pub(super) fn run(
                 pdf.check()?;
             }
         }
+        work.directory()?;
+        if !(work.owner)() {
+            return Err(Failure::custody());
+        }
         super::check_active(deadline, interrupted)?;
     }
     let launched = Instant::now();
     let mut child = child
         .spawn()
         .map_err(|_| Failure::exited(EndReason::RenderFailed))?;
+    #[cfg(test)]
     let mut worker_observed = false;
     let reason = loop {
         if let Some(pdf) = pdf
@@ -861,6 +913,7 @@ pub(super) fn run(
         if Instant::now() >= deadline {
             break EndReason::TimedOut;
         }
+        #[cfg(test)]
         if work.observer.is_some()
             && !worker_observed
             && let Some(pid) = active_descendant(child.id(), &actual)
@@ -872,6 +925,9 @@ pub(super) fn run(
                 deadline,
             });
             continue;
+        }
+        if !(work.owner)() || work.directory().is_err() {
+            break EndReason::CustodyUnconfirmed;
         }
         if !work.output_within_bound() {
             break EndReason::EvidenceUnavailable;
@@ -885,6 +941,7 @@ pub(super) fn run(
                 let stderr = work.read(&stderr_leaf, Limits::DIAGNOSTIC)?;
                 let loader = std::str::from_utf8(&stderr).map_err(|_| Failure::evidence())?;
                 let proved = match work.runtime {
+                    #[cfg(test)]
                     Runtime::Controlled => {
                         let libraries: &[&str] = if writer {
                             &[TOOLS[5].0, TOOLS[6].0]
@@ -905,6 +962,7 @@ pub(super) fn run(
                     }
                 };
                 if !proved {
+                    #[cfg(test)]
                     if matches!(work.runtime, Runtime::Controlled) {
                         for line in loader.lines().filter(|line| {
                             [
@@ -948,6 +1006,7 @@ pub(super) fn run(
                 super::check_active(deadline, interrupted)?;
                 return Ok(stdout);
             }
+            #[cfg(test)]
             Ok(None) if work.observer.is_some() && !worker_observed => {
                 thread::sleep(Duration::from_millis(2));
             }
@@ -957,6 +1016,7 @@ pub(super) fn run(
     };
     // Bubblewrap owns a private PID namespace. Reaping its supervisor is the exit witness.
     // Unknown termination stays fenced and does not permit a retry.
+    #[cfg(test)]
     let detected = Instant::now();
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -971,6 +1031,7 @@ pub(super) fn run(
         }
         thread::sleep(Duration::from_millis(10));
     };
+    #[cfg(test)]
     work.observe(Observation::WorkerSettlement {
         label,
         launched,
@@ -981,6 +1042,7 @@ pub(super) fn run(
     Err(Failure { reason, cleanup })
 }
 
+#[cfg(test)]
 fn active_descendant(supervisor: u32, expected: &str) -> Option<u32> {
     let binary = std::fs::metadata(expected).ok()?;
     let identity = (binary.dev(), binary.ino());
@@ -1009,6 +1071,7 @@ fn active_descendant(supervisor: u32, expected: &str) -> Option<u32> {
     None
 }
 
+#[cfg(test)]
 fn loader_mentions(log: &str, action: &str, expected: &str) -> bool {
     let Ok(expected) = std::fs::canonicalize(expected) else {
         return false;

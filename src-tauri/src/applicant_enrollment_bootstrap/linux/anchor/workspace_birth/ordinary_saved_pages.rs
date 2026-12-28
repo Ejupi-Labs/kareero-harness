@@ -7,7 +7,11 @@ use crate::saved_cv_inspection::{
 };
 
 #[cfg(test)]
-use crate::saved_cv_inspection::native_custody::{PagePublication, publish_recorded_pages_child};
+use crate::saved_cv_inspection::native_custody::PagePublication;
+use crate::saved_cv_inspection::{
+    controlled_render::InstalledOutput,
+    native_custody::{WorkerPublication, publish_recorded_pages_child},
+};
 
 fn recorded(seal: &ParentSeal) -> Result<RecordedReservation, Unconfirmed> {
     let released = seal.released.lock().map_err(|_| Unconfirmed)?;
@@ -76,9 +80,30 @@ fn with_original<T>(
     Ok(value)
 }
 
-#[cfg(test)]
 impl LaunchPermit {
     /// Consume the only authority after the decoder has released its handles.
+    pub(crate) fn commit_installed(
+        self,
+        root: &Path,
+        lookup: &Lookup,
+        output: InstalledOutput<'_>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<ParentSeal, Unconfirmed> {
+        require(current() && self.current())?;
+        let selection = self.installed().ok_or(Unconfirmed)?;
+        let configuration = LaunchConfiguration::for_installed(&selection).ok_or(Unconfirmed)?;
+        self.commit_verified(
+            root,
+            lookup,
+            &configuration,
+            WorkerPublication::Installed(output),
+            current,
+            #[cfg(test)]
+            &|_| {},
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn commit_pages(
         self,
         root: &Path,
@@ -88,12 +113,39 @@ impl LaunchPermit {
         current: &dyn Fn() -> bool,
         observe: &dyn Fn(&str),
     ) -> Result<(), Unconfirmed> {
-        require(current() && self.current() && configuration.confirms(&self.reservation))?;
+        require(self.selection.is_none())?;
+        self.commit_verified(
+            root,
+            lookup,
+            configuration,
+            WorkerPublication::Controlled(publication),
+            current,
+            observe,
+        )
+        .map(|_| ())
+    }
+
+    fn commit_verified(
+        self,
+        root: &Path,
+        lookup: &Lookup,
+        configuration: &LaunchConfiguration<'_>,
+        output: WorkerPublication<'_>,
+        current: &dyn Fn() -> bool,
+        #[cfg(test)] observe: &dyn Fn(&str),
+    ) -> Result<ParentSeal, Unconfirmed> {
+        require(
+            current()
+                && self.current()
+                && configuration.confirms(&self.reservation)
+                && lookup.reference_identity().map_err(|_| Unconfirmed)? == self.reference,
+        )?;
+        let publication = output.checked(configuration).ok_or(Unconfirmed)?;
         let original = recorded(&self.seal)?;
         require(!original.has_verified_result() && original.reservation() == &self.reservation)?;
         let pending = selected(root, lookup, &self.seal, &original, current)?;
-        let pages = publication.pages;
-        let text = publication.text;
+        let pages = publication.pages.clone();
+        let text = publication.text.clone();
         let successor = with_original(
             root,
             lookup,
@@ -114,23 +166,31 @@ impl LaunchPermit {
                     &proof,
                     &original,
                     configuration,
-                    publication,
+                    output,
                     &intact,
+                    #[cfg(test)]
                     observe,
                 )
                 .map_err(|_| Unconfirmed)
             },
         )?;
+        #[cfg(test)]
         observe("result-released-before-reply");
         require(
             successor.reservation() == original.reservation()
-                && successor.verified_pages() == Some(pages)
-                && successor.verified_text() == Some(text)
+                && successor.verified_pages() == Some(&pages)
+                && successor.verified_text() == Some(&text)
                 && current()
                 && configuration.confirms(successor.reservation()),
         )?;
         let confirmed = selected(root, lookup, &self.seal, &successor, current)?;
-        require(confirmed.current() && current())
+        require(
+            current()
+                && configuration.confirms(successor.reservation())
+                && confirmed.current()
+                && current(),
+        )?;
+        Ok(confirmed)
     }
 }
 

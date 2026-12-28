@@ -315,7 +315,10 @@ fn validate_result<W: Eq>(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+))]
 pub(super) fn publish_result<W: Clone + Eq + Serialize>(
     tx: &Transaction<'_>,
     generation: Uuid,

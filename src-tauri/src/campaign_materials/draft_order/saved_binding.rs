@@ -402,6 +402,13 @@ impl OriginalObservation {
     pub(crate) fn controlled_input(
         &self,
     ) -> Option<crate::saved_cv_inspection::controlled_render::Input<'_>> {
+        self.installed_input()
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn installed_input(
+        &self,
+    ) -> Option<crate::saved_cv_inspection::controlled_render::Input<'_>> {
         let content = self.saved.content.as_ref()?;
         Some(crate::saved_cv_inspection::controlled_render::Input {
             original: &self.saved.version,

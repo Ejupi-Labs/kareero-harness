@@ -4,7 +4,10 @@ use super::contract::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+))]
 use std::time::Duration;
 use std::{
     collections::BTreeMap,
@@ -20,15 +23,24 @@ pub(super) mod retained;
 pub(super) struct Limits;
 
 impl Limits {
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+    ))]
     pub(super) const STAGE: Duration = Duration::from_secs(60);
     pub(super) const PDF: u64 = 32 * 1024 * 1024;
     pub(super) const TEXT: usize = 512 * 1024;
     pub(super) const DIAGNOSTIC: u64 = 8 * 1024 * 1024;
     pub(super) const OUTPUT: u64 = 128 * 1024 * 1024;
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+    ))]
     pub(super) const PAGE_PIXELS: u64 = 4_000_000;
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+    ))]
     pub(super) const TOTAL_PIXELS: u64 = 128_000_000;
 }
 
@@ -50,7 +62,7 @@ impl Failure {
         Self::exited(EndReason::EvidenceUnavailable)
     }
 
-    pub(super) fn custody() -> Self {
+    pub(crate) fn custody() -> Self {
         Self::exited(EndReason::CustodyUnconfirmed)
     }
 }

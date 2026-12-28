@@ -1,4 +1,10 @@
-//! Test-enrolled Linux ARM64 render path. Ordinary file confirmation has no access to it.
+//! Private Linux ARM64 converter. Ordinary file confirmation has no launch authority.
+mod installed;
+pub(crate) use installed::InstalledOutput;
+#[cfg(not(test))]
+pub(crate) use installed::render_installed;
+#[cfg(test)]
+pub(crate) use installed::render_installed_observed;
 mod decode;
 mod pdf;
 mod process;
@@ -9,18 +15,21 @@ pub(crate) use super::recorded_artifacts::Failure;
 use super::recorded_artifacts::{Limits, Manifest, budget_remaining, file_identity, raster_member};
 pub(crate) use retained::Evidence as RetainedEvidence;
 
+#[cfg(test)]
+use crate::state::{ArtifactAccess, InspectionStore};
 use crate::{
     contract::*,
     ordered_content::{
         Coverage, RetainedReview, RoleEvidence, compare_docx, compare_pages, coverage,
         page_manifest_digest, verified_page_coverage,
     },
-    state::{ArtifactAccess, InspectionStore},
 };
+#[cfg(test)]
+use std::fs;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{DirBuilder, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -35,8 +44,16 @@ pub(crate) struct Input<'a> {
     pub review: &'a RetainedReview,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Observation<'a> {
+    InstalledHandoff {
+        text: &'a TextEvidence,
+        pages: &'a PageSet,
+        attempt: &'a File,
+        retained: &'a RetainedEvidence,
+    },
+    InstalledPublished,
     BeforePreflightRefusal,
     BeforeDecoder(&'a str),
     CapturedDecoder {
@@ -67,42 +84,82 @@ pub(crate) enum Observation<'a> {
     },
 }
 
+#[cfg(test)]
 pub(crate) type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
 
 pub(super) struct Work<'a> {
     pub(super) path: PathBuf,
+    directory: Option<File>,
+    #[cfg(test)]
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     captured: RefCell<BTreeMap<String, String>>,
     runtime: process::Runtime<'a>,
+    owner: &'a dyn Fn() -> bool,
     pub(super) captured_physical: Option<RefCell<BTreeMap<String, Option<(u64, u64)>>>>,
 }
 
 impl<'a> Work<'a> {
-    fn locate(root: &Path, attempt: &str) -> Option<Self> {
-        valid_id(attempt).then(|| Self::at(root.join(format!("saved-cv-render-{attempt}"))))
+    fn path(root: &Path, attempt: &str) -> Option<PathBuf> {
+        valid_id(attempt).then(|| root.join(format!("saved-cv-render-{attempt}")))
     }
 
-    fn at(path: PathBuf) -> Self {
+    #[cfg(test)]
+    fn locate(root: &Path, attempt: &str) -> Option<Self> {
+        Some(Self::at(
+            Self::path(root, attempt)?,
+            process::Runtime::Controlled,
+            &|| true,
+        ))
+    }
+
+    fn at(path: PathBuf, runtime: process::Runtime<'a>, owner: &'a dyn Fn() -> bool) -> Self {
         Self {
             path,
+            directory: None,
+            #[cfg(test)]
             observer: None,
             cleanup_wait: Duration::from_secs(2),
             captured: RefCell::default(),
-            runtime: process::Runtime::Controlled,
+            runtime,
+            owner,
             captured_physical: None,
         }
     }
 
+    #[cfg(test)]
     fn create(root: &Path, attempt: &str) -> Result<Self, Failure> {
-        let work = Self::locate(root, attempt).ok_or_else(Failure::custody)?;
+        Self::create_for(root, attempt, process::Runtime::Controlled, &|| true)
+    }
+
+    fn create_for(
+        root: &Path,
+        attempt: &str,
+        runtime: process::Runtime<'a>,
+        owner: &'a dyn Fn() -> bool,
+    ) -> Result<Self, Failure> {
+        let mut work = Self::at(
+            Self::path(root, attempt).ok_or_else(Failure::custody)?,
+            runtime,
+            owner,
+        );
         DirBuilder::new().mode(0o700).create(&work.path)?;
+        work.directory = Some(RetainedEvidence::open_directory(&work.path)?);
         for leaf in ["home", "profile", "render", "decode", "fonts"] {
             DirBuilder::new().mode(0o700).create(work.path.join(leaf))?;
         }
         Ok(work)
     }
 
+    fn directory(&self) -> Result<&File, Failure> {
+        let held = self.directory.as_ref().ok_or_else(Failure::custody)?;
+        if !installed::still_named(held, &self.path) {
+            return Err(Failure::custody());
+        }
+        Ok(held)
+    }
+
+    #[cfg(test)]
     fn observe(&self, observation: Observation<'_>) {
         if let Some(observer) = self.observer {
             observer(&self.path, observation);
@@ -119,6 +176,7 @@ impl<'a> Work<'a> {
     }
 
     fn write(&self, leaf: &str, data: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
         self.observe(Observation::BeforeWrite {
             leaf,
             bytes: data.len(),
@@ -193,12 +251,12 @@ impl Manifest {
         binding: &SavedBinding,
         include_images: bool,
     ) -> Option<Self> {
-        let work = Work::locate(root, attempt)?;
-        let metadata = work.path.symlink_metadata().ok()?;
-        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || !work.output_within_bound() {
+        let path = Work::path(root, attempt)?;
+        let metadata = path.symlink_metadata().ok()?;
+        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || budget_remaining(&path).is_err() {
             return None;
         }
-        Self::read_at(&work.path, attempt, digest, binding, include_images)
+        Self::read_at(&path, attempt, digest, binding, include_images)
     }
 }
 
@@ -207,11 +265,30 @@ pub(crate) struct Artifacts<'a> {
 }
 
 impl Artifacts<'_> {
+    fn verified_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool {
+        Manifest::read(
+            self.root,
+            &text.attempt_id,
+            text.artifact_manifest_digest.as_deref(),
+            binding,
+            false,
+        )
+        .is_some_and(|record| {
+            record.pdf == text.output_digest
+                && record.text == text.ordered_text_digest
+                && record.comparison == text.comparison_digest
+        })
+    }
+}
+
+#[cfg(test)]
+impl Artifacts<'_> {
     pub(crate) fn configuration(&self) -> Result<String, Failure> {
         process::configuration().map_err(|_| Failure::evidence())
     }
 }
 
+#[cfg(test)]
 impl Artifacts<'_> {
     pub(crate) fn page(
         &self,
@@ -243,6 +320,7 @@ impl Artifacts<'_> {
     }
 }
 
+#[cfg(test)]
 impl ArtifactAccess for Artifacts<'_> {
     fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
         Manifest::read(
@@ -261,18 +339,7 @@ impl ArtifactAccess for Artifacts<'_> {
     }
 
     fn confirms_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool {
-        Manifest::read(
-            self.root,
-            &text.attempt_id,
-            text.artifact_manifest_digest.as_deref(),
-            binding,
-            false,
-        )
-        .is_some_and(|record| {
-            record.pdf == text.output_digest
-                && record.text == text.ordered_text_digest
-                && record.comparison == text.comparison_digest
-        })
+        self.verified_text(binding, text)
     }
 
     fn configuration_available(&self, configuration: &str) -> bool {
@@ -300,6 +367,7 @@ impl Publication<'_> {
         parent: &File,
         pages: &PageSet,
     ) -> Result<(), Failure> {
+        #[cfg(test)]
         self.work.observe(Observation::BeforeStagePublication {
             stage: Stage::PagesReady,
             deadline: self.deadline,
@@ -311,6 +379,7 @@ impl Publication<'_> {
     }
 
     fn check(&self, include_images: bool) -> Result<(), UnresolvedReason> {
+        #[cfg(test)]
         self.work.observe(Observation::BeforeStagePublication {
             stage: if include_images {
                 Stage::PagesReady
@@ -345,6 +414,7 @@ impl Publication<'_> {
     }
 }
 
+#[cfg(test)]
 impl ArtifactAccess for Publication<'_> {
     fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
         self.backing.confirms(binding, pages)
@@ -360,6 +430,7 @@ impl ArtifactAccess for Publication<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct Rendering<'a> {
     pub store: &'a InspectionStore,
     pub artifacts: &'a Artifacts<'a>,
@@ -368,6 +439,7 @@ pub(crate) struct Rendering<'a> {
     pub interrupted: &'a AtomicBool,
 }
 
+#[cfg(test)]
 impl Rendering<'_> {
     pub(crate) fn render(
         &self,
@@ -444,6 +516,7 @@ impl Rendering<'_> {
             roles,
             WorkerSettings {
                 runtime: process::Runtime::Controlled,
+                owner: &|| true,
                 configuration,
                 stage_limits,
                 observer,
@@ -507,8 +580,10 @@ struct Worker<'a> {
 
 struct WorkerSettings<'a> {
     runtime: process::Runtime<'a>,
+    owner: &'a dyn Fn() -> bool,
     configuration: String,
     stage_limits: [Duration; 2],
+    #[cfg(test)]
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     retain: bool,
@@ -541,17 +616,21 @@ impl Worker<'_> {
     ) -> Result<T, Failure> {
         let WorkerSettings {
             runtime,
+            owner,
             configuration,
             stage_limits,
+            #[cfg(test)]
             observer,
             cleanup_wait,
             retain,
         } = settings;
         let attempt = self.attempt;
         authorize()?;
-        let mut work = Work::create(self.artifacts.root, attempt)?;
-        work.observer = observer;
-        work.runtime = runtime;
+        let mut work = Work::create_for(self.artifacts.root, attempt, runtime, owner)?;
+        #[cfg(test)]
+        {
+            work.observer = observer;
+        }
         work.cleanup_wait = cleanup_wait;
         if retain {
             work.captured_physical = Some(RefCell::default());
@@ -561,7 +640,7 @@ impl Worker<'_> {
         let font_config = file_identity(&work.path.join("fonts.conf"))?;
         let staged_path = work.path.join("saved.docx");
         let staged_identity = file_identity(&staged_path)?;
-        let original_input = if matches!(runtime, process::Runtime::Installed(_)) {
+        let original_input = if runtime.installed().is_some() {
             let file = process::open_bounded(&staged_path, Limits::TEXT as u64)?;
             let info = file.metadata()?;
             if (info.dev(), info.ino()) != staged_identity {
@@ -664,6 +743,7 @@ impl Worker<'_> {
         work.write("decode/ordered-comparison", &account)?;
         let page_record = serde_json::to_vec(&decoded.pages).map_err(|_| Failure::evidence())?;
         work.write("decode/page-evidence.json", &page_record)?;
+        #[cfg(test)]
         work.observe(Observation::BeforeSeal);
         check_active(deadline, self.interrupted)?;
         let manifest = Manifest {
@@ -695,11 +775,13 @@ impl Worker<'_> {
         } else {
             None
         };
+        #[cfg(test)]
         work.observe(Observation::BeforeRelease(deadline));
         check_active(deadline, self.interrupted)?;
         let fresh = release()
             .filter(|fresh| fresh.binding() == source.original.binding())
             .ok_or_else(Failure::custody)?;
+        work.directory()?;
         let staged_digest = staged().map_err(|_| Failure::custody())?;
         if staged_digest != fresh.binding().content_digest
             || runtime.configuration()? != configuration
@@ -746,7 +828,7 @@ impl Worker<'_> {
             comparison_digest: comparison_digest.clone(),
             matches: comparison.is_ok(),
         };
-        if !self.artifacts.confirms_text(fresh.binding(), &text) {
+        if !self.artifacts.verified_text(fresh.binding(), &text) {
             return Err(Failure::evidence());
         }
         if let Some(failure) = decoded.raster_failure {
@@ -830,7 +912,9 @@ use crate::{
     campaign_materials::draft_order::saved_binding::{Lookup, required_passages::InspectionPassageEvidence},
 };
 
-use crate::saved_cv_inspection::native_custody::{LaunchConfiguration, PagePublication};
+#[cfg(test)]
+use crate::saved_cv_inspection::native_custody::LaunchConfiguration;
+use crate::saved_cv_inspection::native_custody::PagePublication;
 
 // Created only after the ordered comparison, coverage proof, sealed move and
 // final ownership checks. It is consumed after the worker releases its handles.
@@ -843,6 +927,7 @@ struct VerifiedHandoff {
 
 /// The admitted original's private publication owner. A call receives no
 /// persistent authority and must check the supplied fence at its write.
+#[cfg(test)]
 type RecordedPublication<'a> = dyn FnOnce(
         &TextEvidence,
         &PageSet,
@@ -851,8 +936,8 @@ type RecordedPublication<'a> = dyn FnOnce(
     ) -> Result<(), Failure>
     + 'a;
 
+#[cfg(test)]
 pub(crate) struct RecordedRendering<'a> {
-    pub(crate) installed: Option<&'a crate::saved_cv_inspection::installed_toolchain::Selection>,
     pub(crate) artifacts: &'a Artifacts<'a>,
     pub(crate) root: &'a Path,
     pub(crate) lookup: &'a Lookup,
@@ -863,6 +948,7 @@ pub(crate) struct RecordedRendering<'a> {
     pub(crate) attempt_directory: &'a File,
 }
 
+#[cfg(test)]
 impl RecordedRendering<'_> {
     pub(crate) fn render(
         &self,
@@ -872,13 +958,83 @@ impl RecordedRendering<'_> {
         passages: &InspectionPassageEvidence,
         publish: Box<RecordedPublication<'_>>,
     ) -> Result<PageSet, Failure> {
-        let reservation = permit.reservation();
-        let runtime = match self.installed {
-            Some(selection) => {
-                process::Runtime::Installed(selection.worker().map_err(|_| Failure::custody())?)
-            }
-            None => process::Runtime::Controlled,
+        if permit.installed().is_some() {
+            return Err(Failure::custody());
+        }
+        let runtime = process::Runtime::Controlled;
+        let configuration = runtime.configuration()?;
+        let live = || (self.current)() && !self.interrupted.load(Ordering::Acquire);
+        let ready = Conversion {
+            artifacts: self.artifacts,
+            root: self.root,
+            lookup: self.lookup,
+            interrupted: self.interrupted,
+            current: self.current,
+            observer: self.observer,
+            attempt_directory: self.attempt_directory,
+        }
+        .run(&permit, expected, source, passages, runtime, Some(publish))?;
+        let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
+        let same_configuration = || {
+            current()
+                && runtime
+                    .configuration()
+                    .is_ok_and(|value| value == configuration)
+                && current()
         };
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() || !permit.current() || !same_configuration() {
+            return Err(Failure::custody());
+        }
+        let launch =
+            LaunchConfiguration::for_controlled_configuration(&configuration, &same_configuration);
+        let publication = PagePublication {
+            staging: self.staging_directory,
+            attempt: self.attempt_directory,
+            text: &ready.text,
+            pages: &ready.pages,
+            retained: &ready.retained,
+        };
+        permit
+            .commit_pages(
+                self.root,
+                self.lookup,
+                &launch,
+                publication,
+                &current,
+                &|_| {},
+            )
+            .map_err(|_| Failure::custody())?;
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() {
+            return Err(Failure::custody());
+        }
+        Ok(ready.pages)
+    }
+}
+
+struct Conversion<'a> {
+    artifacts: &'a Artifacts<'a>,
+    root: &'a Path,
+    lookup: &'a Lookup,
+    interrupted: &'a AtomicBool,
+    current: &'a dyn Fn() -> bool,
+    #[cfg(test)]
+    observer: Option<Observer<'a>>,
+    attempt_directory: &'a File,
+}
+
+impl Conversion<'_> {
+    fn run(
+        &self,
+        permit: &LaunchPermit,
+        expected: &AdmissionContinuation,
+        source: Input<'_>,
+        passages: &InspectionPassageEvidence,
+        runtime: process::Runtime<'_>,
+        #[cfg(test)] publish: Option<Box<RecordedPublication<'_>>>,
+    ) -> Result<VerifiedHandoff, Failure> {
+        let reservation = permit.reservation();
         let configuration = runtime.configuration()?;
         validate_recorded_input(
             reservation,
@@ -911,14 +1067,16 @@ impl RecordedRendering<'_> {
             interrupted: self.interrupted,
         };
         let reopened = RefCell::new(None);
-        let ready = worker.execute(
+        worker.execute(
             &source,
             ordered,
             Some(&passages.roles),
             WorkerSettings {
                 runtime,
+                owner: &live,
                 configuration: configuration.clone(),
                 stage_limits: [Limits::STAGE; 2],
+                #[cfg(test)]
                 observer: self.observer,
                 cleanup_wait: Duration::from_secs(2),
                 retain: true,
@@ -931,12 +1089,12 @@ impl RecordedRendering<'_> {
                 *reopened.borrow_mut() = Some(current.seal);
                 Some(source.original.clone())
             }),
-            |Completed { text, pages, .. }, artifacts| {
+            |Completed { fresh, text, pages }, artifacts| {
                 let rendered = pages?;
                 if !rendered
                     .proof
                     .as_ref()
-                    .is_some_and(|proof| proof.confirms(source.original.binding(), &rendered.pages))
+                    .is_some_and(|proof| proof.confirms(fresh.binding(), &rendered.pages))
                     || !text.matches
                     || !rendered.pages.text_matches
                     || !rendered.pages.coverage_complete
@@ -994,9 +1152,28 @@ impl RecordedRendering<'_> {
                     }
                     Ok(())
                 };
-                publish_once(&check, |current| {
-                    publish(&text, &rendered.pages, &retained, current)
-                })?;
+                #[cfg(not(test))]
+                check()?;
+                #[cfg(test)]
+                if let Some(publish) = publish {
+                    publish_once(&check, |current| {
+                        publish(&text, &rendered.pages, &retained, current)
+                    })?;
+                } else {
+                    check()?;
+                    if let Some(observer) = self.observer {
+                        observer(
+                            &artifacts.work.path,
+                            Observation::InstalledHandoff {
+                                text: &text,
+                                pages: &rendered.pages,
+                                attempt: self.attempt_directory,
+                                retained: &retained,
+                            },
+                        );
+                        check()?;
+                    }
+                }
                 Ok(VerifiedHandoff {
                     text,
                     pages: rendered.pages,
@@ -1004,47 +1181,11 @@ impl RecordedRendering<'_> {
                     deadline: artifacts.deadline,
                 })
             },
-        )?;
-        let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
-        let same_configuration = || {
-            current()
-                && runtime
-                    .configuration()
-                    .is_ok_and(|value| value == configuration)
-                && current()
-        };
-        check_active(ready.deadline, self.interrupted)?;
-        if !current() || !permit.current() || !same_configuration() {
-            return Err(Failure::custody());
-        }
-        let launch =
-            LaunchConfiguration::for_controlled_configuration(&configuration, &same_configuration);
-        let publication = PagePublication {
-            staging: self.staging_directory,
-            attempt: self.attempt_directory,
-            text: &ready.text,
-            pages: &ready.pages,
-            retained: &ready.retained,
-        };
-        permit
-            .commit_pages(
-                self.root,
-                self.lookup,
-                &launch,
-                publication,
-                &current,
-                &|_| {},
-            )
-            .map_err(|_| Failure::custody())?;
-        check_active(ready.deadline, self.interrupted)?;
-        if !current() || matches!(runtime, process::Runtime::Installed(_)) && !same_configuration()
-        {
-            return Err(Failure::custody());
-        }
-        Ok(ready.pages)
+        )
     }
 }
 
+#[cfg(test)]
 fn publish_once(
     check: &dyn Fn() -> Result<(), Failure>,
     publish: impl FnOnce(&dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>,

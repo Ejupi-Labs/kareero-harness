@@ -1,7 +1,7 @@
 use super::{
     Failure, Limits, Work,
     pdf::{Pdf, WORKER_PDF},
-    process::{self, FONTS, Tool},
+    process::{self, FONT_NAMES, Tool},
 };
 use crate::saved_cv_inspection::recorded_artifacts::is_raster;
 use crate::{
@@ -69,6 +69,7 @@ impl Decoder<'_> {
         dest: Option<&str>,
         label: &str,
     ) -> Result<String, Failure> {
+        #[cfg(test)]
         self.work.observe(super::Observation::BeforeDecoder(label));
         let mut args = number_args.to_vec();
         args.push(OsStr::new(WORKER_PDF));
@@ -84,6 +85,7 @@ impl Decoder<'_> {
             self.interrupted,
             process::RunInput::Decoder(self.pdf),
         )?;
+        #[cfg(test)]
         self.work.observe(super::Observation::CapturedDecoder {
             label,
             deadline: self.deadline,
@@ -489,7 +491,7 @@ fn attributed_fonts(
     let mut present = [false; 2];
     let face = |value: &str| {
         let name = value.split_once('+').map_or(value, |(_, name)| name);
-        FONTS.iter().position(|(_, font, _)| {
+        FONT_NAMES.iter().position(|font| {
             *font == name || (*font == "LiberationSerif" && name == "LiberationSerif-Regular")
         })
     };
@@ -544,7 +546,7 @@ fn attributed_fonts(
             return Err(Failure::evidence());
         }
     }
-    if used.len() != FONTS.len() {
+    if used.len() != FONT_NAMES.len() {
         return Err(Failure::evidence());
     }
     Ok(present)

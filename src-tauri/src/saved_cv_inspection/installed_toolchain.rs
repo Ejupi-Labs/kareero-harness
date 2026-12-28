@@ -279,12 +279,17 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    #[cfg(test)]
     pub(super) fn recognize(
         root: File,
         owner: u32,
         manifest: &[Component<'_>],
         policy: &str,
     ) -> io::Result<Self> {
+        Self::hold(root, owner, manifest, policy)
+    }
+
+    fn hold(root: File, owner: u32, manifest: &[Component<'_>], policy: &str) -> io::Result<Self> {
         if manifest.len() != Roles::ALL.len() || policy.is_empty() || policy.len() > 8192 {
             return Err(unavailable());
         }
@@ -379,7 +384,7 @@ impl Selection {
         Ok(())
     }
 
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     pub(super) fn worker(&self) -> io::Result<InstalledWorker<'_>> {
         // SAFETY: this reads the effective uid of the current native process.
         if !self.system_root || self.owner != 0 || unsafe { libc::geteuid() } == 0 {
@@ -394,20 +399,19 @@ impl Selection {
         any(test, feature = "cv-inspection-workspace")
     ))]
     pub(crate) fn installed() -> io::Result<Self> {
-        let mut selected =
-            Self::recognize(open_system_root()?, 0, &fedora::MANIFEST, fedora::POLICY)?;
+        let mut selected = Self::hold(open_system_root()?, 0, &fedora::MANIFEST, fedora::POLICY)?;
         selected.system_root = true;
         selected.verify_root()?;
         Ok(selected)
     }
 }
 
-/// Test-only access to the exact objects held by the recognized system selection.
-#[cfg(all(test, target_arch = "aarch64"))]
+/// Access to the exact objects held by the recognized system selection.
+#[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy)]
 pub(super) struct InstalledWorker<'a>(&'a Selection);
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 impl<'a> InstalledWorker<'a> {
     pub(super) fn configuration(self) -> io::Result<&'a str> {
         self.0.verified_configuration()

@@ -757,8 +757,11 @@ pub(crate) use reservation::{
     read_required_passages, reserve_bound_first_child,
 };
 
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(crate) use reservation::{PagePublication, publish_recorded_pages_child};
+#[cfg(all(
+    any(test, feature = "cv-inspection-workspace"),
+    target_arch = "aarch64"
+))]
+pub(crate) use reservation::{PagePublication, WorkerPublication, publish_recorded_pages_child};
 #[cfg(all(
     target_arch = "aarch64",
     any(test, feature = "cv-inspection-workspace")

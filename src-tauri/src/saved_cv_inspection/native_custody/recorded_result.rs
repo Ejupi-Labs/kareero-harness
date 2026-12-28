@@ -1,19 +1,43 @@
-//! The controlled result is published once under the original inspection lock.
+//! The verified result is published once under the original inspection lock.
 use super::*;
 use crate::saved_cv_inspection::{
     contract::{PageSet, TextEvidence},
     recorded_artifacts::retained::Evidence as RetainedEvidence,
 };
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 
 pub(super) const RESULT_LEAF: &CStr = c"saved-cv-inspection-result";
-#[cfg(test)]
 const ATTEMPT: &CStr = c"attempt";
 const RESULT: &CStr = c"result.json";
 const MAX_ENVELOPE: usize = 1024 * 1024;
-#[cfg(test)]
+use crate::saved_cv_inspection::controlled_render::InstalledOutput;
+
+/// A raw view has no authority to publish. The installed worker keeps the
+/// only constructor of its completed, non-cloneable output.
+pub(crate) enum WorkerPublication<'a> {
+    Installed(InstalledOutput<'a>),
+    #[cfg(test)]
+    Controlled(PagePublication<'a>),
+}
+
+impl WorkerPublication<'_> {
+    pub(crate) fn checked(
+        &self,
+        configuration: &LaunchConfiguration<'_>,
+    ) -> Option<PagePublication<'_>> {
+        match self {
+            Self::Installed(output) if configuration.holds(output.selection()) => {
+                Some(output.publication())
+            }
+            #[cfg(test)]
+            Self::Controlled(request) if configuration.installed().is_none() => Some(*request),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct PagePublication<'a> {
     pub(crate) staging: &'a File,
     pub(crate) attempt: &'a File,
@@ -57,12 +81,10 @@ fn validate_content(
         .checked()
 }
 
-#[cfg(test)]
 pub(super) fn arrival(mask: u32, cookie: u32) -> bool {
     mask == (libc::IN_MOVED_TO | libc::IN_ISDIR) && cookie != 0
 }
 
-#[cfg(test)]
 fn departure(mask: u32, cookie: u32, paired: u32, name: &[u8]) -> bool {
     mask == (libc::IN_MOVED_FROM | libc::IN_ISDIR)
         && cookie != 0
@@ -70,7 +92,6 @@ fn departure(mask: u32, cookie: u32, paired: u32, name: &[u8]) -> bool {
         && name == ATTEMPT.to_bytes()
 }
 
-#[cfg(test)]
 fn rename_attempt(staging: &File, destination: &File) -> Result<()> {
     // Both names are fixed and supplied by the already guarded parent descriptors.
     require(
@@ -86,7 +107,6 @@ fn rename_attempt(staging: &File, destination: &File) -> Result<()> {
     )
 }
 
-#[cfg(test)]
 fn retain(
     child: &Child<'_>,
     request: &PagePublication<'_>,
@@ -205,10 +225,12 @@ pub(super) fn read_result(
 
 /// Binds the exclusively moved result to the original claimed row. The parent
 /// still owns the original account locks and must check their release.
-#[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The original custody and renderer evidence are separate authorities"
+#[cfg_attr(
+    test,
+    expect(
+        clippy::too_many_arguments,
+        reason = "The original custody and renderer evidence are separate authorities"
+    )
 )]
 pub(crate) fn publish_recorded_pages_child(
     owner: &MaterialsOwner<'_>,
@@ -216,10 +238,11 @@ pub(crate) fn publish_recorded_pages_child(
     proof: &FirstReservationProof,
     expected: &RecordedReservation,
     configuration: &LaunchConfiguration<'_>,
-    request: PagePublication<'_>,
+    output: WorkerPublication<'_>,
     current: &dyn Fn() -> bool,
-    observe: &dyn Fn(&str),
+    #[cfg(test)] observe: &dyn Fn(&str),
 ) -> Result<RecordedReservation> {
+    let request = output.checked(configuration).ok_or(CustodyUnavailable)?;
     let claim = expected.claim.as_ref().ok_or(CustodyUnavailable)?;
     let reservation = &expected.reservation;
     let generation = expected.provision.generation;
@@ -266,9 +289,12 @@ pub(crate) fn publish_recorded_pages_child(
                         require(rows.iter().all(|row| row.lock == lock)
                             && Some(current_commitment(matched, generation, &rows)?) == reservation.passage_commitment)?;
                         validate_content(request.attempt, reservation, &envelope)?;
+                        #[cfg(test)]
                         observe("result-before-move");
-                        require(reserved())?;
+                        require(reserved() && configuration.confirms(reservation) && reserved())?;
+                        validate_content(request.attempt, reservation, &envelope)?;
                         let result = retain(child, &request, &envelope, reserved)?;
+                        #[cfg(test)]
                         observe("result-synchronized");
                         require(reserved() && configuration.confirms(reservation) && reserved())?;
                         let check_physical = || {
@@ -283,11 +309,13 @@ pub(crate) fn publish_recorded_pages_child(
                         };
                         check_physical()?;
                         bound_publication::publish_result(tx, generation, reservation, &expected.completion, claim, &result)?;
+                        #[cfg(test)]
                         observe("result-before-ledger-commit");
                         require(reserved() && configuration.confirms(reservation) && reserved())?;
                         check_physical()?;
                         Ok(())
                     }).map_err(|_| CustodyUnavailable)?;
+                    #[cfg(test)]
                     observe("result-ledger-committed");
                     match read_recorded_ledger(child, saved, lock, Some(matched), intact, &|_| true)? {
                         SettledInspection::Recorded(record)

@@ -485,18 +485,30 @@ pub(crate) fn publish_confirmed_first(
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+use crate::saved_cv_inspection::installed_toolchain::Selection;
+
 /// A private, non-cloneable permit tied to the exact original admitted request.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
+    not(any(test, target_arch = "aarch64")),
+    expect(dead_code, reason = "This target has no installed converter")
 )]
 pub(crate) struct LaunchPermit {
+    #[cfg(target_arch = "aarch64")]
+    selection: Option<Arc<Selection>>,
+    #[cfg(target_arch = "aarch64")]
+    reference: String,
     reservation: AdmissionReservation,
     seal: ParentSeal,
 }
 
-#[cfg(test)]
+#[cfg(any(test, target_arch = "aarch64"))]
 impl LaunchPermit {
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn installed(&self) -> Option<Arc<Selection>> {
+        self.selection.clone()
+    }
+
     pub(crate) fn reservation(&self) -> &AdmissionReservation {
         &self.reservation
     }
@@ -505,14 +517,18 @@ impl LaunchPermit {
         self.seal.current()
     }
 
-    #[cfg(all(test, target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     pub(crate) fn reopen(
         &self,
         root: &Path,
         lookup: &Lookup,
         current: &dyn Fn() -> bool,
     ) -> Result<Record, Unconfirmed> {
-        require(self.current() && current())?;
+        require(
+            self.current()
+                && current()
+                && lookup.reference_identity().map_err(|_| Unconfirmed)? == self.reference,
+        )?;
         let reopened = check(root, lookup, current).map_err(|_| Unconfirmed)?;
         require(reopened.seal.identity == self.seal.identity && reopened.seal.current())?;
         let same = {
@@ -525,31 +541,74 @@ impl LaunchPermit {
     }
 
     #[cfg(target_arch = "aarch64")]
-    pub(crate) fn controlled_passages(&self) -> Result<InspectionPassageEvidence, Unconfirmed> {
+    fn read_passages(&self) -> Result<InspectionPassageEvidence, Unconfirmed> {
         require(self.current())?;
         let released = self.seal.released.lock().map_err(|_| Unconfirmed)?;
         let CheckEvidence::Settled(SettledInspection::Recorded(record)) = &released.evidence else {
             return Err(Unconfirmed);
         };
-        require(record.is_launch_claimed() && record.reservation() == self.reservation())?;
+        require(
+            record.is_launch_claimed()
+                && !record.has_verified_result()
+                && record.reservation() == self.reservation(),
+        )?;
         Ok(record.passages.clone())
     }
 
     #[cfg(target_arch = "aarch64")]
+    pub(crate) fn installed_passages(&self) -> Result<InspectionPassageEvidence, Unconfirmed> {
+        require(self.selection.is_some())?;
+        self.read_passages()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(crate) fn controlled_passages(&self) -> Result<InspectionPassageEvidence, Unconfirmed> {
+        require(self.selection.is_none())?;
+        self.read_passages()
+    }
+
+    #[cfg(all(test, target_arch = "aarch64"))]
     pub(crate) fn controlled_source(
         &self,
         root: &Path,
         lookup: &Lookup,
     ) -> Result<OriginalObservation, Unconfirmed> {
-        self.reopen(root, lookup, &|| true)?;
+        require(self.selection.is_none())?;
+        self.read_original(root, lookup, &|| true)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn installed_source(
+        &self,
+        root: &Path,
+        lookup: &Lookup,
+        current: &dyn Fn() -> bool,
+    ) -> Result<OriginalObservation, Unconfirmed> {
+        require(self.selection.is_some())?;
+        self.read_original(root, lookup, current)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn read_original(
+        &self,
+        root: &Path,
+        lookup: &Lookup,
+        current: &dyn Fn() -> bool,
+    ) -> Result<OriginalObservation, Unconfirmed> {
+        self.reopen(root, lookup, current)?;
         let held = Held::open(root, false).map_err(|_| Unconfirmed)?;
         let source = held.read_source(lookup).map_err(|_| Unconfirmed)?;
-        let exact = source.version().binding() == &self.reservation.request.binding;
+        let exact = source.version().binding() == &self.reservation.request.binding
+            && held.verified.binding == self.seal.identity.workspace
+            && held.verified.endpoint == self.seal.identity.endpoint
+            && held.verified.lifecycle == self.seal.identity.lifecycle
+            && held.source_current(&source, true).is_ok();
         release_custody(held, &source)?;
-        require(exact && self.current())?;
+        require(exact && self.current() && current())?;
         Ok(source)
     }
 
+    #[cfg(test)]
     pub(crate) fn spend<T>(
         self,
         count: impl FnOnce(&AdmissionReservation) -> T,
@@ -559,11 +618,147 @@ impl LaunchPermit {
     }
 }
 
+/// Keep the same cancellation signal from preflight through the durable claim.
+#[cfg(target_arch = "aarch64")]
+struct InstalledConsent<'a> {
+    owner: &'a dyn Consent,
+    interrupted: &'a std::sync::atomic::AtomicBool,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Consent for InstalledConsent<'_> {
+    fn current(&self) -> bool {
+        !self.interrupted.load(std::sync::atomic::Ordering::Acquire) && self.owner.current()
+    }
+
+    fn reserve(
+        &self,
+        write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+    ) -> Result<(), Unconfirmed> {
+        require(self.current())?;
+        self.owner.reserve(&mut || {
+            require(self.current())?;
+            write()
+        })
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn an_interruption_before_or_during_admission_blocks_the_installed_claim() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Owner<'a> {
+        interrupted: &'a AtomicBool,
+        during: bool,
+        allowed: bool,
+    }
+
+    impl Consent for Owner<'_> {
+        fn current(&self) -> bool {
+            self.allowed
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            if self.during {
+                self.interrupted.store(true, Ordering::Release);
+            }
+            write()
+        }
+    }
+
+    for (before, during, allowed, expected) in [
+        (false, false, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, false, false, false),
+    ] {
+        let interrupted = AtomicBool::new(before);
+        let owner = Owner {
+            interrupted: &interrupted,
+            during,
+            allowed,
+        };
+        let consent = InstalledConsent {
+            owner: &owner,
+            interrupted: &interrupted,
+        };
+        let mut writes = 0;
+        let outcome = consent.reserve(&mut || {
+            writes += 1;
+            Ok(())
+        });
+        assert_eq!(outcome.is_ok(), expected);
+        assert_eq!(writes, u32::from(expected));
+    }
+}
+
+/// A recorded request is the only accepted predecessor. There is deliberately
+/// no desktop entry until installed qualification and review are complete.
+#[cfg(target_arch = "aarch64")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Ordinary Start is not yet available")
+)]
+pub(crate) fn publish_installed_original(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &Record,
+    owner: &dyn Consent,
+    interrupted: &std::sync::atomic::AtomicBool,
+    #[cfg(test)] trace: &dyn Fn(&str),
+    #[cfg(test)] observe: crate::saved_cv_inspection::controlled_render::Observer<'_>,
+) -> Result<
+    crate::saved_cv_inspection::contract::PageSet,
+    crate::saved_cv_inspection::controlled_render::Failure,
+> {
+    use crate::saved_cv_inspection::controlled_render::{self, Failure as WorkerFailure};
+    let consent = InstalledConsent { owner, interrupted };
+    if !consent.current() || expected.state != Status::Recorded || !expected.seal.current() {
+        return Err(WorkerFailure::custody());
+    }
+    let selection = Arc::new(Selection::installed().map_err(|_| WorkerFailure::custody())?);
+    let configuration =
+        LaunchConfiguration::for_installed(&selection).ok_or_else(WorkerFailure::custody)?;
+    let permit = claim_confirmed_launch(
+        root,
+        lookup,
+        expected,
+        &configuration,
+        &consent,
+        #[cfg(test)]
+        trace,
+    )
+    .map_err(|_| WorkerFailure::custody())?;
+    if !consent.current()
+        || !permit
+            .installed()
+            .is_some_and(|held| Arc::ptr_eq(&held, &selection))
+    {
+        return Err(WorkerFailure::custody());
+    }
+    #[cfg(test)]
+    {
+        controlled_render::render_installed_observed(
+            permit,
+            root,
+            lookup,
+            interrupted,
+            &|| consent.current(),
+            observe,
+        )
+    }
+    #[cfg(not(test))]
+    controlled_render::render_installed(permit, root, lookup, interrupted, &|| consent.current())
+}
+
 /// The only issuing path. Cold Check can verify a claimed record but cannot
 /// mint this permit. Any effect followed by a failed reply remains consumed.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Ordinary conversion has no enabled renderer")
+    not(any(test, target_arch = "aarch64")),
+    expect(dead_code, reason = "This target has no installed converter")
 )]
 pub(crate) fn claim_confirmed_launch(
     root: &Path,
@@ -573,6 +768,8 @@ pub(crate) fn claim_confirmed_launch(
     consent: &dyn Consent,
     #[cfg(test)] observe: &dyn Fn(&str),
 ) -> Result<LaunchPermit, Unconfirmed> {
+    #[cfg(target_arch = "aarch64")]
+    let reference = lookup.reference_identity().map_err(|_| Unconfirmed)?;
     let extract = |record: &Record| {
         let released = record.seal.released.lock().map_err(|_| Unconfirmed)?;
         let CheckEvidence::Settled(SettledInspection::Recorded(proof)) = &released.evidence else {
@@ -648,6 +845,10 @@ pub(crate) fn claim_confirmed_launch(
             && consent.current(),
     )?;
     Ok(LaunchPermit {
+        #[cfg(target_arch = "aarch64")]
+        reference,
+        #[cfg(target_arch = "aarch64")]
+        selection: configuration.installed(),
         reservation: claimed.reservation().clone(),
         seal: cold.seal,
     })

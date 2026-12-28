@@ -544,14 +544,22 @@ fn verify_saved_page_entries(
 
 #[cfg(target_arch = "aarch64")]
 fn exercise_recorded_render(
-    permit: super::ordinary::inspection::passages::LaunchPermit,
+    pending: &super::ordinary::inspection::Record,
+    reservation: &crate::saved_cv_inspection::contract::AdmissionReservation,
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
     mode: &str,
-    installed: Option<&crate::saved_cv_inspection::installed_toolchain::Selection>,
 ) {
-    use crate::saved_cv_inspection::controlled_render::{
-        Artifacts, Observation, RecordedRendering,
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent,
+            passages::{claim_confirmed_launch, publish_installed_original},
+        },
+    };
+    use crate::saved_cv_inspection::{
+        controlled_render::{Artifacts, Observation, RecordedRendering},
+        native_custody::LaunchConfiguration,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -563,30 +571,21 @@ fn exercise_recorded_render(
         fs,
         os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     };
-    let private = || {
-        tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .expect("private disposable Word staging")
-    };
-    let isolated = private();
-    let storage = private();
-    let staging = fs::File::open(storage.path()).unwrap();
-    assert_eq!(
-        staging.metadata().unwrap().dev(),
-        fs::metadata(root).unwrap().dev()
-    );
-    let name = storage.path().join("attempt");
-    fs::DirBuilder::new().mode(0o700).create(&name).unwrap();
-    let attempt = fs::File::open(&name).unwrap();
-    attempt.sync_all().unwrap();
-    staging.sync_all().unwrap();
-    let artifacts = Artifacts {
-        root: isolated.path(),
-    };
-    let expected = permit.reservation().continuation().unwrap();
-    let passages = permit.controlled_passages().ok().unwrap();
-    let source = permit.controlled_source(root, original).ok().unwrap();
+    struct Active<'a>(&'a Cell<bool>);
+    impl Consent for Active<'_> {
+        fn current(&self) -> bool {
+            self.0.get()
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let binding = &reservation.request.binding;
     let launches = Cell::new(0);
     let handoffs = Cell::new(0);
     let publications = Cell::new(0);
@@ -595,6 +594,31 @@ fn exercise_recorded_render(
     let first_font = RefCell::new(None::<std::path::PathBuf>);
     let observe = |directory: &Path, event: Observation<'_>| {
         match event {
+            Observation::InstalledHandoff {
+                text,
+                pages,
+                attempt,
+                retained,
+            } => {
+                assert_eq!(launches.get(), 1);
+                assert_eq!(handoffs.replace(1), 0);
+                assert!(
+                    active.get() && text.matches && pages.text_matches && pages.coverage_complete
+                );
+                assert!(!pages.pages.is_empty() && (pages.pages.len() > 1) == multipage);
+                for ordinal in 1..=pages.pages.len().try_into().unwrap() {
+                    let (image, ordered_text) = retained
+                        .page(attempt, binding, pages, ordinal)
+                        .expect("verified installed page");
+                    assert!(!image.is_empty() && !ordered_text.trim().is_empty());
+                }
+            }
+            Observation::InstalledPublished => {
+                assert!(active.get());
+                assert_eq!(handoffs.get(), 1);
+                assert_eq!(publications.replace(1), 0);
+                assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+            }
             Observation::BeforeWrite { leaf, .. }
                 if mode == "launch-controlled-replace"
                     && leaf.starts_with("fonts/")
@@ -641,45 +665,109 @@ fn exercise_recorded_render(
             launches.set(launches.get() + 1);
         }
     };
-    let renderer = RecordedRendering {
-        installed,
-        staging_directory: &staging,
-        attempt_directory: &attempt,
-        artifacts: &artifacts,
-        root,
-        lookup: original,
-        interrupted: &AtomicBool::new(false),
-        current: &|| active.get(),
-        observer: Some(&observe),
+    let case = recorded_worker::Case::selected();
+    let trace = |point: &str| trace_bound_reservation(point, reservation);
+    let consent = Active(&active);
+    let result = if case.profile == recorded_worker::Profile::Installed {
+        require_disposable_publication_account().expect("private disposable account");
+        publish_installed_original(
+            root,
+            original,
+            pending,
+            &consent,
+            &AtomicBool::new(false),
+            &trace,
+            &observe,
+        )
+    } else {
+        let worker = case.open();
+        let recheck = || {
+            worker
+                .verified()
+                .is_some_and(|hash| hash == reservation.requested_configuration)
+        };
+        assert!(recheck());
+        let configuration = LaunchConfiguration::for_controlled_configuration(
+            &reservation.requested_configuration,
+            &recheck,
+        );
+        let permit =
+            claim_confirmed_launch(root, original, pending, &configuration, &consent, &trace)
+                .ok()
+                .unwrap();
+        assert!(permit.installed().is_none());
+        let private = || {
+            tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .expect("private disposable Word staging")
+        };
+        let isolated = private();
+        let storage = private();
+        let staging = fs::File::open(storage.path()).unwrap();
+        assert_eq!(
+            staging.metadata().unwrap().dev(),
+            fs::metadata(root).unwrap().dev()
+        );
+        let name = storage.path().join("attempt");
+        fs::DirBuilder::new().mode(0o700).create(&name).unwrap();
+        let attempt = fs::File::open(&name).unwrap();
+        attempt.sync_all().unwrap();
+        staging.sync_all().unwrap();
+        let artifacts = Artifacts {
+            root: isolated.path(),
+        };
+        let expected = permit.reservation().continuation().unwrap();
+        let passages = permit.controlled_passages().ok().unwrap();
+        let source = permit.controlled_source(root, original).ok().unwrap();
+        let renderer = RecordedRendering {
+            staging_directory: &staging,
+            attempt_directory: &attempt,
+            artifacts: &artifacts,
+            root,
+            lookup: original,
+            interrupted: &AtomicBool::new(false),
+            current: &|| active.get(),
+            observer: Some(&observe),
+        };
+        let input = source.controlled_input().unwrap();
+        let binding = input.original.binding();
+        let result = renderer.render(
+            permit,
+            &expected,
+            input,
+            &passages,
+            Box::new(|text, pages, retained, fence| {
+                handoffs.set(handoffs.get() + 1);
+                fence()?;
+                assert_eq!(launches.get(), 1);
+                assert!(text.matches && pages.text_matches && pages.coverage_complete);
+                assert!(if multipage {
+                    pages.pages.len() > 1
+                } else {
+                    pages.pages.len() == 1
+                });
+                for ordinal in 1..=pages.pages.len().try_into().unwrap() {
+                    let (image, ordered_text) = retained
+                        .page(&attempt, binding, pages, ordinal)
+                        .expect("verified page");
+                    assert!(!image.is_empty() && !ordered_text.trim().is_empty());
+                }
+                fence()?;
+                publications.set(publications.get() + 1);
+                Ok(())
+            }),
+        );
+        if result.is_ok() {
+            assert!(!name.try_exists().unwrap());
+            assert_eq!(fs::read_dir(storage.path()).unwrap().count(), 0);
+            drop(attempt);
+            drop(staging);
+            storage.close().unwrap();
+            isolated.close().unwrap();
+        }
+        result
     };
-    let input = source.controlled_input().unwrap();
-    let binding = input.original.binding();
-    let result = renderer.render(
-        permit,
-        &expected,
-        input,
-        &passages,
-        Box::new(|text, pages, retained, fence| {
-            handoffs.set(handoffs.get() + 1);
-            fence()?;
-            assert_eq!(launches.get(), 1);
-            assert!(text.matches && pages.text_matches && pages.coverage_complete);
-            assert!(if multipage {
-                pages.pages.len() > 1
-            } else {
-                pages.pages.len() == 1
-            });
-            for ordinal in 1..=pages.pages.len().try_into().unwrap() {
-                let (image, ordered_text) = retained
-                    .page(&attempt, binding, pages, ordinal)
-                    .expect("verified page");
-                assert!(!image.is_empty() && !ordered_text.trim().is_empty());
-            }
-            fence()?;
-            publications.set(publications.get() + 1);
-            Ok(())
-        }),
-    );
     if mode != "launch-controlled-render" {
         assert!(cut.get());
         assert_eq!(
@@ -702,12 +790,6 @@ fn exercise_recorded_render(
         return;
     }
     assert!(result.unwrap().coverage_complete);
-    assert!(!name.try_exists().unwrap());
-    assert_eq!(fs::read_dir(storage.path()).unwrap().count(), 0);
-    drop(attempt);
-    drop(staging);
-    storage.close().unwrap();
-    isolated.close().unwrap();
     assert_eq!(launches.get(), 1);
     assert_eq!(handoffs.get(), 1);
     assert_eq!(publications.get(), 1);
@@ -960,26 +1042,7 @@ fn exercise_recorded_launch(
             | "launch-controlled-font"
             | "launch-controlled-font-config"
     ) {
-        let worker = recorded_worker::Case::selected().open();
-        let recheck = || {
-            worker
-                .verified()
-                .is_some_and(|hash| hash == expected_configuration)
-        };
-        assert!(recheck());
-        let configuration =
-            LaunchConfiguration::for_controlled_configuration(&expected_configuration, &recheck);
-        let permit = claim_confirmed_launch(
-            root,
-            original,
-            &pending,
-            &configuration,
-            &LiveConsent,
-            &|point| trace_bound_reservation(point, reservation),
-        )
-        .ok()
-        .unwrap();
-        exercise_recorded_render(permit, root, original, mode, worker.installed.as_ref());
+        exercise_recorded_render(&pending, reservation, root, original, mode);
         if mode == "launch-controlled-render" {
             let released = bytes();
             verify_saved_page_entries(root, original, receipt, goal, reservation);

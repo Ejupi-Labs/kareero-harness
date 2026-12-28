@@ -19,7 +19,8 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         conditions = self.job.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
         self.assertEqual(" ".join(conditions.split()), (
             "github.event_name == 'push' && github.repository == 'Ejupi-Labs/kareero-harness' && "
-            "github.ref == 'refs/heads/feature/view-the-original-saved-word-pages'"
+            "(github.ref == 'refs/heads/feature/view-the-original-saved-word-pages' || "
+            "github.ref == 'refs/heads/feature/publish-saved-pages-for-the-verified-original')"
         ))
         for required in ("runs-on: ubuntu-26.04-arm", "timeout-minutes: 50", "ref: ${{ github.sha }}",
                          'test "$(uname -m)" = aarch64', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
@@ -42,11 +43,11 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         self.assertIn('-- --exact --test-threads=1 "${controls[@]}"', self.job)
         self.assertIn("set -euo pipefail", self.job)
         self.assertIn('grep -Fqx "test $control ... ok" "$report"', self.job)
-        self.assertIn('test "${#controls[@]}" = 17', self.job)
+        self.assertIn('test "${#controls[@]}" = 25', self.job)
         self.assertIn('(cd tests/linux-saved-cv && python3 -B -m unittest -v test_published_flowing_original test_ordinary_publication.PublishedSampleControls)', self.job)
         self.assertEqual(self.job.count('python3 -B -m unittest'), 2)
         selectors = self.job.split("controls=(\n")[1].split("\n          )")[0].split()
-        self.assertEqual(len(set(selectors)), 17)
+        self.assertEqual(len(set(selectors)), 25)
         self.assertEqual(selectors, [
             "campaign_materials_commands::inspection::pages::tests::closing_the_receipt_revokes_the_pending_check_and_a_returned_page_in_the_same_goal",
             "campaign_materials_commands::inspection::pages::tests::a_cancelled_or_replayed_check_cannot_replace_the_newer_receipt",
@@ -63,6 +64,14 @@ class OrdinarySavedPageBuild(unittest.TestCase):
             "saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_writer_requires_the_exact_executable_and_all_libraries_from_one_process",
             "saved_cv_inspection::controlled_render::process::installed_runtime_tests::installed_decoder_rejects_an_unqualified_library_alias_or_other_decoder",
             "saved_cv_inspection::controlled_render::process::installed_runtime_tests::held_staged_fonts_reject_added_or_substituted_members_without_crediting_a_read",
+            "applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::inspection::passages::an_interruption_before_or_during_admission_blocks_the_installed_claim",
+            "saved_cv_inspection::native_custody::ordinary::reservation::launch::the_claim_holds_one_selection_even_when_another_has_identical_configuration",
+            "saved_cv_inspection::native_custody::ordinary::reservation::pages::tests::a_result_never_replaces_an_existing_destination_even_with_an_empty_directory",
+            "saved_cv_inspection::controlled_render::installed::tests::published_result_must_remain_current_through_retirement_and_final_tool_check",
+            "saved_cv_inspection::controlled_render::installed::tests::unchanged_authority_cannot_outlive_interruption_or_the_deadline",
+            "saved_cv_inspection::controlled_render::installed::tests::only_a_fresh_private_same_device_directory_can_hold_an_attempt",
+            "saved_cv_inspection::controlled_render::installed::tests::retirement_never_removes_a_replacement_at_the_same_name",
+            "saved_cv_inspection::controlled_render::installed::tests::a_recreated_worker_directory_cannot_be_mounted_or_released",
             "campaign_materials::draft_order::tests::original_processes::only_the_disposable_flowing_campaign_has_a_distinct_issue_and_recovery",
             "campaign_materials::draft_order::tests::original_export_journeys::the_flowing_original_is_reviewed_before_reordering_whole_contributions",
         ])
