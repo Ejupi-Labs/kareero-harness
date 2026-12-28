@@ -106,4 +106,4 @@
 }
 .saved-cv-pair figcaption { color: var(--muted); }
 .saved-cv-pair-text { max-inline-size: 72ch; user-select: text; }
-.saved-cv-pair-text li { white-space: pre-wrap; unicode-bidi: plaintext; }
+.saved-cv-pair-text li > p { margin: 0; min-block-size: 1lh; white-space: pre-wrap; unicode-bidi: plaintext; }

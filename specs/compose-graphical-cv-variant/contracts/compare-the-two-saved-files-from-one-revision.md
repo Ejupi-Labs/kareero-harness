@@ -51,6 +51,14 @@ When someone opens **Compare saved CV files** in History, expose the two source 
 
 Verify the same file list, order and item text before and after switching layouts, together with the existing focus, wording and single-read behavior. Preserve refusal and recovery states, file storage and the receipt. Run 52238363745 reached the reopened comparison and stopped before the Plain reading was verified. The exact cause is unknown. Require the installed visit to verify both lists, the exact file identities and all five paragraphs in each layout, then return to the same receipt without a write.
 
+## Read each saved paragraph independently of its number
+
+Run 52241844945 reached both file identities, the labelled Plain list and its five ordered items after restart. An expected text projection could not be verified. The exact cause is unknown. The Graphical reading and final return remain open.
+
+In **Compare saved CV files** retain one ordered list of the current file's paragraphs. Put the complete original text of each item in one real paragraph, separate from the visible list number. Preserve every blank, repeated line, Unicode spelling and space. Let each paragraph determine its own direction. Keep its selectable text, alignment, spacing, labels and switching behavior. Do not introduce extra actions or move focus.
+
+Check both layouts with distinct original spellings, repeats, blank paragraphs and mixed directions. In the installed check require all five original paragraphs in order, as independent descendants of the correct list items. Retain the exact version, role, number, document contents and complete viewport checks. Refuse missing, conflicting, split, substituted, duplicated or prefixed-only wording. Never remove a numeric prefix from the saved words to obtain a match.
+
 ## First installed pair with Photo off
 
 Qualify the default Linux x86-64 package from the exact reviewed source revision `739df2334dc1fdc50d6095880544a6907c78118e`, tree `032069cfb1817b7d6308886e7af6d6897264609f`. A separate manually dispatched verifier may change only this contract, its desktop verifier files and the temporary Linux dispatch workflow. Verify the event, first attempt, verifier identity, ancestry, the allowlisted difference and the clean product checkout. Build and install the product and its locked seed producer from that exact product tree. Require the original package, executable, source, input and process identities throughout. The verifier may never supply a replacement product asset or runtime command. Use the existing isolated private account, new test home, private desktop, no external network, no host profile and no added product authority. Keep all existing checks, branches and time bounds for their original users.

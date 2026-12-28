@@ -216,7 +216,13 @@ export function attachSavedCvPair(
       if (image) image.hidden = isPlain;
       const paragraphs = isPlain ? pair.plain.paragraphs : pair.graphical.paragraphs;
       words.setAttribute('aria-label', 'Text in the saved ' + layout + ' file');
-      words.replaceChildren(...paragraphs.map(paragraph => text('li', paragraph)));
+      words.replaceChildren(...paragraphs.map(paragraph => {
+        const item = text('li');
+        const wording = text('p', paragraph);
+        wording.dir = 'auto';
+        item.append(wording);
+        return item;
+      }));
       if (reader === section) report(layout + ' layout selected. ' + photoStatus.textContent);
     }
     plain.onclick = () => select('Plain');
