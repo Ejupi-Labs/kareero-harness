@@ -93,11 +93,14 @@ pub(super) struct Proposal {
 }
 
 #[derive(Default)]
-pub(crate) struct Offers(Mutex<Option<Arc<Proposal>>>);
+pub(crate) struct Offers {
+    proposal: Mutex<Option<Arc<Proposal>>>,
+    pub(super) pages: super::pages::Views,
+}
 
 impl Offers {
     pub(super) fn start(&self, owner: InspectionOwner, key: String) -> Option<Arc<Proposal>> {
-        let mut slot = self.0.lock().ok()?;
+        let mut slot = self.proposal.lock().ok()?;
         let next = Arc::new(Proposal {
             id: Uuid::new_v4(),
             owner,
@@ -118,7 +121,7 @@ impl Offers {
         key: &str,
         id: Uuid,
     ) -> Option<Arc<Proposal>> {
-        let slot = self.0.lock().ok()?;
+        let slot = self.proposal.lock().ok()?;
         let proposal = slot.as_ref()?;
         (&proposal.owner == owner
             && proposal.key == key
@@ -128,7 +131,7 @@ impl Offers {
     }
 
     pub(super) fn finish(&self, proposal: &Arc<Proposal>) {
-        if let Ok(mut slot) = self.0.lock()
+        if let Ok(mut slot) = self.proposal.lock()
             && slot
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, proposal))
@@ -139,7 +142,8 @@ impl Offers {
     }
 
     pub(crate) fn retire(&self) {
-        if let Ok(mut slot) = self.0.lock()
+        self.pages.retire();
+        if let Ok(mut slot) = self.proposal.lock()
             && let Some(previous) = slot.take()
         {
             previous.permission.retire();

@@ -108,19 +108,33 @@ mod vacancy_source_trial;
 mod vacancy_source_trial_tests;
 mod vacancy_store;
 
-// The native ordering tests exercise the same state engine as the isolated
-// inspection target, with the real profile custody and Materials writers.
+// The native writers and the saved page reader share the original contract
+// and state engine. Only the installed worker and tests need the Word order checks.
 #[cfg(any(
     all(test, unix),
     all(target_os = "linux", feature = "cv-inspection-workspace")
 ))]
 use saved_cv_inspection::contract;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "cv-inspection-workspace"
+    )
+))]
 use saved_cv_inspection::{plain_content, role_evidence};
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "cv-inspection-workspace"
+    )
+))]
 #[path = "saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
 #[cfg(any(
@@ -622,6 +636,8 @@ pub fn run() {
             campaign_materials_commands::inspection::setup_saved_campaign_cv_inspection,
             #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
             campaign_materials_commands::inspection::saved_campaign_cv_passages,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::read_saved_campaign_cv_pages,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,

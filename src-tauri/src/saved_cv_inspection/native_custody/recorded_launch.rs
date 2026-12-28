@@ -2,10 +2,22 @@
 use super::*;
 use crate::saved_cv_inspection::contract::{SavedLineage, valid_hash};
 
-/// A native verifier must attest the authenticated local tools and effective fonts.
+#[cfg(target_arch = "aarch64")]
+use crate::saved_cv_inspection::installed_toolchain::Selection;
+
+#[cfg(target_arch = "aarch64")]
+fn same_selection<T>(held: Option<&Arc<T>>, candidate: &T) -> bool {
+    held.is_some_and(|selection| std::ptr::eq(selection.as_ref(), candidate))
+}
+
+/// Production admission keeps the verified installation alive across the claim.
+/// Only the controlled actor can supply an independent predicate.
 pub(crate) struct LaunchConfiguration<'a> {
     digest: &'a str,
-    verify: &'a dyn Fn() -> bool,
+    #[cfg(target_arch = "aarch64")]
+    selection: Option<&'a Arc<Selection>>,
+    #[cfg(test)]
+    verify: Option<&'a dyn Fn() -> bool>,
 }
 
 impl<'a> LaunchConfiguration<'a> {
@@ -14,13 +26,50 @@ impl<'a> LaunchConfiguration<'a> {
         digest: &'a str,
         verify: &'a dyn Fn() -> bool,
     ) -> Self {
-        Self { digest, verify }
+        Self {
+            digest,
+            #[cfg(target_arch = "aarch64")]
+            selection: None,
+            verify: Some(verify),
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn for_installed(selection: &'a Arc<Selection>) -> Option<Self> {
+        selection.worker().ok()?;
+        Some(Self {
+            digest: selection.configuration(),
+            selection: Some(selection),
+            #[cfg(test)]
+            verify: None,
+        })
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn installed(&self) -> Option<Arc<Selection>> {
+        self.selection.cloned()
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn holds(&self, candidate: &Selection) -> bool {
+        same_selection(self.selection, candidate)
     }
 
     pub(crate) fn confirms(&self, reservation: &AdmissionReservation) -> bool {
-        valid_hash(self.digest)
-            && self.digest == reservation.requested_configuration
-            && (self.verify)()
+        if !valid_hash(self.digest) || self.digest != reservation.requested_configuration {
+            return false;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(selected) = self.selection {
+            return selected
+                .verified_configuration()
+                .is_ok_and(|digest| digest == self.digest);
+        }
+        #[cfg(test)]
+        if let Some(verify) = self.verify {
+            return verify();
+        }
+        false
     }
 }
 
@@ -122,4 +171,17 @@ pub(crate) fn claim_recorded_child(
             })
         },
     )
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[test]
+fn the_claim_holds_one_selection_even_when_another_has_identical_configuration() {
+    let first = Arc::new(String::from("installed configuration"));
+    let same = Arc::clone(&first);
+    let reopened = Arc::new(first.as_ref().clone());
+    assert!(same_selection(Some(&first), &same));
+    assert!(!same_selection(Some(&first), &reopened));
+    assert!(!same_selection(None, &same));
+    let injected = LaunchConfiguration::for_controlled_configuration(&first, &|| true);
+    assert!(injected.installed().is_none());
 }

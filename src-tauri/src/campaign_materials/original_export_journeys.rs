@@ -59,7 +59,67 @@ fn snapshot(root: &Path) -> BTreeMap<OsString, FileSnapshot> {
         .collect()
 }
 
-fn initial(owner: &MaterialsOwner<'_>, panta: bool, published: bool) -> (Reviews, DraftView) {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Sample {
+    Short,
+    Flowing,
+}
+
+fn delivery_records(team: u8) -> impl Iterator<Item = String> {
+    (1..=10).map(move |shift| {
+        format!("I checked café deliveries for team {team} on shift {shift}. I logged the carton totals and marked fragile stock. I handed the signed inventory to the next supervisor.")
+    })
+}
+
+impl Sample {
+    fn review(
+        self,
+        root: &Path,
+        adoption: &draft_order_fixture::Adoption,
+        reviews: &Reviews,
+    ) -> Review {
+        match self {
+            Self::Short => reviewed_synthetic_cv(root, adoption, reviews),
+            Self::Flowing => {
+                let contributions = (1..=3)
+                    .map(|team| {
+                        let text = delivery_records(team).collect::<Vec<_>>().join("\n");
+                        fact(root, &text)
+                    })
+                    .collect();
+                reviews
+                    .review(root, material(adoption, Kind::Cv, contributions))
+                    .expect("review all three confirmed delivery logs")
+            }
+        }
+    }
+
+    fn words(self, reversed: bool) -> Vec<String> {
+        match self {
+            Self::Short => {
+                let ordered = if reversed {
+                    REVERSED_WORDS
+                } else {
+                    ORIGINAL_WORDS
+                };
+                ordered.into_iter().map(str::to_owned).collect()
+            }
+            Self::Flowing => {
+                let teams = if reversed { [3, 2, 1] } else { [1, 2, 3] };
+                std::iter::once(ORIGINAL_WORDS[0].to_owned())
+                    .chain(teams.into_iter().flat_map(delivery_records))
+                    .collect()
+            }
+        }
+    }
+}
+
+fn initial(
+    owner: &MaterialsOwner<'_>,
+    panta: bool,
+    published: bool,
+    sample: Sample,
+) -> (Reviews, DraftView) {
     let root = owner.workspace();
     let reviews = Reviews::default();
     let view = tauri::async_runtime::block_on(async {
@@ -71,7 +131,7 @@ fn initial(owner: &MaterialsOwner<'_>, panta: bool, published: bool) -> (Reviews
         } else {
             draft_order_fixture::current_campaign(root, goal, "42").await
         };
-        selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews))
+        selected(root, &sample.review(root, &adoption, &reviews))
     });
     assert!(
         view.head.ordinal == 1,
@@ -83,7 +143,7 @@ fn initial(owner: &MaterialsOwner<'_>, panta: bool, published: bool) -> (Reviews
             .paragraphs
             .iter()
             .map(|p| p.text.as_str())
-            .eq(ORIGINAL_WORDS),
+            .eq(sample.words(false)),
         "the first explicit review must show the expected synthetic words"
     );
     (reviews, view)
@@ -117,7 +177,7 @@ fn present(root: &Path, reviews: &Reviews, view: &DraftView) -> ExportInput {
 /// The interruption controller uses the first explicitly reviewed draft and
 /// takes the actual Save itself at the relevant publication boundary.
 pub(super) fn first(owner: &MaterialsOwner<'_>, panta: bool) -> (Reviews, ExportInput) {
-    let (reviews, view) = initial(owner, panta, false);
+    let (reviews, view) = initial(owner, panta, false, Sample::Short);
     let input = present(owner.workspace(), &reviews, &view);
     (reviews, input)
 }
@@ -271,7 +331,7 @@ pub(super) fn issue(owner: &MaterialsOwner<'_>, panta: bool) -> Vec<ExportReceip
     let materials = StoreFile::bind(root, super::super::super::FILE, true)
         .expect("bind the newly initialized Materials store");
     let witness = materials.witness().expect("original Materials witness");
-    let (reviews, initial) = initial(owner, panta, false);
+    let (reviews, initial) = initial(owner, panta, false, Sample::Short);
     let input = export(&initial);
     let before = snapshot(root);
     let (ordinary, confirmation) = original_export::save(owner, &Reviews::default(), input);
@@ -345,7 +405,7 @@ fn compare_words(
     reference: serde_json::Value,
     binding: &SavedBinding,
     stored: &Stored,
-    words: &[&str],
+    words: &[impl AsRef<str>],
 ) {
     let comparison = saved_binding::Lookup::parse("main", &reference)
         .expect("parse the exact ordinary comparison request")
@@ -362,7 +422,7 @@ fn compare_words(
         paragraphs
             .iter()
             .map(|p| p["text"].as_str())
-            .eq(words.iter().copied().map(Some)),
+            .eq(words.iter().map(|word| Some(word.as_ref()))),
         "compared DOCX must retain the exact intended paragraph order"
     );
     assert!(
@@ -453,14 +513,15 @@ fn assert_binding(
     );
 }
 
-fn recover_one(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt], index: usize) -> Stored {
+fn recover_one(
+    owner: &MaterialsOwner<'_>,
+    receipts: &[ExportReceipt],
+    index: usize,
+    sample: Sample,
+) -> Stored {
     let root = owner.workspace();
     let receipt = &receipts[index];
-    let words = if index.is_multiple_of(2) {
-        ORIGINAL_WORDS
-    } else {
-        REVERSED_WORDS
-    };
+    let words = sample.words(!index.is_multiple_of(2));
     let anchor = anchor_for(receipt);
     let history = Reviews::default()
         .list_goal(root, anchor.goal_id, None, Some(anchor.review.operation_id))
@@ -636,6 +697,14 @@ fn reject_crossed_entries(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]
 /// A new reader has only the prior receipts and the already held existing owner.
 /// It must resolve the earlier files following newer work without modifying state.
 pub(super) fn recover(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]) {
+    recover_sample(owner, receipts, Sample::Short)
+}
+
+pub(super) fn recover_sample(
+    owner: &MaterialsOwner<'_>,
+    receipts: &[ExportReceipt],
+    sample: Sample,
+) {
     assert!(
         receipts.len() == 4,
         "expected three controlled Saves and one ordinary Save"
@@ -660,7 +729,7 @@ pub(super) fn recover(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]) {
                 }),
             "each Save must retain a distinct operation and document version"
         );
-        let stored = recover_one(owner, receipts, index);
+        let stored = recover_one(owner, receipts, index, sample);
         assert!(
             recovered
                 .iter()
@@ -694,10 +763,11 @@ pub(super) fn recover(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]) {
 
 /// The ordinary published account calls the same Save entry as the main window,
 /// without passing a controlled owner or a provenance trace to the Save caller.
-pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
+pub(super) fn issue_published(root: &Path, panta: bool, sample: Sample) -> Vec<ExportReceipt> {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+    assert!(!panta || sample == Sample::Short);
     let (reviews, initial) =
-        with_published_materials(root, true, |owner| initial(owner, panta, true))
+        with_published_materials(root, true, |owner| initial(owner, panta, true, sample))
             .expect("open the independently published original");
     let before = snapshot(root);
     assert!(matches!(
@@ -989,7 +1059,7 @@ pub(super) fn cold_later_file(root: &Path, receipts: &[ExportReceipt], route: &s
     let qualified = route == "published-file";
     let digest = with_published_materials(root, false, |owner| {
         let earlier = &receipts[0];
-        let original = recover_one(owner, receipts, 0);
+        let original = recover_one(owner, receipts, 0, Sample::Short);
         let head = later_head(root, earlier);
         assert!(head.head.ordinal >= 5);
         let current = checked_receipt(root, export(&head));
@@ -1114,4 +1184,56 @@ pub(super) fn qualify_later_file(
         sha256(&serde_json::to_vec(&saved).unwrap())
     );
     std::io::stdout().flush().unwrap();
+}
+
+#[test]
+fn the_flowing_original_is_reviewed_before_reordering_whole_contributions() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let review = Sample::Flowing.review(root, &adoption, &reviews);
+        let first = selected(root, &review);
+        assert_eq!(first.head.order.len(), 3);
+        let changed = next_revision(
+            root,
+            &first,
+            first.head.order.iter().rev().cloned().collect(),
+            None,
+        );
+        let restored = next_revision(
+            root,
+            &changed,
+            first.head.order.clone(),
+            Some(&first.head.operation),
+        );
+        for (view, reversed) in [(&first, false), (&changed, true), (&restored, false)] {
+            let actual: Vec<_> = view
+                .review
+                .draft
+                .paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect();
+            assert_eq!(actual.len(), 31);
+            assert_eq!(actual[0], "Synthetic warehouse role");
+            for (index, record) in actual[1..].iter().enumerate() {
+                let team = if reversed {
+                    3 - index / 10
+                } else {
+                    1 + index / 10
+                };
+                let shift = 1 + index % 10;
+                assert_eq!(
+                    *record,
+                    format!(
+                        "I checked café deliveries for team {team} on shift {shift}. I logged the carton totals and marked fragile stock. I handed the signed inventory to the next supervisor."
+                    )
+                );
+            }
+            assert_eq!(actual, Sample::Flowing.words(reversed));
+            assert_ne!(actual, Sample::Short.words(reversed));
+        }
+    });
 }

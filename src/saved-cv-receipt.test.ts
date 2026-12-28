@@ -4221,7 +4221,7 @@ function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'm
     options.snapshot ? async () => false : undefined, () => true, options.snapshot, options.readSavedPages);
   document.body.append(receipt.panel);
   mounted.push({ dispose: receipt.close });
-  return { ...data, row, file, reference, call, receipt, host: receipt.panel };
+  return { ...data, row, file, reference, call, receipt, store, host: receipt.panel };
 }
 
 it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_receipt'] as const).map(kind => ({ source, kind }))))(
@@ -4239,7 +4239,7 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
     expect(button(host, 'Compare saved text')).toBeDefined();
     response = { state: 'setup_available', binding: file.binding };
     await click(check);
-    expect(call.mock.calls.at(-1)).toEqual([checkInspection, { input: reference }]);
+    expect(call.mock.calls.at(-1)).toEqual([checkInspection, { input: checkForPages(reference) }]);
     expect(host.textContent).toContain('Setup available');
     expect(host.textContent).toContain('Inspection records have not been set up for this workspace.');
     expect(button(host, 'Confirm setup')).toBeUndefined();
@@ -4291,7 +4291,7 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
     await click(button(host, checkRecord));
     expect(host.querySelectorAll('[data-saved-cv-inspection-result]')).toHaveLength(1);
     expect(call.mock.calls).toEqual([[command, { input: reference }],
-      ...Array.from({ length: 3 }, () => [checkInspection, { input: reference }])]);
+      ...Array.from({ length: 3 }, () => [checkInspection, { input: checkForPages(reference) }])]);
   });
 
 const recordedInspection = 'Inspection request recorded for this version. No saved pages were confirmed.';
@@ -4321,13 +4321,13 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
     expect(status.textContent).toContain('Unconfirmed');
     expect(status.textContent).not.toContain(recordedInspection);
     expect(call.mock.calls).toEqual([[command, { input: reference }],
-      ...Array.from({ length: 3 }, () => [checkInspection, { input: reference }])]);
+      ...Array.from({ length: 3 }, () => [checkInspection, { input: checkForPages(reference) }])]);
   });
 
 it.each(['same bytes', 'another claim', 'private details', 'only status', 'unknown state'] as const)(
   'cannot infer a recorded first request from %s', async fault => {
     let response: unknown;
-    const { host, receipt, call, file } = inspectionReceipt('Panta', 'history', async () => response);
+    const { host, receipt, call, file, reference } = inspectionReceipt('Panta', 'history', async () => response);
     await click(receipt.action);
     const binding = structuredClone(file.binding);
     expect(binding.lineage.kind).toBe('draft');
@@ -4340,7 +4340,7 @@ it.each(['same bytes', 'another claim', 'private details', 'only status', 'unkno
     expect(host.textContent).toContain('Unconfirmed');
     expect(host.textContent).not.toContain(recordedInspection);
     expect(host.textContent).not.toContain(confirmationId);
-    expect(call).toHaveBeenCalledTimes(2);
+    expectRetiredPageCheck(call, reference);
   });
 
 it('keeps later reading focus when a recorded first request arrives', async () => {
@@ -4370,7 +4370,7 @@ it.each(['wrong version', 'extra evidence', 'no binding'] as const)(
     expect(entry.host.textContent).toContain('Unconfirmed');
     expect(entry.host.textContent).not.toContain('Inspection reserved');
     expect(button(entry.host, setUpRecords)).toBeUndefined();
-    expect(entry.call).toHaveBeenCalledTimes(2);
+    expectRetiredPageCheck(entry.call, entry.reference);
   });
 
 it('keeps a late reservation out of the next receipt after leaving History', async () => {
@@ -4922,6 +4922,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       vacancyId: context.selection.vacancyId, selection: context.selection, eligibility: earlier.draft.eligibility }) };
   const state = { binding: proof as unknown, view: current as DraftView | null, candidate: candidate as unknown,
     waitForInspection: undefined as Promise<unknown> | undefined,
+    pages: undefined as Invoke | undefined,
     text: matchingText(earlier, proof.binding) as unknown, afterRead: undefined as (() => void) | undefined,
     waitForDraft: undefined as Promise<unknown> | undefined, waitForBinding: undefined as Promise<unknown> | undefined,
     waitForRefresh: undefined as Promise<unknown> | undefined,
@@ -4957,6 +4958,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       return state.waitForDraft ?? structuredClone(state.view);
     }
     if (name === 'manage_goal_packet_candidate') return structuredClone(state.candidate);
+    if (state.pages && (name === checkInspection || name === readPageCommand)) return state.pages(name, args);
     if (state.setup && name === 'check_saved_campaign_cv_inspection') return state.waitForInspection ?? { state: 'setup_available', binding: proof.binding };
     if (state.setup && name === 'setup_saved_campaign_cv_inspection') {
       if (input.action === 'prepare') return { state: 'prepared', binding: proof.binding, workspace: 'Synthetic local workspace', confirmationId: fixtureId(972) };
@@ -5094,19 +5096,17 @@ it.each(contexts)('views saved pages from the confirmed %s Word receipt and retu
   await vi.waitFor(() => expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy());
 });
 
-it.each(['draft_receipt', 'history'] as const)('opens real selected-page transport from the exact %s', async entry => {
-  settleSyntheticPageImage();
+function recordedWordPages(text: string[]) {
   const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-  const text = ['Synthetic original — inventory', 'Earlier exact words e\u0301'];
   const manifest = 'c'.repeat(64), reservationDigest = 'b'.repeat(64);
-  const transport = vi.fn(async (query: RecordedSavedPagesQuery, _signal: AbortSignal) => {
+  return vi.fn(async (query: RecordedSavedPagesQuery, _signal?: AbortSignal) => {
     const { reference, binding } = query;
     const { attempt, pages } = savedPageFixture(binding);
     const effectiveFonts = (['regular', 'bold'] as const).map((role, faceIndex) =>
       ({ role, faceIndex, face: { ...pages.render.renderer, name: 'Synthetic ' + role } }));
-    const proof = { ...pages, pages: pages.pages.map(({ width, height, key }) => ({
-      width, height, key: { ...key, imageDigest: sha256(Buffer.from(png.split(',')[1], 'base64')),
-        textDigest: sha256(text[key.ordinal - 1]) },
+    const proof = { ...pages, pages: text.map((line, index) => ({
+      width: 1, height: 1, key: { ordinal: index + 1, imageDigest: sha256(Buffer.from(png.split(',')[1], 'base64')),
+        textDigest: sha256(line) },
     })), render: { ...pages.render, effectiveFonts, artifactManifestDigest: manifest } };
     const textEvidence = { ...attempt.textEvidence, artifactManifestDigest: manifest, orderedTextDigest: sha256(JSON.stringify(text)) };
     if (query.kind === 'metadata') return { reference, binding, request: attempt.request, attemptId: attempt.attemptId,
@@ -5114,6 +5114,181 @@ it.each(['draft_receipt', 'history'] as const)('opens real selected-page transpo
     const page = proof.pages[query.page.ordinal - 1];
     return { reference, binding, reservationDigest, page: { ...page, evidence: proof.key, imageData: png, text: text[page.key.ordinal - 1] } };
   });
+}
+
+const readPageCommand = 'read_saved_campaign_cv_pages';
+const pageRequestId = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const checkForPages = (reference: { kind: string }) => reference.kind === 'material_receipt'
+  ? reference : { action: 'check_pages', requestId: pageRequestId, reference };
+function expectRetiredPageCheck(call: ReturnType<typeof inspectionReceipt>['call'],
+  reference: ReturnType<typeof inspectionReceipt>['reference']) {
+  const request = call.mock.calls[1][1]!.input as { requestId: string };
+  expect(call.mock.calls).toEqual([
+    [command, { input: reference }],
+    [checkInspection, { input: checkForPages(reference) }],
+    [readPageCommand, { input: { action: 'retire', requestId: request.requestId } }],
+  ]);
+}
+const pageOffer = (binding: SavedBinding) => ({
+  state: 'pages_available', binding, viewId: fixtureId(983), reservationDigest: 'b'.repeat(64),
+});
+
+it.each(['history', 'draft_receipt'] as const)('reads ordinary saved Word pages after a separate Check in %s', async entry => {
+  settleSyntheticPageImage();
+  const text = entry === 'history' ? ['First page of the original', 'Second page — qualifications', 'Last page · references']
+    : ['Full earlier CV · e\u0301'];
+  const transport = recordedWordPages(text);
+  let host: HTMLElement;
+  let call: ReturnType<typeof inspectionReceipt>['call'];
+  let reference: ReturnType<typeof inspectionReceipt>['reference'];
+  let binding: SavedBinding;
+  const service: Invoke = async (command, args) => {
+    if (command === checkInspection) return pageOffer(binding);
+    if (command === readPageCommand) {
+      const input = args?.input as { action?: string; query: RecordedSavedPagesQuery };
+      return input.action === 'retire' ? null : transport(input.query);
+    }
+    throw Error('Unexpected operation while reading the saved document');
+  };
+  if (entry === 'history') {
+    const view = historyDraftJourney('Panta');
+    window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+    view.state.pages = service;
+    await view.inspectEarlier();
+    ({ host, call } = view);
+    binding = view.proof.binding;
+    reference = { kind: 'history', goalId, operation: view.earlier.operation, document: view.earlier.document };
+  } else {
+    const view = inspectionReceipt('Campaign', 'draft_receipt', service);
+    ({ host, call, reference } = view);
+    binding = view.file.binding;
+    await click(view.receipt.action);
+  }
+  expect(button(host, viewSavedPages)).toBeUndefined();
+  await click(button(host, checkRecord));
+  expect(call.mock.calls.at(-1)).toEqual([checkInspection, { input: checkForPages(reference) }]);
+  const result = host.querySelector<HTMLElement>('[data-saved-cv-inspection-result]')!;
+  expect(result.textContent).toContain('Saved pages are available');
+  expect(result.textContent).toContain(binding.fileVersionId);
+  expect(transport).not.toHaveBeenCalled();
+  const origin = button(host, viewSavedPages)!;
+  expect(origin.getAttribute('aria-label')).toContain(binding.fileVersionId);
+  expect(result.compareDocumentPosition(origin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const before = call.mock.calls.length;
+  await click(origin);
+  const pages = () => document.querySelector<HTMLElement>('.saved-cv-pages')!;
+  for (const [index, words] of text.entries()) {
+    if (index) await click(button(pages(), 'Next page'));
+    await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(words));
+    expect(pages().querySelectorAll('img')).toHaveLength(1);
+  }
+  expect(pages().textContent).not.toMatch(/Start inspection|Save position|Mark reviewed|Approve/);
+  await click(button(pages(), returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+  expect(button(host, viewSavedPages)).toBe(origin);
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  await click(origin);
+  await vi.waitFor(() => expect(pages()?.querySelector('pre')?.textContent).toBe(text[0]));
+  await click(button(pages(), returnToSavedFile));
+  expect(call.mock.calls.slice(before)).toEqual(transport.mock.calls.map(([query]) =>
+    [readPageCommand, { input: { viewId: fixtureId(983), query } }]));
+  expect(transport.mock.calls.every(([query]) => JSON.stringify(query.reference) === JSON.stringify(reference))).toBe(true);
+  expect(transport.mock.calls.flatMap(([query]) => query.kind === 'page' ? [query.page.ordinal] : []))
+    .toEqual([...text.map((_, i) => i + 1), 1]);
+});
+
+it.each(['unrelated binding', 'invalid digest', 'wrong view', 'request as view', 'extra field', 'material'] as const)(
+  'withholds ordinary saved Word pages on %s', async cause => {
+    const entry = inspectionReceipt('Campaign', cause === 'material' ? 'material_receipt' : 'history', async (name, args): Promise<unknown> => {
+      if (name !== checkInspection) return null;
+      const offer = pageOffer(entry.file.binding);
+      if (cause === 'unrelated binding') return { ...offer, binding: { ...offer.binding, fileVersionId: fixtureId(888) } };
+      if (cause === 'invalid digest') return { ...offer, reservationDigest: 'F'.repeat(64) };
+      if (cause === 'wrong view') return { ...offer, viewId: 'stale' };
+      if (cause === 'request as view') return { ...offer, viewId: (args?.input as { requestId: string }).requestId };
+      return cause === 'extra field' ? { ...offer, name: 'not a checked field' } : offer;
+    });
+    await click(entry.receipt.action);
+    await click(button(entry.host, checkRecord));
+    expect(button(entry.host, viewSavedPages)).toBeUndefined();
+    expect(entry.host.textContent).toContain('Unconfirmed');
+    expect(button(entry.host, 'Compare saved text')).toBeDefined();
+    expect(entry.call.mock.calls.filter(([name]) => name === readPageCommand).map(([, args]) => args?.input))
+      .toEqual(cause === 'material' ? [] : [{ action: 'retire', requestId: pageRequestId }]);
+  });
+
+it.each(['close', 'timeout', 'held original'] as const)('retires ordinary saved Word pages during a pending Check on %s', async ending => {
+  const wait = delayed();
+  const entry = inspectionReceipt('Panta', 'history', async name => name === checkInspection ? wait.response : null);
+  await click(entry.receipt.action);
+  if (ending === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await click(button(entry.host, checkRecord));
+  const requestId = (entry.call.mock.calls.at(-1)![1]!.input as { requestId: string }).requestId;
+  expect(requestId).toEqual(pageRequestId);
+  if (ending === 'timeout') await vi.advanceTimersByTimeAsync(10_000);
+  else if (ending === 'held original') entry.store.hold(entry.row.operation.operationId);
+  else entry.receipt.close();
+  await flush();
+  const retired = [readPageCommand, { input: { action: 'retire', requestId } }];
+  expect(entry.call.mock.calls.slice(2)).toEqual([retired]);
+  wait.deliver(pageOffer(entry.file.binding)); await flush();
+  expect(entry.call.mock.calls.slice(2)).toEqual([retired, retired]);
+  expect(button(entry.host, viewSavedPages)).toBeUndefined();
+});
+
+it('withdraws ordinary saved Word pages before the next Check and discards a late page', async () => {
+  const page = delayed();
+  let first = true;
+  const wait = delayed();
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args): Promise<unknown> => {
+    if (name === checkInspection) return first ? pageOffer(entry.file.binding) : wait.response;
+    const input = args?.input as { action?: string };
+    return input.action === 'retire' ? null : page.response;
+  });
+  await click(entry.receipt.action);
+  await click(button(entry.host, checkRecord));
+  const firstId = (entry.call.mock.calls.at(-1)![1]!.input as { requestId: string }).requestId;
+  const original = button(entry.host, viewSavedPages)!;
+  await click(original);
+  await click(button(document.body, returnToSavedFile));
+  expect(document.activeElement).toBe(original);
+  first = false;
+  await click(button(entry.host, checkRecord));
+  expect(button(entry.host, viewSavedPages)).toBeUndefined();
+  expect(entry.call.mock.calls.at(-2)).toEqual([readPageCommand, { input: { action: 'retire', requestId: firstId } }]);
+  expect(entry.call.mock.calls.at(-1)).toEqual([checkInspection, { input: checkForPages(entry.reference) }]);
+  expect((entry.call.mock.calls.at(-1)![1]!.input as { requestId: string }).requestId).not.toBe(firstId);
+  const count = entry.call.mock.calls.length;
+  original.click();
+  wait.deliver({ state: 'recorded', binding: entry.file.binding }); page.deliver(null);
+  await flush();
+  expect(button(entry.host, viewSavedPages)).toBeUndefined();
+  expect(entry.host.textContent).toContain(recordedInspection);
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  expect(entry.call).toHaveBeenCalledTimes(count);
+});
+
+it('retires ordinary saved Word pages through a pending page on receipt disposal', async () => {
+  const page = delayed();
+  const entry = inspectionReceipt('Campaign', 'history', async (name, args): Promise<unknown> => {
+    if (name === checkInspection) return pageOffer(entry.file.binding);
+    return (args?.input as { action?: string }).action === 'retire' ? null : page.response;
+  });
+  await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+  const request = entry.call.mock.calls.at(-1)![1]!.input as { requestId: string };
+  await click(button(entry.host, viewSavedPages));
+  entry.receipt.close();
+  expect(entry.call.mock.calls.at(-1)).toEqual([readPageCommand, { input: { action: 'retire', requestId: request.requestId } }]);
+  const count = entry.call.mock.calls.length;
+  page.deliver(null); await flush();
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  expect(entry.call).toHaveBeenCalledTimes(count);
+});
+
+it.each(['draft_receipt', 'history'] as const)('opens real selected-page transport from the exact %s', async entry => {
+  settleSyntheticPageImage();
+  const text = ['Synthetic original — inventory', 'Earlier exact words e\u0301'];
+  const transport = recordedWordPages(text);
   const reader = createRecordedSavedPages(transport);
   let host: HTMLElement;
   let call: ReturnType<typeof inspectionReceipt>['call'];
@@ -5144,7 +5319,7 @@ it.each(['draft_receipt', 'history'] as const)('opens real selected-page transpo
   expect(pages().textContent).not.toMatch(/Start inspection|Save position|Record.*review/);
   await click(button(pages(), returnToSavedFile));
   expect(document.activeElement).toBe(original);
-  expect(transport.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+  expect(transport.mock.calls.every(([, signal]) => signal?.aborted)).toBe(true);
   expect(call.mock.calls.slice(before)).toEqual([]);
 });
 
@@ -5764,6 +5939,37 @@ it('does not withdraw a later prepared inspection setup when an earlier original
   expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
   expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
   expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});
+
+it('keeps ordinary saved Word pages behind the current required-passage read', async () => {
+  const wait = delayed();
+  let compared: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name): Promise<unknown> => {
+    if (name === checkInspection) return pageOffer(entry.file.binding);
+    if (name === compareCommand) return compared;
+    if (name === 'saved_campaign_cv_passages') return wait.response;
+    return null;
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  const { host, receipt, call } = entry;
+  await click(receipt.action); await click(button(host, checkRecord));
+  const pages = button(host, viewSavedPages)!;
+  await click(button(host, 'Compare saved text'));
+  await click(button(host, 'Read my confirmed passages'));
+  expect(pages.getAttribute('aria-disabled')).toBe('true');
+  const before = call.mock.calls.length;
+  pages.focus(); pages.click(); await flush();
+  expect(call).toHaveBeenCalledTimes(before);
+  expect(document.querySelector('.saved-cv-pages')).toBeNull();
+  wait.deliver({ ...compared, state: 'read', confirmation: null }); await flush();
+  expect(document.activeElement).toBe(pages);
+  expect(pages.hasAttribute('aria-disabled')).toBe(false);
+  await click(pages);
+  expect(host.textContent).toContain('Choose Back to file check');
+  expect(call).toHaveBeenCalledTimes(before);
+  await click(button(host, 'Back to file check'));
+  await click(pages);
+  expect(call.mock.calls.at(-1)?.[0]).toBe(readPageCommand);
 });
 
 it('opens a fresh required-passage review only after explicitly reading the exact saved version', async () => {

@@ -133,6 +133,7 @@ pub enum Boundary {
     Start,
     Paragraph,
     NaturalSpace,
+    #[cfg(test)]
     NaturalJoin,
     Unverified,
 }
@@ -301,6 +302,7 @@ pub fn compare_pages(
                     complete_occurrence(document, &mut result, &mut text, &mut locations)?
                 }
                 Boundary::NaturalSpace => text.push(' '),
+                #[cfg(test)]
                 Boundary::NaturalJoin => (),
             }
             if !first {
@@ -405,7 +407,11 @@ pub fn coverage(
     let mut name = 0;
     let mut contacts = 0;
     let mut sections = HashSet::new();
+    // Only controlled fixtures can describe an approved but omitted span.
+    #[cfg(test)]
     let mut missing = Vec::new();
+    #[cfg(not(test))]
+    let missing = Vec::new();
     let mut covered = Vec::new();
     let mut spans = HashSet::new();
     for mapping in &roles.roles {
@@ -417,6 +423,7 @@ pub fn coverage(
             Role::EssentialSection(_) => return Coverage::Unverified,
         }
         let range = match &mapping.span {
+            #[cfg(test)]
             ApprovedSpan::Omitted { approved_passage }
                 if !approved_passage.trim().is_empty()
                     && roles.authority == RoleAuthority::IdentifiedSource =>
@@ -471,14 +478,7 @@ impl VerifiedPageCoverage {
     }
 }
 
-pub fn page_manifest_digest(pages: &PageSet) -> Hash {
-    evidence_digest(&(
-        &pages.key.attempt_id,
-        &pages.key.output_digest,
-        &pages.render,
-        &pages.pages,
-    ))
-}
+pub use super::contract::page_manifest_digest;
 
 pub fn verified_page_coverage(
     document: &OrderedDocument,

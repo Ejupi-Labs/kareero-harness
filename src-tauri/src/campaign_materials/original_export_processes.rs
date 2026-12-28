@@ -394,6 +394,38 @@ fn interrupted_materials_do_not_publish_or_repair_their_own_evidence() {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PublishedAction {
+    Issue {
+        panta: bool,
+        sample: journeys::Sample,
+    },
+    Recover(journeys::Sample),
+}
+
+impl PublishedAction {
+    fn parse(name: &str) -> Option<Self> {
+        use journeys::Sample::{Flowing, Short};
+        Some(match name {
+            "issue-campaign" => Self::Issue {
+                panta: false,
+                sample: Short,
+            },
+            "issue-panta" => Self::Issue {
+                panta: true,
+                sample: Short,
+            },
+            "issue-campaign-multipage" => Self::Issue {
+                panta: false,
+                sample: Flowing,
+            },
+            "recover" => Self::Recover(Short),
+            "recover-campaign-multipage" => Self::Recover(Flowing),
+            _ => return None,
+        })
+    }
+}
+
 /// Separate admission from the existing controlled birth actors. The ordinary
 /// published root must already exist and belong to this disposable account.
 #[test]
@@ -416,20 +448,19 @@ fn published_save_actor() {
         .unwrap()
         .join("com.ejupilabs.kareero");
     let action = std::env::var("KAREERO_PUBLISHED_MATERIALS_CASE").unwrap();
-    match action.as_str() {
-        "issue-campaign" | "issue-panta" => {
-            let receipts = journeys::issue_published(&root, action == "issue-panta");
+    match PublishedAction::parse(&action).expect("known published Materials operation") {
+        PublishedAction::Issue { panta, sample } => {
+            let receipts = journeys::issue_published(&root, panta, sample);
             put(&root, RECEIPTS, &receipts);
         }
-        "recover" => {
+        PublishedAction::Recover(sample) => {
             use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
             with_published_materials(&root, false, |owner| {
                 let receipts: Vec<ExportReceipt> = get(owner.workspace(), RECEIPTS);
-                journeys::recover(owner, &receipts);
+                journeys::recover_sample(owner, &receipts, sample);
             })
             .expect("read the original four versions under the published owner");
         }
-        _ => panic!("unknown published Materials operation"),
     }
     let mut output = io::stdout().lock();
     writeln!(output, "PUBLISHED_MATERIALS_CASE_COMPLETE").unwrap();
@@ -459,4 +490,48 @@ fn published_reservation_writer_actor() {
         journeys::qualify_writer(&root, &receipts, &route, &order);
     }
     println!("RESERVATION WRITER COMPLETE");
+}
+
+#[test]
+fn only_the_disposable_flowing_campaign_has_a_distinct_issue_and_recovery() {
+    use PublishedAction::{Issue, Recover};
+    use journeys::Sample;
+
+    for (name, action) in [
+        (
+            "issue-campaign",
+            Issue {
+                panta: false,
+                sample: Sample::Short,
+            },
+        ),
+        (
+            "issue-panta",
+            Issue {
+                panta: true,
+                sample: Sample::Short,
+            },
+        ),
+        ("recover", Recover(Sample::Short)),
+        (
+            "issue-campaign-multipage",
+            Issue {
+                panta: false,
+                sample: Sample::Flowing,
+            },
+        ),
+        ("recover-campaign-multipage", Recover(Sample::Flowing)),
+    ] {
+        assert_eq!(PublishedAction::parse(name), Some(action));
+    }
+    for invalid in [
+        "",
+        "issue-panta-multipage",
+        "recover-multipage",
+        "issue-campaign-multipage ",
+        "issue-campaign-short",
+        "recover-campaign",
+    ] {
+        assert_eq!(PublishedAction::parse(invalid), None);
+    }
 }

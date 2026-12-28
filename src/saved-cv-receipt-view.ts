@@ -7,7 +7,8 @@ import { mountSavedCvPassageReview } from './saved-cv-passage-review';
 import { mountRequiredPassages } from './saved-cv-required-passages';
 import { mountSavedCvPages, type SavedPageReader, type SavedPageSource } from './saved-cv-inspection-view';
 import type { InspectionUnavailable, InspectionRecordRead, InspectionPreparation, InspectionSetupResult,
-  SavedCvReceipts, TextComparison } from './saved-cv-receipt';
+  ReadSavedCvPages, SavedCvReceipts, TextComparison } from './saved-cv-receipt';
+export type { ReadSavedCvPages } from './saved-cv-receipt';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 import type { SavedDocument } from './career-documents';
 
@@ -355,11 +356,12 @@ const pageUnavailable = 'Page inspection is unavailable.';
 
 // Stay within the same receipt and its existing keyboard and reading boundary.
 function inspectionRecord(doc: Document, selection: Selection, file: string, owned: () => boolean,
-  beforeReveal: () => () => MousePoint | undefined, change: () => void) {
+  beforeReveal: () => () => MousePoint | undefined, change: () => void,
+  pages?: { action: HTMLButtonElement; feedback: HTMLElement; stop(): void }) {
   const block = doc.createElement('div'); block.dataset.savedCvInspection = '';
   const { group: result, status } = namedResult(doc, 'savedCvInspectionResult');
   const actions = doc.createElement('div'); actions.className = 'saved-cv-inspection-actions';
-  type Phase = 'idle' | 'checking' | 'setup_available' | 'preparing' | 'prepared' | 'finishing' | 'checked';
+  type Phase = 'idle' | 'checking' | 'pages_available' | 'setup_available' | 'preparing' | 'prepared' | 'finishing' | 'checked';
   let phase: Phase = 'idle', confirmationId: string | undefined, retired = false;
   let waiting: AbortController | undefined;
   const active = () => !retired && block.isConnected && owned() && selection.canInspect();
@@ -421,12 +423,28 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
         else button.remove();
       }
     }
+    if (pages) {
+      if (phase === 'pages_available') {
+        if (pages.action.parentElement !== actions) actions.append(pages.action, pages.feedback);
+        disable(pages.action, passagePending);
+      } else {
+        pages.action.remove(); pages.feedback.remove(); pages.feedback.textContent = '';
+      }
+    }
     if (actions.childElementCount && actions.parentElement !== block) block.append(actions);
     change();
   }
+  const unsubscribe = selection.onPagesRetired(() => {
+    if (retired || phase !== 'pages_available') return;
+    pages?.stop();
+    phase = 'checked';
+    status.textContent = `The saved pages need another check · ${file}. Choose Check inspection record.`;
+    controls();
+  });
   function checkMessage(answer: InspectionRecordRead) {
     switch (answer.state) {
       case 'setup_available': return `Setup available · ${file}. Inspection records have not been set up for this workspace. Setting them up here supports recording required passages for each saved version. Earlier inspection records keep their original capabilities. ${pageUnavailable}`;
+      case 'pages_available': return `Saved pages are available for this Word version · ${file}. Choose View saved pages.`;
       case 'reserved': return `Inspection reserved for this version. No saved pages were confirmed. ${file}`;
       case 'recorded': return `Inspection request recorded for this version. No saved pages were confirmed. ${file}`;
       case 'uninspected': return `Uninspected · ${file}. No inspection attempt is recorded for this version. ${pageUnavailable}`;
@@ -461,9 +479,16 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
       const handoff = !release && reader.waiting();
       if (!current()) return;
       const position = captureDocumentScroll(doc), restore = preserveOtherReader(doc, block);
-      status.textContent = settle(answer);
+      const message = settle(answer);
+      if (answer.state === 'pages_available') status.setAttribute('role', 'status');
+      else status.removeAttribute('role');
+      status.textContent = message;
       controls();
       if (!handoff) { restore(); return; }
+      if (answer.state === 'pages_available') {
+        if (current() && position.unchanged()) revealSavedCvControl(check, actions);
+        return;
+      }
       result.focus({ preventScroll: true });
       if (current() && position.unchanged()) {
         if (actions.childElementCount) revealSavedCvControl(result, actions, result);
@@ -480,7 +505,13 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
     if (busy() || phase === 'prepared') return;
     confirmationId = undefined;
     return run(check, 'checking', 'Checking the inspection record…', selection.checkInspection, answer => {
-      phase = answer.state === 'setup_available' ? 'setup_available' : 'checked';
+      if (answer.state === 'pages_available') {
+        if (!selection.pageReader()) {
+          phase = 'checked';
+          return checkMessage({ state: 'unconfirmed', reason: 'inspection_unavailable' });
+        }
+        phase = 'pages_available';
+      } else phase = answer.state === 'setup_available' ? 'setup_available' : 'checked';
       return checkMessage(answer);
     });
   }
@@ -508,15 +539,15 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
     passagePending = value;
     controls();
   }
-  return { block, passageBusy, pending: () => !!waiting || busy() || phase === 'prepared', close() { retired = true; waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove(); } };
+  return { block, passageBusy, pending: () => !!waiting || busy() || phase === 'prepared', close() {
+    retired = true; unsubscribe(); waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove();
+  } };
 }
 
 // The disclosure stays in the source view. Back uses the same keyboard
 // position and cancels presentation of an outstanding passive response.
 type OpenCurrentDraft = (binding: SavedBinding, action: HTMLButtonElement, current: () => boolean) => Promise<boolean>;
 type SavedPagesTarget = NonNullable<ReturnType<Selection['savedPagesTarget']>>;
-export type ReadSavedCvPages = (binding: SavedBinding, signal: AbortSignal,
-  reference: SavedPagesTarget['reference']) => Promise<SavedPageReader | null>;
 
 export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean,
   openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true, readSnapshot?: ReadDraftSnapshot,
@@ -682,6 +713,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     requiredPassages?.dispose(); requiredPassages = undefined;
     closePassages?.();
     comparison?.abort(); comparison = readingComparison = undefined;
+    pagesFeedback.textContent = '';
     textOutcome.remove(); textStatus.textContent = ''; textOutcome.style.minHeight = '';
     words?.remove(); words = undefined;
     label(compare, compareText);
@@ -971,25 +1003,30 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (result.state === 'confirmed') {
       details = fileDetails(doc, result.binding);
       panel.append(compare);
-      if (readSavedPages && selection.savedPagesTarget()) {
+      if (selection.savedPagesTarget() && (readSavedPages || selection.canInspect())) {
         viewPages.onclick = async event => {
           const target = selection.savedPagesTarget();
-          if (event.defaultPrevented || !active() || pagesVisit || !target) return;
+          const read = readSavedPages ?? selection.pageReader();
+          if (event.defaultPrevented || !active() || pagesVisit || !target || !read || !panel.contains(viewPages)) return;
+          if (requiredPassages?.pending() || viewPages.getAttribute('aria-disabled') === 'true') return;
           if (readingChanges || openingDraft || comparison || inspectionRecordControl?.pending() || !canOpenCurrentDraft()) {
-            pagesFeedback.textContent = 'Finish the current check or comparison before opening the saved pages.';
+            pagesFeedback.textContent = comparison
+              ? 'Choose Back to file check to close the text comparison before opening the saved pages.'
+              : 'Finish the current check before opening the saved pages.';
             return;
           }
           pagesFeedback.textContent = '';
           if (event.detail > 0 && doc.activeElement !== viewPages) viewPages.focus({ preventScroll: true });
-          await showPages(target, readSavedPages);
+          await showPages(target, read);
         };
-        panel.append(viewPages, pagesFeedback);
+        if (readSavedPages) panel.append(viewPages, pagesFeedback);
       }
       if (openCurrentDraft && selection.currentDraftBinding()) panel.append(draftBlock);
       panel.append(details);
       if (selection.canInspect()) {
         inspectionRecordControl = inspectionRecord(doc, selection, file, () => active() && !readingChanges, pointer,
-          () => requiredPassages?.update());
+          () => requiredPassages?.update(), readSavedPages ? undefined
+            : { action: viewPages, feedback: pagesFeedback, stop: () => pagesVisit?.stop() });
         details.append(inspectionRecordControl.block);
       }
     }

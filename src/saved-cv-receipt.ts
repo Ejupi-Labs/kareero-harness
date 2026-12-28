@@ -2,7 +2,9 @@ import { distinctGeneratedVersion, validDocument } from './campaign-material-doc
 import { exactOperation, validDraftContext, validOperation, type DraftView, type ExportReceipt } from './campaign-cv-draft';
 import type { MaterialReview, MaterialOperation, Paragraph } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
-import { isGoalId } from './local-goals';
+import { isGoalId, newGoalId, type Invoke } from './local-goals';
+import { createRecordedSavedPages, type RecordedSavedPagesQuery } from './recorded-saved-pages';
+import type { SavedPageReader } from './saved-cv-inspection-view';
 import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contract';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
@@ -26,6 +28,10 @@ export type TextComparison =
 export type Entry = 'history' | 'material_receipt' | { receipt: ExportReceipt; view: DraftView };
 type Reference = { kind: 'draft_receipt'; goalId: string; receipt: ExportReceipt }
   | { kind: 'history' | 'material_receipt'; goalId: string; operation: MaterialOperation; document: DocumentProof };
+export type ReadSavedCvPages = (binding: SavedBinding, signal: AbortSignal,
+  reference: Reference) => Promise<SavedPageReader | null>;
+type PageInput = { action: 'check_pages'; requestId: string; reference: Reference }
+  | { action: 'retire'; requestId: string } | { viewId: string; query: RecordedSavedPagesQuery };
 type SetupInput = { action: 'prepare'; reference: Reference }
   | { action: 'confirm' | 'cancel'; reference: Reference; confirmationId: string };
 export type PassagePositions = { name: number; contact: number[]; essential: number[] };
@@ -46,7 +52,7 @@ type PassageAttempt = PassageProof & { reference: Reference; binding: SavedBindi
 
 export type InspectionUnavailable = 'reference_unavailable' | 'workspace_unavailable' | 'original_save_unavailable' | 'inspection_unavailable';
 type InspectionUnconfirmed = { state: 'unconfirmed'; reason: InspectionUnavailable };
-export type InspectionRecordRead = { state: 'setup_available' | 'uninspected' | 'reserved' | 'recorded'; binding: SavedBinding } | InspectionUnconfirmed;
+export type InspectionRecordRead = { state: 'setup_available' | 'uninspected' | 'reserved' | 'recorded' | 'pages_available'; binding: SavedBinding } | InspectionUnconfirmed;
 export type InspectionPreparation = { state: 'prepared'; binding: SavedBinding; workspace: string; confirmationId: string } | InspectionUnconfirmed;
 export type InspectionSetupResult = { state: 'setup_complete'; binding: SavedBinding; confirmationId: string }
   | { state: 'cancelled'; confirmationId: string } | InspectionUnconfirmed;
@@ -54,6 +60,9 @@ export type InspectionSetupResult = { state: 'setup_complete'; binding: SavedBin
 declare global {
   interface Window { __KAREERO_CV_INSPECTION_RECORDS__?: boolean }
 }
+const checkingPages = new WeakMap<Window, AbortController>();
+const pageCommand = 'read_saved_campaign_cv_pages';
+const pageViews = new WeakMap<Window, { record: RecordOfSave; retire(): void }>();
 const inspectionSetups = new WeakMap<Window, { record: RecordOfSave; retire(): void }>();
 const inspectionUnavailable: InspectionUnconfirmed = { state: 'unconfirmed', reason: 'inspection_unavailable' };
 const checkInspection = 'check_saved_campaign_cv_inspection';
@@ -331,6 +340,8 @@ export class SavedCvReceipts {
       known.held = true; known.revision++;
       const owner = typeof window !== 'undefined' && inspectionSetups.get(window);
       if (owner && owner.record === known) owner.retire();
+      const pages = typeof window !== 'undefined' && pageViews.get(window);
+      if (pages && pages.record === known) pages.retire();
     }
     return false;
   }
@@ -413,6 +424,59 @@ export class SavedCvReceipts {
     const inspectionCurrent = (original: Proof | undefined, owned: () => boolean) =>
       !!inspectionWindow() && !!original && proof === original && original.binding.lineage.kind === 'draft' &&
       original.revision === record.revision && current() && owned();
+    type PageCheck = {
+      record: RecordOfSave;
+      requestId: string;
+      read?: ReadSavedCvPages;
+      retire(): void;
+      release(): void;
+      discardLate(reply: unknown): void;
+    };
+    let pageCheck: PageCheck | undefined, pagesRetired: (() => void) | undefined;
+    function pageReader() {
+      return pageCheck && inspectionCurrent(proof, () => true) ? pageCheck.read : undefined;
+    }
+    const startPageCheck = (win: Window, controller: AbortController): PageCheck => {
+      const requestId = newGoalId();
+      const withdraw = () => {
+        void this.request(pageCommand, { action: 'retire', requestId }, new AbortController().signal);
+      };
+      const check: PageCheck = {
+        record, requestId,
+        release() {
+          if (pageCheck !== check) return;
+          pageCheck = undefined;
+          if (pageViews.get(win) === check) pageViews.delete(win);
+        },
+        retire() {
+          if (pageCheck !== check) return;
+          check.release();
+          controller.abort();
+          if (check.read) pagesRetired?.();
+          withdraw();
+        },
+        discardLate(reply) {
+          if (object(reply) && reply.state === 'pages_available') withdraw();
+        },
+      };
+      pageViews.set(win, check);
+      pageCheck = check;
+      return check;
+    };
+    const acceptPages = (check: PageCheck, original: Proof, response: unknown) => {
+      if (!keys(response, 'state', 'binding', 'viewId', 'reservationDigest') || response.state !== 'pages_available' ||
+          !exact(response.binding, original.binding) || !isGoalId(response.viewId) || response.viewId === check.requestId ||
+          typeof response.reservationDigest !== 'string' || !/^[0-9a-f]{64}$/.test(response.reservationDigest)) return false;
+      const { viewId, reservationDigest } = response;
+      check.read = createRecordedSavedPages(async (query, signal) => {
+        const live = () => !signal.aborted && pageCheck === check && inspectionCurrent(original, () => true);
+        if (!live() || !exact(query.binding, original.binding) || !exact(query.reference, input) ||
+            (query.kind === 'page' && query.reservationDigest !== reservationDigest)) return null;
+        const reply = await this.request(pageCommand, { viewId, query }, signal);
+        return live() ? reply : null;
+      }, reservationDigest);
+      return true;
+    };
     const cancelToken = async (confirmationId: string, signal = new AbortController().signal): Promise<InspectionSetupResult> => {
       const response = await this.request(setupInspection, { action: 'cancel', reference: input, confirmationId }, signal);
       return exact(response, { state: 'cancelled', confirmationId })
@@ -447,6 +511,7 @@ export class SavedCvReceipts {
       }
     };
     const retire = () => {
+      pageCheck?.retire();
       discardPassageOffer(); passageRead = undefined;
       proof = undefined; fileRead?.abort(); setupAvailable = undefined;
       const previous = inspecting; inspecting = undefined;
@@ -471,7 +536,11 @@ export class SavedCvReceipts {
       document: record.document,
       language: record.retained.language,
       currentDraftBinding,
-      savedPagesTarget,
+      savedPagesTarget, pageReader,
+      onPagesRetired(listener: () => void) {
+        pagesRetired = listener;
+        return () => { if (pagesRetired === listener) pagesRetired = undefined; };
+      },
       draftReady,
       recheckCurrentDraft: async (owned: () => boolean, signal: AbortSignal): Promise<FileRead | { state: 'superseded' }> => {
         // Unlike read(), this never withdraws an outstanding inspection consent.
@@ -615,23 +684,42 @@ export class SavedCvReceipts {
         }
       },
       checkInspection: async (owned: () => boolean): Promise<InspectionRecordRead> => {
-        const original = proof;
-        if (!original || !inspectionCurrent(original, owned) || inspecting || consent) return inspectionUnavailable;
+        const original = proof, win = inspectionWindow();
+        if (!original || !win || !inspectionCurrent(original, owned) || inspecting || consent) return inspectionUnavailable;
         setupAvailable = undefined;
+        checkingPages.get(win)?.abort();
+        pageViews.get(win)?.retire();
         const controller = new AbortController();
         inspecting = controller;
+        checkingPages.set(win, controller);
+        let check: PageCheck | undefined;
         try {
           if (!await savedCvInspectionNavigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
-          const response = await this.request(checkInspection, input, controller.signal);
+          if (input.kind !== 'material_receipt' && savedPagesTarget()) {
+            try { check = startPageCheck(win, controller); }
+            catch { return inspectionUnavailable; }
+          }
+          const response = await this.request(checkInspection,
+            check ? { action: 'check_pages', requestId: check.requestId, reference: input } : input,
+            controller.signal, check?.discardLate);
           if (controller.signal.aborted || !inspectionCurrent(original, owned)) return inspectionUnavailable;
+          if (check && acceptPages(check, original, response)) {
+            return { state: 'pages_available', binding: structuredClone(original.binding) };
+          }
           if (keys(response, 'state', 'binding') && (response.state === 'setup_available' ||
             response.state === 'uninspected' || response.state === 'reserved' || response.state === 'recorded') &&
             exact(response.binding, original.binding)) {
+            check?.release();
             if (response.state === 'setup_available') setupAvailable = original;
             return { state: response.state, binding: structuredClone(original.binding) };
           }
+          if (keys(response, 'state', 'reason') && response.state === 'unconfirmed') check?.release();
           return inspectionFailure(response);
-        } finally { if (inspecting === controller) inspecting = undefined; }
+        } finally {
+          if (check && !check.read) check.retire();
+          if (checkingPages.get(win) === controller) checkingPages.delete(win);
+          if (inspecting === controller) inspecting = undefined;
+        }
       },
       prepareInspection: async (owned: () => boolean): Promise<InspectionPreparation> => {
         const original = proof, win = inspectionWindow();
@@ -691,7 +779,7 @@ export class SavedCvReceipts {
     };
   }
 
-  private async request(command: string, input: Reference | SetupInput | PassageInput, signal: AbortSignal,
+  private async request(command: string, input: Reference | SetupInput | PassageInput | PageInput, signal: AbortSignal,
     late?: (response: unknown) => void): Promise<unknown> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancel: () => void = () => {};

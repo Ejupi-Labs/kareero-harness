@@ -11,6 +11,78 @@ import observe
 import ordinary_publication as publication
 
 
+class PublishedSampleControls(unittest.TestCase):
+    def test_published_sample_rejects_crossed_unknown_and_untyped_values_before_use(self):
+        for route, sample in (("panta", "multipage"), ("other", "short"), ("campaign", "unknown"),
+                              ("campaign", None), ("campaign", True), ("campaign", [])):
+            with self.subTest(route=route, sample=sample):
+                run = object.__new__(publication.Run)
+                run.report = {}
+                run.specimen = Mock()
+                with self.assertRaisesRegex(observe.Refusal, "PUBLISHED_SAVE_SEQUENCE"):
+                    run.published_save(route, sample=sample)
+                with patch.object(run, "published_save") as save:
+                    with self.assertRaisesRegex(observe.Refusal, "PUBLISHED_SAVE_SEQUENCE"):
+                        run.prepare_inspection(route, [], sample=sample)
+                    save.assert_not_called()
+                run.specimen.assert_not_called()
+                self.assertEqual(run.report, {})
+
+    def test_published_issue_and_cold_recovery_use_one_explicit_sample(self):
+        import published_save_records
+
+        for route, sample, issue, recover in (
+            ("campaign", "short", "issue-campaign", "recover"),
+            ("panta", "short", "issue-panta", "recover"),
+            ("campaign", "multipage", "issue-campaign-multipage", "recover-campaign-multipage"),
+        ):
+            with self.subTest(route=route, sample=sample):
+                baseline, current, journey = object(), object(), object()
+                case = object.__new__(publication.PublishedCase)
+                case.root = Path("/scope/specimen")
+                case.last = baseline
+                case.snapshot = Mock(return_value=current)
+                case.unchanged = Mock()
+                run = object.__new__(publication.Run)
+                run.args = SimpleNamespace(home=Path("/scope/home"))
+                run.report = dict.fromkeys(publication.PUBLISHED_SAVE_COUNTS, 0)
+                run.specimen = Mock(return_value=case)
+                run.native_choice = Mock()
+                run.no_actors = Mock()
+                run.remember = Mock()
+                run.inspection = Mock()
+                real_actor = publication.PublishedActor
+                visited = []
+
+                def actor_factory(owner, specimen, action):
+                    actor = real_actor(owner, specimen, action)
+                    self.assertEqual(actor.environment["KAREERO_PUBLISHED_MATERIALS_CASE"], action)
+                    visited.append(action)
+                    manager = Mock()
+                    manager.__enter__ = Mock(return_value=manager)
+                    manager.__exit__ = Mock(return_value=False)
+                    return manager
+
+                def checked(*args, **kwargs):
+                    self.assertEqual(args, (case, baseline, current, route))
+                    self.assertEqual(kwargs, {"sample": sample})
+                    visited.append("verify")
+                    return journey
+
+                with (patch.object(publication, "Movement", autospec=True),
+                      patch.object(publication, "PublishedActor", side_effect=actor_factory),
+                      patch.object(published_save_records, "verify", side_effect=checked)):
+                    prior = []
+                    inputs = {} if sample == "short" else {"sample": sample}
+                    self.assertEqual(run.prepare_inspection(route, prior, **inputs), (case, journey))
+
+                self.assertEqual(visited, [issue, "verify", recover, "verify"])
+                self.assertEqual(prior, [journey])
+                run.inspection.assert_called_once_with(case, route, journey)
+                self.assertEqual(run.report["publishedSaveIssues"], 1)
+                self.assertEqual(run.report["publishedSaveColdReads"], 1)
+
+
 class ReorderRunControls(unittest.TestCase):
     def test_only_the_exact_reorder_selector_can_use_a_writer_image(self):
         from reorder_during_inspection import ReorderActor

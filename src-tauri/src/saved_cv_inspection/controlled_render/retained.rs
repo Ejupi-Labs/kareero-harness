@@ -1,13 +1,14 @@
 //! Durable recorded evidence uses the original sealed files, never a reconstructed copy.
-use super::{Failure, Limits, Manifest, Work, page_manifest_digest, process, safe_leaf};
-use crate::contract::{
-    AdmissionReservation, PageSet, SavedBinding, TextEvidence, coverage_commitment, sha256,
+use super::{Failure, Limits, Manifest, open_bounded, safe_leaf};
+use crate::saved_cv_inspection::contract::{
+    AdmissionReservation, PageSet, SavedBinding, TextEvidence, coverage_commitment,
+    page_manifest_digest, sha256,
 };
+use crate::saved_cv_inspection::controlled_render::Work;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    ffi::CStr,
     fs::{self, File, OpenOptions},
     io,
     os::{
@@ -38,7 +39,7 @@ struct Inventory {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Object {
+pub(in crate::saved_cv_inspection) struct Object {
     device: u64,
     inode: u64,
     owner: u32,
@@ -100,8 +101,8 @@ impl Held {
         let render = Evidence::open_directory(&base.join("render"))?;
         let decode = Evidence::open_directory(&base.join("decode"))?;
         exact_names(&render, &["saved.pdf"])?;
-        let pdf = process::open_bounded(&descriptor_path(&render).join("saved.pdf"), Limits::PDF)?;
-        let manifest = process::open_bounded(&base.join("artifacts.json"), Limits::DIAGNOSTIC)?;
+        let pdf = open_bounded(&descriptor_path(&render).join("saved.pdf"), Limits::PDF)?;
+        let manifest = open_bounded(&base.join("artifacts.json"), Limits::DIAGNOSTIC)?;
         let mut members = BTreeMap::from([
             ("render/saved.pdf".into(), Object::from(&pdf, false)?),
             ("artifacts.json".into(), Object::from(&manifest, false)?),
@@ -122,7 +123,7 @@ impl Held {
             if !safe_leaf(&name) {
                 return Err(Failure::evidence());
             }
-            let file = process::open_bounded(&decoder.join(&name), Limits::PDF)?;
+            let file = open_bounded(&decoder.join(&name), Limits::PDF)?;
             let leaf = format!("decode/{name}");
             members.insert(leaf.clone(), Object::from(&file, false)?);
             files.insert(leaf, file);
@@ -207,14 +208,14 @@ fn exact_names(directory: &File, expected: &[&str]) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(super) struct Sealed {
+pub(in crate::saved_cv_inspection) struct Sealed {
     root: File,
     staging_parent: File,
     sealed: Held,
 }
 
 impl Sealed {
-    pub(super) fn capture(work: &Work) -> Result<Self, Failure> {
+    pub(in crate::saved_cv_inspection) fn capture(work: &Work) -> Result<Self, Failure> {
         let staging_parent =
             Evidence::open_directory(work.path.parent().ok_or_else(Failure::custody)?)?;
         let root = Evidence::open_directory(&work.path)?;
@@ -242,7 +243,7 @@ impl Sealed {
         })
     }
 
-    pub(super) fn retain(
+    pub(in crate::saved_cv_inspection) fn retain(
         &self,
         work: &Work,
         parent: &File,
@@ -301,12 +302,16 @@ impl Sealed {
     }
 
     #[cfg(test)]
-    pub(super) fn members(&self) -> &BTreeMap<String, Object> {
+    pub(in crate::saved_cv_inspection) fn members(&self) -> &BTreeMap<String, Object> {
         &self.sealed.inventory.members
     }
 }
 
-fn rename_without_replacement(from: &File, to: &File, leaf: &CStr) -> Result<(), Failure> {
+fn rename_without_replacement(
+    from: &File,
+    to: &File,
+    leaf: &std::ffi::CStr,
+) -> Result<(), Failure> {
     // SAFETY: both descriptors and the fixed name are live, and the rename cannot replace a target.
     if unsafe {
         libc::renameat2(
@@ -324,7 +329,7 @@ fn rename_without_replacement(from: &File, to: &File, leaf: &CStr) -> Result<(),
 }
 
 impl Evidence {
-    pub(super) fn open_directory(path: &Path) -> Result<File, Failure> {
+    pub(in crate::saved_cv_inspection) fn open_directory(path: &Path) -> Result<File, Failure> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -345,7 +350,10 @@ impl Evidence {
         Ok((root, held))
     }
 
-    pub(super) fn pdf_path(&self, parent: &File) -> Result<PathBuf, Failure> {
+    pub(in crate::saved_cv_inspection) fn pdf_path(
+        &self,
+        parent: &File,
+    ) -> Result<PathBuf, Failure> {
         self.open(parent)?;
         Ok(descriptor_path(parent).join("pages/render/saved.pdf"))
     }
@@ -399,9 +407,8 @@ impl Evidence {
             return Err(Failure::evidence());
         }
         let (root, held) = self.open(parent)?;
-        let work = Work::at(descriptor_path(&root).join("."));
-        let manifest = Manifest::read_work(
-            &work,
+        let manifest = Manifest::read_at(
+            &descriptor_path(&root).join("."),
             &pages.key.attempt_id,
             pages.render.artifact_manifest_digest.as_deref(),
             binding,
@@ -426,6 +433,11 @@ impl Evidence {
         held.confirms_bytes("render/saved.pdf", &manifest.pdf)?;
         for (leaf, digest) in &manifest.files {
             held.confirms_bytes(&format!("decode/{leaf}"), digest)?;
+        }
+        if Object::from(&held.render, true)? != self.inventory.render
+            || Object::from(&held.decode, true)? != self.inventory.decode
+        {
+            return Err(Failure::custody());
         }
         self.open(parent)?;
         Ok((root, manifest))
@@ -464,7 +476,7 @@ impl Evidence {
 
     fn read_member(&self, directory: &Path, leaf: &str, limit: u64) -> Option<Vec<u8>> {
         use io::Read;
-        let file = process::open_bounded(&directory.join(leaf), limit).ok()?;
+        let file = open_bounded(&directory.join(leaf), limit).ok()?;
         let expected = self.inventory.members.get(&format!("decode/{leaf}"))?;
         if &Object::from(&file, false).ok()? != expected {
             return None;
@@ -476,7 +488,10 @@ impl Evidence {
     }
 
     #[cfg(test)]
-    pub(super) fn members(&self, parent: &File) -> Result<&BTreeMap<String, Object>, Failure> {
+    pub(in crate::saved_cv_inspection) fn members(
+        &self,
+        parent: &File,
+    ) -> Result<&BTreeMap<String, Object>, Failure> {
         self.open(parent)?;
         Ok(&self.inventory.members)
     }

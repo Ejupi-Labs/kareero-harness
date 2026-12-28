@@ -283,6 +283,12 @@ fn passive_page_read_revalidates_the_complete_original_set() {
         cold.validate_result(&parent, &crossed, &confirmed, &pages)
             .is_err()
     );
+    let mut crossed_configuration = reservation.clone();
+    crossed_configuration.requested_configuration = sha256(b"another installed profile");
+    assert!(
+        cold.validate_result(&parent, &crossed_configuration, &confirmed, &pages)
+            .is_err()
+    );
     let mut substituted = confirmed.clone();
     substituted.ordered_text_digest = sha256(b"different order");
     assert!(

@@ -1,25 +1,35 @@
-//! Test-enrolled Linux ARM64 render path. Ordinary file confirmation has no access to it.
+//! Private Linux ARM64 converter. Ordinary file confirmation has no launch authority.
+mod installed;
+pub(crate) use installed::InstalledOutput;
+#[cfg(not(test))]
+pub(crate) use installed::render_installed;
+#[cfg(test)]
+pub(crate) use installed::render_installed_observed;
 mod decode;
 mod pdf;
 mod process;
-mod retained;
+use super::recorded_artifacts::retained;
 #[cfg(test)]
 mod retained_tests;
+pub(crate) use super::recorded_artifacts::Failure;
+use super::recorded_artifacts::{Limits, Manifest, budget_remaining, file_identity, raster_member};
 pub(crate) use retained::Evidence as RetainedEvidence;
 
+#[cfg(test)]
+use crate::state::{ArtifactAccess, InspectionStore};
 use crate::{
     contract::*,
     ordered_content::{
         Coverage, RetainedReview, RoleEvidence, compare_docx, compare_pages, coverage,
         page_manifest_digest, verified_page_coverage,
     },
-    state::{ArtifactAccess, InspectionStore},
 };
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::fs;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{DirBuilder, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -34,49 +44,16 @@ pub(crate) struct Input<'a> {
     pub review: &'a RetainedReview,
 }
 
-struct Limits;
-
-impl Limits {
-    const STAGE: Duration = Duration::from_secs(60);
-    const PDF: u64 = 32 * 1024 * 1024;
-    const TEXT: usize = 512 * 1024;
-    const DIAGNOSTIC: u64 = 8 * 1024 * 1024;
-    const OUTPUT: u64 = 128 * 1024 * 1024;
-    const PAGE_PIXELS: u64 = 4_000_000;
-    const TOTAL_PIXELS: u64 = 128_000_000;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Failure {
-    pub reason: EndReason,
-    pub cleanup: Cleanup,
-}
-
-impl Failure {
-    fn exited(reason: EndReason) -> Self {
-        Self {
-            reason,
-            cleanup: Cleanup::Exited,
-        }
-    }
-
-    fn evidence() -> Self {
-        Self::exited(EndReason::EvidenceUnavailable)
-    }
-
-    fn custody() -> Self {
-        Self::exited(EndReason::CustodyUnconfirmed)
-    }
-}
-
-impl From<io::Error> for Failure {
-    fn from(_: io::Error) -> Self {
-        Self::evidence()
-    }
-}
-
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Observation<'a> {
+    InstalledHandoff {
+        text: &'a TextEvidence,
+        pages: &'a PageSet,
+        attempt: &'a File,
+        retained: &'a RetainedEvidence,
+    },
+    InstalledPublished,
     BeforePreflightRefusal,
     BeforeDecoder(&'a str),
     CapturedDecoder {
@@ -107,40 +84,84 @@ pub(crate) enum Observation<'a> {
     },
 }
 
+#[cfg(test)]
 pub(crate) type Observer<'a> = &'a dyn Fn(&Path, Observation<'_>);
 
-struct Work<'a> {
-    path: PathBuf,
+type CapturedFileIdentities = BTreeMap<String, Option<(u64, u64)>>;
+
+pub(super) struct Work<'a> {
+    pub(super) path: PathBuf,
+    directory: Option<File>,
+    #[cfg(test)]
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     captured: RefCell<BTreeMap<String, String>>,
-    captured_physical: Option<RefCell<BTreeMap<String, Option<(u64, u64)>>>>,
+    runtime: process::Runtime<'a>,
+    owner: &'a dyn Fn() -> bool,
+    pub(super) captured_physical: Option<RefCell<CapturedFileIdentities>>,
 }
 
 impl<'a> Work<'a> {
-    fn locate(root: &Path, attempt: &str) -> Option<Self> {
-        valid_id(attempt).then(|| Self::at(root.join(format!("saved-cv-render-{attempt}"))))
+    fn path(root: &Path, attempt: &str) -> Option<PathBuf> {
+        valid_id(attempt).then(|| root.join(format!("saved-cv-render-{attempt}")))
     }
 
-    fn at(path: PathBuf) -> Self {
+    #[cfg(test)]
+    fn locate(root: &Path, attempt: &str) -> Option<Self> {
+        Some(Self::at(
+            Self::path(root, attempt)?,
+            process::Runtime::Controlled,
+            &|| true,
+        ))
+    }
+
+    fn at(path: PathBuf, runtime: process::Runtime<'a>, owner: &'a dyn Fn() -> bool) -> Self {
         Self {
             path,
+            directory: None,
+            #[cfg(test)]
             observer: None,
             cleanup_wait: Duration::from_secs(2),
             captured: RefCell::default(),
+            runtime,
+            owner,
             captured_physical: None,
         }
     }
 
+    #[cfg(test)]
     fn create(root: &Path, attempt: &str) -> Result<Self, Failure> {
-        let work = Self::locate(root, attempt).ok_or_else(Failure::custody)?;
+        Self::create_for(root, attempt, process::Runtime::Controlled, &|| true)
+    }
+
+    fn create_for(
+        root: &Path,
+        attempt: &str,
+        runtime: process::Runtime<'a>,
+        owner: &'a dyn Fn() -> bool,
+    ) -> Result<Self, Failure> {
+        let mut work = Self::at(
+            Self::path(root, attempt).ok_or_else(Failure::custody)?,
+            runtime,
+            owner,
+        );
         DirBuilder::new().mode(0o700).create(&work.path)?;
+        work.directory = Some(RetainedEvidence::open_directory(&work.path)?);
         for leaf in ["home", "profile", "render", "decode", "fonts"] {
             DirBuilder::new().mode(0o700).create(work.path.join(leaf))?;
         }
         Ok(work)
     }
 
+    fn directory(&self) -> Result<&File, Failure> {
+        let held = self.directory.as_ref().ok_or_else(Failure::custody)?;
+        if !installed::still_named(held, &self.path) {
+            return Err(Failure::custody());
+        }
+        Ok(held)
+    }
+
+    #[cfg(test)]
     fn observe(&self, observation: Observation<'_>) {
         if let Some(observer) = self.observer {
             observer(&self.path, observation);
@@ -157,6 +178,7 @@ impl<'a> Work<'a> {
     }
 
     fn write(&self, leaf: &str, data: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
         self.observe(Observation::BeforeWrite {
             leaf,
             bytes: data.len(),
@@ -190,31 +212,7 @@ impl<'a> Work<'a> {
     }
 
     fn budget_remaining(&self) -> io::Result<u64> {
-        fn size(path: &Path, left: &mut u64, depth: usize) -> io::Result<()> {
-            let metadata = match path.symlink_metadata() {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error),
-            };
-            if metadata.is_file() {
-                *left = left
-                    .checked_sub(metadata.len())
-                    .ok_or_else(|| io::Error::other("attempt output limit"))?;
-            } else if metadata.is_dir() {
-                if depth == 0 {
-                    return Err(io::Error::other("attempt output depth"));
-                }
-                for entry in path.read_dir()? {
-                    size(&entry?.path(), left, depth - 1)?;
-                }
-            }
-            Ok(())
-        }
-
-        // Include Writer caches and logs. A small depth cap bounds unexpected trees.
-        let mut left = Limits::OUTPUT;
-        size(&self.path, &mut left, 16)?;
-        Ok(left)
+        budget_remaining(&self.path)
     }
 
     fn output_within_bound(&self) -> bool {
@@ -232,149 +230,9 @@ pub(super) fn check_active(deadline: Instant, interrupted: &AtomicBool) -> Resul
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    request: AdmissionRequest,
-    attempt: String,
-    configuration: String,
-    pdf: String,
-    pdf_identity: (u64, u64),
-    text: String,
-    text_leaves: Vec<String>,
-    comparison: String,
-    pages: Vec<PageEvidence>,
-    files: BTreeMap<String, String>,
-}
-
 impl Manifest {
-    fn observed_files(
-        work: &Work,
-        include_images: bool,
-    ) -> Result<BTreeMap<String, String>, Failure> {
-        let mut files = BTreeMap::new();
-        for entry in fs::read_dir(work.path.join("decode"))? {
-            let entry = entry?;
-            let leaf = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| Failure::evidence())?;
-            if !safe_leaf(&leaf) {
-                return Err(Failure::evidence());
-            }
-            if include_images || !decode::raster_member(&leaf) {
-                files.insert(leaf, process::digest(&entry.path(), Limits::PDF)?);
-            }
-        }
-        Ok(files)
-    }
-
-    fn validate_members(
-        &self,
-        work: &Work,
-        observed: &BTreeMap<String, String>,
-        include_images: bool,
-    ) -> Result<(), Failure> {
-        let count = self.text_leaves.len();
-        if !(1..=PageSet::MAX_PAGES).contains(&count)
-            || (include_images && self.pages.len() != count)
-            || observed
-                .keys()
-                .filter(|name| name.starts_with("text-") && name.ends_with(".txt"))
-                .count()
-                != count
-            || (include_images
-                && observed
-                    .keys()
-                    .filter(|name| decode::is_raster(name))
-                    .count()
-                    != count)
-        {
-            return Err(Failure::evidence());
-        }
-        let mut ordered = Vec::new();
-        let mut text_size = 0;
-        for (index, digest) in self.text_leaves.iter().enumerate() {
-            let ordinal = index + 1;
-            let name = format!("text-{ordinal}.txt");
-            let bytes = work.read(&format!("decode/{name}"), Limits::TEXT as u64)?;
-            text_size += bytes.len();
-            if text_size > Limits::TEXT
-                || observed.get(&name) != Some(digest)
-                || &sha256(&bytes) != digest
-            {
-                return Err(Failure::evidence());
-            }
-            ordered.push(String::from_utf8(bytes).map_err(|_| Failure::evidence())?);
-            if include_images {
-                let page = &self.pages[index];
-                let label = format!("{ordinal:0width$}", width = count.to_string().len());
-                let image = format!("page-{label}.png");
-                if page.key.ordinal as usize != ordinal
-                    || &page.key.text_digest != digest
-                    || observed.get(&image) != Some(&page.key.image_digest)
-                {
-                    return Err(Failure::evidence());
-                }
-            }
-        }
-        if sha256(&serde_json::to_vec(&ordered).map_err(|_| Failure::evidence())?) != self.text {
-            return Err(Failure::evidence());
-        }
-        let metadata = serde_json::to_vec(&self.pages).map_err(|_| Failure::evidence())?;
-        if observed.get("page-evidence.json") != Some(&sha256(&metadata)) {
-            return Err(Failure::evidence());
-        }
-        Ok(())
-    }
-
-    fn compare_inventory(&self, work: &Work, include_images: bool) -> Result<(), Failure> {
-        let labels = [
-            "writer",
-            "page-count",
-            "boxes",
-            "raw-text",
-            "positions",
-            "embedded-fonts",
-            "run-fonts",
-        ];
-        let required = labels
-            .into_iter()
-            .chain(include_images.then_some("raster"))
-            .flat_map(|label| {
-                ["stdout", "stderr", "settled"].map(|suffix| format!("{label}.{suffix}"))
-            });
-        if required
-            .chain(
-                [
-                    "frames.json",
-                    "font-use.json",
-                    "ordered-comparison",
-                    "page-evidence.json",
-                ]
-                .map(str::to_owned),
-            )
-            .any(|leaf| !self.files.contains_key(&leaf))
-        {
-            return Err(Failure::evidence());
-        }
-        let observed = Self::observed_files(work, include_images)?;
-        let expected = self
-            .files
-            .iter()
-            .filter(|(leaf, _)| include_images || !decode::raster_member(leaf));
-        if !expected.eq(observed.iter()) || !work.output_within_bound() {
-            return Err(Failure::evidence());
-        }
-        self.validate_members(work, &observed, include_images)?;
-        if !work.output_within_bound() {
-            return Err(Failure::evidence());
-        }
-        Ok(())
-    }
-
     fn seal(self, work: &Work) -> Result<String, Failure> {
-        self.compare_inventory(work, !self.pages.is_empty())?;
+        self.compare_inventory(&work.path, !self.pages.is_empty())?;
         for leaf in self.files.keys() {
             process::open_bounded(&work.path.join("decode").join(leaf), Limits::PDF)?.sync_all()?;
         }
@@ -395,55 +253,13 @@ impl Manifest {
         binding: &SavedBinding,
         include_images: bool,
     ) -> Option<Self> {
-        let work = Work::locate(root, attempt)?;
-        let metadata = work.path.symlink_metadata().ok()?;
-        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || !work.output_within_bound() {
+        let path = Work::path(root, attempt)?;
+        let metadata = path.symlink_metadata().ok()?;
+        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 || budget_remaining(&path).is_err() {
             return None;
         }
-        Self::read_work(&work, attempt, digest, binding, include_images)
+        Self::read_at(&path, attempt, digest, binding, include_images)
     }
-
-    fn read_work(
-        work: &Work,
-        attempt: &str,
-        digest: Option<&str>,
-        binding: &SavedBinding,
-        include_images: bool,
-    ) -> Option<Self> {
-        let bytes = work.read("artifacts.json", Limits::DIAGNOSTIC).ok()?;
-        if sha256(&bytes) != digest? {
-            return None;
-        }
-        let record: Self = serde_json::from_slice(&bytes).ok()?;
-        let pdf = work.path.join("render/saved.pdf");
-        if record.attempt != attempt
-            || &record.request.binding != binding
-            || file_identity(&pdf).ok()? != record.pdf_identity
-            || process::digest(&pdf, Limits::PDF).ok()? != record.pdf
-            || work.path.join("render").read_dir().ok()?.count() != 1
-        {
-            return None;
-        }
-        record.compare_inventory(work, include_images).ok()?;
-        Some(record)
-    }
-}
-
-fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 {
-        return Err(io::Error::other("artifact physical identity unavailable"));
-    }
-    Ok((metadata.dev(), metadata.ino()))
-}
-
-fn safe_leaf(leaf: &str) -> bool {
-    !leaf.is_empty()
-        && !leaf.starts_with('.')
-        && leaf.len() <= 80
-        && leaf
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
 }
 
 pub(crate) struct Artifacts<'a> {
@@ -451,11 +267,30 @@ pub(crate) struct Artifacts<'a> {
 }
 
 impl Artifacts<'_> {
+    fn verified_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool {
+        Manifest::read(
+            self.root,
+            &text.attempt_id,
+            text.artifact_manifest_digest.as_deref(),
+            binding,
+            false,
+        )
+        .is_some_and(|record| {
+            record.pdf == text.output_digest
+                && record.text == text.ordered_text_digest
+                && record.comparison == text.comparison_digest
+        })
+    }
+}
+
+#[cfg(test)]
+impl Artifacts<'_> {
     pub(crate) fn configuration(&self) -> Result<String, Failure> {
         process::configuration().map_err(|_| Failure::evidence())
     }
 }
 
+#[cfg(test)]
 impl Artifacts<'_> {
     pub(crate) fn page(
         &self,
@@ -487,6 +322,7 @@ impl Artifacts<'_> {
     }
 }
 
+#[cfg(test)]
 impl ArtifactAccess for Artifacts<'_> {
     fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
         Manifest::read(
@@ -505,18 +341,7 @@ impl ArtifactAccess for Artifacts<'_> {
     }
 
     fn confirms_text(&self, binding: &SavedBinding, text: &TextEvidence) -> bool {
-        Manifest::read(
-            self.root,
-            &text.attempt_id,
-            text.artifact_manifest_digest.as_deref(),
-            binding,
-            false,
-        )
-        .is_some_and(|record| {
-            record.pdf == text.output_digest
-                && record.text == text.ordered_text_digest
-                && record.comparison == text.comparison_digest
-        })
+        self.verified_text(binding, text)
     }
 
     fn configuration_available(&self, configuration: &str) -> bool {
@@ -544,6 +369,7 @@ impl Publication<'_> {
         parent: &File,
         pages: &PageSet,
     ) -> Result<(), Failure> {
+        #[cfg(test)]
         self.work.observe(Observation::BeforeStagePublication {
             stage: Stage::PagesReady,
             deadline: self.deadline,
@@ -555,6 +381,7 @@ impl Publication<'_> {
     }
 
     fn check(&self, include_images: bool) -> Result<(), UnresolvedReason> {
+        #[cfg(test)]
         self.work.observe(Observation::BeforeStagePublication {
             stage: if include_images {
                 Stage::PagesReady
@@ -589,6 +416,7 @@ impl Publication<'_> {
     }
 }
 
+#[cfg(test)]
 impl ArtifactAccess for Publication<'_> {
     fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
         self.backing.confirms(binding, pages)
@@ -604,6 +432,7 @@ impl ArtifactAccess for Publication<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct Rendering<'a> {
     pub store: &'a InspectionStore,
     pub artifacts: &'a Artifacts<'a>,
@@ -612,6 +441,7 @@ pub(crate) struct Rendering<'a> {
     pub interrupted: &'a AtomicBool,
 }
 
+#[cfg(test)]
 impl Rendering<'_> {
     pub(crate) fn render(
         &self,
@@ -687,6 +517,8 @@ impl Rendering<'_> {
             ordered,
             roles,
             WorkerSettings {
+                runtime: process::Runtime::Controlled,
+                owner: &|| true,
                 configuration,
                 stage_limits,
                 observer,
@@ -749,8 +581,11 @@ struct Worker<'a> {
 }
 
 struct WorkerSettings<'a> {
+    runtime: process::Runtime<'a>,
+    owner: &'a dyn Fn() -> bool,
     configuration: String,
     stage_limits: [Duration; 2],
+    #[cfg(test)]
     observer: Option<Observer<'a>>,
     cleanup_wait: Duration,
     retain: bool,
@@ -782,16 +617,22 @@ impl Worker<'_> {
         deliver: impl FnOnce(Completed<'_>, &Publication<'_>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let WorkerSettings {
+            runtime,
+            owner,
             configuration,
             stage_limits,
+            #[cfg(test)]
             observer,
             cleanup_wait,
             retain,
         } = settings;
         let attempt = self.attempt;
         authorize()?;
-        let mut work = Work::create(self.artifacts.root, attempt)?;
-        work.observer = observer;
+        let mut work = Work::create_for(self.artifacts.root, attempt, runtime, owner)?;
+        #[cfg(test)]
+        {
+            work.observer = observer;
+        }
         work.cleanup_wait = cleanup_wait;
         if retain {
             work.captured_physical = Some(RefCell::default());
@@ -801,6 +642,16 @@ impl Worker<'_> {
         let font_config = file_identity(&work.path.join("fonts.conf"))?;
         let staged_path = work.path.join("saved.docx");
         let staged_identity = file_identity(&staged_path)?;
+        let original_input = if runtime.installed().is_some() {
+            let file = process::open_bounded(&staged_path, Limits::TEXT as u64)?;
+            let info = file.metadata()?;
+            if (info.dev(), info.ino()) != staged_identity {
+                return Err(Failure::custody());
+            }
+            Some(file)
+        } else {
+            None
+        };
         let staged = || {
             if file_identity(&staged_path)? != staged_identity {
                 return Err(io::Error::other("staged file identity changed"));
@@ -821,6 +672,20 @@ impl Worker<'_> {
             return Err(Failure::custody());
         }
         fonts.current()?;
+        let font_directory = original_input
+            .as_ref()
+            .map(|_| fonts.hold_directory())
+            .transpose()?;
+        let verify_launch = || {
+            authorize()?;
+            if staged().map_err(|_| Failure::custody())? != ordered.input_digest()
+                || fonts.observed()?.into_iter().any(|opened| opened)
+            {
+                return Err(Failure::custody());
+            }
+            fonts.current()?;
+            Ok(())
+        };
         process::run(
             &work,
             process::Tool::Writer,
@@ -828,7 +693,14 @@ impl Worker<'_> {
             "writer",
             start + stage_limits[0],
             self.interrupted,
-            None,
+            process::RunInput::Writer(original_input.as_ref().zip(font_directory.as_ref()).map(
+                |(source, directory)| process::InstalledInput {
+                    source,
+                    directory,
+                    fonts: &fonts,
+                    current: &verify_launch,
+                },
+            )),
         )?;
         let opened = fonts.observed()?;
         fonts.current()?;
@@ -873,6 +745,7 @@ impl Worker<'_> {
         work.write("decode/ordered-comparison", &account)?;
         let page_record = serde_json::to_vec(&decoded.pages).map_err(|_| Failure::evidence())?;
         work.write("decode/page-evidence.json", &page_record)?;
+        #[cfg(test)]
         work.observe(Observation::BeforeSeal);
         check_active(deadline, self.interrupted)?;
         let manifest = Manifest {
@@ -894,7 +767,7 @@ impl Worker<'_> {
                 .captured
                 .borrow()
                 .iter()
-                .filter(|(leaf, _)| !decoded.pages.is_empty() || !decode::raster_member(leaf))
+                .filter(|(leaf, _)| !decoded.pages.is_empty() || !raster_member(leaf))
                 .map(|(leaf, digest)| (leaf.clone(), digest.clone()))
                 .collect(),
         }
@@ -904,14 +777,16 @@ impl Worker<'_> {
         } else {
             None
         };
+        #[cfg(test)]
         work.observe(Observation::BeforeRelease(deadline));
         check_active(deadline, self.interrupted)?;
         let fresh = release()
             .filter(|fresh| fresh.binding() == source.original.binding())
             .ok_or_else(Failure::custody)?;
+        work.directory()?;
         let staged_digest = staged().map_err(|_| Failure::custody())?;
         if staged_digest != fresh.binding().content_digest
-            || self.artifacts.configuration()? != configuration
+            || runtime.configuration()? != configuration
         {
             return Err(Failure::custody());
         }
@@ -928,19 +803,22 @@ impl Worker<'_> {
             interrupted: self.interrupted,
             sealed,
         };
-        let effective_fonts = process::FONTS
+        let effective_fonts = decoded
+            .font_members
             .into_iter()
-            .zip(decoded.font_members)
             .enumerate()
-            .filter(|(_, (_, observed))| *observed)
-            .map(|(index, ((_, name, digest), _))| EffectiveFont {
-                face: identity(name, "Liberation Serif 2.1.5", digest),
-                face_index: 0,
-                role: if index == 0 {
-                    FontRole::Regular
-                } else {
-                    FontRole::Bold
-                },
+            .filter(|(_, observed)| *observed)
+            .map(|(index, _)| {
+                let (name, version, digest) = runtime.font(index);
+                EffectiveFont {
+                    face: identity(name, version, digest),
+                    face_index: 0,
+                    role: if index == 0 {
+                        FontRole::Regular
+                    } else {
+                        FontRole::Bold
+                    },
+                }
             })
             .collect();
         let text = TextEvidence {
@@ -952,7 +830,7 @@ impl Worker<'_> {
             comparison_digest: comparison_digest.clone(),
             matches: comparison.is_ok(),
         };
-        if !self.artifacts.confirms_text(fresh.binding(), &text) {
+        if !self.artifacts.verified_text(fresh.binding(), &text) {
             return Err(Failure::evidence());
         }
         if let Some(failure) = decoded.raster_failure {
@@ -965,6 +843,7 @@ impl Worker<'_> {
                 &publication,
             );
         }
+        let (renderer, decoder, decoder_library) = runtime.render_tools();
         let mut pages = PageSet {
             key: EvidenceKey {
                 attempt_id: attempt.clone(),
@@ -976,21 +855,9 @@ impl Worker<'_> {
             render: RenderIdentity {
                 configuration_digest: configuration,
                 artifact_manifest_digest: Some(manifest.clone()),
-                renderer: identity(
-                    "LibreOffice Writer",
-                    process::WRITER_VERSION,
-                    process::renderer_digest(),
-                ),
-                decoder: identity(
-                    "Poppler utilities",
-                    process::POPPLER_VERSION,
-                    &process::decoder_digest(),
-                ),
-                decoder_library: identity(
-                    "libpoppler",
-                    process::POPPLER_VERSION,
-                    process::decoder_library_digest(),
-                ),
+                renderer,
+                decoder,
+                decoder_library,
                 effective_fonts,
                 output_format: OutputFormat::Pdf,
             },
@@ -1047,7 +914,9 @@ use crate::{
     campaign_materials::draft_order::saved_binding::{Lookup, required_passages::InspectionPassageEvidence},
 };
 
-use crate::saved_cv_inspection::native_custody::{LaunchConfiguration, PagePublication};
+#[cfg(test)]
+use crate::saved_cv_inspection::native_custody::LaunchConfiguration;
+use crate::saved_cv_inspection::native_custody::PagePublication;
 
 // Created only after the ordered comparison, coverage proof, sealed move and
 // final ownership checks. It is consumed after the worker releases its handles.
@@ -1060,6 +929,7 @@ struct VerifiedHandoff {
 
 /// The admitted original's private publication owner. A call receives no
 /// persistent authority and must check the supplied fence at its write.
+#[cfg(test)]
 type RecordedPublication<'a> = dyn FnOnce(
         &TextEvidence,
         &PageSet,
@@ -1068,6 +938,7 @@ type RecordedPublication<'a> = dyn FnOnce(
     ) -> Result<(), Failure>
     + 'a;
 
+#[cfg(test)]
 pub(crate) struct RecordedRendering<'a> {
     pub(crate) artifacts: &'a Artifacts<'a>,
     pub(crate) root: &'a Path,
@@ -1079,6 +950,7 @@ pub(crate) struct RecordedRendering<'a> {
     pub(crate) attempt_directory: &'a File,
 }
 
+#[cfg(test)]
 impl RecordedRendering<'_> {
     pub(crate) fn render(
         &self,
@@ -1088,8 +960,84 @@ impl RecordedRendering<'_> {
         passages: &InspectionPassageEvidence,
         publish: Box<RecordedPublication<'_>>,
     ) -> Result<PageSet, Failure> {
+        if permit.installed().is_some() {
+            return Err(Failure::custody());
+        }
+        let runtime = process::Runtime::Controlled;
+        let configuration = runtime.configuration()?;
+        let live = || (self.current)() && !self.interrupted.load(Ordering::Acquire);
+        let ready = Conversion {
+            artifacts: self.artifacts,
+            root: self.root,
+            lookup: self.lookup,
+            interrupted: self.interrupted,
+            current: self.current,
+            observer: self.observer,
+            attempt_directory: self.attempt_directory,
+        }
+        .run(&permit, expected, source, passages, runtime, Some(publish))?;
+        let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
+        let same_configuration = || {
+            current()
+                && runtime
+                    .configuration()
+                    .is_ok_and(|value| value == configuration)
+                && current()
+        };
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() || !permit.current() || !same_configuration() {
+            return Err(Failure::custody());
+        }
+        let launch =
+            LaunchConfiguration::for_controlled_configuration(&configuration, &same_configuration);
+        let publication = PagePublication {
+            staging: self.staging_directory,
+            attempt: self.attempt_directory,
+            text: &ready.text,
+            pages: &ready.pages,
+            retained: &ready.retained,
+        };
+        permit
+            .commit_pages(
+                self.root,
+                self.lookup,
+                &launch,
+                publication,
+                &current,
+                &|_| {},
+            )
+            .map_err(|_| Failure::custody())?;
+        check_active(ready.deadline, self.interrupted)?;
+        if !current() {
+            return Err(Failure::custody());
+        }
+        Ok(ready.pages)
+    }
+}
+
+struct Conversion<'a> {
+    artifacts: &'a Artifacts<'a>,
+    root: &'a Path,
+    lookup: &'a Lookup,
+    interrupted: &'a AtomicBool,
+    current: &'a dyn Fn() -> bool,
+    #[cfg(test)]
+    observer: Option<Observer<'a>>,
+    attempt_directory: &'a File,
+}
+
+impl Conversion<'_> {
+    fn run(
+        &self,
+        permit: &LaunchPermit,
+        expected: &AdmissionContinuation,
+        source: Input<'_>,
+        passages: &InspectionPassageEvidence,
+        runtime: process::Runtime<'_>,
+        #[cfg(test)] publish: Option<Box<RecordedPublication<'_>>>,
+    ) -> Result<VerifiedHandoff, Failure> {
         let reservation = permit.reservation();
-        let configuration = self.artifacts.configuration()?;
+        let configuration = runtime.configuration()?;
         validate_recorded_input(
             reservation,
             expected,
@@ -1104,10 +1052,7 @@ impl RecordedRendering<'_> {
             if self.interrupted.load(Ordering::Acquire) {
                 return Err(Failure::exited(EndReason::Interrupted));
             }
-            if !live()
-                || !permit.current()
-                || self.artifacts.configuration()? != configuration
-                || !live()
+            if !live() || !permit.current() || runtime.configuration()? != configuration || !live()
             {
                 return Err(Failure::custody());
             }
@@ -1124,13 +1069,16 @@ impl RecordedRendering<'_> {
             interrupted: self.interrupted,
         };
         let reopened = RefCell::new(None);
-        let ready = worker.execute(
+        worker.execute(
             &source,
             ordered,
             Some(&passages.roles),
             WorkerSettings {
+                runtime,
+                owner: &live,
                 configuration: configuration.clone(),
                 stage_limits: [Limits::STAGE; 2],
+                #[cfg(test)]
                 observer: self.observer,
                 cleanup_wait: Duration::from_secs(2),
                 retain: true,
@@ -1143,12 +1091,12 @@ impl RecordedRendering<'_> {
                 *reopened.borrow_mut() = Some(current.seal);
                 Some(source.original.clone())
             }),
-            |Completed { text, pages, .. }, artifacts| {
+            |Completed { fresh, text, pages }, artifacts| {
                 let rendered = pages?;
                 if !rendered
                     .proof
                     .as_ref()
-                    .is_some_and(|proof| proof.confirms(source.original.binding(), &rendered.pages))
+                    .is_some_and(|proof| proof.confirms(fresh.binding(), &rendered.pages))
                     || !text.matches
                     || !rendered.pages.text_matches
                     || !rendered.pages.coverage_complete
@@ -1206,9 +1154,28 @@ impl RecordedRendering<'_> {
                     }
                     Ok(())
                 };
-                publish_once(&check, |current| {
-                    publish(&text, &rendered.pages, &retained, current)
-                })?;
+                #[cfg(not(test))]
+                check()?;
+                #[cfg(test)]
+                if let Some(publish) = publish {
+                    publish_once(&check, |current| {
+                        publish(&text, &rendered.pages, &retained, current)
+                    })?;
+                } else {
+                    check()?;
+                    if let Some(observer) = self.observer {
+                        observer(
+                            &artifacts.work.path,
+                            Observation::InstalledHandoff {
+                                text: &text,
+                                pages: &rendered.pages,
+                                attempt: self.attempt_directory,
+                                retained: &retained,
+                            },
+                        );
+                        check()?;
+                    }
+                }
                 Ok(VerifiedHandoff {
                     text,
                     pages: rendered.pages,
@@ -1216,47 +1183,11 @@ impl RecordedRendering<'_> {
                     deadline: artifacts.deadline,
                 })
             },
-        )?;
-        let current = || live() && check_active(ready.deadline, self.interrupted).is_ok();
-        let same_configuration = || {
-            current()
-                && self
-                    .artifacts
-                    .configuration()
-                    .is_ok_and(|value| value == configuration)
-                && current()
-        };
-        check_active(ready.deadline, self.interrupted)?;
-        if !current() || !permit.current() || !same_configuration() {
-            return Err(Failure::custody());
-        }
-        let launch =
-            LaunchConfiguration::for_controlled_configuration(&configuration, &same_configuration);
-        let publication = PagePublication {
-            staging: self.staging_directory,
-            attempt: self.attempt_directory,
-            text: &ready.text,
-            pages: &ready.pages,
-            retained: &ready.retained,
-        };
-        permit
-            .commit_pages(
-                self.root,
-                self.lookup,
-                &launch,
-                publication,
-                &current,
-                &|_| {},
-            )
-            .map_err(|_| Failure::custody())?;
-        check_active(ready.deadline, self.interrupted)?;
-        if !current() {
-            return Err(Failure::custody());
-        }
-        Ok(ready.pages)
+        )
     }
 }
 
+#[cfg(test)]
 fn publish_once(
     check: &dyn Fn() -> Result<(), Failure>,
     publish: impl FnOnce(&dyn Fn() -> Result<(), Failure>) -> Result<(), Failure>,

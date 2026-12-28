@@ -34,6 +34,21 @@ def require(condition):
     observe.require(condition, 'PUBLISHED_SAVE_RECORDS')
 
 
+def sample_facts(sample, *, reverse=False):
+    require(type(sample) is str and sample in ('short', 'multipage') and type(reverse) is bool)
+    if sample == 'short':
+        facts = ('Counted test cartons.\nRecorded the total.', 'Printed destination labels.', 'Checked package weights.')
+    else:
+        facts = tuple('\n'.join(
+            f'I checked café deliveries for team {team} on shift {shift}. I logged the carton totals and marked fragile stock. I handed the signed inventory to the next supervisor.'
+            for shift in range(1, 11)) for team in range(1, 4))
+    return facts[::-1] if reverse else facts
+
+
+def sample_words(sample, *, reverse=False):
+    return (WORDS[0], *(line for fact in sample_facts(sample, reverse=reverse) for line in fact.split('\n')))
+
+
 def canonical_fields(value, fields):
     require(type(value) is dict and set(value) == set(fields))
     return {key: value[key] for key in fields}
@@ -190,7 +205,8 @@ def check_profile(root, facts):
                 and {(row[1], row[3]) for row in confirmations} == {(fact['id'], fact['revision']) for fact in facts})
 
 
-def verify(case, baseline, current, route):
+def verify(case, baseline, current, route, *, sample='short'):
+    require(type(sample) is str and sample in ('short', 'multipage') and (sample == 'short' or route == 'campaign'))
     try:
         case.base_current(current)
         for name, previous in baseline.items():
@@ -223,7 +239,7 @@ def verify(case, baseline, current, route):
             materials = dict(observe.rows(db, 'SELECT operation,record FROM material_reviews', 4))
         root_order = revisions[0]['order']
         require(len(root_order) == 3 and len({fact['id'] for fact in root_order}) == 3)
-        fact_words = ['Counted test cartons.\nRecorded the total.', 'Printed destination labels.', 'Checked package weights.']
+        fact_words = sample_facts(sample)
         root_facts = observe.closed_json(materials[documents[0].operation])['facts']
         check_profile(case.root / observe.WORKSPACE, root_facts)
         for index, (revision, doc) in enumerate(zip(revisions, documents)):
@@ -243,7 +259,7 @@ def verify(case, baseline, current, route):
             require(request == {'operationId': doc.operation, route_key: context[route_key], 'assessmentId': context['assessmentId'],
                                 'selection': context['selection'], 'kind': 'cv', 'language': 'en',
                                 'facts': [{**fact, 'wording': words} for fact, words in zip(order, expected_words)], 'narrative': None})
-            words = WORDS if index % 2 == 0 else REVERSED
+            words = sample_words(sample, reverse=index % 2 != 0)
             require(tuple(paragraph['text'] for paragraph in material['paragraphs']) == words)
             expected_provenance = [{'kind': 'opportunity'}]
             for fact in facts:

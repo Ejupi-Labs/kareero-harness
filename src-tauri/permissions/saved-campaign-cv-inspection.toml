@@ -12,3 +12,8 @@ commands.allow = ["setup_saved_campaign_cv_inspection"]
 identifier = "allow-saved-campaign-cv-passages"
 description = "Read and confirm required passages of the original saved CV version in the open goal."
 commands.allow = ["saved_campaign_cv_passages"]
+
+[[permission]]
+identifier = "allow-read-saved-campaign-cv-pages"
+description = "Read one previously verified Word result in the current receipt or retire its local view."
+commands.allow = ["read_saved_campaign_cv_pages"]

@@ -279,7 +279,16 @@ fn claimed_payload<W: Clone + Serialize>(
     .checked()
 }
 
-#[cfg(test)]
+// Reading a retained result verifies the original claim. Creating the
+// publication and issuing a launch permit remain separate operations.
+#[cfg(any(
+    test,
+    all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        feature = "cv-inspection-workspace"
+    )
+))]
 pub(super) fn claim_digest<W: Clone + Eq + Serialize>(
     generation: Uuid,
     reservation: &AdmissionReservation,
@@ -306,7 +315,10 @@ fn validate_result<W: Eq>(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", feature = "cv-inspection-workspace")
+))]
 pub(super) fn publish_result<W: Clone + Eq + Serialize>(
     tx: &Transaction<'_>,
     generation: Uuid,
