@@ -111,6 +111,7 @@ struct Sender {
     port: u16,
     sender: http1::SendRequest<Full<Bytes>>,
     driver: JoinHandle<()>,
+    shutdown: std::net::TcpStream,
 }
 
 impl Sender {
@@ -119,6 +120,11 @@ impl Sender {
             let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
                 .await
                 .map_err(|_| Status::Unavailable)?;
+            // Hold a second handle to the same nonblocking socket. The HTTP
+            // driver may not be polled again after cancellation or timeout.
+            let stream = stream.into_std().map_err(|_| Status::Unavailable)?;
+            let shutdown = stream.try_clone().map_err(|_| Status::Unavailable)?;
+            let stream = TcpStream::from_std(stream).map_err(|_| Status::Unavailable)?;
             let (sender, connection) = http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|_| Status::Unavailable)?;
@@ -129,6 +135,7 @@ impl Sender {
                 port,
                 sender,
                 driver,
+                shutdown,
             })
         })
         .await
@@ -192,6 +199,9 @@ impl Sender {
 
 impl Drop for Sender {
     fn drop(&mut self) {
+        // Close both directions now, even on a single-threaded executor.
+        // An already closed peer needs no further network action.
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
         self.driver.abort();
     }
 }
