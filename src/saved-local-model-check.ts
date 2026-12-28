@@ -45,13 +45,19 @@ export function createSavedModelChecks(read: ReadModel) {
 
   async function check(choice: Choice) {
     if (active || !current(choice)) return;
+    const doc = choice.button.ownerDocument;
+    const top = choice.button.getBoundingClientRect().top;
     active = choice;
     enableChecks();
     for (const other of choices) {
       if (other !== choice) other.feedback.textContent = '';
     }
     const {id, generation} = choice.entry;
-    choice.feedback.textContent = 'Checking the saved model…';
+    choice.feedback.textContent = 'Local model check started.';
+    // Removing feedback on an earlier model may shorten the list. Compensate
+    // only during the gesture, before the user can move on to something else.
+    const delta = choice.button.getBoundingClientRect().top - top;
+    if (delta && doc.getSelection()?.isCollapsed !== false) doc.defaultView?.scrollBy(0, delta);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let result: SavedLocalModelCheck = { status: 'unavailable' };
     try {
@@ -66,7 +72,17 @@ export function createSavedModelChecks(read: ReadModel) {
       active = null;
       enableChecks();
     }
-    if (current(choice)) choice.feedback.textContent = describe(result);
+    if (!current(choice)) return;
+    const selection = doc.getSelection();
+    const message = describe(result);
+    if (selection && !selection.isCollapsed && selection.rangeCount &&
+        selection.getRangeAt(0).intersectsNode(choice.feedback)) {
+      // The short past-tense progress note stays true. Append only the new
+      // answer so the selected text and its range remain in the document.
+      choice.feedback.append(' ' + message);
+    } else {
+      choice.feedback.textContent = message;
+    }
   }
 
   return {

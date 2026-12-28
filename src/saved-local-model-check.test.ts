@@ -141,6 +141,28 @@ describe('saved local model check', () => {
     late.controller.dispose();
   });
 
+  it('keeps the selected progress text when a result arrives in the same live area', async () => {
+    const ui = setup(); await tick();
+    const button = ui.buttons()[0]; button.focus(); button.click();
+    const region = button.closest('.connection-entry')!.querySelector('[role="status"]')!;
+    const content = region.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    const initial = selection.toString();
+    expect(initial).toContain('check started');
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'});
+    await tick();
+    expect(selection.anchorNode).toBe(content);
+    expect(selection.toString()).toBe(initial);
+    expect(document.activeElement).toBe(button);
+    expect(region.getAttribute('aria-atomic')).toBe('false');
+    expect(region.textContent?.match(/Open the saved model/g)).toHaveLength(1);
+    expect(button.closest('.connection-entry')?.querySelectorAll('[role="status"]')).toHaveLength(1);
+    selection.removeAllRanges(); ui.controller.dispose();
+  });
+
   it.each(['Enter', 'NumpadEnter'])('waits for the matching %s release after a fast result', async code => {
     const ui = setup(); await tick(); const button = ui.buttons()[0]; button.focus();
     const down = (shiftKey: boolean, repeat = false) => {
