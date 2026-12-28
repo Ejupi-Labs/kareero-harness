@@ -699,7 +699,17 @@ mod tests {
         .await
     }
 
-    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<bool>) {
+    #[derive(Clone, Copy)]
+    enum DeliveryCase {
+        Confirmed,
+        Unconfirmed { retain: bool },
+    }
+
+    fn exercise_bound_claim(
+        root: &Path,
+        inspection: CurrentInspection,
+        delivery: Option<DeliveryCase>,
+    ) {
         let CurrentInspection {
             reference,
             assessment_id,
@@ -745,7 +755,7 @@ mod tests {
             )
             .unwrap();
         let packet = reviews.save(root, &reviewed.operation).unwrap().operation;
-        if let Some(accepted) = delivery {
+        if let Some(case) = delivery {
             exercise_reviewed_delivery(
                 root,
                 reference,
@@ -753,7 +763,7 @@ mod tests {
                 inspection_id,
                 packet,
                 &saved.file_version_id,
-                accepted,
+                case,
             );
             return;
         }
@@ -783,8 +793,113 @@ mod tests {
 
     #[test]
     fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
-        exercise_official_channel(Some(true));
-        exercise_official_channel(Some(false));
+        exercise_official_channel(Some(DeliveryCase::Confirmed));
+        exercise_official_channel(Some(DeliveryCase::Unconfirmed { retain: false }));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn seed_stage(home: &str) -> Option<&Path> {
+        let stage = home.strip_suffix("/home")?;
+        let suffix = stage.strip_prefix("/var/lib/kareero-inbox.")?;
+        (suffix.len() == 10 && suffix.bytes().all(|c| c.is_ascii_alphanumeric()))
+            .then(|| Path::new(stage))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn receipt_seed_requires_the_disposable_home() {
+        assert!(seed_stage("/var/lib/kareero-inbox.a0BCdef123/home").is_some());
+        for invalid in [
+            "/tmp/kareero-inbox.a0BCdef123/home",
+            "/var/lib/kareero-inbox.a0BCdef12/home",
+            "/var/lib/kareero-inbox.a0BCdef12./home",
+            "/var/lib/kareero-inbox.a0BCdef123/home/../home",
+        ] {
+            assert!(seed_stage(invalid).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "only in the isolated installed application check"]
+    fn seed_unconfirmed_browser_application() {
+        use std::{env, fs, os::unix::fs::MetadataExt};
+
+        assert!(matches!(
+            env::var("KAREERO_RECEIPT_SEED").as_deref(),
+            Ok("prepare-one-unconfirmed-attempt")
+        ));
+        let home = env::var("HOME").unwrap();
+        let stage = seed_stage(&home).unwrap();
+        let producer = stage.join("seed-producer");
+        let mut args = env::args_os();
+        assert!(args.next().as_deref() == Some(producer.as_os_str()));
+        let expected = [
+            "--ignored",
+            "--exact",
+            "campaign::verify::application_channel::tests::seed_unconfirmed_browser_application",
+            "--test-threads=1",
+        ];
+        assert!(args.eq(expected.map(std::ffi::OsString::from)));
+
+        // These process identity queries take no pointers and cannot fail.
+        let (uid, gid) = unsafe {
+            assert_eq!(libc::getuid(), libc::geteuid());
+            assert_eq!(libc::getgid(), libc::getegid());
+            (libc::getuid(), libc::getgid())
+        };
+        assert!(uid != 0 && gid != 0);
+        let passwd = fs::read_to_string("/etc/passwd").unwrap();
+        let account = "kareero-inbox-check";
+        let user = uid.to_string();
+        let mut owners = passwd
+            .lines()
+            .map(|line| line.split(':').collect::<Vec<_>>())
+            .filter(|fields| {
+                fields.first() == Some(&account) || fields.get(2) == Some(&user.as_str())
+            });
+        let fields = owners.next().unwrap();
+        assert!(
+            owners.next().is_none()
+                && fields.len() == 7
+                && fields[0] == account
+                && fields[2] == user
+                && fields[3].parse::<u32>() == Ok(gid)
+                && fields[5] == home
+        );
+
+        let directory = |path: &Path, owner: u32, mode: u32| {
+            let meta = fs::symlink_metadata(path).unwrap();
+            assert!(
+                meta.is_dir()
+                    && meta.uid() == owner
+                    && meta.gid() == gid
+                    && meta.mode() & 0o7777 == mode
+            );
+        };
+        assert!(fs::canonicalize(stage).unwrap() == stage);
+        directory(stage, 0, 0o750);
+        let image = fs::symlink_metadata(&producer).unwrap();
+        let running = fs::metadata("/proc/self/exe").unwrap();
+        assert!(
+            image.is_file()
+                && image.nlink() == 1
+                && image.uid() == 0
+                && image.gid() == gid
+                && image.mode() & 0o7777 == 0o550
+                && image.dev() == running.dev()
+                && image.ino() == running.ino()
+        );
+        let home = stage.join("home");
+        let local = home.join(".local");
+        let share = local.join("share");
+        assert!(env::var_os("XDG_DATA_HOME").as_deref() == Some(share.as_os_str()));
+        let root = share.join("com.ejupilabs.kareero");
+        for path in [&home, &local, &share, &root] {
+            directory(path, uid, 0o700);
+        }
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
+        exercise_channel_at(&root, Some(DeliveryCase::Unconfirmed { retain: true }));
     }
 
     fn exercise_reviewed_delivery(
@@ -794,7 +909,7 @@ mod tests {
         inspection_id: Uuid,
         packet: campaign_document_packet::Operation,
         file_version_id: &str,
-        accepted: bool,
+        case: DeliveryCase,
     ) {
         use crate::reviewed_application::{
             self as delivery, Approval, Choice, Control, ControlKind, Disclosure, MediaType,
@@ -934,6 +1049,7 @@ mod tests {
                 |_| panic!("placement replay reached the browser"),
             )
             .unwrap();
+        let accepted = matches!(case, DeliveryCase::Confirmed);
         let send_id = Uuid::new_v4();
         let sent = session
             .submit(
@@ -966,6 +1082,14 @@ mod tests {
                 .state,
             observed
         );
+        if matches!(case, DeliveryCase::Unconfirmed { retain: true }) {
+            assert_eq!(cold_attempt.attempt_id, review.attempt_id);
+            assert_eq!(cold_attempt.review_digest, review.review_digest);
+            assert_ne!(cold_attempt.review_digest, expected_packet.review_digest);
+            assert!(cold_attempt.provider_reference.is_none());
+            assert_eq!(cold_attempt.documents[0].role, "cv");
+            return;
+        }
         assert_eq!(
             session
                 .submit(root, &form, grant(send_id, placed.revision), |_, _| {
@@ -991,10 +1115,13 @@ mod tests {
         assert_eq!(archived.status.attempt.unwrap().state, observed);
     }
 
-    fn exercise_official_channel(delivery: Option<bool>) {
+    fn exercise_official_channel(delivery: Option<DeliveryCase>) {
+        let dir = tempfile::tempdir().unwrap();
+        exercise_channel_at(dir.path(), delivery);
+    }
+
+    fn exercise_channel_at(root: &Path, delivery: Option<DeliveryCase>) {
         tauri::async_runtime::block_on(async {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
             let goal_id = Uuid::new_v4();
             let campaign_id = Uuid::new_v4();
             let operation_id = Uuid::new_v4();
@@ -1144,6 +1271,9 @@ mod tests {
             );
             assert!(current_inspection(root, reference, Uuid::new_v4(), inspection_id).is_err());
             exercise_bound_claim(root, current, delivery);
+            if matches!(delivery, Some(DeliveryCase::Unconfirmed { retain: true })) {
+                return;
+            }
             let db = open(root, false).unwrap().unwrap();
             db.execute(
                 "UPDATE campaigns SET revision=2 WHERE id=?1",
