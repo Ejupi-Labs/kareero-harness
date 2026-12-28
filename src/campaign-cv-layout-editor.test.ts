@@ -325,6 +325,61 @@ function pending() {
   return { answer, wait };
 }
 
+it('names both estimated columns under the preview heading without changing repeated words or keyboard stops', async () => {
+  const view = structuredClone(draftFixture());
+  const draft = view.review.draft;
+  const same = 'I checked 12 deliveries on 8 March 2024.';
+  draft.facts.slice(0, 2).forEach((fact, i) => {
+    fact.contribution = i === 0 ? same + '\n' + same : same;
+    draft.request.facts[i].wording = fact.contribution;
+  });
+  for (const paragraph of draft.paragraphs.slice(1, 4)) paragraph.text = same;
+  const original = structuredClone(view);
+  const words = draft.paragraphs.map(line => line.text);
+  const f = openEditor(view);
+  f.open();
+  f.show('Graphical');
+  const button = [...f.panel().querySelectorAll('button')].find(item => item.textContent === 'Preview layout')!;
+  button.focus();
+  f.generate();
+  await flushRestore();
+  expect(document.activeElement).toBe(button);
+  const result = f.panel().querySelector('.cv-layout-result')!;
+  expect([...result.querySelectorAll('h3, h4')].map(node => [node.tagName, node.textContent])).toEqual([
+    ['H3', 'Graphical · Estimated layout'], ['H4', 'Left column'], ['H4', 'Right column'],
+  ]);
+  const sheet = result.querySelector('.cv-layout-sheet')!;
+  expect(sheet.querySelector(':scope > p')?.textContent).toBe(words[0]);
+  for (const [side, lines] of [['left', words.slice(1, 3)], ['right', words.slice(3)]] as const) {
+    const column = sheet.querySelector('.cv-layout-' + side)!;
+    expect(column.firstElementChild?.matches('h4.cv-layout-marker')).toBe(true);
+    expect([...column.children].slice(1).map(node => node.textContent)).toEqual(lines);
+  }
+  expect(sheet.querySelector('[tabindex], button, a, input, select, summary')).toBeNull();
+  expect(result.querySelector('summary')?.textContent).toBe('Reading order');
+  expect([...result.querySelectorAll('ol li')].map(item => item.textContent)).toEqual(words);
+  expect(f.previewLayout).toHaveBeenCalledExactlyOnceWith(original, {
+    profile: 'two_columns_v1', widths: 'equal', startNext: null,
+  });
+  f.show('Plain');
+  expect(result.querySelector('.cv-layout-marker')).toBeNull();
+  expect([...result.querySelectorAll('[data-layout-paragraph]')].map(node => node.textContent)).toEqual(words);
+  expect(f.initial).toEqual(original);
+  expect(f.other).not.toHaveBeenCalled();
+});
+
+it('places the empty estimate immediately below its own column heading', async () => {
+  const f = openEditor(draftFixture(draftContext, undefined, 1, [draftFixture().head.order[1]]));
+  f.open(); f.show('Graphical'); f.generate();
+  await flushRestore();
+  const right = f.panel().querySelector('.cv-layout-right')!;
+  expect([...right.children].map(node => [node.tagName, node.textContent])).toEqual([
+    ['H4', 'Right column'], ['SPAN', 'No text starts here in this estimate.'],
+  ]);
+  expect(f.panel().querySelector('.cv-layout-left h4 + p')?.textContent).toBe('Printed labels.');
+  expect(f.other).not.toHaveBeenCalled();
+});
+
 it('reads saved wording, sets a later one-line section and returns to the same usable Plain controls', async () => {
   const f = openEditor(), original = structuredClone(f.initial);
   const before = f.opener(), plain = cvControl(f.host, 'present-file');
@@ -571,6 +626,7 @@ it('explains why an opening without sections cannot become a two-column file', a
   const f = fileSequence(view);
   f.open(); f.show('Graphical'); f.generate(); await flushRestore();
   expect(f.panel().textContent).toContain('include a section before saving a two-column file');
+  expect(f.panel().querySelector('.cv-layout-sheet h4, .cv-layout-columns')).toBeNull();
   expect(f.panel().textContent).toContain(excerpt);
   expect(f.action('Review graphical CV')).toBeUndefined();
   expect(f.photoCall).not.toHaveBeenCalled();
