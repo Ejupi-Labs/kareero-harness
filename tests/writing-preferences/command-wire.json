@@ -1311,6 +1311,144 @@
         "document": "10000000-0000-4000-8000-000000000001",
         "visit": "10000000-0000-4000-8000-000000000002"
       }
+    },
+    {
+      "name": "open_not_set_up",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000101",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000101",
+        "action": "open",
+        "kind": "not_set_up",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "open_refused",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000102",
+        "target": {
+          "action": "open",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000102",
+        "action": "open",
+        "kind": "refused",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "set_up",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000103",
+        "target": {
+          "action": "set_up",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000103",
+        "action": "set_up",
+        "kind": "available",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        },
+        "visit": "10000000-0000-4000-8000-000000000002",
+        "applicantLabel": "Synthetic applicant",
+        "snapshot": {
+          "current": null,
+          "previous": [],
+          "pending": null,
+          "recentChange": null
+        }
+      }
+    },
+    {
+      "name": "set_up_refused",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000104",
+        "target": {
+          "action": "set_up",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000104",
+        "action": "set_up",
+        "kind": "refused",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
+    },
+    {
+      "name": "set_up_unavailable",
+      "request": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000105",
+        "target": {
+          "action": "set_up",
+          "document": "10000000-0000-4000-8000-000000000001",
+          "attempt": {
+            "id": "10000000-0000-4000-8000-000000000003",
+            "sequence": "1"
+          }
+        }
+      },
+      "reply": {
+        "version": 1,
+        "requestId": "40000000-0000-4000-8000-000000000105",
+        "action": "set_up",
+        "kind": "unavailable",
+        "document": "10000000-0000-4000-8000-000000000001",
+        "attempt": {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "sequence": "1"
+        }
+      }
     }
   ]
 }

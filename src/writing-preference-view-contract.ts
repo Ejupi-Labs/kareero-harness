@@ -31,8 +31,12 @@ export type DirectionOutcome =
   | { kind: 'unconfirmed' | 'not_found' | 'conflict' | 'unavailable'; visit: string; change: DirectionChange };
 
 export interface WritingPreferenceAdapter {
-  /** The signal belongs to one open attempt and is aborted when that visit retires. */
-  open(signal: AbortSignal): Promise<({ kind: 'available' } & DirectionVisit) | { kind: 'unavailable' }>;
+  /** The signal belongs to one open attempt and is aborted when that visit retires.
+   * Opening creates nothing: `not_set_up` means only an explicit setUp can create storage. */
+  open(signal: AbortSignal): Promise<({ kind: 'available' } & DirectionVisit) | { kind: 'not_set_up' } | { kind: 'refused' } | { kind: 'unavailable' }>;
+  /** A person's explicit request to create missing storage. `refused` left existing storage unchanged;
+   * `unavailable` was not confirmed and may be requested again. */
+  setUp(signal: AbortSignal): Promise<({ kind: 'available' } & DirectionVisit) | { kind: 'refused' } | { kind: 'unavailable' }>;
   current(visit: string): Promise<{ kind: 'available'; visit: string; snapshot: DirectionSnapshot } | { kind: 'unavailable'; visit: string }>;
   commit(visit: string, change: DirectionChange): Promise<DirectionOutcome>;
   check(visit: string, change: DirectionChange): Promise<DirectionOutcome>;

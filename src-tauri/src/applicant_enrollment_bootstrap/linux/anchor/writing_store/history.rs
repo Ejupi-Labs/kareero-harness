@@ -208,6 +208,20 @@ impl HistoryWitness {
         witness.current().then_some(witness).ok_or(Unconfirmed)
     }
 
+    /// Hold whatever an unfinished creation left, without accepting its frames.
+    pub(super) fn held(file: File) -> Result<Self, Unconfirmed> {
+        let contents = OriginalContinuity::new()?;
+        contents.observe_database(&file)?;
+        let bytes = read_bytes(&file)?;
+        let witness = Self {
+            file,
+            contents,
+            bytes,
+            chain: None,
+        };
+        witness.current().then_some(witness).ok_or(Unconfirmed)
+    }
+
     pub(super) fn current(&self) -> bool {
         self.contents.current()
             && self
@@ -338,4 +352,18 @@ fn read_bytes(file: &File) -> Result<Vec<u8>, Unconfirmed> {
         return Err(Unconfirmed);
     }
     Ok(bytes)
+}
+
+/// Whether these bytes are at most the first entry of this store's history, so
+/// that no change was ever started. A cut-short entry is compared as far as its
+/// fixed fields reach.
+pub(super) fn holds_at_most_genesis(bytes: &[u8], scope: &[u8; 32]) -> bool {
+    if bytes.len() >= FRAME_BYTES {
+        return bytes.len() == FRAME_BYTES && Chain::read(bytes, scope).is_ok();
+    }
+    let mut start = vec![FRAME_VERSION, Phase::Genesis as u8];
+    start.extend(scope);
+    start.extend(EMPTY_DIGEST);
+    let shared = bytes.len().min(start.len());
+    bytes[..shared] == start[..shared]
 }

@@ -37,6 +37,7 @@ function service(state = empty(), visit = 'visit-one') {
     check: vi.fn<WritingPreferenceAdapter['check']>(async (_, change) => result(visit, change, first)),
     source: vi.fn<WritingPreferenceAdapter['source']>(async () => ({ kind: 'available', visit, revision: first })),
     retire: vi.fn<WritingPreferenceAdapter['retire']>(),
+    setUp: vi.fn<WritingPreferenceAdapter['setUp']>(async () => ({ kind: 'available', visit, applicantLabel: 'Example applicant', snapshot: state })),
   };
 }
 const disposers: Array<() => void> = [];
@@ -891,5 +892,92 @@ describe.each(['settings', 'letter'] as const)('visible confirmations from %s', 
     expect(scroll.scrollTop).toBe(350);
     if (mode === 'external focus') expect(document.activeElement).toBe(view.unrelated);
     expect(view.panel.textContent).toContain('Current');
+  });
+});
+
+describe('missing writing storage', () => {
+  const missing = 'Kareero found no saved writing directions for this applicant.';
+  const setUpLabel = 'Set up writing preferences';
+  const buttons = (view: ReturnType<typeof parent>) => [...view.panel.querySelectorAll('button')].map(node => node.textContent);
+
+  it.each(['settings', 'letter'] as const)('creates storage from %s only when the person asks', async origin => {
+    const api = service();
+    api.open.mockResolvedValue({ kind: 'not_set_up' });
+    const view = parent(origin, api);
+    await flush();
+    expect(view.panel.textContent).toContain(missing);
+    expect(api.setUp).not.toHaveBeenCalled();
+    view.click(setUpLabel);
+    await flush();
+    expect(api.setUp).toHaveBeenCalledOnce();
+    expect(view.panel.querySelector('[role=status]')!.textContent).toBe('Writing preferences are set up.');
+    expect(view.panel.textContent).toContain('Applicant · Example applicant');
+    expect(buttons(view)).toContain('Add a writing preference');
+    expect(buttons(view)).not.toContain(setUpLabel);
+  });
+
+  it('offers setup again after a failure and ignores a second press while it runs', async () => {
+    const api = service();
+    api.open.mockResolvedValue({ kind: 'not_set_up' });
+    const held = deferred<Awaited<ReturnType<WritingPreferenceAdapter['setUp']>>>();
+    api.setUp.mockReturnValueOnce(held.promise).mockRejectedValueOnce(new Error('interrupted'));
+    const view = parent('settings', api);
+    await flush();
+    view.click(setUpLabel);
+    view.click(setUpLabel);
+    expect(api.setUp).toHaveBeenCalledOnce();
+    held.resolve({ kind: 'unavailable' });
+    await flush();
+    expect(view.panel.textContent).toContain('could not confirm that writing preferences were set up');
+    view.click(setUpLabel);
+    await flush();
+    view.click(setUpLabel);
+    await flush();
+    expect(api.setUp).toHaveBeenCalledTimes(3);
+    expect(buttons(view)).toContain('Add a writing preference');
+  });
+
+  it.each(['open', 'setup'] as const)('states that refused storage was left unchanged after %s', async step => {
+    const api = service();
+    api.open.mockResolvedValue({ kind: step === 'open' ? 'refused' : 'not_set_up' });
+    api.setUp.mockResolvedValue({ kind: 'refused' });
+    const view = parent('settings', api);
+    await flush();
+    if (step === 'setup') { view.click(setUpLabel); await flush(); }
+    expect(view.panel.textContent).toContain('It was left unchanged.');
+    expect(buttons(view)).not.toContain(setUpLabel);
+    expect(buttons(view)).not.toContain('Add a writing preference');
+  });
+
+  it('retires a visit that arrives after the person left during setup', async () => {
+    const api = service();
+    api.open.mockResolvedValue({ kind: 'not_set_up' });
+    const held = deferred<Awaited<ReturnType<WritingPreferenceAdapter['setUp']>>>();
+    api.setUp.mockReturnValue(held.promise);
+    const view = parent('settings', api);
+    await flush();
+    view.click(setUpLabel);
+    view.click('Back');
+    held.resolve({ kind: 'available', visit: 'late-visit', applicantLabel: 'Example applicant', snapshot: empty() });
+    await flush();
+    expect(api.retire).toHaveBeenCalledWith('late-visit');
+    expect(view.panel.textContent).toBe('');
+  });
+
+  it('asks native to create storage only after the explicit press, through the command adapter', async () => {
+    const wire = writingWire();
+    wire.queue('document', 'open_not_set_up', 'document', 'set_up_unavailable', 'document', 'set_up');
+    let nextId = 0;
+    const view = parent('settings', createWritingPreferenceAdapter(wire.invoke, () => `90000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`));
+    await flush();
+    const actions = () => wire.requests.map(request => request.target.action);
+    expect(actions()).not.toContain('set_up');
+    view.click(setUpLabel);
+    await flush();
+    view.click(setUpLabel);
+    await flush();
+    expect(actions().filter(action => action === 'set_up')).toHaveLength(2);
+    expect(view.panel.querySelector('[role=status]')!.textContent).toBe('Writing preferences are set up.');
+    wire.clean();
   });
 });

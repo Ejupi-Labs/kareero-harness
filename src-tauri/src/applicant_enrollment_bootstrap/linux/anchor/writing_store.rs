@@ -13,6 +13,7 @@ use std::os::{
 mod direction;
 mod history;
 mod schema;
+mod setup;
 pub(crate) use direction::{
     DirectionAction, DirectionContent, DirectionIntent, DirectionRevision, DirectionRevisionState,
     WritingStoreObservation, WritingStoreSnapshot, WritingStoreState,
@@ -21,6 +22,7 @@ pub(crate) use direction::{
 pub(crate) use direction::{DirectionActor, DirectionReceipt};
 use direction::{Ledger, Query};
 use history::{HistoryWitness, Phase};
+pub(crate) use setup::{MissingStorage, missing_storage};
 
 const RECORD: &CStr = c"writing-preferences.owner.json";
 const HISTORY: &CStr = c"writing-preferences.history";
@@ -36,6 +38,8 @@ const MAX_PAIR_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) enum WritingStoreRequest<'a> {
     Initialize(&'a mut Option<WritingStoreInitialization>),
+    /// The current applicant's explicit request for storage that is missing.
+    SetUp,
     Open,
     #[cfg(test)]
     Check(Uuid),
@@ -548,6 +552,7 @@ pub(crate) fn prepare(
 ) -> Result<PendingWritingStore, Unconfirmed> {
     let query = match request {
         WritingStoreRequest::Initialize(permit) => return initialize(owner, permit, &mut observe),
+        WritingStoreRequest::SetUp => return setup::set_up(owner, &mut observe),
         WritingStoreRequest::Commit(intent) => return commit(owner, intent, &mut observe),
         WritingStoreRequest::Open => Query::Open,
         #[cfg(test)]
@@ -918,8 +923,8 @@ fn append_owner(
     Ok(content)
 }
 
-// A separately requested initialization is the only provisioning path. It
-// never resumes a reservation, adopts an existing namespace, or resets a pair.
+// The first enrollment's preparation. It spends its one-use permit and never
+// resumes a reservation, adopts an existing namespace, or resets a pair.
 fn initialize(
     owner: &HeldWritingOwner<'_>,
     permit: &mut Option<WritingStoreInitialization>,
@@ -931,6 +936,22 @@ fn initialize(
     // Consume on the first attempt under exclusive, current custody, even if
     // later admission or persistence fails. A new visit can never retry birth.
     let permit = permit.take().ok_or(Unconfirmed)?;
+    create(
+        owner,
+        || permit.current(owner),
+        || permit.setup.current(),
+        observe,
+    )
+}
+
+// Create one complete empty store where all three fixed names are absent. The
+// caller supplies its admission and has checked that this is exclusive custody.
+fn create(
+    owner: &HeldWritingOwner<'_>,
+    may_begin: impl FnOnce() -> bool,
+    still_admitted: impl Fn() -> bool,
+    observe: &mut impl FnMut(WritingStorePoint) -> Result<(), Unconfirmed>,
+) -> Result<PendingWritingStore, Unconfirmed> {
     let mut record_creation =
         ExpectedDirectoryCreation::observe_file(owner.control_parent, RECORD)?;
     let mut namespace_creation = ExpectedDirectoryCreation::observe(owner.workspace, NAMESPACE)?;
@@ -939,7 +960,7 @@ fn initialize(
     let record_absence = NamespaceContinuity::observe(owner.control_parent, &[RECORD])?;
     let history_absence = NamespaceContinuity::observe(owner.control_parent, &[HISTORY])?;
     let namespace_absence = NamespaceContinuity::observe(owner.workspace, &[NAMESPACE])?;
-    if !permit.current(owner)
+    if !may_begin()
         || !absent(owner.control_parent, RECORD)
         || !absent(owner.control_parent, HISTORY)
         || !absent(owner.workspace, NAMESPACE)
@@ -947,7 +968,7 @@ fn initialize(
         || !history_absence.current()
         || !namespace_absence.current()
         || !owner.current()
-        || !permit.setup.current()
+        || !still_admitted()
     {
         return Err(Unconfirmed);
     }
@@ -1184,7 +1205,7 @@ fn initialize(
         || !settled_content.current()
         || !history.current()
         || !confirmed.proof.current()
-        || !permit.setup.current()
+        || !still_admitted()
     {
         return Err(Unconfirmed);
     }

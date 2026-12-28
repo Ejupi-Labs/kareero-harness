@@ -380,6 +380,7 @@ fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_reject
         std::collections::BTreeSet::from([
             "document",
             "open",
+            "set_up",
             "current",
             "source",
             "commit",
@@ -482,6 +483,75 @@ fn strict_versioned_command_joins_the_literal_wire_corpus_without_opening_reject
     eprintln!(
         "KAREERO_WRITING_CHECK strict_versioned_command_joins_the_literal_wire_corpus_without_opening_rejected_input"
     );
+}
+
+#[test]
+fn a_confirmed_applicant_sets_up_missing_storage_and_keeps_what_is_saved() {
+    let Some((location, config)) = fixture() else {
+        return;
+    };
+    let owner = ApplicantSetupReviews::default();
+    let (_, proposal) = begin_named_window(&owner, &location, &config);
+    assert!(matches!(
+        owner.confirm_named(&config, &location, proposal.review_id),
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
+    let paths = StorePaths::original(&config, &location);
+    let candidate = Candidate {
+        owner: ApplicantSetupReviews::default(),
+        config: config.clone(),
+        location: location.clone(),
+    };
+    eprintln!("WRITING_COMMAND_FIXTURE_ENTERED");
+    let document = candidate.document();
+    let before = snapshot(&config, &location);
+    let reply = candidate.ask(Attempt::new(1).target("open", document));
+    assert_eq!(reply["kind"], "not_set_up");
+    assert!(reply.get("visit").is_none());
+    assert_eq!(snapshot(&config, &location), before);
+
+    // An interrupted setup is unconfirmed and can be asked for again.
+    let reply = candidate.ask_with(Attempt::new(2).target("set_up", document), |point| {
+        match point {
+            CommandPoint::Store(WritingStorePoint::PairDurable) => Err(Unconfirmed),
+            _ => Ok(()),
+        }
+    });
+    assert_eq!(reply["kind"], "unavailable");
+    let reply = candidate.ask(Attempt::new(3).target("set_up", document));
+    assert_eq!(reply["kind"], "available");
+    assert_eq!(reply["applicantLabel"], "Synthetic applicant");
+    assert_eq!(reply["snapshot"]["current"], Value::Null);
+    let pane = Pane {
+        document,
+        visit: non_nil(&reply["visit"]),
+        snapshot: reply["snapshot"].clone(),
+    };
+    let saved = change(Uuid::new_v4(), "create", None, FIRST_TEXT, &["it"]);
+    assert_eq!(
+        candidate.ask(pane.change("commit", &saved))["kind"],
+        "settled"
+    );
+
+    // A later setup request opens the saved direction and writes nothing.
+    let before = snapshot(&config, &location);
+    let reply = candidate.ask(Attempt::new(4).target("set_up", document));
+    assert_eq!(reply["snapshot"]["current"]["text"], FIRST_TEXT);
+    assert_eq!(snapshot(&config, &location), before);
+
+    // Without its completion line a store with a saved direction is refused.
+    let record = fs::read(&paths.record).unwrap();
+    let reserved = record.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    fs::write(&paths.record, &record[..reserved]).unwrap();
+    let before = snapshot(&config, &location);
+    for (sequence, action) in [(5, "open"), (6, "set_up")] {
+        let reply = candidate.ask(Attempt::new(sequence).target(action, document));
+        assert_eq!(reply["kind"], "refused");
+    }
+    assert_eq!(snapshot(&config, &location), before);
 }
 
 #[test]

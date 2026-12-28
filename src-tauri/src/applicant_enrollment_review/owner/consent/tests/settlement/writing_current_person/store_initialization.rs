@@ -175,6 +175,7 @@ fn witness(path: &Path, directory: bool) -> ObjectWitness {
 #[derive(Clone, Copy)]
 enum Request {
     Initialize,
+    SetUp,
     Open,
     Check(Uuid),
 }
@@ -246,6 +247,7 @@ impl<'a> Candidate<'a> {
                 let mut initialization = self.initialization.borrow_mut();
                 let request = match request {
                     Request::Initialize => WritingStoreRequest::Initialize(&mut initialization),
+                    Request::SetUp => WritingStoreRequest::SetUp,
                     Request::Open => WritingStoreRequest::Open,
                     Request::Check(operation) => WritingStoreRequest::Check(operation),
                 };
@@ -1430,3 +1432,4 @@ fn writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry() {
 }
 
 mod direction_history;
+mod setup;

@@ -139,6 +139,39 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     status.textContent = 'Writing preferences are unavailable.';
     if (owned) heading.focus({ preventScroll: true });
   }
+  // No visit exists here, so nothing personal is shown. Setup is offered only
+  // for missing storage and again after an attempt that may be repeated.
+  function withoutStorage(kind: 'not_set_up' | 'failed' | 'refused', focus: boolean) {
+    const refused = kind === 'refused';
+    const setup = button('Set up writing preferences', control => void setUp(control), true);
+    const text = refused
+      ? 'Kareero found writing storage for this applicant that it cannot use. It was left unchanged.'
+      : kind === 'failed'
+        ? 'Kareero could not confirm that writing preferences were set up. You can try again, or open Career profile to review the applicant.'
+        : 'Kareero found no saved writing directions for this applicant. Setting up creates empty storage on this computer. It does not change your profile or letters.';
+    context.textContent = '';
+    body.replaceChildren(make('p', text), refused
+      ? button('Open Career profile', () => leave(options.onCareerProfile), true)
+      : actions(setup, ...(kind === 'failed' ? [button('Open Career profile', () => leave(options.onCareerProfile))] : [])));
+    status.textContent = refused ? 'Writing preferences cannot be used.'
+      : kind === 'failed' ? 'Setup did not finish.' : 'Writing preferences are not set up.';
+    if (focus) (refused ? heading : setup).focus({ preventScroll: true });
+  }
+  async function setUp(control: HTMLButtonElement) {
+    if (busy || visit) return;
+    const ticket = ++serial;
+    const owns = markBusy(control, 'Setting up writing preferences…');
+    let value: Awaited<ReturnType<typeof adapter.setUp>> | undefined;
+    try { value = await adapter.setUp(opening.signal); } catch { /* An interrupted setup is not confirmed. */ }
+    if (!alive || serial !== ticket || opening.signal.aborted) { if (value?.kind === 'available') adapter.retire(value.visit); return; }
+    busy = false;
+    const owned = owns();
+    if (value?.kind !== 'available') { withoutStorage(value?.kind === 'refused' ? 'refused' : 'failed', owned); return; }
+    visit = value.visit; state = value.snapshot; pending = state.pending;
+    context.textContent = 'Applicant · ' + value.applicantLabel;
+    status.textContent = 'Writing preferences are set up.';
+    home(owned);
+  }
   function actions(...controls: HTMLElement[]) {
     const group = make('div', undefined, 'writing-preferences-actions'); group.append(...controls); return group;
   }
@@ -472,7 +505,10 @@ export const mountWritingPreferences: MountWritingPreferences = (host, options) 
     let value: Awaited<ReturnType<typeof adapter.open>> | undefined;
     try { value = await adapter.open(opening.signal); } catch { /* A missing read is unavailable, never empty. */ }
     if (!alive || opening.signal.aborted) { if (value?.kind === 'available') adapter.retire(value.visit); return; }
-    if (!value || value.kind === 'unavailable') { unavailable(); return; }
+    if (value?.kind !== 'available') {
+      if (value?.kind === 'not_set_up' || value?.kind === 'refused') withoutStorage(value.kind, false); else unavailable();
+      return;
+    }
     visit = value.visit; state = value.snapshot; pending = state.pending;
     context.textContent = 'Applicant · ' + value.applicantLabel;
     clearStatus(); home();

@@ -7,8 +7,9 @@ use crate::applicant_enrollment_bootstrap::linux::{
         HeldWritingOwner, PendingWritingOwner, WritingAccess,
         writing_store::{
             self, DirectionAction, DirectionContent, DirectionIntent, DirectionRevision,
-            DirectionRevisionState, PendingWritingStore, WritingStoreObservation,
-            WritingStorePoint, WritingStoreRequest, WritingStoreSnapshot, WritingStoreState,
+            DirectionRevisionState, MissingStorage, PendingWritingStore, ReleasedWritingStore,
+            WritingStoreObservation, WritingStorePoint, WritingStoreRequest, WritingStoreSnapshot,
+            WritingStoreState,
         },
     },
 };
@@ -254,6 +255,7 @@ impl WritingChange {
 enum CommandAction {
     Document,
     Open,
+    SetUp,
     Current,
     Source,
     Commit,
@@ -267,6 +269,10 @@ enum CommandAction {
 enum CommandTarget {
     Document {},
     Open {
+        document: WritingId,
+        attempt: WritingAttempt,
+    },
+    SetUp {
         document: WritingId,
         attempt: WritingAttempt,
     },
@@ -312,6 +318,10 @@ impl CommandTarget {
             Self::Document {} => (CommandAction::Document, ReplyCorrelation::None {}),
             Self::Open { document, attempt } => (
                 CommandAction::Open,
+                ReplyCorrelation::Attempt { document, attempt },
+            ),
+            Self::SetUp { document, attempt } => (
+                CommandAction::SetUp,
                 ReplyCorrelation::Attempt { document, attempt },
             ),
             Self::Current { document, visit } => (
@@ -390,11 +400,23 @@ impl CommandTarget {
     }
 
     fn access(&self) -> WritingAccess {
-        if matches!(self, Self::Commit { .. }) {
+        if matches!(self, Self::Commit { .. } | Self::SetUp { .. }) {
             WritingAccess::Write
         } else {
             WritingAccess::Read
         }
+    }
+
+    /// Only opening and setup explain a store that did not open. Setup never
+    /// answers that it is still needed: that attempt is simply unconfirmed.
+    fn missing_storage(&self, held: &HeldWritingOwner<'_>) -> Option<MissingStorage> {
+        let opening = matches!(self, Self::Open { .. });
+        if !opening && !matches!(self, Self::SetUp { .. }) {
+            return None;
+        }
+        writing_store::missing_storage(held)
+            .ok()
+            .filter(|found| opening || *found == MissingStorage::Refused)
     }
 
     fn prepare(
@@ -404,6 +426,7 @@ impl CommandTarget {
     ) -> Result<PendingWritingStore, Unconfirmed> {
         let request = match self {
             Self::Open { .. } | Self::Current { .. } => WritingStoreRequest::Open,
+            Self::SetUp { .. } => WritingStoreRequest::SetUp,
             Self::Source { revision, .. } => WritingStoreRequest::Source {
                 direction: revision.direction.0,
                 revision: revision.ordinal.0,
@@ -545,6 +568,10 @@ enum ReplyOutcome {
         change: Option<WritingChange>,
     },
     Retired,
+    /// Explicit setup can create the missing store.
+    NotSetUp,
+    /// Existing storage cannot be used and was left unchanged.
+    Refused,
     Settled {
         receipt: WireReceipt,
         snapshot: WireSnapshot,
@@ -888,6 +915,16 @@ pub(crate) enum WritingAdmission {
     Work(WritingWork),
 }
 
+enum Prepared {
+    Store(PendingWritingStore),
+    Missing(MissingStorage),
+}
+
+enum Released {
+    Store(ReleasedWritingStore),
+    Missing(MissingStorage),
+}
+
 pub(crate) struct WritingWork {
     input: WritingCommandInput,
     visit: WritingVisit,
@@ -916,7 +953,9 @@ pub(crate) fn admit(
                     data: AvailableReply::Document { document },
                 })
         }
-        CommandTarget::Open { document, attempt } if document != attempt.id => {
+        CommandTarget::Open { document, attempt } | CommandTarget::SetUp { document, attempt }
+            if document != attempt.id =>
+        {
             if let Some(visit) = owner.begin_writing_pane(document.0, attempt) {
                 return Some(WritingAdmission::Work(WritingWork {
                     input,
@@ -1005,15 +1044,21 @@ impl WritingWork {
                     authority_lost = true;
                     return Err(Unconfirmed);
                 }
-                let pending = self
+                let prepared = match self
                     .input
                     .target
-                    .prepare(held, |point| observe(CommandPoint::Store(point)))?;
+                    .prepare(held, |point| observe(CommandPoint::Store(point)))
+                {
+                    Ok(pending) => Prepared::Store(pending),
+                    Err(unconfirmed) => Prepared::Missing(
+                        self.input.target.missing_storage(held).ok_or(unconfirmed)?,
+                    ),
+                };
                 if !authority.matches(held) {
                     authority_lost = true;
                     return Err(Unconfirmed);
                 }
-                Ok((pending, authority))
+                Ok((prepared, authority))
             },
         );
         let before_release = observe(CommandPoint::BeforeRelease);
@@ -1021,13 +1066,21 @@ impl WritingWork {
             config,
             workspace,
             pending,
-            |held, (pending, authority)| {
+            |held, (prepared, authority)| {
                 before_release?;
                 if !authority.matches(held) {
                     authority_lost = true;
                     return Err(Unconfirmed);
                 }
-                let released = pending.release(held)?;
+                let released = match prepared {
+                    Prepared::Store(pending) => Released::Store(pending.release(held)?),
+                    Prepared::Missing(found) => {
+                        if writing_store::missing_storage(held)? != found {
+                            return Err(Unconfirmed);
+                        }
+                        Released::Missing(found)
+                    }
+                };
                 if !authority.matches(held) {
                     authority_lost = true;
                     return Err(Unconfirmed);
@@ -1045,7 +1098,17 @@ impl WritingWork {
             return Err(Unconfirmed);
         }
         let (released, authority) = released.ok_or(Unconfirmed)?;
-        let observation = released.outcome()?;
+        let observation = match released {
+            Released::Store(released) => released.outcome()?,
+            // No pane follows: there is nothing in this visit to operate on.
+            Released::Missing(found) => {
+                owner.leave_writing_visit(self.visit);
+                return Ok(match found {
+                    MissingStorage::NotSetUp => ReplyOutcome::NotSetUp,
+                    MissingStorage::Refused => ReplyOutcome::Refused,
+                });
+            }
+        };
         self.project(owner, authority, observation)
     }
 
@@ -1058,7 +1121,7 @@ impl WritingWork {
         let history = History(&observation.snapshot);
         let snapshot = history.snapshot()?;
         let response = match (&self.input.target, &observation.outcome) {
-            (CommandTarget::Open { .. }, WritingStoreState::Open) => {
+            (CommandTarget::Open { .. } | CommandTarget::SetUp { .. }, WritingStoreState::Open) => {
                 if authority.continuity_lost() {
                     return Err(Unconfirmed);
                 }

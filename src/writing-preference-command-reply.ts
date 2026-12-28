@@ -6,7 +6,7 @@ import type {
 export type WritingAttempt = { id: string; sequence: string };
 export type WritingCommandTarget =
   | { action: 'document' }
-  | { action: 'open' | 'retire_attempt'; document: string; attempt: WritingAttempt }
+  | { action: 'open' | 'set_up' | 'retire_attempt'; document: string; attempt: WritingAttempt }
   | { action: 'current' | 'retire_visit'; document: string; visit: string }
   | { action: 'source'; document: string; visit: string; revision: string }
   | { action: 'commit' | 'check'; document: string; visit: string; change: DirectionChange };
@@ -18,7 +18,9 @@ type WritingAction = WritingCommandTarget['action'];
 export type WritingCommandReply =
   | { action: WritingAction; kind: 'unavailable' }
   | { action: 'document'; kind: 'available'; document: string }
-  | { action: 'open'; kind: 'available'; visit: string; applicantLabel: string; snapshot: NativeDirectionSnapshot }
+  | { action: 'open' | 'set_up'; kind: 'available'; visit: string; applicantLabel: string; snapshot: NativeDirectionSnapshot }
+  | { action: 'open'; kind: 'not_set_up' }
+  | { action: 'open' | 'set_up'; kind: 'refused' }
   | { action: 'current'; kind: 'available'; snapshot: NativeDirectionSnapshot }
   | { action: 'source'; kind: 'available'; revision: DirectionRevision }
   | { action: 'commit' | 'check'; kind: 'settled'; receipt: WritingReceipt; snapshot: NativeDirectionSnapshot }
@@ -281,7 +283,10 @@ export function readWritingCommandReply(request: WritingCommandRequest, value: u
       return reply.kind === 'available' && exact(reply, [...common, 'document']) &&
         isWritingId(reply.document) && reply.document !== request.requestId
         ? { action, kind: 'available', document: reply.document } : null;
-    case 'open': {
+    case 'open':
+    case 'set_up': {
+      if (reply.kind === 'not_set_up') return action === 'open' && exact(reply, common) ? { action, kind: 'not_set_up' } : null;
+      if (reply.kind === 'refused') return exact(reply, common) ? { action, kind: 'refused' } : null;
       if (reply.kind !== 'available' || !exact(reply, [...common, 'visit', 'applicantLabel', 'snapshot']) ||
         !isWritingId(reply.visit) || [target.document, target.attempt.id, request.requestId].includes(reply.visit) ||
         !validApplicantLabel(reply.applicantLabel)) return null;

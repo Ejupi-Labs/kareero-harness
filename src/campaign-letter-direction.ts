@@ -152,6 +152,8 @@ export function campaignLetterDirection(doc: Document, adapter: WritingPreferenc
         if (opened.kind === 'available' && opened.visit !== active?.visit) retireVisit(opened.visit);
         return;
       }
+      if (opened.kind === 'not_set_up') { finish(attempt, 'Writing preferences are not set up. Open Writing preferences from Cover letter preparation to set them up.'); return; }
+      if (opened.kind === 'refused') { finish(attempt, 'Kareero cannot use the saved writing storage. It was left unchanged.'); return; }
       if (opened.kind !== 'available' || !opened.visit) { finish(attempt, unavailable); return; }
       const { visit, applicantLabel, snapshot } = opened;
       attempt.visit = visit;

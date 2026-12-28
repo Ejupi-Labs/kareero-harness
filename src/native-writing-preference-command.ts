@@ -183,7 +183,7 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
     return pane && pane.visit === visit && !pane.opening.cancelled && !pane.opening.signal.aborted ? pane : null;
   }
 
-  async function open(signal: AbortSignal) {
+  async function begin(action: 'open' | 'set_up', signal: AbortSignal): ReturnType<WritingPreferenceAdapter['open']> {
     if (signal.aborted) return noOpening;
     if (opening) cancelOpening(opening);
     if (active) retirePane(active);
@@ -205,8 +205,14 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
     }
     attempt.document = document.document;
     if (!currentOpening(attempt)) { cancelOpening(attempt); return noOpening; }
-    const reply = await exchange({ action: 'open', document: document.document, attempt: attempt.attempt });
-    if (!reply || reply.action !== 'open' || reply.kind !== 'available') {
+    const reply = await exchange({ action, document: document.document, attempt: attempt.attempt });
+    if (reply && reply.action === action && (reply.kind === 'not_set_up' || reply.kind === 'refused')) {
+      const answered = currentOpening(attempt);
+      cancelOpening(attempt);
+      if (!answered) return noOpening;
+      return reply.kind === 'refused' ? { kind: 'refused' as const } : { kind: 'not_set_up' as const };
+    }
+    if (!reply || reply.action !== action || reply.kind !== 'available' || !('visit' in reply)) {
       cancelOpening(attempt); return noOpening;
     }
     if (!currentOpening(attempt)) {
@@ -305,8 +311,14 @@ export function createWritingPreferenceAdapter(invoke: Invoke, makeId: () => str
     } finally { pane.busy = false; }
   }
 
+  async function open(signal: AbortSignal) { return begin('open', signal); }
+  async function setUp(signal: AbortSignal) {
+    const answer = await begin('set_up', signal);
+    return answer.kind === 'not_set_up' ? noOpening : answer;
+  }
+
   return {
-    open, current, source,
+    open, setUp, current, source,
     commit: (visit, change) => changeDirection('commit', visit, change),
     check: (visit, change) => changeDirection('check', visit, change),
     retire(visit) { const pane = paneFor(visit); if (pane) retirePane(pane); },
