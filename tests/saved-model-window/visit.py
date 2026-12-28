@@ -301,6 +301,8 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
                 or not valid_edges(row['events'], row['key'], row['before'], row['after'],
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
             return False
+        if previous_key == 'primary' and (row['key'] != 'shift+Tab' or row['after'][0] != 'firstDisconnect'):
+            return False
         observed_end, previous, previous_key = row['end'], row['after'], row['key']
         if row['key'] == 'primary':
             left, top, right, bottom = row['fromBox']
@@ -395,6 +397,16 @@ class Journey:
         target = state['controls'].get(name)
         return bool(target and not target['disabled'] and [name, target['id']] == Journey.owner(state))
 
+    def return_from_check(self, action, held, answer):
+        # Use the first step of the existing traversal, never a corrective key.
+        target = action['controls']['firstDisconnect']
+        self.ui.require(target and integer(target['id']) and not target['disabled'] and not target['held']
+                        and self.gestures and self.gestures[-1]['key'] == 'primary'
+                        and all(state['controls']['firstDisconnect'] == target and self.focuses(state, 'check')
+                                and self.owner(state) == self.gestures[-1]['after']
+                                for state in (action, held, answer)), 'target')
+        self.send('shift+Tab', answer, allow=('firstDisconnect',))
+
     def commit(self, row, count, calls):
         # A failed gesture, including calls made during it, cannot become evidence.
         candidate = [*self.gestures, row]
@@ -475,6 +487,9 @@ class Journey:
         if initial[0] not in ('connections', 'check') or key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['pending'] == before['pending'],
                             'call')
+        if self.gestures and self.gestures[-1]['key'] == 'primary':
+            self.ui.require(key == 'shift+Tab' and self.focuses(after, 'firstDisconnect')
+                            and after['controls']['firstDisconnect'] == before['controls']['firstDisconnect'], 'event-owner')
         self.commit({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
                               'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds']},
@@ -672,6 +687,8 @@ def visit(ui, product, source):
         journey.frame('answer',settled)
         require(answer_fits(ui.frames[-2],ui.frames[-1]),'geometry')
     ui.phase('back')
+    if pointer_count(product, source, ui.appearance):
+        journey.return_from_check(action, held, settled)
     journey.activate(journey.frame('back',journey.focus('back',reverse=True)))
     returned = journey.frame('returned',ready(lambda s: s['route'] == 'settings' and journey.focuses(s,'connections')))
     if source in ACTIVE:
@@ -688,7 +705,7 @@ def visit(ui, product, source):
 def same_row(a,b):
     return (a['owners'] == b['owners'] and a['contextIds'] == b['contextIds']
             and a['statusId'] == b['statusId'] and a['focused'] == b['focused']
-            and all(a['controls'][key]['id'] == b['controls'][key]['id'] for key in ('first','check')))
+            and all(a['controls'][key]['id'] == b['controls'][key]['id'] for key in ('first','check','firstDisconnect')))
 
 
 if __name__ == '__main__':

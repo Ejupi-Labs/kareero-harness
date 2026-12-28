@@ -210,6 +210,17 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
                                for k,v in first['controls'].items()))
     if all_names[-1] in by_name:
         insist(by_name[all_names[-1]]['facts']['inputCount'] == len(keys))
+    # A primary activation can end a stopped prefix. No subsequent gesture
+    # can count without a settled answer and the original restored Disconnect.
+    for index, event in enumerate(keys):
+        if event['key'] != 'primary':
+            continue
+        insist('action' in by_name and by_name['action']['facts']['inputCount'] == index)
+        if index + 1 < len(keys):
+            step = keys[index + 1]
+            disconnect = by_name['restored']['facts']['controls']['firstDisconnect']
+            insist('answer' in by_name and step['key'] == 'shift+Tab'
+                   and step['before'] == event['after'] and step['after'] == ['firstDisconnect', disconnect['id']])
     # Apply the same correspondence to a stopped visit, up to its last frame.
     if 'pending' in by_name:
         a, h = by_name['action'], by_name['pending']
