@@ -191,8 +191,9 @@ def run_private(root, app, args):
             if error.returncode == receipt.VIEWER_REFUSAL:
                 try:
                     partial = receipt.read_partial(result, *args)
-                except (OSError, ValueError, RecursionError, RuntimeError, TypeError, KeyError):
-                    pass
+                except (OSError, ValueError, RecursionError, RuntimeError, TypeError, KeyError, IndexError):
+                    if (result / 'partial.json').exists():
+                        raise Stopped(receipt.viewer_stop(result, error.returncode) + '-prefix-refused') from None
             raise Stopped(receipt.viewer_stop(result, error.returncode), partial) from None
         raise Stopped(LIMITS.get(error.returncode, 'retirement')) from None
     require(retired())
@@ -262,8 +263,7 @@ def main(args):
             identify(args[1], args[2], revision)
             return 0
         require(os.environ.get('LETTER_MODE') == 'visit' and os.environ.get('GITHUB_JOB') == 'letter-source-window')
-        require(len(args) == 3 and args[0] in SUBJECTS and args[1] in APPEARANCES
-                and args[2] in SCOPES)
+        require(len(args) == 3 and args[:2] == ['current', 'doubled-dark'] and args[2] in SCOPES)
         pinned()
         destination = REPO / 'checked-frames'
         require(not destination.exists() and not destination.is_symlink())
@@ -285,7 +285,7 @@ def main(args):
                 require(identity() == revision)
                 publish(destination, error.partial)
             except (OSError, ValueError, subprocess.SubprocessError, Stopped):
-                pass
+                print('Stopped prefix could not be published')
         stage = str(error) if stage == 'window' else stage
     except (OSError, KeyError, ValueError, UnicodeError, subprocess.SubprocessError):
         pass

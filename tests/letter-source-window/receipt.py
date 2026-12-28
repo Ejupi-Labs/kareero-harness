@@ -127,6 +127,7 @@ FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256', '
 
 def checked_frames(rows, ledger, product, appearance, scope, *, complete):
     keys = ledger['keys']
+    insist(len(ledger['calls']) <= visit.call_limit(keys, scope))
     for key in keys:
         if key['key'] == 'space':
             sample = key['fact']['sample']
@@ -163,6 +164,7 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
         facts = row['facts']
         measurements = row['measurements']
         insist(last <= index <= len(keys) and facts['callCount'] <= len(ledger['calls'])
+               and facts['callCount'] == visit.call_limit(keys[:index], scope)
                and sum(k['key'] not in ('Tab', 'shift+Tab') for k in keys[:index]) == milestones[name]
                and (measurements['check'] is not None) is facts['description']
                and (measurements['description'] is not None) is facts['description']
@@ -190,6 +192,43 @@ def checked_frames(rows, ledger, product, appearance, scope, *, complete):
     insist(len({row['facts']['main'] for row in by_name.values()}) <= 1)
     if 'returned' in by_name:
         insist(by_name['returned']['facts']['inputCount'] == len(keys))
+    if product == 'current':
+        sequences = [('action', 'checking', 'adjust' if scope == 'panta' else 'checked')]
+        if scope == 'panta':
+            sequences.append(('retry-action', 'retry-checking', 'checked'))
+        activated = [i for i, key in enumerate(keys) if key['key'] in ('primary', 'Return')
+                     and key['before'][0] == 'check']
+        for number, (action, held, result) in enumerate(sequences):
+            if number >= len(activated):
+                insist(held not in by_name and result not in by_name)
+                continue
+            insist(action in by_name)
+            a = by_name[action]
+            index = activated[number]
+            event = keys[index]
+            insist(index == a['facts']['inputCount'] and event['before'] == ['check', a['facts']['focused']])
+            if event['key'] == 'primary':
+                left, top, right, bottom = a['measurements']['check']['box']
+                insist(event['point'] == [(left + right) // 128, (top + bottom) // 128]
+                       and all(a['layout'].get(flag) is True for flag in
+                               ('actionWhole', 'focusOutline', 'descriptionWhole',
+                                'noHorizontalOverflow', 'clearSeparation')))
+            # An interrupted activation may have no image yet. No subsequent
+            # gesture is legal until the answer has been fully proved.
+            if result not in by_name:
+                insist(len(keys) == index + 1)
+            for name in (held, result):
+                if name not in by_name:
+                    continue
+                row = by_name[name]
+                insist(row['facts']['inputCount'] == index + 1
+                       and row['facts']['callCount'] == a['facts']['callCount'] + 1
+                       and ledger['calls'][a['facts']['callCount']] == visit.REVIEW
+                       and all(row['facts'][field] == a['facts'][field] for field in
+                               ('focused', 'statusId', 'form', 'descriptionId', 'selected', 'language'))
+                       and event['toBox'] == row['measurements']['check']['box'])
+        if 'changed' in by_name:
+            insist(by_name['changed']['facts']['statusId'] != by_name['checked']['facts']['statusId'])
     return by_name
 
 
@@ -229,29 +268,7 @@ def checked_report(value, product, appearance, scope):
            and visit.valid_gestures(ledger['keys'], product, scope, appearance)
            and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys'])
            - visit.pointer_count(product, scope, appearance))
-    by_name = checked_frames(value['frames'], ledger, product, appearance, scope, complete=True)
-    if product == 'current':
-        sequences = [('action', 'checking', 'adjust' if scope == 'panta' else 'checked')]
-        if scope == 'panta':
-            sequences.append(('retry-action', 'retry-checking', 'checked'))
-        for action, held, result in sequences:
-            a, h, r = (by_name[name] for name in (action, held, result))
-            index = a['facts']['inputCount']
-            insist(index < len(ledger['keys']) and h['facts']['inputCount'] == r['facts']['inputCount'] == index + 1
-                   and len({row['facts']['focused'] for row in (a, h, r)}) == 1
-                   and len({row['facts']['statusId'] for row in (a, h, r)}) == 1
-                   and len({row['facts']['form'] for row in (a, h, r)}) == 1
-                   and ledger['keys'][index]['before'] == ['check', a['facts']['focused']]
-                   and len({row['facts']['descriptionId'] for row in (a, h, r)}) == 1
-                   and ledger['keys'][index]['toBox'] == h['measurements']['check']['box'])
-            event = ledger['keys'][index]
-            if event['key'] == 'primary':
-                left, top, right, bottom = a['measurements']['check']['box']
-                insist(event['point'] == [(left + right) // 128, (top + bottom) // 128]
-                       and all(a['layout'].get(flag) is True for flag in
-                               ('actionWhole', 'focusOutline', 'descriptionWhole',
-                                'noHorizontalOverflow', 'clearSeparation')))
-        insist(by_name['changed']['facts']['statusId'] != by_name['checked']['facts']['statusId'])
+    checked_frames(value['frames'], ledger, product, appearance, scope, complete=True)
     return width, height
 
 

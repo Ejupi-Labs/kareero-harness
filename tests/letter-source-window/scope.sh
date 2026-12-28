@@ -12,8 +12,7 @@ app=$2
 case_root=$3
 shift 3
 [[ $files == /* && $app == /* && $case_root == /* ]]
-[[ $1 == before || $1 == current ]]
-[[ $2 == light || $2 == doubled-dark ]]
+[[ $1 == current && $2 == doubled-dark ]]
 [[ $3 == campaign || $3 == panta ]]
 [[ -d $case_root/root && ! -L $case_root/root && -z $(ls -A "$case_root/root") ]]
 [[ -d $case_root/result && ! -L $case_root/result && -z $(ls -A "$case_root/result") ]]

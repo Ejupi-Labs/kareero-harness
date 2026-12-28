@@ -269,6 +269,70 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.read_partial(folder, 'current', 'doubled-dark', 'panta')
 
+    def test_rejected_reverse_keeps_the_verified_primary_and_answer_only(self):
+        from unittest.mock import Mock
+        for scope in visit.SOURCES:
+            report, images = observation('current', scope, 'doubled-dark')
+            panta = scope == 'panta'
+            answer = 'adjust' if panta else 'checked'
+            rows = report['frames'][:visit.frame_names('current', scope).index(answer) + 1]
+            last = rows[-1]['facts']
+            actions = report['ledger']['keys'][:last['inputCount']]
+            calls_seen = report['ledger']['calls'][:last['callCount']]
+            ui = Mock(appearance='doubled-dark', require=window.require)
+            journey = visit.Journey(ui, 'current', scope)
+            for step in actions:
+                count = visit.call_limit([*journey.gestures, step], scope)
+                journey.commit(step, journey.offset + len(step['events']), calls_seen[:count])
+            self.assertEqual(journey.gestures[-1]['key'], 'primary')
+            saved = deepcopy((journey.gestures, journey.offset, journey.calls))
+            owner = actions[-1]['after']
+            for fault, reason in [('stationary', 'stationary'), ('crossed', 'continuity'), ('extra-call', 'call'),
+                                  ('lost-focus', 'continuity'), ('count', 'trace'), ('changed-call', 'call')]:
+                step = gesture('shift+Tab', owner, owner if fault == 'stationary' else ['review', 20])
+                proposed = calls_seen.copy()
+                if fault == 'crossed': step['before'] = ['check', 999]
+                if fault == 'extra-call': proposed.append(visit.REVIEW if panta else 'list_career_documents')
+                if fault == 'changed-call': proposed[3], proposed[4] = proposed[4], proposed[3]
+                if fault == 'lost-focus': step['events'][1]['focused'] = False
+                with self.subTest(fault=fault), self.assertRaisesRegex(window.Refused, reason):
+                    journey.commit(step, saved[1] + (3 if fault == 'count' else 4), proposed)
+                self.assertEqual((journey.gestures, journey.offset, journey.calls), saved)
+            with self.assertRaisesRegex(window.Refused, 'continuity'):
+                journey.send('shift+Tab', {'focus': 'check', 'focused': 999})
+            ui.key.assert_not_called()
+            with tempfile.TemporaryDirectory() as path:
+                folder = Path(path)
+                stopped = {'phase': 'correction' if panta else 'language', 'reason': 'stationary'}
+                (folder / 'status').write_bytes(window.json_line(stopped))
+                data = folder / 'partial.json'
+                prefix = {key: report[key] for key in ('product', 'appearance', 'scope', 'inventory', 'served', 'requests')}
+                prefix.update(**stopped, frames=rows, ledger={'calls': journey.calls, 'keys': journey.gestures})
+                for row in rows:
+                    (folder / (row['name'] + '.png')).write_bytes(images[row['name']])
+                data.write_bytes(window.json_line(prefix))
+                verified, kept = receipt.read_partial(folder, 'current', 'doubled-dark', scope)
+                self.assertIn(answer + '.png', kept)
+                self.assertEqual(verified, prefix)
+                with self.assertRaises(receipt.ReceiptError):
+                    receipt.read_case(folder, 'current', 'doubled-dark', scope)
+                for fault in ('click', 'identity', 'contact', 'moved', 'call', 'focus', 'skipped'):
+                    bad = deepcopy(prefix)
+                    event = bad['ledger']['keys'][-1]
+                    if fault == 'click':
+                        event['point'][0] += 1
+                        for edge in event['events']:
+                            edge['clientX'] += 1
+                    if fault == 'identity': bad['frames'][-1]['facts']['statusId'] += 10
+                    if fault == 'contact': bad['frames'][-2]['facts']['descriptionId'] += 10
+                    if fault == 'moved': event['toBox'][1] += 1
+                    if fault == 'call': bad['ledger']['calls'].append(visit.REVIEW if panta else 'list_career_documents')
+                    if fault == 'focus': event['events'][-1]['controlFocus'] = False
+                    if fault == 'skipped': bad['frames'].pop(-2)
+                    data.write_bytes(window.json_line(bad))
+                    with self.subTest(fault=fault), self.assertRaises(receipt.ReceiptError):
+                        receipt.read_partial(folder, 'current', 'doubled-dark', scope)
+
     def test_rejects_late_or_crossed_input_automatic_check_and_unobserved_requests(self):
         report, _ = observation('current', 'campaign', 'light')
         for change in ('late', 'main', 'target', 'call', 'review', 'automatic', 'unserved', 'outside', 'extra-frame'):

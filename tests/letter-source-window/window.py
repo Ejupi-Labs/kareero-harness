@@ -32,6 +32,7 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
+           'call', 'trace', 'event-owner', 'edge', 'continuity', 'stationary', 'pointer-center',
            'snapshot-viewport-changed', 'unexpected', 'check-control', 'check-explanation',
            'check-hint', 'check-answer', 'same-image', *journey.FACT_REASONS, *journey.REVERSE_REASONS)
 REASON_PHASES = {

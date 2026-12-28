@@ -356,6 +356,10 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
                 or not valid_edges(row['events'], row['key'], row['before'], row['after'],
                                    start=row['start'], end=row['end'], point=row['point'], native=row['native'])):
             return False
+        if row['key'] == 'primary':
+            left, top, right, bottom = row['fromBox']
+            if row['point'] != [(left + right) // 128, (top + bottom) // 128]:
+                return False
         fact = row['fact']
         if row['key'] == 'space':
             if toggles >= len(FACT_CHANGES):
@@ -394,6 +398,15 @@ def valid_gestures(rows, product, source, appearance, *, complete=True):
             if complete else actions == expected[:len(actions)])
 
 
+def call_limit(rows, source):
+    # The opener can still be settling when Return is released. Nothing may
+    # issue a call for an action whose complete input has not been witnessed.
+    amounts = {'goal': 1 + len(PASSIVE), 'agent': 3, 'documents': 1, 'shortlist': 1,
+               'role': 3, 'prepare': len(MATERIAL) + 1 + int(source == 'panta'),
+               'check': 1, 'back': 2}
+    return 1 + sum(amounts[step['before'][0]] for step in rows if step['key'] in ('Return', 'primary'))
+
+
 def shifted_state(before, fresh, key, position):
     if (fresh['calls'] != before['calls'] or fresh['main'] != before['main']
             or fresh['form'] != before['form'] or fresh['selected'] != before['selected']
@@ -426,16 +439,20 @@ class Journey:
         self.calls = []
         self.main = None
 
-    def state(self, failure='document'):
+    def state(self, failure='document', *, staged=False):
         value = self.ui.read('window.letterVisit?.inspect()')
         self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
                         failure)
         calls = value['calls']
         self.ui.require(valid_calls(calls, self.product, self.source, complete=False)
-                        and calls[:len(self.calls)] == self.calls, 'ledger')
-        self.calls = calls
+                        and calls[:len(self.calls)] == self.calls, 'call')
         self.ui.require(integer(value.get('main')) and (self.main is None or value['main'] == self.main), 'route')
         self.ui.require(valid_bounds(value.get('bounds')), 'geometry')
+        self.ui.require(valid_owner(self.owner(value)), 'event-owner')
+        if not staged:
+            self.ui.require(not self.gestures or self.owner(value) == self.gestures[-1]['after'], 'continuity')
+            self.ui.require(len(calls) <= call_limit(self.gestures, self.source), 'call')
+            self.calls = calls
         self.main = value['main']
         return value
 
@@ -447,9 +464,10 @@ class Journey:
 
     def trace(self):
         result = self.ui.read(f'window.letterVisit.trace({self.offset})')
-        self.ui.require(type(result) is dict and result.get('failed') is False and type(result.get('events')) is list
-                        and result.get('count') == self.offset + len(result['events'])
-                        and integer(result.get('observedAt'), 0, 120_000_000), 'ledger')
+        self.ui.require(type(result) is dict and result.keys() == {'events', 'count', 'observedAt', 'failed'}
+                        and result['failed'] is False and type(result['events']) is list
+                        and integer(result['count'], 0, 360) and result['count'] == self.offset + len(result['events'])
+                        and integer(result['observedAt'], 0, 120_000_000), 'trace')
         return result
 
     @staticmethod
@@ -471,9 +489,26 @@ class Journey:
         review = controls['review']
         self.ui.require(review and not review['disabled'] and review['held'] is (not any(pair)), 'fact-review')
 
+    def commit(self, row, count, calls):
+        # Keep the last proven prefix intact if any part of the next gesture fails.
+        candidate = [*self.gestures, row]
+        self.ui.require(not self.gestures or row['before'] == self.gestures[-1]['after'], 'continuity')
+        if row['key'] in ('Tab', 'shift+Tab'):
+            self.ui.require(row['before'] != row['after'], 'stationary')
+        if row['key'] == 'primary':
+            left, top, right, bottom = row['fromBox']
+            self.ui.require(row['point'] == [(left + right) // 128, (top + bottom) // 128], 'pointer-center')
+        self.ui.require(valid_gestures(candidate, self.product, self.source, self.appearance, complete=False),
+                        'continuity')
+        self.ui.require(integer(count, 0, 360) and count == sum(len(step['events']) for step in candidate), 'trace')
+        self.ui.require(valid_calls(calls, self.product, self.source, complete=False) and
+                        calls[:len(self.calls)] == self.calls and len(calls) <= call_limit(candidate, self.source), 'call')
+        self.gestures, self.offset, self.calls = candidate, count, calls
+
     def send(self, key, before, allow=None, *, traversal=None):
         self.ui.require(len(self.gestures) < MAX_INPUT and valid_owner(self.owner(before)), 'input')
         initial = self.owner(before)
+        self.ui.require(not self.gestures or initial == self.gestures[-1].get('after'), 'continuity')
         edit = fact = None
         if key == 'space':
             count = sum(row['key'] == 'space' for row in self.gestures)
@@ -501,20 +536,21 @@ class Journey:
 
         def preflight():
             nonlocal start
-            self.ui.require(self.state() == before, 'fact-preflight' if fact else traversal or 'target')
+            self.ui.require(self.state(staged=True) == before, 'fact-preflight' if fact else traversal or 'target')
             trace = self.trace()
-            self.ui.require(not trace['events'], 'ledger')
+            self.ui.require(not trace['events'], 'trace')
             start = trace['observedAt']
             return True
 
         def edge(position):
             nonlocal settled, release_proved, last_prefix
-            fresh = self.state()
-            self.ui.require(shifted_state(before, fresh, key, position), traversal or 'target')
+            fresh = self.state(staged=True)
+            self.ui.require(fresh['calls'] == before['calls'], 'call')
+            self.ui.require(shifted_state(before, fresh, key, position), traversal or 'event-owner')
             trace = self.trace()
             result = trace['events']
             self.ui.require(result[:len(last_prefix)] == last_prefix and len(result) == position,
-                            'ledger')
+                            'trace')
             after = self.owner(fresh)
             if position == 2:
                 settled = after
@@ -526,49 +562,48 @@ class Journey:
                 reason = reverse_issue(result, tuple(initial), tuple(after), start=start,
                                        end=trace['observedAt'], through=position)
                 self.ui.require(exact_events(result, start, trace['observedAt']) and reason is None,
-                                reason or 'ledger')
+                                reason or 'edge')
             else:
                 self.ui.require(valid_edges(result, key, initial, initial, start=start,
-                                            end=trace['observedAt'], through=position), 'ledger')
+                                            end=trace['observedAt'], through=position), 'edge')
             if position == 4:
                 self.ui.owner()
                 native = native_release(self.ui.deadline)
                 self.ui.owner()
-                self.ui.require(native == 'released', 'reverse-release-unavailable-4' if key == 'shift+Tab' else 'input')
+                issue = native if native in ('mask', 'keys') else 'unavailable'
+                self.ui.require(native == 'released', f'reverse-release-{issue}-4' if key == 'shift+Tab' else 'input')
                 repeated = self.trace()
-                self.ui.require(repeated['events'] == result and self.state() == fresh, 'ledger')
+                self.ui.require(repeated['events'] == result, 'reverse-release-trace-4')
+                self.ui.require(self.state(staged=True) == fresh, 'event-owner')
                 release_proved = True
             last_prefix = result
 
         point = self.ui.primary_check(preflight) if key == 'primary' else None
         if key != 'primary':
             self.ui.key(key, preflight, edge)
-        after = self.state('fact-events' if fact else 'document')
+        after = self.state('fact-events' if fact else 'document', staged=True)
         self.ui.require(allow is None or after['focus'] in allow, 'fact-restoration' if fact else 'target')
         trace = self.trace()
-        self.ui.require(trace['events'][:len(last_prefix)] == last_prefix
-                        and valid_edges(trace['events'], key, initial, self.owner(after), start=start,
+        self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
+        self.ui.require(valid_edges(trace['events'], key, initial, self.owner(after), start=start,
                                         end=trace['observedAt'], point=point, native=release_proved),
-                        'fact-events' if fact else 'ledger')
+                        'fact-events' if fact else 'edge')
         if fact:
             self.verify_fact(after, name, result, restored=True)
             fact['result'] = after['selected']
         if key not in ('Return', 'primary'):
             self.ui.require(after['calls'] == before['calls'] and after['checks'] == before['checks'],
-                            'ledger')
+                            'call')
         if edit is not None:
             edit.append([after['language'], after['caret']])
             self.ui.require(valid_caret(edit[1], language if key == 'End' else language[:-1], at_end=True),
                             'target')
             if key == 'End':
                 self.ui.require(after == {**before, 'caret': after['caret']}, 'target')
-        self.offset = trace['count']
-        self.gestures.append({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
+        self.commit({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,
                               'end': trace['observedAt'], 'point': point, 'native': release_proved,
                               'events': trace['events'], 'fromBox': before['bounds'], 'toBox': after['bounds'],
-                              'edit': edit, 'fact': fact})
-        self.ui.require(valid_gestures(self.gestures, self.product, self.source, self.appearance, complete=False),
-                        'ledger')
+                              'edit': edit, 'fact': fact}, trace['count'], after['calls'])
         return after
 
     def focus(self, name, *, reverse=False, held=False):
@@ -603,11 +638,11 @@ class Journey:
         self.ui.require(initial[0] == FRAME_FOCUS[name] and self.focuses(state, initial[0]), 'target')
         self.ui.phase(name)
         trace = self.trace()
-        self.ui.require(not trace['events'], 'ledger')
+        self.ui.require(not trace['events'], 'trace')
 
         def measure(*, after_capture=False):
             self.ui.require(self.state() == state, 'target')
-            self.ui.require(not self.trace()['events'], 'ledger')
+            self.ui.require(not self.trace()['events'], 'trace')
             return self.ui.read('[window.letterVisit.paint(), window.letterVisit.geometry()]')
 
         self.ui.frame(name, initial[0], measure, facts_for_frame(state, len(self.gestures)))
@@ -750,7 +785,8 @@ def visit(ui, product, source):
         journey.frame(pending_name, held)
         ui.phase('release')
         ui.owner()
-        require(journey.state() == held and not journey.trace()['events'], 'ledger')
+        require(journey.state() == held, 'event-owner')
+        require(not journey.trace()['events'], 'trace')
         require(ui.read('window.letterVisit.release()') is True, 'release')
         result = ready(lambda s: not s['pending'] and s['status'] == answer)
         require(result['selected'] == expected and result['form'] == held['form']
@@ -781,7 +817,8 @@ def visit(ui, product, source):
     returned = ready(lambda state: not state['form'] and journey.focuses(state, 'prepare')
                      and valid_calls(state['calls'], product, source, complete=True))
     journey.frame('returned', returned)
-    require(not journey.trace()['events'] and valid_gestures(journey.gestures, product, source, ui.appearance), 'ledger')
+    require(not journey.trace()['events'], 'trace')
+    require(valid_gestures(journey.gestures, product, source, ui.appearance), 'continuity')
     return {'calls': returned['calls'], 'keys': journey.gestures}
 
 
