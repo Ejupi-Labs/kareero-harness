@@ -157,7 +157,7 @@ def checked_report(value, product, appearance, scope):
         focus = visit.FOCUS[scope][name]
         insist(type(row) is dict and row.keys() == FRAME_FIELDS and row['name'] == name and row['focus'] == focus
                and type(row['sha256']) is str and re.fullmatch('[a-f0-9]{64}', row['sha256']) is not None
-               and window.valid_geometry(row['measurements'], appearance)
+               and window.valid_geometry(row['measurements'], appearance, frame=name)
                and window.valid_measure(row['measurements'][focus])
                and row['measurements']['scroll'][4:] == ledger['positions'][index]
                and type(row['layout']) is dict and all(type(flag) is bool for flag in row['layout'].values())

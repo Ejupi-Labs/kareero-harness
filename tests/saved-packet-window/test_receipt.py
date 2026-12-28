@@ -12,7 +12,7 @@ from PIL import Image
 import frames
 import receipt
 from test_visit import ledger
-from test_window import geometry, measurement
+from test_window import geometry, lookup, measurement
 import visit
 import window
 
@@ -31,7 +31,9 @@ def observation(scope='original', appearance='light'):
         data = geometry(appearance=appearance, focus=focus)
         required = window.required_context(name)
         for label in (*required, *(('packets',) if scope == 'changed' and 'refresh' in required else ())):
-            if data[label] is None:
+            if label == 'lookup':
+                data[label] = lookup(data[focus]['clip'])
+            elif data[label] is None:
                 data[label] = measurement([1800, 1000, 13000, 2500], data[focus]['clip'], edge=False)
         rows.append({'name': name, 'focus': focus, 'measurements': deepcopy(data),
                      'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
@@ -83,6 +85,28 @@ class ReceiptTests(unittest.TestCase):
                 reversed_frames = list(reversed(case['frames']))
                 with self.assertRaises(receipt.ReceiptError):
                     accepted({**case, 'frames': reversed_frames})
+
+    def test_real_lookup_required_only_in_review_history(self):
+        for scope in ('original', 'changed'):
+            for appearance in window.SIZES:
+                report, _ = observation(scope, appearance)
+                for row in report['frames']:
+                    data = row['measurements']
+                    field = data['lookup']
+                    expected = row['name'] in ('history', 'refresh', 'entry', 'restored-history',
+                                               'restored-refresh', 'goal-back')
+                    self.assertEqual(field is not None, expected)
+                    if expected:
+                        self.assertEqual(field['lines'], [])
+                        changes = (None, {**field, 'lines': [field['box']]},
+                                   {**field, 'box': []}, {**field, 'rectangleHits': [False] * 9})
+                    else:
+                        changes = (lookup(data[row['focus']]['clip']),)
+                    for replacement in changes:
+                        data['lookup'] = replacement
+                        with self.subTest(scope=scope, name=row['name']), self.assertRaises(receipt.ReceiptError):
+                            receipt.checked_report(report, scope, appearance, scope)
+                        data['lookup'] = field
 
     def test_wrong_version_hidden_controls_or_a_different_return_position_cannot_pass(self):
         normal, _ = observation('changed')

@@ -280,10 +280,11 @@ MEASURE_FIELDS = ('box', 'lines', 'clip', 'scroll', 'outline', 'focusVisible', '
                   'rectangleHits', 'paintedHits')
 
 
-def valid_measure(value, max_lines=24):
+def valid_measure(value, max_lines=24, *, lookup=False):
     return (type(value) is dict and value.keys() == set(MEASURE_FIELDS)
             and valid_box(value['box']) and valid_box(value['clip'], empty=True) and type(value['lines']) is list
-            and 1 <= len(value['lines']) <= max_lines and all(valid_box(line) for line in value['lines'])
+            and (not value['lines'] if lookup else 1 <= len(value['lines']) <= max_lines)
+            and all(valid_box(line) for line in value['lines'])
             and type(value['scroll']) is list and len(value['scroll']) <= 12
             and all(type(row) is list and len(row) == 6
                     and all(journey.integer(x, 0, 100000) for x in row[:4])
@@ -319,12 +320,14 @@ def valid_appearance(value, appearance):
             and value['dark'] is (appearance == 'doubled-dark') and value['timeZone'] is True)
 
 
-def valid_geometry(value, appearance):
+def valid_geometry(value, appearance, *, frame=None):
     return (valid_appearance(value, appearance)
+            and (frame is None or (value['lookup'] is not None) == ('lookup' in required_context(frame)))
             and type(value['scroll']) is list and len(value['scroll']) == 6
             and all(journey.integer(x, 0, 100000) for x in value['scroll'][:4])
             and all(coordinate(x) for x in value['scroll'][4:])
-            and all(value[label] is None or valid_measure(value[label], 80 if label in CONTEXT else 24)
+            and all(value[label] is None or valid_measure(value[label], 80 if label in CONTEXT else 24,
+                                                         lookup=label == 'lookup')
                     for label in MEASUREMENTS)
             and all(value[label] is None or value[label]['rectangleHits'] == value[label]['paintedHits']
                     for label in MEASUREMENTS if label not in BUTTONS))
@@ -743,7 +746,7 @@ class Window:
         def measure(*, after_capture=False):
             observed = observe(after_capture=after_capture)
             require(type(observed) is list and len(observed) == 2 and journey.integer(observed[0], 1, 20000)
-                    and valid_geometry(observed[1], self.appearance)
+                    and valid_geometry(observed[1], self.appearance, frame=name)
                     and focus in FOCUS and valid_measure(observed[1][focus]), 'geometry')
             return observed
 

@@ -16,6 +16,10 @@ def measurement(box, clip, *, edge=True):
             'rectangleHits': [True] * 9, 'paintedHits': [True] * 9}
 
 
+def lookup(clip):
+    return {**measurement([1800, 3000, 13000, 4300], clip, edge=False), 'lines': []}
+
+
 def geometry(appearance='light', focus='heading'):
     width, height = window.SIZES[appearance]
     clip = [0, 0, width * 64, height * 64]
@@ -30,6 +34,23 @@ def geometry(appearance='light', focus='heading'):
 
 
 class PacketWindowTests(unittest.TestCase):
+    def test_only_the_empty_history_input_has_no_text_rectangles(self):
+        for appearance in window.SIZES:
+            data = geometry(appearance, 'refresh')
+            field = lookup(data['refresh']['clip'])
+            data['lookup'] = field
+            self.assertTrue(window.valid_geometry(data, appearance, frame='refresh'))
+            self.assertFalse(window.valid_measure(field))
+            self.assertFalse(window.valid_geometry(data, appearance, frame='history-back'))
+            for name in ('heading', 'refresh'):
+                other = {**data, name: {**data[name], 'lines': []}}
+                self.assertFalse(window.valid_geometry(other, appearance, frame='refresh'))
+            for change in ({'lines': [field['box']]}, {'lines': None}, {'box': [0, 1, 0, 2]},
+                           {'clip': []}, {'outline': [0]}, {'focusVisible': 0}, {'scroll': [[0]]},
+                           {'paintedHits': [False] * 9}, {'rectangleHits': [False] * 9}):
+                other = {**data, 'lookup': {**field, **change}}
+                self.assertFalse(window.valid_geometry(other, appearance, frame='refresh'))
+
     def test_lossless_geometry_uses_the_same_closed_measurement_fields(self):
         viewer = object.__new__(window.Window)
         viewer.appearance = 'doubled-dark'
