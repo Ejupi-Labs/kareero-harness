@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import time
 
 from installed_firefox_popup import native_menu_tree, popup_event_loop
-from installed_inbox_check import CheckFailure, require
+from installed_inbox_check import CheckFailure, PRESENTATION_CAUSES, require
 
 
 PREFIX = "firefox-permission-request-presentation-"
@@ -34,6 +34,8 @@ class QuestionPresentation:
         self.context, blank = browser.preopen_notification
         self.empty = blank.identity[1:] if blank is not None else None
         self.child = None
+        self.popup_departed = False
+        self.unconfirmed = None
         self.registration, _, self.frame, _ = self.context
         self.tab = browser.preopen_tree.selected
         self.pid = browser.process.pid
@@ -76,74 +78,134 @@ class QuestionPresentation:
     def observe(self, event, _):
         if self.failure:
             return
+        phase = "before" if not self.armed else "await" if self.presented is None else "settle"
+        self.cause = "unknown"
         try:
             self.events += 1
-            require(self.events <= LIMIT and event.type in EVENTS, PREFIX + "signal")
+            require(self.events <= LIMIT, PREFIX + "limit")
+            self.cause = "kind"
+            require(event.type in EVENTS, PREFIX + "kind")
             self.record(event)
+            return
         except CheckFailure as failed:
-            self.failure = failed.reason
+            self.cause = failed.reason.removeprefix(PREFIX) if isinstance(failed.reason, str) else "unknown"
         except Exception:
-            self.failure = PREFIX + "signal"
+            pass
+        cause = self.cause if self.cause in PRESENTATION_CAUSES else "unknown"
+        self.failure = self.failure or PREFIX + phase + "-" + cause
+
+    def departing_popup(self, source, node, position):
+        # The held tree includes the reviewed document boundary, never its
+        # web contents. Only that exact edge may retire without a role query.
+        held = self.browser.preopen_popup
+        if not held or node.path != held[2][1]:
+            return False
+        surface, tree, (path, address, pid) = held
+        reason = PREFIX + "removal"
+        require(self.armed and not self.popup_departed and surface[0] == self.context
+                and pid == self.pid and node.get_process_id() == pid and node.get_application() == self.registration
+                and type(position) is int and position == path[-1]
+                and address not in (self.tab[0], self.frame[1], self.empty and self.empty[0])
+                and address not in (self.lineage or ()) and address != self.unconfirmed
+                and (not self.child or self.child[1][0] != address), reason)
+        branch = [(identity, shown) for index, identity, shown in tree.nodes if path[:len(index)] == index]
+        require(len(branch) >= 2 and branch[-1] == ((address, pid, "document web"), True)
+                and all(owner == pid and role != "notification" for (key, owner, role), _ in branch)
+                and branch[-2][0] == (source.path, pid, source.get_role_name())
+                and self.parents(source) == tuple(key for (key, _, _), _ in reversed(branch[:-1])), reason)
+        self.popup_departed = True
+        return True
 
     def record(self, event):
+        self.cause = "source"
         kind, source = event.type, event.source
         require(isinstance(source, self.accessible) and source.get_application() == self.registration,
-                PREFIX + "signal")
+                PREFIX + "source")
         if kind == "window:deactivate":
             raise CheckFailure(PREFIX + "context")
         if kind == "object:state-changed:selected":
+            self.cause = "role"
             if source.path == self.tab[0] or source.get_role_name() == "page tab":
                 raise CheckFailure(PREFIX + "context")
             return
         added = kind == "object:children-changed:add"
         removed = kind == "object:children-changed:remove"
+        self.cause = "payload"
         node = event.any_data if added or removed else source
         if isinstance(node, self.value):
             node = node.get_value()
-        require(isinstance(node, self.accessible), PREFIX + "signal")
+        require(isinstance(node, self.accessible), PREFIX + "payload")
         hidden = kind in ("object:state-changed:showing", "object:state-changed:visible") and event.detail1 != 1
         changed = removed or kind in CONTENT_EVENTS or (hidden and source != self.root)
+        self.cause = "parent"
         if self.root is not None and changed and self.in_question(source):
             raise CheckFailure(PREFIX + "changed")
         if removed or hidden:
+            self.cause = "removal"
+            if removed and self.departing_popup(source, node, event.detail1):
+                return
             require(not self.lineage or node.path not in self.lineage, PREFIX + "departed")
-            require(node.get_role_name() != "notification", PREFIX + "departed")
+            role = node.get_role_name()
+            require(role and role not in ("invalid", "unknown"), PREFIX + "removal")
+            require(role != "notification", PREFIX + "departed")
             return
         positive = added or kind in ("object:state-changed:showing", "object:state-changed:visible")
         witness = None
-        if positive and self.empty and self.presented is None and node.get_role_name() != "notification":
+        self.cause = "role"
+        if positive and self.presented is None and node.get_role_name() != "notification":
+            self.cause = "parent"
             parent = node.get_parent()
             if parent is not None and parent.get_role_name() == "notification":
-                require((parent.path, parent.get_process_id()) == self.empty and (not added or source == parent),
-                        PREFIX + "identity")
+                require(not added or source == parent, PREFIX + "parent")
                 witness, node = node, parent
+        self.cause = "role"
         if node.get_role_name() != "notification":
             # Never collect names or other content. Movement on any native
             # descendant of the question counts during the quiet interval.
+            self.cause = "parent"
             if self.root is not None and self.in_question(node):
                 self.movement()
             return
         require(self.armed, PREFIX + "stale")
         require(kind not in CONTENT_EVENTS, PREFIX + "changed")
+        self.cause = "identity"
         require(node.get_application() == self.registration and node.get_process_id() == self.pid
                 and isinstance(node.path, str) and node.path.startswith("/"), PREFIX + "identity")
+        original = (node.path, self.pid) == self.empty
+        if original and self.root is None and witness is None:
+            # The existing empty notification may move before a sibling
+            # appears. It is not a candidate until it has a new child.
+            return
+        require(self.unconfirmed is None or self.unconfirmed == node.path, PREFIX + "identity")
+        if not positive and self.root is None:
+            # Remember competing bounds only to refuse a second branch.
+            self.unconfirmed = node.path
+            return
+        self.cause = "parent"
+        if added and witness is None:
+            require(node.get_parent() == source, PREFIX + "parent")
         require(self.root is None or (self.root == node and self.lineage[0] == node.path
                                      and (not added or witness is not None)),
                 PREFIX + "identity")
+        self.cause = "parent"
         lineage = self.parents(node)
+        if self.popup_departed:
+            address = self.browser.preopen_popup[2][1]
+            require(address not in lineage and (witness is None or witness.path != address), PREFIX + "identity")
         require(not self.lineage or self.lineage == lineage, PREFIX + "identity")
         self.root, self.lineage = node, lineage
         if self.presented is None:
-            # Bounds alone cannot distinguish an already visible empty
-            # container from its new question. Bind the first visible direct
-            # child to that exact container and both subsequent observations.
-            if positive and visible(node):
-                if (node.path, self.pid) == self.empty:
-                    if witness is None or not visible(witness):
-                        return
-                    require(self.parents(witness) == (witness.path, *lineage), PREFIX + "identity")
-                    self.child = witness, (witness.path, self.pid, witness.get_role_name())
-                self.presented = time.monotonic()
+            self.cause = "state"
+            require(positive and visible(node), PREFIX + "state")
+            if witness is not None:
+                require(visible(witness), PREFIX + "state")
+                self.cause = "parent"
+                require(self.parents(witness) == (witness.path, *lineage), PREFIX + "parent")
+                self.cause = "role"
+                role = witness.get_role_name()
+                require(role and role not in ("invalid", "unknown"), PREFIX + "role")
+                self.child = witness, (witness.path, self.pid, role)
+            self.presented = time.monotonic()
         else:
             self.movement()
 
@@ -154,20 +216,21 @@ class QuestionPresentation:
             if node == self.root:
                 return True
             node = node.get_parent()
-        raise CheckFailure(PREFIX + "signal")
+        raise CheckFailure(PREFIX + "parent")
 
     def parents(self, node):
         paths = []
         for _ in range(56):
             require(node is not None and isinstance(node.path, str) and node.path.startswith("/")
                     and node.get_application() == self.registration
-                    and node.get_process_id() == self.pid and node.path not in paths, PREFIX + "identity")
+                    and node.get_process_id() == self.pid and node.path not in paths
+                    and node.get_role_name() != "document web", PREFIX + "parent")
             paths.append(node.path)
             if node.path == self.frame[1]:
-                require(node.get_role_name() == "frame", PREFIX + "identity")
+                require(node.get_role_name() == "frame", PREFIX + "parent")
                 return tuple(paths)
             node = node.get_parent()
-        raise CheckFailure(PREFIX + "identity")
+        raise CheckFailure(PREFIX + "parent")
 
     def movement(self):
         require(self.presented is None or time.monotonic() < self.presented + SETTLE / 2, PREFIX + "movement")
@@ -178,14 +241,14 @@ class QuestionPresentation:
             try:
                 more = self.loop.iteration(False)
             except Exception:
-                raise CheckFailure(PREFIX + "signal") from None
+                raise CheckFailure(self.failure or PREFIX + "iteration") from None
             if self.failure:
                 raise CheckFailure(self.failure)
-            require(type(more) is bool, PREFIX + "signal")
+            require(type(more) is bool, PREFIX + "pump")
             if not more:
                 require(time.monotonic() < deadline, PREFIX + "timeout")
                 return
-        raise CheckFailure(PREFIX + "signal")
+        raise CheckFailure(PREFIX + "drain")
 
     def arm(self):
         require(not self.armed and self.browser.permission_context == self.context, PREFIX + "context")
@@ -221,6 +284,16 @@ class QuestionPresentation:
                 PREFIX + "identity")
         tree = native_menu_tree(rows, self.context, self.pid, PREFIX + "context")
         require(tree.selected == self.tab, PREFIX + "context")
+        if self.popup_departed:
+            require(all(identity[0] != self.browser.preopen_popup[2][1] for _, identity, _ in tree.nodes),
+                    PREFIX + "identity")
+        if self.empty and offer.notification[1:] != self.empty:
+            # The original classifier has already checked the complete empty
+            # surface, its allowed topology change and the separate question.
+            require(offer.pair is not None and offer.pair.empty.identity[1:] == self.empty
+                    and offer.pair.tree == tree, PREFIX + "identity")
+        else:
+            require(offer.pair is None, PREFIX + "identity")
         path = offer.notification[0]
         branch = [(address, owner, role, shown) for index, (address, owner, role), shown in tree.nodes
                   if path[:len(index)] == index]

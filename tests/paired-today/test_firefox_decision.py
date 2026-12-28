@@ -231,9 +231,49 @@ class FirefoxDecision(unittest.TestCase):
         root = Node("/notice", "notification", frame)
         child = Node("/yes", "push button", root)
         alert = Node("/alert", "alert", frame)
+        empty = Node("/empty", "notification", frame)
+        outgoing = Node("/popup", "document web", frame)
+        outgoing.get_role_name = Mock(side_effect=RuntimeError("gone"))
+        popup_tree = SimpleNamespace(nodes=(
+            ((0, 0), ("/frame", 7, "frame"), True),
+            ((0, 0, 0), ("/popup", 7, "document web"), True)))
+        session.preopen_popup = (session.preopen_notification, popup_tree, ((0, 0, 0), "/popup", 7))
         show = "object:state-changed:showing"
         movement = "object:bounds-changed"
         queue = [(0.01, show, root, 1)]
+        if fault.startswith("pair-"):
+            session.preopen_notification = (context, SimpleNamespace(identity=((0, 0, 0), "/empty", 7)))
+            first_node, second_node = (root, child) if fault == "pair-root" else (child, root)
+            queue = [(0.01, movement, empty, 1), (0.20, show, first_node, 1), (0.31, show, second_node, 1)]
+        if fault.startswith("popup-"):
+            removal = (0.01, "object:children-changed:remove", frame, int(fault == "popup-index"))
+            queue = [removal] * (2 if fault == "popup-twice" else 1) + [(0.2, show, root, 1)]
+            if fault == "popup-opaque":
+                outgoing.path = "/different"
+            if fault == "popup-owner":
+                outgoing.get_process_id = lambda: 8
+            if fault == "popup-edge":
+                queue[0] = (0.01, removal[1], alert, 0)
+            if fault == "popup-reused":
+                root.path = outgoing.path
+        if fault == "parent":
+            root.parent = Node("/other", "frame")
+        if fault == "foreign":
+            root.get_application = lambda: object()
+        if fault == "unknown":
+            root.get_application = Mock(side_effect=today.CheckFailure("private"))
+        if fault == "role":
+            root.get_role_name = Mock(side_effect=RuntimeError("private"))
+        if fault == "payload":
+            queue = [(0.01, "object:children-changed:add", root, 1)]
+        if fault == "kind":
+            queue = [(0, "private", root, 1)]
+        if fault == "limit":
+            queue = [(0.01, show, alert, 1)]
+        if fault == "bounds":
+            queue = [(0.01, movement, root, 1)]
+        if fault == "late-between":
+            queue.append((0.58, movement, child, 1))
         if fault.startswith("empty-"):
             session.preopen_notification = (context, SimpleNamespace(identity=((0, 0, 1), "/notice", 7)))
             queue = [(0.01, movement, root, 1)]
@@ -264,9 +304,18 @@ class FirefoxDecision(unittest.TestCase):
 
         def iteration(blocking):
             self.assertFalse(blocking)
+            if fault == "pump":
+                raise RuntimeError("private")
+            if fault == "pump-result":
+                return 1
+            if fault == "drain":
+                return True
             if queue and queue[0][0] <= clock.now:
                 _, kind, node, value = queue.pop(0)
-                create.call_args.args[0](SimpleNamespace(source=node, type=kind, detail1=value, any_data=child), None)
+                data = outgoing if fault.startswith("popup-") else None if fault == "payload" else child
+                event = SimpleNamespace(source=node, type=kind, detail1=value, any_data=data)
+                for _ in range(proof.LIMIT + 1 if fault == "limit" else 1):
+                    create.call_args.args[0](event, None)
                 return True
             return False
 
@@ -287,12 +336,14 @@ class FirefoxDecision(unittest.TestCase):
                           ("frame", "Mozilla Firefox"), ("notification", "")))
             branch = (identity, "notification", "", frozenset({"SHOWING", "VISIBLE"}),
                       (0, 0, 240, 160), "", "", None, None, None)
-            return popup.PermissionOffer(context, identity, (branch, popup.permission_row_evidence(target)), target, None)
+            pair = None
+            if fault.startswith("pair-") and fault != "pair-missing":
+                baseline = session.preopen_notification[1]
+                if fault == "pair-changed":
+                    baseline = SimpleNamespace(identity=((0, 0, 0), "/changed", 7))
+                pair = popup.PermissionPair(baseline, tree)
+            return popup.PermissionOffer(context, identity, (branch, popup.permission_row_evidence(target)), target, pair)
 
-        first = offer(address="/changed" if fault == "crossed" else "/notice")
-        second = {"geometry": offer(x=25), "wording": offer(title="Different"),
-                  "identity": offer(address="/other")}.get(fault, first)
-        votes = iter([first, second])
         self.samples = []
 
         def observe(rows):
@@ -309,11 +360,19 @@ class FirefoxDecision(unittest.TestCase):
                       ((0, 0, 1), ("/notice", 7, "notification"), True))
         if fault.startswith("empty-") and fault != "empty-replaced":
             tree.nodes += (((0, 0, 1, 0), ("/yes", 7, "push button"), True),)
+        if fault.startswith("pair-"):
+            tree.nodes = (tree.nodes[0], ((0, 0, 0), ("/empty", 7, "notification"), True), tree.nodes[1],
+                          ((0, 0, 1, 0), ("/yes", 7, "push button"), True))
+        first = offer(address="/changed" if fault == "crossed" else "/notice")
+        second = {"geometry": offer(x=25), "wording": offer(title="Different"),
+                  "identity": offer(address="/other")}.get(fault, first)
+        votes = iter([first, second])
         if fault == "lineage":
             tree.nodes = (((0, 0), ("/replacement", 7, "frame"), True), tree.nodes[1])
         timer = SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda d: setattr(clock, "now", clock.now+d))
         with (patch.multiple(proof, popup_event_loop=Mock(return_value=(loop, None, create, Node, str)),
-                             visible=Mock(return_value=True), native_menu_tree=Mock(return_value=tree), time=timer),
+                             visible=Mock(return_value=fault not in ("hidden", "defunct")),
+                             native_menu_tree=Mock(return_value=tree), time=timer),
               patch.object(popup, "time", timer)):
             try:
                 session.grant_native_offer("rows", "stamp")
@@ -328,32 +387,44 @@ class FirefoxDecision(unittest.TestCase):
         return None
 
     def test_transfer_still_requires_the_reviewed_permission_choice_once(self):
-        for fault in ("none", "early", "empty-add", "empty-show"):
+        for fault in ("none", "early", "empty-add", "empty-show", "pair-child", "pair-root", "popup-depart"):
             with self.subTest(fault=fault):
                 self.assertIsNone(self.question(fault))
                 self.assertEqual(self.keys, ["Return"])
                 self.assertEqual(len(self.samples), 2)
-                self.assertGreaterEqual(self.samples[0], 0.70 if fault.startswith("empty-") else 0.51)
+                self.assertGreaterEqual(self.samples[0], 0.70 if fault.startswith(("empty-", "pair-", "popup-")) else 0.51)
                 self.assertAlmostEqual(self.samples[1]-self.samples[0], 0.12)
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
 
     def test_no_decision_without_one_live_settled_question(self):
-        for fault, detail in (("registration", "registration"), ("stale", "stale"), ("missing", "timeout"),
-                              ("empty-bounds", "timeout"), ("empty-replaced", "identity"),
-                              ("unrelated", "timeout"), ("duplicate", "identity"), ("departed", "departed"),
-                              ("late", "movement"), ("text", "changed"), ("lineage", "identity"),
-                              ("lost", "signal"), ("selection", "context"),
-                              ("deactivated", "context"), ("fixture", "context"), ("crossed", "identity")):
+        for fault, detail in (("registration", "registration"), ("stale", "before-stale"), ("missing", "timeout"),
+                              ("bounds", "timeout"), ("empty-bounds", "timeout"), ("empty-replaced", "identity"),
+                              ("unrelated", "timeout"), ("duplicate", "settle-identity"), ("departed", "settle-departed"),
+                              ("late", "settle-movement"), ("text", "settle-changed"), ("lineage", "identity"),
+                              ("lost", "settle-source"), ("selection", "settle-context"),
+                              ("deactivated", "settle-context"), ("fixture", "context"), ("crossed", "identity"),
+                              ("late-between", "settle-movement"), ("pair-changed", "identity"),
+                              ("pair-missing", "identity"), ("popup-index", "await-removal"),
+                              ("popup-twice", "await-removal"), ("popup-opaque", "await-removal"),
+                              ("popup-owner", "await-removal"), ("popup-edge", "await-removal"),
+                              ("popup-reused", "await-identity"), ("unknown", "await-unknown"),
+                              ("kind", "before-kind"), ("limit", "await-limit"), ("foreign", "await-source"),
+                              ("payload", "await-payload"), ("parent", "await-parent"), ("role", "await-role"),
+                              ("hidden", "await-state"), ("defunct", "await-state"),
+                              ("pump", "iteration"), ("pump-result", "pump"), ("drain", "drain")):
             with self.subTest(fault=fault):
                 reason = self.question(fault)
                 self.assertEqual(reason, "firefox-permission-request-presentation-" + detail)
-                self.assertEqual(self.keys, [] if fault in ("registration", "stale") else ["Return"])
-                self.assertEqual(len(self.samples), int(fault in ("fixture", "crossed", "lineage", "empty-replaced")))
+                before = fault in ("registration", "stale", "kind", "pump", "pump-result", "drain")
+                self.assertEqual(self.keys, [] if before else ["Return"])
+                sampled = ("fixture", "crossed", "lineage", "empty-replaced", "late-between", "pair-changed", "pair-missing")
+                self.assertEqual(len(self.samples), int(fault in sampled))
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
                 steps = list(self.check.FIREFOX_VISIT[:16])
                 data = dict(reason=reason, observations=steps, outcome="FAIL", viewports=[dict(width=960, height=700)]*2)
                 self.assertIsNotNone(self.read(**data))
                 self.assertIsNone(self.read(**{**data, "observations": steps[:-1]}))
+                self.assertIsNone(self.read(**{**data, "reason": reason + "-private"}))
 
     def test_two_disagreeing_offers_always_stop_without_a_third_vote(self):
         for fault, detail in (("geometry", "geometry"), ("wording", "wording"), ("identity", "topology")):
@@ -368,6 +439,7 @@ class FirefoxDecision(unittest.TestCase):
         for fault, detail in (("none", "presentation-cleanup"), ("geometry", "complete-mismatch-geometry")):
             with self.subTest(fault=fault):
                 self.assertEqual(self.question(fault, cleanup=False), "firefox-permission-request-" + detail)
+                self.assertEqual(self.keys, ["Return"])
                 self.assertTrue(self.session.question_cleanup_failed)
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
                 self.session.process = None
