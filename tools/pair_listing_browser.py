@@ -170,10 +170,12 @@ def staged(path, transaction):
 
 def matches(path, identity, mode):
     try:
-        data, metadata = read_file(path, MAX_BINARY if mode == 0o700 else 8192, mode)
+        data, _ = read_file(path, MAX_BINARY if mode == 0o700 else 8192, mode)
     except FileNotFoundError:
         return False
-    if [metadata.st_dev, metadata.st_ino, hashlib.sha256(data).hexdigest()] != identity:
+    # The record also holds the device and inode written at installation. A
+    # restart can renumber the disk, so only path, owner, mode and bytes decide.
+    if hashlib.sha256(data).hexdigest() != identity[2]:
         raise RegistrationError(
             f"An installed path was replaced or changed; leaving it untouched: {path}"
         )
