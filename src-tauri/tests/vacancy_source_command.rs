@@ -1,4 +1,3 @@
-#[cfg(unix)]
 #[path = "../src/sqlite_header.rs"]
 mod sqlite_header;
 #[cfg_attr(unix, path = "../src/store_file_unix.rs")]
