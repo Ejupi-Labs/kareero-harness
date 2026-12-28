@@ -95,14 +95,15 @@ class PairEvidence(unittest.TestCase):
             events.append('verified')
             return 'f' * 64 if fault == 'changed-files' else saved.digest
 
-        def reopen(window, receipt, saved, mark):
+        def reopen(window, receipt, saved, mark, size_token):
+            self.assertEqual(size_token, '1100')
             self.assertIs(receipt, seed.receipt)
             self.assertIs(saved, snapshot)
             self.assertEqual(events[-2:], ['cold', ('start', 2)])
             events.append('read-originals')
 
         fake = {'installed_desktop_window': SimpleNamespace(Desktop=desktop),
-                'installed_pair_cv_window': SimpleNamespace(prepare=Mock(return_value=observed), reopen=reopen)}
+                'installed_pair_cv_window': SimpleNamespace(prepare=Mock(return_value=(observed, '1100')), reopen=reopen)}
         with patch.dict(sys.modules, fake), patch.object(common, 'desktop_preferences'), \
                 patch.object(common, 'current_grant'), patch.object(pair, 'read_confirmed', confirm), \
                 patch.object(pair, 'read_history', unchanged):

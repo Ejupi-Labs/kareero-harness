@@ -35,7 +35,7 @@ def compare_after_restart(root, seed, launcher, pins, sample, mark):
         common.current_grant(seed, 386)
         with desktop.launch() as first:
             mark('agent-pair-window', view=first.viewport)
-            observed = prepare(first, seed.receipt, mark)
+            observed, size_token = prepare(first, seed.receipt, mark)
             common.current_grant(seed)
             first.close()
         mark('agent-pair-window-closed')
@@ -48,7 +48,7 @@ def compare_after_restart(root, seed, launcher, pins, sample, mark):
         with desktop.launch() as second:
             common.require(len(desktop.past_processes) == 2, 'window-identity')
             mark('direct-pair-window', view=second.viewport)
-            reopen(second, seed.receipt, confirmed, mark)
+            reopen(second, seed.receipt, confirmed, mark, size_token)
             common.current_grant(seed)
             second.close()
         mark('direct-pair-window-closed')

@@ -56,6 +56,11 @@ def rows(layout=None):
     return tree
 
 
+def saved_rows(token):
+    return [node((0,), pair.SAVED, 'status bar'), node((1,), f'CV variant.docx · {token} bytes'),
+            node((2,), 'Saved file version ' + SAVED.graphical_version)]
+
+
 def estimate():
     labels = ['Plain', 'Graphical', 'Let sections flow in their saved order.', 'Photo off',
               'Equal · Automatic flow · Photo off', f'Existing Plain file: CV variant.docx · Version {base.VERSION}',
@@ -115,7 +120,7 @@ class PairWindow(unittest.TestCase):
     def test_exact_choice_columns_and_expanded_details(self):
         tree = estimate()
         self.assertEqual(pair.preview(tree, SEED, base.VERSION)['line-6'], [tree[15]])
-        self.assertEqual(pair.generated(tree)[0], (2345, SAVED.graphical_digest))
+        self.assertEqual(pair.generated(tree)[0], (2345, SAVED.graphical_digest, '2,345'))
         for index in (2, 3, 4, 5, 6, 10, 11, 13, 15, 16, 17):
             with self.subTest(index=index), self.assertRaises(CheckFailure):
                 pair.preview(tree[:index] + tree[index+1:], SEED, base.VERSION)
@@ -266,7 +271,7 @@ class PairWindow(unittest.TestCase):
         for action, notice, final in (
                 (pair.REVIEW, 'Reviewing the exact two-column CV…', pair.REVIEWED),
                 (pair.SAVE, 'Saving the reviewed file locally…', pair.SAVED)):
-            identity = (2345, SAVED.graphical_digest)
+            identity = (2345, SAVED.graphical_digest, '2,345')
             stage = 'pair-cv-layout-review' if action == pair.REVIEW else 'pair-cv-save'
             busy = estimate() + [node((23,), notice, 'status bar')]
             done = estimate() + [node((23,), final, 'status bar')]
@@ -291,13 +296,15 @@ class PairWindow(unittest.TestCase):
             first = busy
             self.assertIs(pair.wait_groups(window, complete, stage, pending=pending), done)
             window.wait.assert_called_once()
-            for fault in ('word', 'choice', 'photo', 'selection', 'one-lock', 'unlock', 'digest', 'size',
+            for fault in ('word', 'choice', 'photo', 'selection', 'one-lock', 'unlock', 'digest', 'size', 'format',
                           'wrong-action', 'mixed', 'duplicate', 'missing', 'locked-completion'):
                 first = deepcopy(busy)
                 if fault in ('word', 'choice', 'photo', 'digest', 'size'):
                     index = {'word': 15, 'choice': 4, 'photo': 3, 'digest': 20, 'size': 18}[fault]
                     text = {'digest': 'a' * 64, 'size': '2,346 bytes · Editable Word document.'}.get(fault, 'Different')
                     first[index]['name'] = first[index]['text'] = text
+                elif fault == 'format':
+                    first[18] = node((18,), '2345 bytes · Editable Word document.')
                 elif fault == 'selection':
                     first[21]['selected'] = {'Wider right'}
                 elif fault in ('one-lock', 'unlock'):
@@ -326,6 +333,72 @@ class PairWindow(unittest.TestCase):
             window.key.assert_not_called()
             window.scan.assert_not_called()
 
+    def test_size_spelling_survives_review_save_and_both_history_labels(self):
+        for token, other in (('2345', '2,345'), ('2,345', '2345')):
+            preview = estimate()
+            preview[18] = node((18,), token + ' bytes · Editable Word document.')
+            identity, _ = pair.generated(preview)
+            self.assertEqual(identity, (2345, SAVED.graphical_digest, token))
+            tree = saved_rows(token)
+            version, groups = pair.saved_file(tree, SEED, base.VERSION, identity[2])
+            self.assertEqual(version, SAVED.graphical_version)
+            self.assertEqual(groups['name'], [tree[1]])
+            with self.assertRaisesRegex(CheckFailure, '^pair-cv-save-file$'):
+                pair.saved_file(tree, SEED, base.VERSION, other)
+            cold = rows()
+            for index in (3, 7):
+                cold[index] = node((1, index), cold[index]['name'].replace('2,345', token))
+            pair.receipt(cold, SEED, SAVED, token)
+            for index in (3, 7):
+                bad = deepcopy(cold)
+                bad[index] = node((1, index), cold[index]['name'].replace(token, other))
+                with self.assertRaises(CheckFailure):
+                    pair.receipt(bad, SEED, SAVED, token)
+            with self.assertRaises(CheckFailure):
+                pair.receipt(cold, SEED, SAVED, other)
+            with self.assertRaises(CheckFailure):
+                pair.receipt(cold, SEED, SimpleNamespace(graphical_bytes=2346), token)
+
+    def test_save_status_name_and_distinct_version_are_mandatory(self):
+        for index, suffix in enumerate(('status', 'file', 'version')):
+            reason = 'pair-cv-save-' + suffix
+            self.assertIn(reason, FAILURES)
+            tree = saved_rows('2345')
+            tree.pop(index)
+            with self.assertRaisesRegex(CheckFailure, '^' + reason + '$'):
+                pair.saved_file(tree, SEED, base.VERSION, '2345')
+        for wrong in ('2346', '02,345', '23,45', '2 345'):
+            with self.assertRaisesRegex(CheckFailure, '^pair-cv-save-file$'):
+                pair.saved_file(saved_rows(wrong), SEED, base.VERSION, '2345')
+        for wrong in (base.VERSION, base.LETTER_VERSION, 'unknown'):
+            tree = saved_rows('2345')
+            tree[2] = node((2,), 'Saved file version ' + wrong)
+            with self.assertRaisesRegex(CheckFailure, '^pair-cv-save-version$'):
+                pair.saved_file(tree, SEED, base.VERSION, '2345')
+
+    def test_unbounded_filename_owner_requires_one_painted_chain(self):
+        tree = saved_rows('2345')
+        tree[1]['rect'] = None
+        child = node((1, 0), tree[1]['name'], 'static')
+        tree.insert(2, child)
+        self.assertIs(pair.saved_file(tree, SEED, base.VERSION, '2345')[1]['name'][0], child)
+        for fault in ('unpainted', 'conflicting', 'sibling', 'editable', 'hidden', 'second-size'):
+            bad = deepcopy(tree)
+            if fault == 'unpainted':
+                bad[2]['rect'] = None
+            elif fault == 'conflicting':
+                bad[2]['text'] = 'another file'
+            elif fault == 'sibling':
+                bad.insert(3, node((1, 1), child['name'], 'static'))
+            elif fault == 'editable':
+                bad[2]['states'].add('EDITABLE')
+            elif fault == 'hidden':
+                bad[2]['states'].discard('VISIBLE')
+            else:
+                bad.append(node((3,), 'CV variant.docx · 2,345 bytes'))
+            with self.subTest(fault=fault), self.assertRaisesRegex(CheckFailure, '^pair-cv-save-file$'):
+                pair.saved_file(bad, SEED, base.VERSION, '2345')
+
     def test_file_details_do_not_discard_conflicting_text(self):
         tree = estimate()
         tree[18]['text'] = 'another size'
@@ -340,27 +413,27 @@ class PairWindow(unittest.TestCase):
     def test_both_layouts_bind_each_occurrence_and_original_file(self):
         for layout in ('Plain', 'Graphical'):
             tree = rows(layout)
-            groups = pair.comparison(tree, SEED, SAVED, OPENER, layout)
+            groups = pair.comparison(tree, SEED, SAVED, OPENER, layout, '2,345')
             self.assertEqual(len({groups[f'word-{i}'][0]['address'] for i in range(5)}), 5)
             for owner in (13, 17):
                 changed = deepcopy(tree)
                 next(row for row in changed if row['address'] == (1, owner))['states'].add('EDITABLE')
                 with self.assertRaises(CheckFailure):
-                    pair.comparison(changed, SEED, SAVED, OPENER, layout)
+                    pair.comparison(changed, SEED, SAVED, OPENER, layout, '2,345')
             for address in ((1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 13, 0, 1),
                             (1, 13, 1, 1), (1, 14), (1, 15), (1, 16), (1, 17), (1, 17, 2, 1), (1, 17, 4, 1)):
                 changed = deepcopy(tree)
                 entry = next(row for row in changed if row['address'] == address)
                 entry['name'] = entry['text'] = 'another saved value'
                 with self.subTest(layout=layout, address=address), self.assertRaises(CheckFailure):
-                    pair.comparison(changed, SEED, SAVED, OPENER, layout)
+                    pair.comparison(changed, SEED, SAVED, OPENER, layout, '2,345')
             for bad in (tree[:-1], tree + [tree[-1]], tree + [node((1, 17, 4, 2), base.REVISED)],
                         tree + [node((1, 18), 'photo', 'image')]):
                 with self.assertRaises(CheckFailure):
-                    pair.comparison(bad, SEED, SAVED, OPENER, layout)
+                    pair.comparison(bad, SEED, SAVED, OPENER, layout, '2,345')
 
     def test_closed_requires_the_same_focused_opener(self):
-        pair.closed(rows(), SEED, SAVED, OPENER, None)
+        pair.closed(rows(), SEED, SAVED, OPENER, None, '2,345')
         for fault in ('changed', 'blur', 'hidden', 'open'):
             tree = rows()
             if fault == 'changed':
@@ -370,7 +443,7 @@ class PairWindow(unittest.TestCase):
             else:
                 tree[-1]['states'].discard('FOCUSED' if fault == 'blur' else 'SHOWING')
             with self.subTest(fault=fault), self.assertRaises(CheckFailure):
-                pair.closed(tree, SEED, SAVED, OPENER, None)
+                pair.closed(tree, SEED, SAVED, OPENER, None, '2,345')
 
     def test_crossed_confirmation_stops_before_entering_history(self):
         pair.check_confirmed(SEED, SAVED)
@@ -380,7 +453,7 @@ class PairWindow(unittest.TestCase):
             setattr(saved, key, wrong)
             window, mark = Mock(), Mock()
             with self.assertRaises(CheckFailure):
-                pair.reopen(window, dict(SEED, validUntil=2**40), saved, mark)
+                pair.reopen(window, dict(SEED, validUntil=2**40), saved, mark, '2,345')
             self.assertFalse(window.mock_calls)
             mark.assert_not_called()
 

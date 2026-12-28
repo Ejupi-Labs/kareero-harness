@@ -21,6 +21,8 @@ COMPARE = 'Compare saved CV files'
 TOGGLES = (*cv.BUTTONS, 'toggle button')
 SIZE = re.compile(r'([1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,7}) bytes · Editable Word document\.')
 VERSION = re.compile('Saved file version ' + history.ID.pattern)
+FILE_SIZE = re.compile(re.escape(history.FILENAME) + r' · [0-9,]+ bytes')
+PROOF_SIZE = re.compile(r'DOCX · [0-9,]+ bytes · SHA-256')
 DIGEST_ROLES = cv.VALUES | {'code'}
 
 
@@ -55,9 +57,10 @@ def value(tree, text, reason, roles=cv.VALUES):
     return projection(tree, cv.exact_value(tree, text, reason, roles), text, reason)
 
 
-def matching(tree, pattern, reason):
+def matching(tree, pattern, reason, *, receipt=False):
     row, label = history.matching_value(tree, pattern, reason)
-    return projection(tree, row, label, reason), label
+    fallback = receipt and (not row['rect'] or min(row['rect'][2:]) <= 0)
+    return projection(tree, row, label, reason, painted=fallback), label
 
 
 def press(window, label, reason, *, roles=cv.BUTTONS, reverse=False, verify=None, seed=None):
@@ -72,7 +75,7 @@ def press(window, label, reason, *, roles=cv.BUTTONS, reverse=False, verify=None
         verify(tree)
     if seed:
         cv.grant(seed, 1)
-    window.key('Return', reason)
+    window.key('Return', 'pair-cv-save-activation' if label == SAVE else reason)
     return node['address']
 
 
@@ -224,7 +227,7 @@ def generated(tree):
     digest = cv.unique(list(digests), reason)
     code = value(tree, digest, reason, DIGEST_ROLES)
     cv.require(tree.index(summary) < tree.index(size) < tree.index(marker) < tree.index(code), reason)
-    return (length, digest), {'size': [size], 'marker': [marker], 'digest': [code]}
+    return (length, digest, amount), {'size': [size], 'marker': [marker], 'digest': [code]}
 
 
 def file_pending(tree, action, seed, plain, identity):
@@ -239,6 +242,23 @@ def file_pending(tree, action, seed, plain, identity):
     preview(tree, seed, plain, locked=True)
     cv.require(generated(tree)[0] == identity, reason)
     return True
+
+
+def saved_size(rows, pattern, expected, reason):
+    row, label = matching(rows, pattern, reason, receipt=True)
+    cv.require(label == expected, reason)
+    return row
+
+
+def saved_file(rows, seed, plain, amount):
+    status = value(rows, SAVED, 'pair-cv-save-status')
+    name = saved_size(rows, FILE_SIZE, f'{history.FILENAME} · {amount} bytes', 'pair-cv-save-file')
+    reason = 'pair-cv-save-version'
+    row, label = matching(rows, VERSION, reason, receipt=True)
+    version = label.removeprefix('Saved file version ')
+    cv.require(version not in (plain, seed['letter']['file']['fileVersionId'])
+               and rows.index(status) < rows.index(name) < rows.index(row), reason)
+    return version, {'status': [status], 'name': [name], 'version': [row]}
 
 
 def save_graphical(window, seed, plain, mark):
@@ -266,7 +286,7 @@ def save_graphical(window, seed, plain, mark):
 
     tree = wait_groups(window, opened, 'pair-cv-details')
     identity, _ = generated(tree)
-    length, digest = identity
+    length, digest, amount = identity
 
     def checked(rows):
         groups = settled(rows)
@@ -287,34 +307,29 @@ def save_graphical(window, seed, plain, mark):
 
     read_groups(window, reviewed, reason, pending=lambda rows: file_pending(rows, REVIEW, seed, plain, identity))
     mark('agent-graphical-reviewed')
-    press(window, SAVE, 'pair-cv-save', verify=reviewed, seed=seed)
+    press(window, SAVE, 'pair-cv-save-control', verify=reviewed, seed=seed)
 
     def saved(rows):
-        reason = 'pair-cv-save'
         groups = checked(rows)
-        groups['status'] = [value(rows, SAVED, reason)]
-        groups['name'] = [value(rows, f'{history.FILENAME} · {length:,} bytes', reason)]
-        row, label = matching(rows, VERSION, reason)
-        version = label.removeprefix('Saved file version ')
-        cv.require(version not in (plain, seed['letter']['file']['fileVersionId']), reason)
-        return version, {**groups, 'version': [row]}
+        version, proof = saved_file(rows, seed, plain, amount)
+        return version, {**groups, **proof}
 
-    version, _ = saved(wait_groups(window, saved, 'pair-cv-save',
+    version, _ = saved(wait_groups(window, saved, 'pair-cv-save-status',
                                   pending=lambda rows: file_pending(rows, SAVE, seed, plain, identity)))
 
     def confirmed(rows):
         observed, groups = saved(rows)
-        cv.require(observed == version, 'pair-cv-save')
+        cv.require(observed == version, 'pair-cv-save-version')
         return groups
 
-    read_groups(window, confirmed, 'pair-cv-save', settled=True)
+    read_groups(window, confirmed, 'pair-cv-save-view', settled=True)
     mark('agent-graphical-saved')
     press(window, 'Back to CV', 'pair-cv-return', reverse=True, verify=confirmed)
     cv.arrived_named(window, LAYOUT, cv.BUTTONS, 'pair-cv-return')
     cv.verify_draft(window, seed, (1, 0), 3, True)
     cv.require(history.live_file(window.snapshot(), seed)[0][0] == plain, 'pair-cv-return')
     mark('agent-layout-closed')
-    return version, length, digest
+    return version, length, digest, amount
 
 
 def prepare(window, seed_receipt, mark):
@@ -330,10 +345,11 @@ def prepare(window, seed_receipt, mark):
     plain, length = panta.save_word_file(window, seed, mark)
     history.inspect_and_compare(window, seed, plain, length, 'agent', mark)
     cv.verify_draft(window, seed, (1, 0), 3, True)
-    graphical = save_graphical(window, seed, plain, mark)
+    version, size, digest, amount = save_graphical(window, seed, plain, mark)
     panta.save_order(window, seed, 1, (0, 1), 3, True, 'agent-later', mark)
     current(window, plain)
-    return plain, length, *graphical
+    # Keep display spelling in this observer only, outside the cold file record.
+    return (plain, length, version, size, digest), amount
 
 
 def current(window, version):
@@ -360,15 +376,17 @@ def receipt_name(seed, saved):
             f'File version {saved.graphical_version} · Review ID {saved.graphical_operation}')
 
 
-def receipt(tree, seed, saved):
+def receipt(tree, seed, saved, amount):
     reason = 'pair-cv-history'
+    cv.require(amount in (str(saved.graphical_bytes), f'{saved.graphical_bytes:,}'), reason)
     title, rows = history.after_heading(tree, 'Graphical CV · ' + words(seed)[0], reason)
-    entries = ['Saved locally', CHOICE, f'{history.FILENAME} · {saved.graphical_bytes:,} bytes',
+    entries = ['Saved locally', CHOICE, f'{history.FILENAME} · {amount} bytes',
                'File version ' + saved.graphical_version, 'Review ID ' + saved.graphical_operation,
-               'Saved source ' + saved.saved_operation, f'DOCX · {saved.graphical_bytes:,} bytes · SHA-256']
+               'Saved source ' + saved.saved_operation, f'DOCX · {amount} bytes · SHA-256']
     groups = {'receipt': [projection(tree, title, 'Graphical CV · ' + words(seed)[0], reason)]}
     for i, text in enumerate(entries):
-        groups[f'receipt-{i}'] = [value(rows, text, reason)]
+        pattern = {2: FILE_SIZE, 6: PROOF_SIZE}.get(i)
+        groups[f'receipt-{i}'] = [saved_size(rows, pattern, text, reason) if pattern else value(rows, text, reason)]
     groups['digest'] = [value(rows, saved.graphical_digest, reason, DIGEST_ROLES)]
     groups['opener'] = [cv.unique(cv.named_controls(rows, COMPARE, cv.BUTTONS), reason)]
     indices = [tree.index(row) for row, in groups.values()]
@@ -410,9 +428,9 @@ def ordered_list(tree, owner, expected):
     return result
 
 
-def comparison(tree, seed, saved, opener, layout):
+def comparison(tree, seed, saved, opener, layout, amount):
     reason = 'pair-cv-identity'
-    rows, groups = receipt(tree, seed, saved)
+    rows, groups = receipt(tree, seed, saved, amount)
     cv.require(groups['opener'][0]['address'] == opener, reason)
     title = value(rows, COMPARE, reason, {'heading'})
     area = rows[rows.index(title) + 1:]
@@ -435,15 +453,15 @@ def comparison(tree, seed, saved, opener, layout):
     return groups
 
 
-def closed(tree, seed, saved, opener, viewport):
+def closed(tree, seed, saved, opener, viewport, amount):
     reason = 'pair-cv-return'
-    trigger, = receipt(tree, seed, saved)[1]['opener']
+    trigger, = receipt(tree, seed, saved, amount)[1]['opener']
     cv.require(trigger['address'] == opener and 'FOCUSED' in trigger['states'] and cv.in_view(trigger, viewport)
                and not cv.readonly(tree, COMPARE, {'heading'})
                and not cv.named_controls(tree, 'Close comparison', cv.BUTTONS, enabled=False), reason)
 
 
-def reopen(window, seed_receipt, confirmed, mark):
+def reopen(window, seed_receipt, confirmed, mark, amount):
     seed = seed_receipt
     cv.grant(seed, 172)
     check_confirmed(seed, confirmed)
@@ -460,14 +478,14 @@ def reopen(window, seed_receipt, confirmed, mark):
     expand(window, PROOF)
 
     def details(tree):
-        return receipt(tree, seed, confirmed)[1]
+        return receipt(tree, seed, confirmed, amount)[1]
 
     cv.read_groups(window, details, reason)
     mark('history-graphical-selected')
     opener = press(window, COMPARE, reason, verify=details)
     cv.arrived(window, lambda tree: cv.readonly(tree, COMPARE, {'heading'}), reason)
-    plain = lambda tree: comparison(tree, seed, confirmed, opener, 'Plain')
-    graphical = lambda tree: comparison(tree, seed, confirmed, opener, 'Graphical')
+    plain = lambda tree: comparison(tree, seed, confirmed, opener, 'Plain', amount)
+    graphical = lambda tree: comparison(tree, seed, confirmed, opener, 'Graphical', amount)
     cv.read_groups(window, plain, 'pair-cv-words')
     mark('history-plain-read')
     press(window, 'Graphical', 'pair-cv-words', roles=TOGGLES, verify=plain)
@@ -476,7 +494,7 @@ def reopen(window, seed_receipt, confirmed, mark):
     reason = 'pair-cv-return'
     press(window, 'Close comparison', reason, reverse=True, verify=graphical)
     cv.arrived_named(window, COMPARE, cv.BUTTONS, reason)
-    closed(window.snapshot(), seed, confirmed, opener, window.client())
+    closed(window.snapshot(), seed, confirmed, opener, window.client(), amount)
     mark('history-comparison-closed')
     press(window, 'Back to goal', reason, reverse=True)
     cv.observe_exact(window, seed['goalTitle'], reason, {'heading'})

@@ -11,6 +11,8 @@ FAILURES = panta.FAILURES | {
     'pair-cv-layout', 'pair-cv-preview', 'pair-cv-details', 'pair-cv-layout-review', 'pair-cv-save',
     'pair-cv-history', 'pair-cv-identity', 'pair-cv-words', 'pair-cv-return', 'pair-cv-preview-wait-empty',
     'pair-cv-review-pending', 'pair-cv-save-pending',
+    'pair-cv-save-control', 'pair-cv-save-activation', 'pair-cv-save-status',
+    'pair-cv-save-file', 'pair-cv-save-version', 'pair-cv-save-view',
 }
 FAILURES |= {f'pair-cv-preview-{phase}-{group}' for phase in ('wait', 'changed') for group in (
     'appearance', 'selector', 'heading', 'note', 'choice', 'photo', 'plain', 'ready',
