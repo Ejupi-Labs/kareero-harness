@@ -123,3 +123,24 @@ T001 precedes source work. Establish T002 and shared behavior through T005 first
 ## Keep the first goal prompt and inbox explanation readable
 
 - [ ] Compare the passive empty view and short saved goal before any focus movement. Implement the [compact decision layout](contracts/desktop-interaction.md#empty-compact-view-before-interaction) and repeat [the first-window checks](quickstart.md#inspect-the-blank-start-before-moving-focus). Verify both themes, enlarged layouts, title-only creation, the original help and the independent installed handoff.
+
+## Reach the session or document history directly
+
+- [ ] Independently review the [goal heading contract](contracts/desktop-interaction.md#continue-from-the-goal-heading) and agree on the first-action order before changing the view.
+- [ ] Reproduce the distant actions, missing direct search and lost expanded groups in mounted goal journeys. Cover both Enter keys, composition, read delays, held input and returning from each route.
+- [ ] Adapt the ready goal layout, route and one-time session focus. Preserve the ordinary agent entry, local search authority and state on exit. Verify native invocation counts and current guard behavior.
+- [ ] Compare the [running workspace](quickstart.md#continue-without-scrolling-past-every-listing) independently, including visual and installed checks. Keep incomplete sensory and integration checks open.
+
+## Carry the saved listing through preparation and return
+
+- [ ] T028 Independently approve the combined [contract](contracts/carry-a-saved-listing-to-preparation.md). Reconcile both existing route deltas and the current application candidate before code integration. FR-012, SC-008.
+- [ ] T029 Establish failing mounted controls using the existing Today, Agent search/inspection, Browser capture, manual preparation and History fixtures. Reproduce the missing Browser local preparation action, exact same-title scope, held early input, passive inspection and same-goal History return. Verify that only explicit operations change the controlled native ledger. FR-007–FR-012.
+- [ ] T030 Integrate the existing Today and saved-search entry behavior. Complete the scoped Browser inspection preparation and return, preserving existing Direct and Agent paths and packet recovery. Use the same History reader and fresh goal entry. FR-012.
+- [ ] T031 Run the [joined synthetic and installed journey](quickstart.md#carry-the-browser-listing-through-preparation) on the exact assembled tree. Obtain independent functional, layout and speech evidence. Compare all intended writes and absence of unauthorized operations with the existing isolated Browser and application qualification. SC-008.
+
+## Continue from the searched listing to the reviewed application
+
+- [ ] T032 Obtain independent approval of the [joined continuation](contracts/carry-a-saved-listing-to-preparation.md#continue-from-the-searched-browser-listing-to-its-reviewed-application) and the existing attachment authority extension.
+- [ ] T033 Add failing mounted controls using the actual search, captured packet and local session adapters. Prove the missing continuation and the exact search/packet restoration, current-entry and held-action refusals, preserved session choice and other work, and running-turn Stop.
+- [ ] T034 Connect the personal Browser packet to the existing reviewed attachment decision within the current visit. Retain the source and return context, guards and exact current reads. Keep direct, selected-Agent and manual entries independently covered.
+- [ ] T035 Run the [physical and mounted round trip](quickstart.md#continue-from-the-searched-listing-to-the-reviewed-application) and the attachment acceptance on the exact candidate. Obtain independent functional, source-effect, layout and speech evidence before qualification.

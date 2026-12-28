@@ -1,9 +1,12 @@
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
+import { followPacketVisit } from './application-packet-visit';
+import type { CapturedAttachments } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
-import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
+import { browserAssessmentId, browserSourceLabel, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import type { GoalSummary } from './local-goals';
-import { listingDecision, listingGoalChoice, type ListingEnterPress, type ListingGoals } from './listing-decision';
+import type { Goal, GoalAdapter, GoalSummary } from './local-goals';
+import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
+import { listingDecision, listingGoalChoice, validSummary, type ListingEnterPress, type ListingGoals } from './listing-decision';
 
 function control(doc: Document, label: string, action: () => void, primary = false) {
   const button = doc.createElement('button');
@@ -15,19 +18,23 @@ function control(doc: Document, label: string, action: () => void, primary = fal
 }
 
 function evidence(doc: Document, item: BrowserListing) {
+  const { payload } = item;
+  const publicPosting = payload.schemaVersion === 2;
   const article = doc.createElement('article');
   article.className = 'detail-body browser-observation';
   const heading = doc.createElement('h3');
-  heading.textContent = item.payload.title;
+  heading.textContent = payload.title;
   const excerpt = doc.createElement('p');
-  excerpt.textContent = item.payload.excerpt ?? 'No excerpt was available when this listing was read.';
+  excerpt.textContent = publicPosting ? 'The job description was not captured.'
+    : payload.excerpt ?? 'No excerpt was available when this listing was read.';
   const source = doc.createElement('dl');
   source.className = 'vacancy-facts';
   const pairs = [
-    ['Employer', item.payload.employer ?? 'Unknown'],
-    ['Source', item.payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : item.payload.source.kind],
-    ['Original listing', item.payload.source.originalUrl],
-    ['Read in the browser', item.payload.observedAt],
+    ['Employer', publicPosting ? 'Not captured' : payload.employer ?? 'Unknown'],
+    ['Source', browserSourceLabel(payload)],
+    ['Original listing', payload.source.originalUrl],
+    ...(publicPosting ? [['Public posting ID', payload.source.listingId]] : []),
+    ['Read in the browser', payload.observedAt],
   ];
   for (const [label, value] of pairs) {
     const term = doc.createElement('dt');
@@ -42,9 +49,10 @@ function evidence(doc: Document, item: BrowserListing) {
 
 export { evidence as browserListingEvidence, consistentListings as consistentBrowserListings };
 
-function exactCapture(a: BrowserListing, b: BrowserListing) {
+export function exactCapture(a: BrowserListing, b: BrowserListing) {
   const left = a.payload, right = b.payload;
-  return sameListing(a, b) && left.observedAt === right.observedAt && left.title === right.title
+  return sameListing(a, b) && left.schemaVersion === right.schemaVersion
+    && left.observedAt === right.observedAt && left.title === right.title
     && left.employer === right.employer && left.excerpt === right.excerpt
     && left.source.kind === right.source.kind && left.source.origin === right.source.origin
     && left.source.originalUrl === right.source.originalUrl && left.source.listingId === right.source.listingId;
@@ -55,8 +63,24 @@ function consistentListings(items: BrowserListing[]) {
     && new Set(items.map(item => item.commitReceiptId)).size === items.length;
 }
 
+export function followLinkedPreparation(host: HTMLElement) {
+  const doc = host.ownerDocument;
+  const visit = followPacketVisit(host);
+  const visibility = new AbortController();
+  let hidden = doc.hidden;
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) hidden = true; }, { signal: visibility.signal });
+  return {
+    current: () => !hidden && !doc.hidden && doc.hasFocus() && visit.current(),
+    stop() { visit.stop(); visibility.abort(); },
+  };
+}
+
+type InboxPreparation = { get: GoalAdapter['get'] }
+  & ({ openGoal: (goal: Goal, listing: BrowserListing) => void } | { profile?: ApplicationProfile });
+
 export function mountBrowserInbox(
-  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void, openingPress?: ListingEnterPress,
+  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void,
+  openingPress?: ListingEnterPress, preparation?: InboxPreparation,
 ) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
@@ -69,6 +93,8 @@ export function mountBrowserInbox(
   let live = true;
   let busy = false;
   let continuation: HTMLButtonElement | undefined;
+  let editor: ReturnType<typeof mountApplicationPacket> | undefined;
+  let stopPreparationRead: (() => void) | undefined;
 
   function leave(exit: HTMLButtonElement) {
     screen.stopInboxRead();
@@ -92,14 +118,35 @@ export function mountBrowserInbox(
     return button;
   }
 
-  function review(item: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
+  function openInline(goal: Goal, item: BrowserListing, action: HTMLButtonElement, profile?: ApplicationProfile) {
+    const panel = doc.createElement('section');
+    panel.className = 'vacancy-search';
+    const originalTop = action.getBoundingClientRect().top;
+    screen.showPreparation(true);
+    host.append(panel);
+    editor = mountApplicationPacket(panel, { goalId: goal.id, vacancyId: browserAssessmentId(item) }, () => {
+      if (!live || !editor || panel.parentElement !== host) return;
+      editor.dispose();
+      editor = undefined;
+      panel.remove();
+      screen.showPreparation(false);
+      if (!available(action)) return;
+      const view = doc.defaultView!;
+      const shift = action.getBoundingClientRect().top - originalTop;
+      if (Math.abs(shift) > 1) view.scrollTo({ top: view.scrollY + shift, behavior: 'instant' });
+      focusWithoutMovingReadingPosition(action);
+      revealWorkspaceControl(action);
+    }, undefined, undefined, { origin: 'goal', listing: item, goalTitle: goal.title }, undefined, undefined, profile);
+  }
+
+  function review(received: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
+    const item = structuredClone(received);
     const article = evidence(doc, item);
     const payload = item.payload;
-    const origin = payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : payload.source.kind;
     article.querySelector('h3')!.textContent = 'Listing details';
     const observation = {
       title: payload.title, evidence: article,
-      source: [payload.employer, origin, 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
+      source: [payload.employer, browserSourceLabel(payload), 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
     };
     function present(message: string, controls: HTMLElement[] = []) {
       screen.show(title, message, { item: observation, controls });
@@ -107,7 +154,49 @@ export function mountBrowserInbox(
 
     function link(goal: GoalSummary, label: string) {
       type Finish = ReturnType<typeof screen.afterAssignment>;
-      const done = (finish: Finish) => finish(exit, 'Linked to ' + label + ' on this device.');
+      const confirmed = 'Linked to ' + label + ' on this device.';
+
+      function done(finish: Finish) {
+        const owner = preparation;
+        if (!owner) { finish(exit, confirmed); return; }
+        const prepare = screen.action('Prepare or reopen CV and letter', event => {
+          if (!busy && !editor && available(prepare) && screen.preparationActivation(prepare, event))
+            void prepareApplication(owner, prepare);
+        }, true);
+        finish(exit, confirmed, prepare);
+      }
+
+      async function prepareApplication(owner: InboxPreparation, action: HTMLButtonElement) {
+        busy = true;
+        const current = screen.currentReview();
+        const visit = followLinkedPreparation(screen.controls);
+        stopPreparationRead = visit.stop;
+        action.setAttribute('aria-busy', 'true');
+        const stillHere = () => live && current() && available(action) && visit.current();
+        try {
+          const [selected, linked] = await Promise.all([owner.get(goal.id), api.forGoal(goal.id)]);
+          if (!stillHere()) return;
+          const matches = consistentListings(linked) && linked.filter(other =>
+            other.commitReceiptId === item.commitReceiptId || other.operationId === item.operationId);
+          if (!selected.ok || !validSummary(selected.value) || selected.value.id !== goal.id
+            || selected.value.title !== goal.title || selected.value.createdAt !== goal.createdAt
+            || !matches || matches.length !== 1 || !exactCapture(matches[0], item)) {
+            screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
+            return;
+          }
+          screen.report(confirmed);
+          if (!stillHere()) return;
+          if ('openGoal' in owner) owner.openGoal(selected.value, structuredClone(item));
+          else openInline(selected.value, structuredClone(item), action, owner.profile);
+        } catch {
+          if (stillHere()) screen.report('Kareero could not confirm the linked listing and its goal. Try again or go back.');
+        } finally {
+          action.removeAttribute('aria-busy');
+          if (stopPreparationRead === visit.stop) stopPreparationRead = undefined;
+          visit.stop();
+          busy = false;
+        }
+      }
       function uncertain(finish: Finish) {
         const verify = nextAction('Check assignment', check);
         finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
@@ -185,14 +274,24 @@ export function mountBrowserInbox(
   }
   screen.show(title, '', {});
   void load();
-  return { dispose() { live = false; screen.dispose(); } };
+  return { dispose() {
+    live = false;
+    stopPreparationRead?.();
+    editor?.dispose();
+    screen.dispose();
+  } };
 }
 
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+  goalTitle?: string,
+  continueToMail?: (review: CapturedAttachments, stillHere: () => boolean, opener: HTMLButtonElement) => void,
+  profile?: ApplicationProfile,
+  registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'From your browser');
+  toggle.dataset.focus = 'browser-documents';
   const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
@@ -201,8 +300,12 @@ export function mountGoalBrowserListings(
 
   let live = true;
   let busy = false;
-  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let assessment: { dispose(): void; interruptGoalDeparture?(): void } | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
+  let resuming: {
+    item: BrowserListing; review?: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
+  } | undefined;
+  toggle.addEventListener('click', () => { if (body.hidden) assessment?.interruptGoalDeparture?.(); });
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
@@ -211,8 +314,8 @@ export function mountGoalBrowserListings(
     caption.textContent = label;
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
-    const open = (kind: 'assessment' | 'packet') => {
-      if (!live || busy || assessment || !group.open || !body.contains(article)) return;
+    const open = (kind: 'assessment' | 'packet', returnReview?: CapturedAttachments) => {
+      if (!live || busy || assessment || !group.isConnected || body.hidden || !body.contains(article)) return;
       const retainedItem = structuredClone(item);
       returnTo = { item: retainedItem, kind };
       const review = doc.createElement('section');
@@ -224,10 +327,21 @@ export function mountGoalBrowserListings(
         const owner = doc.activeElement;
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       };
+      const mail = continueToMail && ((files: CapturedAttachments, current: () => boolean, opener: HTMLButtonElement) => {
+        const stillHere = () => live && body.contains(review) && (!current || current());
+        const capture = files.packet.reviewed.source.browserObservation;
+        if (stillHere() && files.packet.operation.goalId === goalId && files.packet.operation.vacancyId === scope.vacancyId
+            && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere, opener);
+      });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem })
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle },
+          mail, returnReview, profile, undefined, registerPacket && { register: registerPacket, reveal: () => setExpanded(true) })
         : mountVacancyAssessment(review, scope, back);
     };
+    if (resuming && exactCapture(resuming.item, item)) {
+      const selected = resuming.review;
+      resuming.open = () => open('packet', selected);
+    }
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
     const packet = control(doc, 'Prepare or reopen CV and letter', () => open('packet'));
     for (const button of [assess, packet]) {
@@ -257,7 +371,7 @@ export function mountGoalBrowserListings(
       }
       report('Checking linked listings…', 'checking');
     });
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const items = await api.forGoal(goalId);
       if (!live) return;
@@ -267,8 +381,13 @@ export function mountGoalBrowserListings(
       })));
       read.update(() => {
         body.replaceChildren();
-        for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
-        const missing = returnTo && target === summary;
+        for (const [i, item] of items.entries()) {
+          const label = item.payload.schemaVersion === 2
+            ? [browserSourceLabel(item.payload), item.payload.source.listingId, labels[i]].join(' · ')
+            : labels[i];
+          target = renderRow(item, label) ?? target;
+        }
+        const missing = (returnTo && target === toggle) || (resuming && !resuming.open);
         returnTo = null;
         const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';
         report(missing ? 'The previously opened Browser listing could not be matched. ' + count : count);
@@ -279,7 +398,7 @@ export function mountGoalBrowserListings(
       read.update(() => {
         report('Linked listings unavailable', 'failed');
         const retry = control(doc, 'Check again', () => {
-          if (!live || busy || !body.contains(retry)) return;
+          if (!live || busy || !group.isConnected || body.hidden || !body.contains(retry)) return;
           retry.setAttribute('aria-disabled', 'true');
           void refresh(retry);
         });
@@ -289,10 +408,40 @@ export function mountGoalBrowserListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
+      const requested = resuming;
+      resuming = undefined;
+      if (requested) {
+        const current = requested.visit.current();
+        requested.visit.stop();
+        if (current && live && group.isConnected && !body.hidden) requested.open?.();
+      }
     }
   }
 
   void refresh();
-  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
+  function ownArrival(item: BrowserListing, review?: CapturedAttachments) {
+    if (!live || !busy || resuming || assessment || !group.isConnected || body.hidden || doc.activeElement !== toggle) return;
+    const visit = review ? followPacketVisit(group) : followLinkedPreparation(group);
+    resuming = { item: structuredClone(item), review, visit };
+  }
+
+  return {
+    setExpanded,
+    prepareLinked(item: BrowserListing) { ownArrival(item); },
+    resume(review: CapturedAttachments) {
+      const saved = review.packet;
+      const item = saved.reviewed.source.browserObservation;
+      if (!item || saved.operation.goalId !== goalId || saved.operation.vacancyId !== browserAssessmentId(item)) return;
+      ownArrival(item, structuredClone(review));
+    },
+    dispose() {
+      live = false;
+      resuming?.visit.stop();
+      resuming = undefined;
+      reads.dispose();
+      assessment?.dispose();
+      assessment = null;
+    },
+  };
 }
