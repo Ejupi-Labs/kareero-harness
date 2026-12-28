@@ -29,7 +29,12 @@ export type DeliveryState =
   | ({ kind: 'review' | 'placed' } & Review)
   | ({ kind: 'uncertain' | 'stopped' } & BrowserReceipt)
   | ({ kind: 'confirmed'; providerReceipt: string } & BrowserReceipt);
-export type DeliveryReply = { context: DeliveryContext; state: DeliveryState };
+export type DeliveryReply = {
+  context: DeliveryContext;
+  state: DeliveryState;
+  /** A placement request that ended with its form session and no recorded attempt. */
+  unrecordedRequestId?: string;
+};
 export type DeliveryCommand =
   | { action: 'status' }
   | { action: 'inspect'; requestId: string }
@@ -315,6 +320,11 @@ export function mountApplicationDelivery(host: HTMLElement, options: Options) {
       const reply = await Promise.race([options.deliver(context, command), deadline]);
       if (disposed) return;
       if (!matches(context, reply.context)) throw new Error();
+      // The adapter has established that this request left nothing to reconcile.
+      if (command.action === 'status' && pending && reply.unrecordedRequestId === pending.requestId) {
+        pending = null;
+        state = null;
+      }
       accept(command, reply.state);
       message = statusText(reply.state);
     } catch {
