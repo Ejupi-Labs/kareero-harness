@@ -14,6 +14,8 @@ use tokio::{net::TcpStream, time::timeout};
 #[cfg(test)]
 mod reviewed_letter;
 
+pub(crate) mod saved_model_readiness;
+
 pub(crate) const AGENT_FINAL_QUESTION: &str = "What did the work find for the user?";
 
 pub async fn generate(

@@ -83,6 +83,25 @@ pub(crate) async fn list_provider_models(input: Option<Value>) -> Result<ModelLi
     actions::list_models(decode(input)?).await
 }
 
+#[tauri::command]
+pub(crate) async fn check_saved_local_model<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    input: crate::model_transport::saved_model_readiness::Input,
+) -> Result<crate::model_transport::saved_model_readiness::Reply, &'static str> {
+    use crate::model_transport::saved_model_readiness::{Reply, Status};
+    if window.label() != "main" || !input.supported_version() {
+        return Err("invalid_input");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        if let Ok(root) = window.path().app_local_data_dir() {
+            return Ok(crate::model_transport::saved_model_readiness::check(root, input).await);
+        }
+    }
+    Ok(Reply::new(input, Status::Unavailable))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

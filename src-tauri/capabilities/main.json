@@ -19,6 +19,7 @@
     "allow-compare-saved-campaign-cv-text",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
+    "allow-check-saved-local-model",
     "allow-portal-credentials",
     "allow-goal-agent-session",
     "allow-local-search-schedule",

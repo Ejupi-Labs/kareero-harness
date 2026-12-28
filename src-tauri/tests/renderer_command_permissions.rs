@@ -215,6 +215,11 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
 }
 
 #[test]
+fn saved_local_model_has_one_separate_local_main_window_read() {
+    assert_local_presentation_command("allow-check-saved-local-model", "check_saved_local_model");
+}
+
+#[test]
 fn cv_order_feedback_has_one_bundled_local_main_command() {
     assert_local_presentation_command(
         "allow-announce-cv-order-outcome",

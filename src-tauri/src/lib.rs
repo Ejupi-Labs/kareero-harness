@@ -368,7 +368,32 @@ pub fn run() {
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(target_os = "linux")]
+            let main = {
+                let development = cfg!(debug_assertions)
+                    && tauri::is_dev()
+                    && app.config().build.dev_url.as_ref().is_some_and(|url| {
+                        url.scheme() == "http"
+                            && url.host_str() == Some("127.0.0.1")
+                            && url.port() == Some(1420)
+                    });
+                // This display marker advertises the adapter version. Native authority governs invokes.
+                main.initialization_script(format!(
+                    r#"
+                    if (window === window.top
+                        && ((window.location.protocol === "tauri:" && window.location.host === "localhost")
+                            || ({development} && window.location.origin === "http://127.0.0.1:1420"))) {{
+                        Object.defineProperty(window, "__KAREERO_SAVED_MODEL_CHECK__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
+                    }}
+                    "#
+                ))
+            };
+            main
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
@@ -470,6 +495,7 @@ pub fn run() {
             provider_connection_actions::read_provider_connection_action,
             provider_connection_actions::acknowledge_provider_connection_action,
             provider_connection_actions::list_provider_models,
+            provider_connection_actions::check_saved_local_model,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,
