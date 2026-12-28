@@ -1036,7 +1036,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           epoch++;
           const graphical = { ...reference, focusOnMount: doc.hasFocus() && !!initialFocus && host.contains(initialFocus) &&
             doc.activeElement === initialFocus && initialFocusVersion === focusVersion };
-          route = { kind: 'goal-material-history', from: from.from, graphical };
+          route = { kind: 'goal-material-history', from: from.from, graphical,
+            entry: (origin.kind === 'detail' || origin.kind === 'agent-tool') ? origin.entry?.moveMaterials('open_history') : undefined };
           render();
         });
       },
