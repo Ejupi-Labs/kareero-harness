@@ -12,13 +12,25 @@ EXPECTED = dict(publicationId='3e4be417-5d1b-4797-a7fe-48ef6c20f5aa', attemptId=
 VIEW = (0, 0, 960, 700)
 
 
-def row(name, role='paragraph', *, focused=False, disabled=False):
+def row(name, role='paragraph', *, focused=False, disabled=False, path=(), count=0):
     states = {'VISIBLE', 'SHOWING'}
     if not disabled:
         states.update(('SENSITIVE', 'ENABLED'))
     if focused:
         states.add('FOCUSED')
-    return dict(name=name, role=role, text='', states=states, rect=(24, 82, 200, 46))
+    return dict(name=name, role=role, text='', states=states, rect=(24, 82, 200, 46), path=path, count=count)
+
+
+def files(label, path):
+    return [row('', 'list', path=path, count=1), row(label, 'list item', path=path+(0,))]
+
+
+def assessment():
+    label = 'Synthetic bakery · lever / fixture / ' + EXPECTED['publicationId']
+    return [row('Campaign document packet', 'heading', path=(0,)),
+            row('Current eligible assessment.', path=(1,)), row('', 'list', path=(2,), count=1),
+            dict(row(label, 'list item', path=(2, 0), count=2), text='\ufffc'+label+'\ufffc'),
+            row('•', 'text', path=(2, 0, 0)), row(view.DOCUMENTS, 'button', path=(2, 0, 1))]
 
 
 def receipt():
@@ -26,23 +38,112 @@ def receipt():
             row('Verified publication: lever · fixture · ' + EXPECTED['publicationId']),
             row('Browser form', 'heading'), row(view.CHECK, 'push button', focused=True),
             row(view.UNCERTAIN), row('Last saved browser status', 'heading'), row('Unconfirmed', 'heading'),
-            row('Attempt: attempt-1'), row('Documents selected for this attempt', 'heading'),
-            row('• synthetic.pdf · CV · SHA-256 ' + 'a'*64, 'list item'),
-            row('Saved documents', 'heading'), row('synthetic.pdf · CV', 'list item'),
+            row('Attempt: attempt-1'), row('Documents selected for this attempt', 'heading', path=(9,)),
+            *files('• synthetic.pdf · CV · SHA-256 ' + 'a'*64, (10,)),
+            row('Saved documents', 'heading', path=(11,)), *files('synthetic.pdf · CV', (12,)),
             row(view.BACK, 'button'), row(view.GMAIL, 'button', disabled=True)]
 
 
 def restored():
-    return [row('Prepare documents', 'heading'), row('Saved packet', 'heading'), row('Packet version packet-1'),
-            row('Opportunity: Synthetic bakery'),
-            row('Verified source: lever · fixture · Posting reference: ' + EXPECTED['publicationId']),
-            row('synthetic.pdf · CV · Version file-1 · ' + 'a'*64, 'list item'),
-            row(view.CHANNELS, 'button', focused=True), row('Saved reviews and packets', 'heading'),
-            row('Saved · Packet version packet-1'), row('Open review · Saved · Packet version packet-1', 'button'),
-            row('CV · synthetic.pdf · Version file-1', 'list item')]
+    return [row('Prepare documents', 'heading'), row('Saved packet', 'heading', path=(1,)),
+            row('Packet version packet-1', path=(2,)), row('Opportunity: Synthetic bakery', path=(3,)),
+            row('Verified source: lever · fixture · Posting reference: ' + EXPECTED['publicationId'], path=(4,)),
+            *files('synthetic.pdf · CV · Version file-1 · ' + 'a'*64, (5,)),
+            row(view.CHANNELS, 'button', focused=True, path=(7,)), row('Saved reviews and packets', 'heading'),
+            row('Saved · Packet version packet-1', path=(8, 0)),
+            row('Open review · Saved · Packet version packet-1', 'button', path=(8, 1)),
+            *files('CV · synthetic.pdf · Version file-1', (8, 2))]
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_exact_native_marker_and_button_are_separate(self):
+        rows = assessment()
+        view._evidence(rows, EXPECTED, 2)
+        rows.pop(4)
+        rows[3]['count'] = 1
+        rows[4]['path'] = (2, 0, 0)
+        with self.assertRaisesRegex(CheckFailure, '^receipt-marker$'):
+            view._evidence(rows, EXPECTED, 2)
+        rows[3]['text'] = '• ' + rows[3]['name'] + '\ufffc'
+        view._evidence(rows, EXPECTED, 2)
+        rows[3]['text'] = rows[3]['name']
+        view._evidence(rows, EXPECTED, 2)
+
+    def test_assessment_rejects_foreign_or_reordered_objects_and_namesakes(self):
+        for change in (
+                lambda rows: rows[4].update(path=(1, 0)),
+                lambda rows: rows[4].update(text='1.'),
+                lambda rows: rows[4].update(role='button'),
+                lambda rows: rows[4].update(count=1),
+                lambda rows: rows[4]['states'].add('EDITABLE'),
+                lambda rows: rows[4]['states'].add('FOCUSABLE'),
+                lambda rows: rows[5].update(path=(2, 1, 0)),
+                lambda rows: rows[5].update(text='Review adoption'),
+                lambda rows: rows[5].update(count=1),
+                lambda rows: rows[3].update(text='\ufffc'+rows[3]['text']),
+                lambda rows: rows[3].update(text=rows[3]['text']+'\ufffc'),
+                lambda rows: rows[3].update(name=rows[3]['name'][:-1]+'b'),
+                lambda rows: rows[3].update(text='Synthetic bakery'),
+                lambda rows: rows[2].update(count=2),
+                lambda rows: rows[2].update(name='other'),
+                lambda rows: rows.append(rows[5].copy()),
+                lambda rows: rows.append(rows.pop(4))):
+            rows = assessment()
+            change(rows)
+            with self.assertRaises(CheckFailure):
+                view._evidence(rows, EXPECTED, 2)
+
+    def test_heading_status_and_identity_fail_separately(self):
+        for index, code in ((0, 'heading'), (1, 'status'), (3, 'item')):
+            rows = assessment()
+            rows[index]['name'] = 'wrong'
+            with self.assertRaisesRegex(CheckFailure, '^receipt-'+code+'$'):
+                view._evidence(rows, EXPECTED, 2)
+
+    def test_history_action_is_a_sibling_before_the_file_list(self):
+        for change in (
+                lambda rows: rows[10].update(path=(8, 2, 0, 0)),
+                lambda rows: rows[10].update(text='View saved packet'),
+                lambda rows: rows[11].update(path=(9, 2)),
+                lambda rows: rows[12].update(path=(5, 0)),
+                lambda rows: rows[10].update(path=(8, 3)),
+                lambda rows: rows.append(rows.pop(10))):
+            rows = restored()
+            change(rows)
+            with self.assertRaises(CheckFailure):
+                view._evidence(rows, EXPECTED, 7)
+        rows = restored()
+        for index in (9, 10, 11, 12):
+            rows[index]['path'] = (8 + rows[index]['path'][1],) + rows[index]['path'][2:]
+        rows[10]['text'] = 'Open review'
+        view._evidence(rows, EXPECTED, 7)
+
+    def test_caption_and_files_cannot_be_borrowed_from_a_nearby_owner(self):
+        for make, step, index in ((receipt, 5, 9), (receipt, 6, 12), (restored, 7, 1),
+                                  (restored, 4, 2), (restored, 4, 3), (restored, 4, 4),
+                                  (restored, 4, 7), (assessment, 2, 1)):
+            rows = make()
+            rows[index]['path'] = (31, 0)
+            with self.assertRaises(CheckFailure):
+                view._evidence(rows, EXPECTED, step)
+
+    def test_each_file_projection_requires_its_own_list_and_marker(self):
+        for make, step, index in ((receipt, 5, 11), (receipt, 6, 14), (restored, 7, 6), (restored, 7, 12)):
+            rows = make()
+            item = rows[index]
+            item.update(name=item['name'].removeprefix('• '), count=1)
+            item['text'] = '\ufffc'+item['name']
+            marker = row('•', 'text', path=item['path']+(0,))
+            rows.insert(index+1, marker)
+            view._evidence(rows, EXPECTED, step)
+            item['text'] += '\ufffc'
+            with self.assertRaisesRegex(CheckFailure, '^receipt-action$'):
+                view._evidence(rows, EXPECTED, step)
+            item['text'] = item['text'][:-1]
+            marker['path'] = (20, 0, 0)
+            with self.assertRaises(CheckFailure):
+                view._evidence(rows, EXPECTED, step)
+
     def test_exact_cold_review_and_return(self):
         rows = restored()
         for step in (4, 7):
@@ -50,30 +151,31 @@ class ReceiptTests(unittest.TestCase):
             for key in ('fileVersionId', 'packetVersionId', 'publicationId', 'fileSha256'):
                 with self.subTest(step=step, key=key), self.assertRaises(CheckFailure):
                     view._evidence(rows, {**EXPECTED, key: 'other'}, step)
-        rows.insert(5, rows[5].copy())
+        rows.insert(6, rows[6].copy())
         with self.assertRaises(CheckFailure):
             view._packet(rows, EXPECTED)
 
     def test_return_requires_a_completed_reload_and_current_focus(self):
         rows = restored()
-        rows[6]['states'].difference_update(('ENABLED', 'SENSITIVE'))
-        self.assertFalse(view._restored(rows, EXPECTED))
-        rows[6]['states'].update(('ENABLED', 'SENSITIVE'))
+        rows[7]['states'].difference_update(('ENABLED', 'SENSITIVE'))
+        self.assertFalse(view._loaded(rows))
+        rows[7]['states'].update(('ENABLED', 'SENSITIVE'))
         rows.append(row('Loading saved documents and reviews…'))
-        self.assertFalse(view._restored(rows, EXPECTED))
+        self.assertFalse(view._loaded(rows))
         rows.pop()
-        self.assertTrue(view._restored(rows, EXPECTED))
-        rows[6]['states'].remove('FOCUSED')
-        self.assertFalse(view._restored(rows, EXPECTED))
-        for index in (8, 9, 10):
+        self.assertTrue(view._loaded(rows))
+        view._evidence(rows, EXPECTED, 7)
+        rows[7]['states'].remove('FOCUSED')
+        self.assertFalse(view._loaded(rows))
+        for index in (9, 10, 12):
             stale = restored()
             stale[index]['name'] = 'another record'
             with self.assertRaises(CheckFailure):
-                view._restored(stale, EXPECTED)
+                view._evidence(stale, EXPECTED, 7)
 
     def test_conflicting_projection_cannot_borrow_the_correct_name_or_text(self):
-        for make, step, indices in ((restored, 7, (2, 3, 4, 5, 8, 10)),
-                                    (receipt, 6, (1, 2, 5, 7, 8, 10, 12))):
+        for make, step, indices in ((restored, 7, (2, 3, 4, 6, 9, 12)),
+                                    (receipt, 6, (1, 2, 5, 7, 8, 11, 14))):
             for index in indices:
                 for field in ('text', 'name'):
                     rows = make()
@@ -86,10 +188,7 @@ class ReceiptTests(unittest.TestCase):
         stages = [[row('Today', 'heading'), row(view.GOAL, 'heading')],
                   [row(view.GOAL, 'heading'), row('Campaign shortlist', 'heading'),
                    row('Synthetic bakery', 'heading'), row('Eligible'), row('jobs.lever.co')],
-                  [row('Campaign document packet', 'heading'), row('Current eligible assessment.'),
-                   row('• Synthetic bakery · lever / fixture / ' + EXPECTED['publicationId'] + '\ufffc', 'list item')],
-                  [row('Prepare documents', 'heading'), row('Saved reviews and packets', 'heading'),
-                   row('Saved · Packet version packet-1'), row('CV · synthetic.pdf · Version file-1', 'list item')]]
+                  assessment(), [restored()[0], *restored()[8:]]]
         for step, rows in enumerate(stages):
             view._evidence(rows, EXPECTED, step)
             with self.subTest(step=step), self.assertRaises(CheckFailure):
@@ -99,14 +198,14 @@ class ReceiptTests(unittest.TestCase):
         for step in (5, 6):
             view._evidence(receipt(), EXPECTED, step)
         for index, value in ((2, 'Other publication'), (5, view.PENDING), (7, 'Confirmed'),
-                             (8, 'Attempt: attempt-2'), (10, 'synthetic.pdf · CV · SHA-256 ' + 'b'*64),
-                             (12, 'synthetic.pdf · Cover letter')):
+                             (8, 'Attempt: attempt-2'), (11, 'synthetic.pdf · CV · SHA-256 ' + 'b'*64),
+                             (14, 'synthetic.pdf · Cover letter')):
             rows = receipt()
             rows[index]['name'] = value
             with self.subTest(index=index), self.assertRaises(CheckFailure):
                 view._receipt(rows, EXPECTED)
         for extra in (row('Provider receipt: other'), row('Attempt: attempt-2'), row('Confirmed'),
-                      row('Submit', 'button'), receipt()[10], receipt()[4]):
+                      row('Submit', 'button'), receipt()[11], receipt()[4]):
             rows = receipt()
             rows.insert(9, extra)
             with self.assertRaises(CheckFailure):
@@ -116,7 +215,7 @@ class ReceiptTests(unittest.TestCase):
             rows[-1]['states'].add(state)
             with self.assertRaises(CheckFailure):
                 view._receipt(rows, EXPECTED)
-        for index in (4, 8, 10, 12, 14):
+        for index in (4, 8, 11, 14, 16):
             rows = receipt()
             rows.pop(index)
             with self.assertRaises(CheckFailure):
@@ -169,7 +268,7 @@ class ReceiptTests(unittest.TestCase):
             window.wait.side_effect = wait
             stops = []
             with patch.dict('sys.modules', installed_desktop_window=desktop), \
-                    patch.object(view, '_evidence'), patch.object(view, '_guard') as guard, \
+                    patch.object(view, '_travel'), patch.object(view, '_evidence'), patch.object(view, '_guard') as guard, \
                     patch.object(view, '_check') as check:
                 if fault == 'focus':
                     guard.side_effect = CheckFailure(view.OWNER)
@@ -250,6 +349,54 @@ class NativeTests(unittest.TestCase):
 
     def guard(self):
         return view._guard(self.window, EXPECTED, 0, view.OPEN)
+
+    def bind_assessment(self):
+        nodes = [Accessible(row['role']) for row in assessment()]
+        for node, value in zip(nodes, assessment()):
+            node.row = value
+        self.doc.children = nodes[:3]
+        for child in self.doc.children:
+            child.parent = self.doc
+        nodes[2].children = [nodes[3]]
+        nodes[3].parent = nodes[2]
+        nodes[3].children = nodes[4:]
+        nodes[4].parent = nodes[5].parent = nodes[3]
+        nodes[5].row['states'].add('FOCUSED')
+        self.window.snapshot.return_value = [self.pane.row, self.doc.row, *(node.row for node in nodes)]
+        return nodes
+
+    def test_owned_document_and_final_item_read_before_return(self):
+        nodes = self.bind_assessment()
+        self.assertIs(view._guard(self.window, EXPECTED, 2, view.DOCUMENTS)[0], nodes[5])
+        self.window.snapshot.return_value[-3] = {**nodes[3].row, 'text': 'changed'}
+        with self.assertRaisesRegex(CheckFailure, '^receipt-readback$'):
+            view._guard(self.window, EXPECTED, 2, view.DOCUMENTS)
+        self.window.key.assert_not_called()
+
+    def test_detached_marker_or_changed_document_prevents_travel(self):
+        nodes = self.bind_assessment()
+        nodes[5].row['states'].remove('FOCUSED')
+        with self.assertRaisesRegex(CheckFailure, '^receipt-changed$'):
+            view._travel(self.window, EXPECTED, 2, view.DOCUMENTS, object())
+        nodes[4].parent = self.doc
+        with self.assertRaisesRegex(CheckFailure, '^receipt-ancestry$'):
+            view._travel(self.window, EXPECTED, 2, view.DOCUMENTS, self.doc)
+        nodes[4].parent = nodes[3]
+        nodes[4].row['name'] = 'other'
+        with self.assertRaises(CheckFailure):
+            view._travel(self.window, EXPECTED, 2, view.DOCUMENTS, self.doc)
+        self.window.key.assert_not_called()
+
+    def test_travel_never_retargets_or_presses_return(self):
+        nodes = self.bind_assessment()
+        nodes[5].row['states'].remove('FOCUSED')
+        def replace(key, reason):
+            self.assertEqual((key, reason), ('Tab', 'receipt-travel'))
+            self.bind_assessment()
+        self.window.key.side_effect = replace
+        with patch.object(view.time, 'sleep'), self.assertRaisesRegex(CheckFailure, '^receipt-changed$'):
+            view._travel(self.window, EXPECTED, 2, view.DOCUMENTS, self.doc)
+        self.window.key.assert_called_once()
 
     def refuse(self, suffix):
         reason = 'receipt-' + suffix

@@ -262,7 +262,7 @@ jobs:
               raise SystemExit(1)
           suite = unittest.defaultTestLoader.discover('.', pattern='test_receipt_*.py')
           result = unittest.TextTestRunner(verbosity=1).run(suite)
-          if (not result.wasSuccessful() or result.testsRun != 46 or result.skipped
+          if (not result.wasSuccessful() or result.testsRun != 55 or result.skipped
                   or result.expectedFailures or result.unexpectedSuccesses):
               raise SystemExit(1)
           PY

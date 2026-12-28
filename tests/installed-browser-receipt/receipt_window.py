@@ -11,7 +11,8 @@ FAILURES = tuple(step + '-unavailable' for step in STEPS) + (
     'receipt-owner', 'receipt-viewport', 'receipt-selection', 'receipt-channel',
     'receipt-transition', 'receipt-settlement', 'receipt-event',
     'receipt-traversal', 'receipt-refresh', 'receipt-missing', 'receipt-duplicate',
-    'receipt-process', 'receipt-focus', 'receipt-ancestry', 'receipt-changed', 'receipt-readback')
+    'receipt-process', 'receipt-focus', 'receipt-ancestry', 'receipt-changed', 'receipt-readback',
+    'receipt-heading', 'receipt-status', 'receipt-item', 'receipt-marker', 'receipt-action', 'receipt-travel')
 GOAL = 'Synthetic bakery goal'
 POSTING = 'Synthetic bakery'
 OPEN = 'Open goal, ' + GOAL + ', Most recent goal'
@@ -30,6 +31,10 @@ ENABLED = {'VISIBLE', 'ENABLED', 'SENSITIVE'}
 OWNER = 'receipt-owner'
 SELECTION = 'receipt-selection'
 CHANNEL = 'receipt-channel'
+ITEM = 'receipt-item'
+ACTION = 'receipt-action'
+MARKER = 'receipt-marker'
+OBJECT = '\ufffc'
 
 
 def _button(rows, name, reason, *, disabled=False):
@@ -44,14 +49,7 @@ def _button(rows, name, reason, *, disabled=False):
 
 
 def _values(row):
-    # WebKit may include the native bullet and the embedded button in a list item.
-    values = set()
-    for value in (row['name'], row['text']):
-        if row['role'] == 'list item':
-            value = value.removeprefix('•').removesuffix('\ufffc').strip()
-        if value:
-            values.add(value)
-    return values
+    return {row['name'], row['text']} - {''}
 
 
 def _ordered(rows, labels, reason):
@@ -63,9 +61,63 @@ def _ordered(rows, labels, reason):
         cursor = positions[0]
 
 
-def _only_file(rows, label, reason):
+def _item(rows, label, action=None):
+    """Only this one direct row can explain its embedded native objects."""
+    lists = [row for row in rows if row['role'] == 'list']
     items = [row for row in rows if row['role'] == 'list item']
-    require(len(items) == 1 and 'VISIBLE' in items[0]['states'] and _values(items[0]) == {label}, reason)
+    require(len(lists) == len(items) == 1, ITEM)
+    owner, item = lists[0], items[0]
+    path = owner['path']
+    require(owner['count'] == 1 and _values(owner) <= {OBJECT} and item['path'] == path+(0,)
+            and rows.index(item) == rows.index(owner)+1, ITEM)
+    branch = [row for row in rows if row['path'][:len(path)] == path]
+    require(all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] for row in branch), ITEM)
+    children = branch[2:]
+    require(item['count'] == len(children) and all(row['count'] == 0 for row in children)
+            and [row['path'] for row in children] == [path+(0, i) for i in range(len(children))], ITEM)
+    if action is not None:
+        require(children and children[-1] is action and action['text'] in ('', DOCUMENTS), ACTION)
+        children.pop()
+    marker = bool(children and children[0]['role'] == 'text' and _values(children[0]) == {'•'})
+    if marker:
+        require(not children[0]['states'] & {'FOCUSED', 'FOCUSABLE'}, MARKER)
+        children.pop(0)
+    require(not children, ITEM)
+    values = _values(item)
+    require(values, ITEM)
+    for value in values:
+        if value.startswith(OBJECT):
+            require(marker, MARKER)
+            value = value[1:].lstrip()
+        elif value.startswith('•'):
+            value = value[1:].lstrip()
+        if value.endswith(OBJECT):
+            require(action is not None, ACTION)
+            value = value[:-1].rstrip()
+        require(value == label, ITEM)
+    return owner
+
+
+def _previous(owner, offset=1):
+    address = owner['path']
+    require(address and address[-1] >= offset, ITEM)
+    return address[:-1]+(address[-1]-offset,)
+
+
+def _history(rows, expected):
+    start = _heading(rows, 'Prepare documents', 'receipt-heading')
+    history = _heading(rows, 'Saved reviews and packets', 'receipt-heading')
+    require(start < history, 'receipt-heading')
+    saved = 'Saved · Packet version ' + expected['packetVersionId']
+    entries = [row for row in rows[history+1:] if row['role'] == 'paragraph' and saved in _values(row)]
+    require(len(entries) == 1 and _values(entries[0]) == {saved} and 'VISIBLE' in entries[0]['states'], ITEM)
+    action = _button(rows, 'Open review · ' + saved, ACTION)
+    require(action['text'] in ('', 'Open review'), ACTION)
+    members = _item(rows[history+1:], 'CV · synthetic.pdf · Version ' + expected['fileVersionId'])
+    # WebKit can flatten the packet-record div. The three siblings keep
+    # their order even in that projection. The button is outside the list.
+    require(action['path'] == _previous(members) and entries[0]['path'] == _previous(members, 2)
+            and rows.index(entries[0]) < rows.index(action) < rows.index(members), ACTION)
 
 
 def _heading(rows, title, reason):
@@ -84,10 +136,17 @@ def _packet(rows, expected):
     title = 'Packet version ' + expected['packetVersionId']
     source = 'Verified source: lever · fixture · Posting reference: ' + expected['publicationId']
     member = 'synthetic.pdf · CV · Version ' + expected['fileVersionId'] + ' · ' + expected['fileSha256']
-    _ordered(rows, ['Saved packet', title, 'Opportunity: ' + POSTING, source, member], SELECTION)
-    end = rows.index(_button(rows, CHANNELS, SELECTION))
-    start = _heading(rows, 'Saved packet', SELECTION)
-    _only_file(rows[start:end], member, SELECTION)
+    channels = _button(rows, CHANNELS, ACTION)
+    end = rows.index(channels)
+    start = _heading(rows, 'Saved packet', 'receipt-heading')
+    card = rows[start:end]
+    members = _item(card, member)
+    require(card[0]['path'] == _previous(members, 4)
+            and channels['path'][:-1] == members['path'][:-1], SELECTION)
+    for offset, label in enumerate((source, 'Opportunity: ' + POSTING, title), 1):
+        matching = [row for row in card if row['path'] == _previous(members, offset)]
+        require(len(matching) == 1 and matching[0]['role'] == 'paragraph'
+                and 'VISIBLE' in matching[0]['states'] and _values(matching[0]) == {label}, SELECTION)
 
 
 def _receipt(rows, expected):
@@ -100,7 +159,7 @@ def _receipt(rows, expected):
     view = rows[rows.index(check)+1:rows.index(back)]
     _ordered(rows[:rows.index(check)], [APPLY, POSTING, publication, 'Browser form'], CHANNEL)
     _ordered(view, [UNCERTAIN, 'Last saved browser status', 'Unconfirmed', attempt,
-                    'Documents selected for this attempt', member, 'Saved documents', 'synthetic.pdf · CV'], CHANNEL)
+                    'Documents selected for this attempt', 'Saved documents'], CHANNEL)
     require(not any(row['role'] in BUTTONS for row in view), CHANNEL)
     require(not any(value in ('Confirmed', 'Stopped', PENDING) or value.startswith(
         ('Provider receipt:', 'Destination:', 'The portal confirmed', 'Kareero could not refresh'))
@@ -110,8 +169,10 @@ def _receipt(rows, expected):
     for title in ('Last saved browser status', 'Unconfirmed', 'Documents selected for this attempt'):
         _heading(view, title, CHANNEL)
     split = _heading(view, 'Saved documents', CHANNEL)
-    _only_file(view[:split], member, SELECTION)
-    _only_file(view[split:], 'synthetic.pdf · CV', SELECTION)
+    chosen = _heading(view, 'Documents selected for this attempt', CHANNEL)
+    require(not any(row['role'] in ('list', 'list item') for row in view[:chosen]), CHANNEL)
+    require(_previous(_item(view[chosen+1:split], member)) == view[chosen]['path'], ITEM)
+    require(_previous(_item(view[split+1:], 'synthetic.pdf · CV')) == view[split]['path'], ITEM)
 
 
 def _evidence(rows, expected, step):
@@ -123,21 +184,22 @@ def _evidence(rows, expected, step):
         _heading(rows, POSTING, reason)
         require(sum('Eligible' in _values(row) for row in rows) == 1, reason)
     elif step == 2:
-        _ordered(rows, ['Campaign document packet', 'Current eligible assessment.',
-                        POSTING + ' · ' + _identity(expected, ' / ')], reason)
+        start = _heading(rows, 'Campaign document packet', 'receipt-heading')
+        action = _button(rows, DOCUMENTS, ACTION)
+        owner = _item(rows[start+1:], POSTING + ' · ' + _identity(expected, ' / '), action)
+        status = [row for row in rows[start+1:rows.index(owner)] if row['path'] == _previous(owner)]
+        require(len(status) == 1 and status[0]['role'] == 'paragraph' and 'VISIBLE' in status[0]['states']
+                and _values(status[0]) == {'Current eligible assessment.'}, 'receipt-status')
     elif step == 3:
-        _ordered(rows, ['Prepare documents', 'Saved reviews and packets',
-                        'Saved · Packet version ' + expected['packetVersionId'],
-                        'CV · synthetic.pdf · Version ' + expected['fileVersionId']], reason)
+        _history(rows, expected)
     elif step in (4, 7):
         _packet(rows, expected)
+        _history(rows, expected)
         if step == 7:
-            _evidence(rows, expected, 3)
-            _button(rows, 'Open review · Saved · Packet version ' + expected['packetVersionId'], reason)
             require(not any(value.startswith(('Loading saved documents', 'Saved documents could not',
                                               'Saved documents are unavailable', 'Saved reviews are unavailable',
                                               'The refresh is unavailable'))
-                            for row in rows for value in _values(row)), reason)
+                            for row in rows for value in _values(row)), 'receipt-status')
     else:
         _receipt(rows, expected)
 
@@ -173,7 +235,7 @@ def _reading(reason):
         raise CheckFailure(reason) from None
 
 
-def _native(window, name, heading=False):
+def _native(window, name, heading=False, *, evidence=None, travel=False, readback=None):
     """Bind the focused action and every shared focus to one live document."""
     import pyatspi as at
     from installed_desktop_window import belongs, describe, in_view
@@ -185,6 +247,7 @@ def _native(window, name, heading=False):
     bridge = WebKitBridge(pid, at)
     controls, feedback, focused = [], [], []
     nodes = {}
+    counts = {}
     seen = set()
 
     def refresh(node):
@@ -219,6 +282,7 @@ def _native(window, name, heading=False):
                 feedback.append(path)
         count = node.childCount
         require(type(count) is int and 0 <= count <= 2200, 'receipt-traversal')
+        counts[path] = count
         for index in range(count):
             walk(node.getChildAtIndex(index), path+(index,))
 
@@ -239,15 +303,32 @@ def _native(window, name, heading=False):
     require(controls, 'receipt-missing')
     require(len(controls) == 1 and len(feedback) <= 1, 'receipt-duplicate')
     target, = controls
-    require(target in focused, 'receipt-focus')
+    require(travel or target in focused, 'receipt-focus')
+    current = focused[-1] if travel and focused else target
     for path in focused:
-        if path != target:
+        if path != current:
             require(nodes[path][1] in ('document web', 'scroll pane'), 'receipt-focus')
-            require(len(path) < len(target) and target[:len(path)] == path, 'receipt-ancestry')
+            require(len(path) < len(current) and current[:len(path)] == path, 'receipt-ancestry')
     ancestors = {path[:i] for path in controls+feedback for i in range(len(path)+1)}
     documents = [path for path in ancestors if nodes[path][1] == 'document web']
     require(len(documents) == 1 and all(path[:len(documents[0])] == documents[0]
                                       for path in controls+feedback), 'receipt-ancestry')
+    if evidence is not None:
+        expected, step = evidence
+        document = documents[0]
+        require(current[:len(document)] == document or
+                (nodes[current][1] == 'scroll pane' and document[:len(current)] == current), 'receipt-ancestry')
+        require([path for path in nodes if nodes[path][1] == 'document web'] == [document], 'receipt-ancestry')
+        with _reading('receipt-traversal'):
+            projection = {path: describe(node) for path, (node, _, _) in nodes.items()
+                          if path[:len(document)] == document}
+        rows = [dict(row, path=path, count=counts[path]) for path, row in projection.items()]
+        _evidence(rows, expected, step)
+        if not heading:
+            require(_button(rows, name, ACTION)['path'] == target, ACTION)
+        if readback is not None:
+            readback.extend(projection.values())
+        ancestors.update(projection)
     with _reading('receipt-ancestry'):
         for path in sorted(ancestors):
             node, role, owner = nodes[path]
@@ -255,6 +336,7 @@ def _native(window, name, heading=False):
             require(process(node) == owner, 'receipt-process')
             state = node.getState()
             require(not state.contains(at.STATE_DEFUNCT) and node.getRoleName() == role, 'receipt-changed')
+            require(node.childCount == counts[path], 'receipt-changed')
             require(bool(state.contains(at.STATE_FOCUSED)) == (path in focused)
                     and not (path in focused and state.contains(at.STATE_EDITABLE)), 'receipt-focus')
             if path:
@@ -263,22 +345,32 @@ def _native(window, name, heading=False):
                 returned = node.get_parent()
                 if returned != parent:
                     bridge.observe(node, parent, returned, path[-1])
+            if evidence is not None and path in projection:
+                require(describe(node) == projection[path], 'receipt-readback')
         bridge.verify(seen)
         refresh(desktop)
         require(desktop.getChildAtIndex(slot) == root, 'receipt-changed')
     window.active()
+    if travel:
+        return nodes[target][0], nodes[documents[0]][0], target in focused
     shared = tuple(nodes[path][1] for path in focused if path != target)
     return nodes[target][0], nodes[feedback[0]][0] if feedback else None, nodes[documents[0]][0], shared
 
 
 def _guard(window, expected, step, name, owner=None, *, heading=False):
     from installed_desktop_window import describe, in_view
-    native = _native(window, name, heading)
+    readback = []
+    native = _native(window, name, heading, evidence=(expected, step) if step >= 2 else None, readback=readback)
     require(owner is None or owner == native[0], 'receipt-changed')
     import pyatspi as at
     with _reading('receipt-traversal'):
         rows = window.snapshot()
-    _evidence(rows, expected, step)
+    if step < 2:
+        _evidence(rows, expected, step)
+    else:
+        roots = [index for index, row in enumerate(rows) if row['role'] == 'document web']
+        require(readback and len(roots) == 1 and rows[roots[0]:roots[0]+len(readback)] == readback,
+                'receipt-readback')
     row = _focus(rows, name, _viewport(window), in_view, heading=heading, shared=native[3])
     for node in (native[2], native[1], native[0]):
         if node is not None:
@@ -369,7 +461,7 @@ def _check(window, expected, owner):
         require(not transition.invalid, 'receipt-event')
         deadline = time.monotonic() + 15
         transition.armed = True
-        window.key('Return', FAILURES[6])
+        window.key('Return', 'receipt-travel')
         _settle(transition, lambda: _drain(context), deadline)
         current = _guard(window, expected, 6, CHECK, owner[0])
         _drain(context)
@@ -383,7 +475,7 @@ def _ready(rows, name):
     return any(row['role'] in BUTTONS and row['name'] == name and ENABLED <= row['states'] for row in rows)
 
 
-def _restored(rows, expected):
+def _loaded(rows):
     # Remount can focus the retained review while both lists are still loading.
     buttons = [row for row in rows if row['role'] in BUTTONS and row['name'] == CHANNELS]
     require(len(buttons) <= 1, 'receipt-duplicate')
@@ -391,8 +483,29 @@ def _restored(rows, expected):
         return False
     if any('Loading saved documents and reviews…' in _values(row) for row in rows):
         return False
-    _evidence(rows, expected, 7)
     return True
+
+
+def _travel(window, expected, step, name, document):
+    """Same Tab and viewport limits as the stock window, with a bound item before each key."""
+    reason = 'receipt-travel'
+    if step < 2:
+        window.focus(name, BUTTONS, reason)
+        return None
+    deadline = time.monotonic() + 28
+    retained = None
+    for _ in range(90):
+        require(time.monotonic() < deadline, reason)
+        target, actual, focused = _native(window, name, evidence=(expected, step), travel=True)
+        require(actual == document and (retained is None or retained == target), 'receipt-changed')
+        retained = target
+        if focused:
+            window.focused_in_view(name, BUTTONS, reason)
+            return retained
+        require(time.monotonic() < deadline, reason)
+        window.key('Tab', reason)
+        time.sleep(0.06)
+    raise CheckFailure(reason)
 
 
 def _visit(window, expected, mark):
@@ -401,9 +514,9 @@ def _visit(window, expected, mark):
     review = 'Open review · Saved · Packet version ' + expected['packetVersionId']
     document = None
 
-    def guard(step, name, *, heading=False):
+    def guard(step, name, owner=None, *, heading=False):
         nonlocal document
-        current = _guard(window, expected, step, name, heading=heading)
+        current = _guard(window, expected, step, name, owner, heading=heading)
         require(document is None or document == current[2], 'receipt-changed')
         document = current[2]
         return current
@@ -412,21 +525,22 @@ def _visit(window, expected, mark):
         reason = FAILURES[step]
         rows = window.wait(lambda tree: _ready(tree, name) and
                            (step != 5 or any('Unconfirmed' in _values(row) for row in tree)), reason)
-        _evidence(rows, expected, step)
+        if step < 2:
+            _evidence(rows, expected, step)
         if step == 5:
             guard(step, APPLY, heading=True)
-        window.focus(name, BUTTONS, reason)
-        owner = guard(step, name)
+        target = _travel(window, expected, step, name, document)
+        owner = guard(step, name, target)
         mark(STEPS[step])
         if step == 5:
             _check(window, expected, owner)
             mark(STEPS[6])
         else:
-            window.key('Return', reason)
-    window.focus(BACK, BUTTONS, FAILURES[7])
-    guard(6, BACK)
-    window.key('Return', FAILURES[7])
-    window.wait(lambda tree: _restored(tree, expected), FAILURES[7])
+            window.key('Return', 'receipt-travel')
+    target = _travel(window, expected, 6, BACK, document)
+    guard(6, BACK, target)
+    window.key('Return', 'receipt-travel')
+    window.wait(_loaded, FAILURES[7])
     guard(7, CHANNELS)
     mark(STEPS[7])
 
