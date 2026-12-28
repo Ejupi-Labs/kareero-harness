@@ -11,6 +11,8 @@
 
 - [ ] T002a Exercise [the reviewed letter connection](contracts/reviewed-letter-connection.md) with the actual frozen request and an isolated receiver. Retain the inspected sender through the first possible handoff. Compare refusal, uncertainty and independent arrival without enabling ordinary approval. This controlled step contributes to T002. Its successful result cannot qualify an ordinary worker on its own.
 
+- [ ] T002b Add the explicit [saved local model check](contracts/check-a-saved-local-model.md) in Settings. Verify a passive report or a specific hold for the exact saved connection without granting worker qualification, applicant disclosure or model access.
+
 ## Phase 2: User Story 1 - Review exact inputs
 
 - [ ] T003 [US1] Add exact native disclosure for one typed vacancy, confirmed fact and Provided literal versions, chosen target locale and reviewed local destination. Verify allowlisted input, stale or substituted source, wrong owner, held context and omitted inputs at the native Materials boundary.
