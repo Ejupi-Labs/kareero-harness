@@ -1,84 +1,163 @@
-name: Checks
+name: Check the foreground model command on Linux ARM64
 
 on:
-  push:
-    branches:
-      - main
-      - '*profile-fact-draft'
-      - 'feature/*'
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  linux-native:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 50
+  foreground-command:
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/verify-the-foreground-model-command-on-linux-arm' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require only this workflow on top of the reviewed product
+        shell: bash
+        run: |
+          set -euo pipefail
+          product=c62c12f629100b144bb8472966153f337a0f3e66
+          tree=c2d848b3b9ee2f4da66437d96955ff8c76227cc6
+          branch=refs/heads/verify-the-foreground-model-command-on-linux-arm
+          workflow=.github/workflows/check.yml
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_ATTEMPT == 1 ]]
+          [[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness && $GITHUB_REF == "$branch" ]]
+          [[ $GITHUB_WORKFLOW_REF == "$GITHUB_REPOSITORY/$workflow@$branch" ]]
+          [[ $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git show -s --format=%P HEAD) == "$product" && $(git rev-parse "$product^{tree}") == "$tree" ]]
+          [[ $(git diff --name-only --no-renames "$product" HEAD) == "$workflow" ]]
+          [[ $(uname -m) == aarch64 && $RUNNER_ARCH == ARM64 && $(id -u) != 0 ]]
+          git switch --detach "$product"
+          [[ $(git rev-parse HEAD) == "$product" && $(git rev-parse HEAD^{tree}) == "$tree" ]]
+          status=$(git status --porcelain --untracked-files=all)
+          [[ -z "$status" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
-          cache: npm
-      - name: Install native build dependencies
+          package-manager-cache: false
+      - name: Install ordinary native build dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
           rustup toolchain install 1.96.0 --profile minimal --component clippy
+          [[ $(node -v) == v24.18.1 ]]
+          rustc -vV | grep -Fx 'host: aarch64-unknown-linux-gnu'
       - run: npm ci
       - run: npm run build
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - name: Run native tests with an owner-only fixture directory
+      - name: Check native targets and link the bundled desktop without running it
+        working-directory: src-tauri
         run: |
-          # A hosted home can have a group-writable ancestor. Keep the tests unprivileged.
-          fixture_root="$(sudo mktemp -d /run/kareero-tests.XXXXXXXX)"
-          trap 'sudo rmdir -- "$fixture_root"' EXIT
-          sudo chown "$(id -u):$(id -g)" "$fixture_root"
-          export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
-          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
-      - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v
-      - name: Check installed Linux browser registrations with the built receiver
-        env:
-          KAREERO_TEST_LISTING_HOST: ${{ github.workspace }}/src-tauri/target/debug/kareero-listing-host
+          set -eu
+          cargo clippy --locked -p kareero --all-targets -- -D warnings
+          cargo build --locked --bin kareero --features tauri/custom-protocol
+      - name: Check only the generated permission, inert protocol and Stop before Start
+        shell: bash
+        working-directory: src-tauri
         run: |
-          cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
-          python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+          set -euo pipefail
+          umask 077
+          metadata=$(mktemp "$RUNNER_TEMP/foreground-tests.XXXXXXXX")
+          trap 'rm -f -- "$metadata"' EXIT
+          cargo test --locked -p kareero --features tauri/custom-protocol --no-run \
+            --lib --test renderer_command_permissions --message-format=json-render-diagnostics >"$metadata"
+          /usr/bin/python3 -ISB - "$metadata" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
 
-  windows-arm64:
-    runs-on: windows-11-arm
-    env:
-      RUSTUP_TOOLCHAIN: 1.96.0
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.18.1
-          cache: npm
-      - name: Install Rust components
-        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - name: Check controlled campaign applications and restart on Windows
-        run: |
-          python -B -m unittest discover -s tests/application-delivery -p test_windows_campaign_journeys.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B tests/application-delivery/check_windows_campaign_journeys.py
-      - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
-      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+          def require(condition, reason):
+              if not condition:
+                  raise SystemExit(reason)
+
+          sources = {
+              "kareero_lib": Path("src/lib.rs").resolve(),
+              "renderer_command_permissions": Path("tests/renderer_command_permissions.rs").resolve(),
+          }
+          binaries = {}
+          directory = Path("target/debug/deps").resolve()
+          with open(sys.argv[1], encoding="utf-8") as records:
+              for line in records:
+                  event = json.loads(line)
+                  if event["reason"] != "compiler-artifact" or not event["profile"]["test"]:
+                      continue
+                  target = event["target"]
+                  name = target["name"]
+                  if name not in sources:
+                      continue
+                  require(name not in binaries and Path(target["src_path"]) == sources[name]
+                          and Path(event["manifest_path"]) == Path("Cargo.toml").resolve(), "Unexpected test target")
+                  path = Path(event["executable"])
+                  require(path.resolve(strict=True) == path and path.parent == directory
+                          and path.is_file() and os.access(path, os.X_OK)
+                          and re.fullmatch(name + r"-[a-f0-9]{16}", path.name), "Unexpected test executable")
+                  binaries[name] = path
+          require(binaries.keys() == sources.keys(), "Missing test executables")
+
+          # Keep the real test executables unprivileged. Give each invocation
+          # a fresh private home, no session bus and no external network.
+          sandbox = r"""
+          set -euo pipefail
+          export PATH=/usr/bin:/bin
+          cd /
+          mount -t tmpfs -o nosuid,nodev,size=64m,mode=755 tmpfs /run
+          mount -t tmpfs -o nosuid,nodev,size=128m,mode=1777 tmpfs /tmp
+          touch /tmp/tests
+          mount --bind "$3" /tmp/tests
+          mount -o remount,bind,ro,nosuid,nodev /tmp/tests
+          mount -t tmpfs -o nosuid,nodev,noexec,size=1m,mode=755 tmpfs /home
+          install -d -o "$1" -g "$2" -m 700 /tmp/{home,data,config,cache,state,runtime}
+          exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+            env -i HOME=/tmp/home XDG_DATA_HOME=/tmp/data XDG_CONFIG_HOME=/tmp/config \
+            XDG_CACHE_HOME=/tmp/cache XDG_STATE_HOME=/tmp/state XDG_RUNTIME_DIR=/tmp/runtime \
+            PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 /tmp/tests "${@:4}"
+          """
+
+          def run(target, *args):
+              result = subprocess.run([
+                  "sudo", "-n", "unshare", "--net", "--pid", "--fork", "--kill-child",
+                  "--mount-proc", "--ipc", "--mount", "--propagation", "private",
+                  "/bin/bash", "-c", sandbox, "--", str(os.getuid()), str(os.getgid()),
+                  str(binaries[target]), *args,
+              ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=90)
+              require(result.returncode == 0, "Isolated test command failed")
+              return result.stdout.decode("utf-8")
+
+          lib = "kareero_lib"
+          listing = run(lib, "--list", "--format", "terse", "letter_model_test::")
+          names = sorted(re.findall(r"^(letter_model_test::[a-zA-Z0-9_:]+): test$", listing, re.M))
+          digest = hashlib.sha256(("\n".join(names) + "\n").encode()).hexdigest()
+          require(len(names) == len(set(names)) == 41 and
+                  digest == "a7118658f79f1a104cd2174557586fd503b2a0ec20a835355faef36d36bb43dc",
+                  "Unexpected foreground module test inventory")
+
+          def verify(target, expected):
+              output = run(target, "--exact", "--test-threads=1", "--format=pretty", "--color=never", *expected)
+              passed = sorted(re.findall(r"^test (\S+) \.\.\. ok$", output, re.M))
+              summary = f"test result: ok. {len(expected)} passed; 0 failed; 0 ignored; 0 measured;"
+              require(passed == expected and output.count(summary) == 1, "Incomplete test result")
+              print(target, summary, *passed, sep="\n", flush=True)
+
+          verify("renderer_command_permissions", ["the_foreground_model_command_is_granted_only_on_linux_arm64"])
+          verify(lib, names)
+          verify(lib, ["provider_connection_actions::only_the_local_main_window_can_cancel_a_visit_before_start"])
+          PY
