@@ -69,7 +69,7 @@ impl<'de> Visitor<'de> for UniqueVisitor {
     }
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Value> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Value> {
     serde_json::from_slice::<Unique>(bytes)
         .map(|value| value.0)
         .map_err(|_| Status::Unavailable)

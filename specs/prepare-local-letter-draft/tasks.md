@@ -13,6 +13,8 @@
 
 - [ ] T002b Add the explicit [saved local model check](contracts/check-a-saved-local-model.md) in Settings. Verify a passive report or a specific hold for the exact saved connection without granting worker qualification, applicant disclosure or model access.
 
+- [ ] T002c Let the person [try the local letter model](contracts/try-the-local-letter-model.md) on Linux ARM64. Verify the actual installation, isolated foreground launch, cancellation, limits, passive metadata reads and confirmed retirement independently. A passing test grants no authority over a saved server, applicant text or letter preparation.
+
 ## Phase 2: User Story 1 - Review exact inputs
 
 - [ ] T003 [US1] Add exact native disclosure for one typed vacancy, confirmed fact and Provided literal versions, chosen target locale and reviewed local destination. Verify allowlisted input, stale or substituted source, wrong owner, held context and omitted inputs at the native Materials boundary.

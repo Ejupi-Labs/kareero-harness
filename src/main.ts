@@ -5,6 +5,7 @@ import { button, createStatusPublisher, escapeHtml } from './workspace-controls'
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { createLocalLetterModelTest } from './local-letter-model-test';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { createNativeConnectionStatusReader } from './local-connection-status';
@@ -203,8 +204,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let applications: Mounted | null = null;
   let agentSession: Mounted | null = null;
   let agentTool: Mounted | null = null;
-  const settingsWindow = doc.defaultView as (Window & { __KAREERO_SAVED_MODEL_CHECK__?: unknown }) | null;
+  const settingsWindow = doc.defaultView as (Window & { __KAREERO_SAVED_MODEL_CHECK__?: unknown; __KAREERO_LETTER_MODEL_TEST__?: unknown }) | null;
   const connectionScreen = createConnectionSettings({
+    letterModelTest: settingsWindow?.__KAREERO_LETTER_MODEL_TEST__ === 1 && isTauri()
+      ? createLocalLetterModelTest(options.connectionInvoke, makeId) : undefined,
     savedModelChecks: settingsWindow?.__KAREERO_SAVED_MODEL_CHECK__ === 1 && isTauri(),
     service: createNativeConnectionSettingsService(
       createNativeConnectionStatusReader(options.connectionInvoke),

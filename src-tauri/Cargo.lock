@@ -2309,6 +2309,7 @@ dependencies = [
  "dirs",
  "dom_query",
  "getrandom 0.4.3",
+ "glob",
  "gtk",
  "hmac",
  "http-body-util",

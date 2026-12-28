@@ -49,6 +49,10 @@ fn ensure_webkit_sandbox() {
 
 #[cfg(not(test))]
 fn main() {
+    #[cfg(kareero_letter_model)]
+    if let Some(code) = kareero_lib::model_test_helper() {
+        std::process::exit(i32::from(code));
+    }
     #[cfg(target_os = "linux")]
     if let Some(code) = kareero_lib::mail_calibration::run_if_requested() {
         std::process::exit(i32::from(code));

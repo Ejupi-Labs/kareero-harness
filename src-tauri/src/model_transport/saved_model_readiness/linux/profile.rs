@@ -17,7 +17,7 @@ fn nonempty(value: &Value, limit: usize) -> Option<&str> {
         .filter(|text| !text.trim().is_empty() && text.len() <= limit)
 }
 
-pub(super) fn properties(response: &Value, model: &str) -> Result<()> {
+pub(crate) fn properties(response: &Value, model: &str) -> Result<()> {
     let report = response.as_object().ok_or(Status::Unavailable)?;
     if let Some(role) = report.get("role") {
         return Err(if role.as_str().is_some_and(|role| !role.is_empty()) {
@@ -107,7 +107,7 @@ pub(super) fn properties(response: &Value, model: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn inventory(response: &Value, model: &str) -> Result<()> {
+pub(crate) fn inventory(response: &Value, model: &str) -> Result<()> {
     let report = response.as_object().ok_or(Status::Unavailable)?;
     if report.get("object").and_then(Value::as_str) != Some("list") {
         return Err(Status::Unavailable);

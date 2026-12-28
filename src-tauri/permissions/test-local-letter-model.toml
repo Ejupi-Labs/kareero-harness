@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-test-local-letter-model"
+description = "Start, observe or retire one foreground test of the installed letter model from the bundled main window."
+commands.allow = ["test_local_letter_model"]
