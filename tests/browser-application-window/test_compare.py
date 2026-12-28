@@ -69,7 +69,7 @@ class ComparisonTests(unittest.TestCase):
             if args == ('status', '--porcelain', '--ignored'): return ''
             if args == ('rev-parse', orig[0] + '^{tree}'): return orig[1]
             if args == ('rev-parse', changed[0] + '^{tree}'): return changed[1]
-            if args == ('rev-parse', 'refs/remotes/origin/main'): return '1e1c0283c384a00a813aca289fb4168a376cd324'
+            if args == ('rev-parse', 'refs/remotes/origin/main'): return '89a8d0e713a95365553cfbf330c43d8ac29a8bdc'
             if args == ('rev-parse', 'refs/remotes/origin/feature/keep-the-browser-receipt-through-a-failed-status-check'): return changed[0]
             if args[:2] == ('merge-base', '--is-ancestor'): return ''
             raise AssertionError(args)

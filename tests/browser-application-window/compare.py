@@ -20,8 +20,8 @@ LOCK = '32228a5f0997d72b23543b94922e51f639bc07ab99fa3fa5d302a0d4f2447c3c'
 BRANCH = 'check-an-uncertain-browser-application-from-today'
 APPEARANCES = ('light', 'doubled-dark')
 SCOPES = ('original', 'changed')
-REVISIONS = {'original': '1e1c0283c384a00a813aca289fb4168a376cd324',
-             'changed': '41fe691910b920f26ba883cc2e6b835a36cee052'}
+REVISIONS = {'original': '89a8d0e713a95365553cfbf330c43d8ac29a8bdc',
+             'changed': 'e5294f016efeda96adc784c312d9e5ff922af480'}
 LIMITS = {31: 'namespace', 32: 'filesystems', 33: 'renderer-mounts',
           34: 'identity', 35: 'output', 36: 'private-root', 37: 'account',
           38: 'session', 39: 'display', 40: 'manager', 42: 'display-retirement',
@@ -65,9 +65,9 @@ def identity():
     for revision, tree, _ in SUBJECTS.values():
         require(git(REPO, 'rev-parse', revision + '^{tree}') == tree)
         git(REPO, 'merge-base', '--is-ancestor', revision, head)
-    require(git(REPO, 'rev-parse', 'refs/remotes/origin/main') == '1e1c0283c384a00a813aca289fb4168a376cd324')
+    require(git(REPO, 'rev-parse', 'refs/remotes/origin/main') == '89a8d0e713a95365553cfbf330c43d8ac29a8bdc')
     git(REPO, 'merge-base', '--is-ancestor', SUBJECTS['original'][0], SUBJECTS['changed'][0])
-    require(SUBJECTS['original'][0] == '1e1c0283c384a00a813aca289fb4168a376cd324')
+    require(SUBJECTS['original'][0] == '89a8d0e713a95365553cfbf330c43d8ac29a8bdc')
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/feature/keep-the-browser-receipt-through-a-failed-status-check')
             == SUBJECTS['changed'][0])
     require(git(REPO, 'rev-parse', 'refs/remotes/origin/' + BRANCH) == head)
