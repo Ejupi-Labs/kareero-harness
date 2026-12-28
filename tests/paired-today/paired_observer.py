@@ -36,12 +36,12 @@ ORIGINAL = {
 }
 REVISED = {
     "installed_firefox_popup.py": "6696b3284d3324096d55adae73d7376b9740aee2cda41f65f66cc64c2dd86589",
-    "installed_inbox_check.py": "2267c10750a2195da49a3b7b404803936c4bc9d5398b68b72f80ccc6872f6e30",
+    "installed_inbox_check.py": "d741e73a1d7f7d05f2ae2e5579d5d369e2e5d669f728c6b8ef45b8937c86dde4",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
     "run_installed_inbox.sh": "f49316a2ee3f2930023b22d6e4f051c2e0cb88b5a9b0975eb773aa0d6392c2be"
 }
 JOURNEY = "c3ccab3a6ef4b759876dff93da523d88fbb4ec5490452fd5a6040a97840b99de"
-PRESENTATION = "2edbb54abeadd2239347a60fc678414a24d0ced1e6841503505112a6c2d88713"
+PRESENTATION = "c32511210dd26b13adda39d4d7182ddfd78fa2dc47906a7351c759eb64669913"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY, "question_presentation.py": PRESENTATION}
 
 # These are the only edits to the private copy of the frozen test sources.
@@ -156,7 +156,8 @@ TODAY_FAILURE_AT = {
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
          r'''PRESENTATION_CAUSES = (
     'limit', 'kind', 'kind-empty', 'kind-system', 'kind-invalid',
-    'source', 'payload', 'identity', 'parent', 'role', 'state', 'removal',
+    'source', 'identity', 'parent', 'role', 'state', 'removal', 'showing-read', 'visible-read',
+    *(change + '-' + issue for change in ('add', 'remove') for issue in ('read', 'unwrap', 'absent', 'type')),
     'movement', 'changed', 'departed', 'stale', 'context', 'unknown')
 if not REVIEW_ONLY:
     FIREFOX_PERMISSION_REQUEST_REFUSALS = FIREFOX_PERMISSION_REQUEST_REFUSALS | {
@@ -446,7 +447,7 @@ def adapt(name, raw):
     return raw
 
 
-REVIEW_CHECK = "8fcae10959c162f7be51421fe329cdd1c129535df3fdd723e69d2b321b8578af"
+REVIEW_CHECK = "6c14335f98e09433af6cc11872e3730638603ed7eedf5ee9b3b7bbd155992576"
 
 
 def stage_pins(review):

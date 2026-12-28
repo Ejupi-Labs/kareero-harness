@@ -184,7 +184,7 @@ class FirefoxDecision(unittest.TestCase):
         self.assertEqual(inventory.call_count, 1)
         self.assertEqual(evidence.call_count, 1)
 
-    def question(self, fault="none", *, cleanup=True, kinds=None):
+    def question(self, fault="none", *, cleanup=True, kinds=None, wrapped=False, stop=None):
         today = self.stage(False)
         import installed_firefox_popup as popup
         import question_presentation as proof
@@ -312,6 +312,38 @@ class FirefoxDecision(unittest.TestCase):
         if fault == "deactivated":
             queue.append((0.25, "window:deactivate", frame, 0))
 
+        class Box:
+            def __init__(self, value):
+                self.get_value = Mock(return_value=value)
+
+        if stop:
+            signal, issue = stop
+            child_event = signal in ("add", "remove")
+            family = "children-changed" if child_event else "state-changed"
+            queue.append((0.2, f"object:{family}:{signal}", root, 1))
+            self.fields = []
+            self.invalid = Mock()
+            self.nested = Box(child)
+            self.box = Box({"wrapped-absent": None, "nested": self.nested}.get(issue, self.invalid))
+            if issue == "unwrap":
+                self.box.get_value.side_effect = RuntimeError("private")
+
+            class Signal:
+                source = root
+                type = queue[-1][1]
+
+                @property
+                def any_data(event):
+                    self.fields.append("payload")
+                    if issue == "read":
+                        raise RuntimeError("private")
+                    return {"absent": None, "type": self.invalid}.get(issue, self.box)
+
+                @property
+                def detail1(event):
+                    self.fields.append("detail")
+                    raise RuntimeError("private")
+
         def iteration(blocking):
             self.assertFalse(blocking)
             if fault == "pump":
@@ -327,7 +359,9 @@ class FirefoxDecision(unittest.TestCase):
                     data = added_child
                 if kinds:
                     kind = kinds.get(kind, kind)
-                event = SimpleNamespace(source=node, type=kind, detail1=value, any_data=data)
+                event = SimpleNamespace(source=node, type=kind, detail1=value, any_data=Box(data) if wrapped else data)
+                if stop and not queue:
+                    event = Signal()
                 for _ in range(proof.LIMIT + 1 if fault == "limit" else 1):
                     create.call_args.args[0](event, None)
                 return True
@@ -384,7 +418,7 @@ class FirefoxDecision(unittest.TestCase):
         if fault == "lineage":
             tree.nodes = (((0, 0), ("/replacement", 7, "frame"), True), tree.nodes[1])
         timer = SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda d: setattr(clock, "now", clock.now+d))
-        with (patch.multiple(proof, popup_event_loop=Mock(return_value=(loop, None, create, Node, str)),
+        with (patch.multiple(proof, popup_event_loop=Mock(return_value=(loop, None, create, Node, Box)),
                              visible=Mock(return_value=fault not in ("hidden", "defunct")),
                              native_menu_tree=Mock(return_value=tree), time=timer),
               patch.object(popup, "time", timer)):
@@ -462,6 +496,36 @@ class FirefoxDecision(unittest.TestCase):
                 self.assertEqual(len(self.samples), 0 if expected else 2)
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
 
+    def test_direct_and_single_wrapper_keep_the_same_question(self):
+        for fault in ("empty-add", "popup-depart"):
+            for wrapped in (False, True):
+                with self.subTest(fault=fault, wrapped=wrapped):
+                    self.assertIsNone(self.question(fault, wrapped=wrapped))
+                    self.assertEqual(self.keys, ["Return"])
+                    self.assertEqual(len(self.samples), 2)
+                    self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+
+    def test_settling_refuses_the_first_unreadable_field_without_further_queries(self):
+        cases = [(change, issue) for change in ("add", "remove") for issue in
+                 ("read", "unwrap", "absent", "type", "wrapped-absent", "wrapped-type", "nested")]
+        for signal, issue in [*cases, ("showing", "read"), ("visible", "read")]:
+            with self.subTest(signal=signal, issue=issue):
+                reason = self.question(stop=(signal, issue))
+                cause = "type" if issue == "nested" else issue.removeprefix("wrapped-")
+                self.assertEqual(reason, f"firefox-permission-request-presentation-settle-{signal}-{cause}")
+                self.assertEqual(self.fields, ["payload" if signal in ("add", "remove") else "detail"])
+                self.assertEqual(self.box.get_value.call_count, int(issue in (
+                    "unwrap", "wrapped-absent", "wrapped-type", "nested")))
+                self.nested.get_value.assert_not_called()
+                self.invalid.get_role_name.assert_not_called()
+                self.assertEqual((self.keys, self.samples), (["Return"], []))
+                self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
+                data = dict(reason=reason, observations=list(self.check.FIREFOX_VISIT[:16]), outcome="FAIL",
+                            viewports=[dict(width=960, height=700)]*2)
+                self.assertIsNotNone(self.read(**data))
+                self.assertIsNone(self.read(**{**data, "reason": reason + "-private"}))
+                self.assertIsNone(self.read(**{**data, "observations": data["observations"][:-1]}))
+
     def test_unknown_details_never_become_a_positive_signal(self):
         add = "object:children-changed:add"
 
@@ -510,7 +574,7 @@ class FirefoxDecision(unittest.TestCase):
                               ("popup-owner", "await-removal"), ("popup-edge", "await-removal"),
                               ("popup-reused", "await-identity"), ("unknown", "await-unknown"),
                               ("kind", "before-kind"), ("limit", "await-limit"), ("foreign", "await-source"),
-                              ("payload", "await-payload"), ("parent", "await-parent"), ("role", "await-role"),
+                              ("payload", "await-add-absent"), ("parent", "await-parent"), ("role", "await-role"),
                               ("hidden", "await-state"), ("defunct", "await-state"),
                               ("pump", "iteration"), ("pump-result", "pump"), ("drain", "drain")):
             with self.subTest(fault=fault):

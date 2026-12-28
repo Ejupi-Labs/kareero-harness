@@ -154,12 +154,21 @@ class QuestionPresentation:
             return
         added = kind == "object:children-changed:add"
         removed = kind == "object:children-changed:remove"
-        self.cause = "payload"
-        node = event.any_data if added or removed else source
-        if isinstance(node, self.value):
-            node = node.get_value()
-        require(isinstance(node, self.accessible), PREFIX + "payload")
-        hidden = kind in ("object:state-changed:showing", "object:state-changed:visible") and event.detail1 != 1
+        node = source
+        if added or removed:
+            change = "add" if added else "remove"
+            self.cause = change + "-read"
+            node = event.any_data
+            if isinstance(node, self.value):
+                self.cause = change + "-unwrap"
+                node = node.get_value()
+            self.cause = change + "-type"
+            require(node is not None, PREFIX + change + "-absent")
+            require(isinstance(node, self.accessible), PREFIX + self.cause)
+        hidden = False
+        if kind in ("object:state-changed:showing", "object:state-changed:visible"):
+            self.cause = "showing-read" if kind == "object:state-changed:showing" else "visible-read"
+            hidden = event.detail1 != 1
         changed = removed or kind in CONTENT_EVENTS or (hidden and source != self.root)
         self.cause = "parent"
         if self.root is not None and changed and self.in_question(source):
