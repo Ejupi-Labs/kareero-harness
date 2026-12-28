@@ -583,6 +583,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           return byId.size === facts.value.length && earlier.draft.facts.every(fact => sameValue(byId.get(fact.id), fact));
         },
         onBack: backFromDraft,
+        onGraphicalHistory(reference) {
+          if (disposed || !draftEditor || visit !== draftVisit || !editorHost.isConnected ||
+              reference.goalId !== goalId || !isGoalId(reference.requestId)) return;
+          const keep = doc.hasFocus() && editorHost.contains(doc.activeElement);
+          draftEditor.dispose(); draftEditor = undefined; editorHost.remove();
+          section.hidden = false; section.inert = false;
+          showRequestedFile(reference, keep);
+        },
       });
     } catch {
       editorHost.remove(); section.hidden = false; section.inert = false;
@@ -865,6 +873,18 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
   }
 
+  // An editor requested its own review. Never leave the previous receipt in
+  // place while this exact file is being checked.
+  function showRequestedFile(reference: GraphicalFileReference, keepFocus: boolean) {
+    openedGraphical = undefined;
+    detail.replaceChildren();
+    clearValidation();
+    idField.value = reference.requestId;
+    if (keepFocus) heading.focus();
+    void loadPage(null);
+    void openGraphical(reference, heading, ++lookupVersion);
+  }
+
   async function returnToCurrent(file: GraphicalReview, view: ReturnType<typeof graphicalHistoryDetail>) {
     if (!currentHost() || editor || !detail.contains(view.panel) || view.edit.hasAttribute('aria-disabled')) return;
     claimRecoveryIntent();
@@ -887,18 +907,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       editor.dispose(); editor = undefined;
       target.remove();
       section.hidden = false; section.inert = false;
-      if (reference) {
-        // The editor requested its own review. Never leave the previous
-        // receipt in place while this exact file is being checked.
-        openedGraphical = undefined;
-        detail.replaceChildren();
-        clearValidation();
-        idField.value = reference.requestId;
-        if (keep) heading.focus();
-        void loadPage(null);
-        void openGraphical(reference, heading, ++lookupVersion);
-        return;
-      }
+      if (reference) { showRequestedFile(reference, keep); return; }
       if (!openedGraphical?.held) {
         view.edit.removeAttribute('aria-disabled');
         view.notice.textContent = 'You are viewing the earlier graphical review. The current draft is separate.';

@@ -6293,3 +6293,48 @@ it.each(['source correction', 'refused save'] as const)(
       expect(status.textContent).toContain('Compare the current saved wording');
     }
   });
+
+it('reaches a two-column file saved from the History draft route through its History button', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const view = historyDraftJourney('Campaign');
+  const native = view.call.getMockImplementation()!;
+  let composition: object | undefined, saved: Record<string, unknown> | undefined;
+  view.call.mockImplementation(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    const size = { byteLength: 4192, contentDigest: 'f'.repeat(64) };
+    if (name === 'preview_campaign_cv_layout') return structuredClone({ ...input, paragraphs: view.current.review.draft.paragraphs, ...size });
+    if (name === 'campaign_cv_photo') {
+      return (input.action as { kind: string }).kind === 'open' ? { ...input, result: { outcome: 'ready', generation: null,
+        photo: null, previewPng: null, canUndo: false, ...size } } : { ...input, result: null };
+    }
+    if (name !== 'campaign_graphical_cv_file') return native(name, args);
+    if (input.kind === 'check') return structuredClone(saved);
+    if (input.kind === 'review') {
+      composition = structuredClone(input.composition as object);
+      saved = { composition, operation: { operationId: input.requestId, reviewDigest: 'a'.repeat(64) },
+        paragraphs: view.current.review.draft.paragraphs, photo: 'off', state: 'reviewed', ...size, document: null, origin: null };
+      return structuredClone(saved);
+    }
+    saved = { ...saved!, state: 'saved', origin: { kind: 'generated', review: saved!.operation }, document: {
+      filename: 'CV variant.docx', format: 'docx', interpretation: 'document', fileVersionId: fixtureId(990),
+      parentVersionId: null, duplicateOf: null, ...size } };
+    return structuredClone(saved);
+  });
+  await view.inspectEarlier();
+  await click(button(view.host, openCurrentDraft)); await flush();
+  await click(button(view.host, 'Compare CV layouts'));
+  const comparison = view.host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
+  await click([...comparison.querySelectorAll<HTMLInputElement>('input[type=radio]')]
+    .find(node => node.labels?.[0]?.textContent?.trim() === 'Graphical')!);
+  await click(button(comparison, 'Preview layout')); await flush();
+  await click(button(comparison, 'Review graphical CV')); await flush();
+  await click(button(comparison, 'Save this document')); await flush();
+  expect(comparison.textContent).toContain('Find this version in Document review history.');
+  const history = button(comparison, 'Document review history')!;
+  expect(history.hidden).toBe(false);
+  await click(history); await flush();
+  expect(comparison.isConnected).toBe(false);
+  const detail = view.host.querySelector<HTMLElement>('[data-graphical-review]')!;
+  expect(detail.textContent).toContain(fixtureId(990));
+  expect(detail.closest('[hidden]')).toBeNull();
+});
