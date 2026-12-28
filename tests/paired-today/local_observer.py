@@ -8,12 +8,16 @@ import sys
 
 from comparison_package import PackageFailure, need, run_comparison
 from paired_observer import (
-    HERE, JOURNEY, OBSERVER, ORIGINAL, REVISED, adapt, digest, read_file, replace_one, sources, verify_package,
+    HERE, JOURNEY, LOCAL_OBSERVER as OBSERVER, ORIGINAL as PAIRED_ORIGINAL, REVISED, adapt, digest, read_file, replace_one, sources, verify_package,
 )
 
+ORIGINAL = {
+    **PAIRED_ORIGINAL,
+    "installed_firefox_assets.py": "9e2cfaade96a6f50c168fd222d56d3e19d2b66086fb95e26929ef74a62216382",
+}
 ADDITIONS = {
     "today_journey.py": JOURNEY,
-    "local_desktop.py": "b828233a03fcdbf62880e3141ea43785200fe4789743641a0a9de032503525cc",
+    "local_desktop.py": "3bcb56f1ae90a27e101b6759071b0113596e6ee926c3abd969fa679524c04a12",
     "local_listing.py": "7194578d04876d3c5ca35638166f13a2ff6bd9cf928855b03bb2fe688ab9cc6c",
 }
 RUNNER = "run_installed_inbox.sh"

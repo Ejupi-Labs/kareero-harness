@@ -14,7 +14,7 @@ import types
 
 PRODUCT_REVISION = '9ad59a9a8096bb68375f125e82878dae915fe491'
 PRODUCT_TREE = 'd0bb0b4aaec9c61c6e50145b980a37d948da3a80'
-BRANCH = 'feature/follow-the-original-browser-disclosure-in-the-selected-goal'
+BRANCH = 'verify-the-current-firefox-decision-from-today'
 LOCAL_BRANCH = 'feature/read-the-installed-browser-item-under-its-original-goal'
 REPOSITORY = 'Ejupi-Labs/kareero-harness'
 SHA = re.compile(r'[a-f0-9]{40}')

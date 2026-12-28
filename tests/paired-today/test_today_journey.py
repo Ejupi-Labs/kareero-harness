@@ -106,6 +106,26 @@ class TodayControls(unittest.TestCase):
                                               earlier=False), (empty, manual))
 
 
+    def test_newer_goal_refuses_each_visible_fact_and_both_actions_anywhere(self):
+        rows = [row(journey.OTHER_GOAL, "heading", path=(0, 0)),
+                row("", "details", path=(0, 1)),
+                row(journey.BROWSER_EMPTY, "toggle button", ACTION, path=(0, 1, 0)),
+                row("", "details", path=(0, 2)),
+                row(journey.MANUAL_EMPTY, "toggle button", ACTION, path=(0, 2, 0))]
+        window = Mock()
+        journey.later_goal_empty(window, STAMP)
+        empty = window.wait.call_args_list[0].args[0]
+        self.assertTrue(empty(rows))
+        for value in (journey.TITLE, journey.EMPLOYER, journey.ADDRESS, journey.EXCERPT, journey.ODOO_SOURCE, STAMP,
+                      journey.ASSESS, journey.PREPARE, journey.ASSESS + " for " + journey.TITLE,
+                      journey.PREPARE + " for " + journey.TITLE):
+            with self.subTest(value=value):
+                stray = row(value, "push button" if value.startswith((journey.ASSESS, journey.PREPARE))
+                            else "paragraph", path=(0, 3))
+                self.assertFalse(empty([*rows, stray]))
+                self.assertTrue(empty([*rows, dict(stray, states=set())]))
+        self.assertTrue(empty([*rows, row("Another employer", "paragraph", path=(0, 3))]))
+
     def test_fourth_window_checks_manual_open_then_exact_original_evidence(self):
         local_faults = {
             "local-missing": "today-manual-shelf-guidance-missing",
@@ -123,10 +143,13 @@ class TodayControls(unittest.TestCase):
                       "hidden-container", "editable-container", "owner-swapped", "owner-aliased", "parent-conflict",
                       "extra-summary", "initially-expanded", "manual-missing", "unproved-owner-identity",
                       "missing-state", "contradictory-state", "closed-hidden", "closed-early-body",
-                      "closed-early-listing", "crossed-identities", "manual-replacement",
+                      "closed-early-listing", "closed-assess", "closed-excerpt", "manual-assess", "manual-stamp",
+                      *(prefix + "defunct-" + owner for prefix in ("", "final-")
+                        for owner in ("article", "assess", "prepare")),
+                      "crossed-identities", "manual-replacement",
                       "browser-replaced-during-manual", "manual-no-expansion", "manual-crossed-guidance",
                       "browser-no-expansion", "browser-contradiction", "manual-replaced-during-browser",
-                      "capture", "duplicate-action", "manual-fact", "manual-action",
+                      "capture", "generic-container", "reused-owner", "manual-namesake", "duplicate-action", "manual-fact", "manual-action",
                       *(f"{kind}-{action}" for kind in ("missing", "duplicate", "hidden", "disabled",
                          "wrong-owner", "wrong-name", "duplicate-path", "final-loss",
                          "final-reparent", "final-replace")
@@ -192,6 +215,10 @@ class TodayControls(unittest.TestCase):
                     rows.append(row("Premature saved rows", "section", path=(0, 1, 1)))
                 if fault == "closed-early-listing":
                     rows.append(row(journey.TITLE, "heading", path=(0, 3)))
+                if fault == "closed-assess":
+                    rows.append(row(assess_name, "push button", ACTION, path=(0, 3)))
+                if fault == "closed-excerpt":
+                    rows.append(row(journey.EXCERPT, "paragraph", path=(0, 3)))
                 dispatched = []
                 window = Mock()
                 window.client.return_value = (0, 0, 960, 700)
@@ -255,6 +282,10 @@ class TodayControls(unittest.TestCase):
                             rows.append(row("Premature saved rows", "section", path=(0, 1, 2)))
                         if fault in ("local-browser-body", "local-early-listing"):
                             rows.append(row(journey.TITLE, "heading", path=(0, 3)))
+                        if fault == "manual-assess":
+                            rows.append(row(assess_name, "push button", ACTION, path=(0, 3)))
+                        if fault == "manual-stamp":
+                            rows.append(row("", "paragraph", path=(0, 3), text=STAMP))
                         if fault == "local-early-action":
                             rows.append(row(name, "push button", ACTION, path=(0, 3)))
                     else:
@@ -283,6 +314,20 @@ class TodayControls(unittest.TestCase):
                         action = (0, 2, 2) if fault == "manual-action" else (*article, 1)
                         rows.append(row(name, "push button", set(ACTION), path=action, native_owner=object()))
                         rows.append(row(assess_name, "push button", set(ACTION), path=(*article, 2), native_owner=object()))
+                        if "defunct-" in (fault or ""):
+                            target = {"article": rows[-4], "assess": rows[-1], "prepare": rows[-2]}[fault.split("-")[-1]]
+                            def retire(*args, target=target, **kwargs):
+                                target["states"] = target["states"] | {"DEFUNCT"}
+                            if fault.startswith("final-"):
+                                window.observe.side_effect = retire
+                            else:
+                                retire()
+                        if fault == "generic-container":
+                            rows[-4]["role"] = "section"
+                        if fault == "reused-owner":
+                            rows[-1]["native_owner"] = rows[-2]["native_owner"]
+                        if fault == "manual-namesake":
+                            rows[-3]["path"] = (0, 2, 5)
                         caption = name.split(", from your browser, ", 1)[1]
                         caption_fields = {} if fault == "caption-unindexed" else {"path": (*article, 11)}
                         rows.append(row(caption + (" extra" if fault == "caption-wrong" else ""),
@@ -344,6 +389,8 @@ class TodayControls(unittest.TestCase):
                 expected = (2, None)
                 options = {"local_diagnostics": True} if ((fault or "").startswith(("local-", "caption-"))
                     or any((fault or "").endswith("-" + action) for action in ("assess", "prepare"))) else {}
+                if "defunct-" in (fault or "") or fault in ("closed-assess", "manual-assess"):
+                    options = {}
                 if fault in (None, "wrapped", "expandable", "mixed-closed-states",
                              "container-flags", "container-and-summary", "container-expansion", "local-nested", "local-positive"):
                     journey.reopen_original_listing(window, STAMP, **options)
@@ -368,6 +415,10 @@ class TodayControls(unittest.TestCase):
                         "closed-hidden": (0, "today-saved-shelves-browser-summary"),
                         "closed-early-body": (0, "today-saved-shelves-early-content"),
                         "closed-early-listing": (0, "today-saved-shelves-early-content"),
+                        "closed-assess": (0, "today-saved-shelves-early-content"),
+                        "closed-excerpt": (0, "today-saved-shelves-early-content"),
+                        "manual-assess": (1, "today-manual-shelf-guidance"),
+                        "manual-stamp": (1, "today-manual-shelf-guidance"),
                         "crossed-identities": (0, "today-saved-shelves-owner"),
                         "manual-replacement": (1, "today-manual-shelf-owner"),
                         "browser-replaced-during-manual": (1, "today-manual-shelf-owner"),
@@ -506,6 +557,7 @@ class FourVisitControls(unittest.TestCase):
         self.assertEqual(helpers["waiting_item"].call_args_list[1].args, (windows[2], STAMP))
         helpers["return_to_inbox"].assert_called_once_with(windows[1])
         helpers["confirm_earlier_goal"].assert_called_once_with(windows[2])
+        helpers["later_goal_empty"].assert_called_once_with(windows[3], STAMP)
         helpers["reopen_original_listing"].assert_called_once_with(windows[3], STAMP)
         firefox.send_once.assert_called_once_with()
         firefox.retire.assert_called_once_with()

@@ -48,11 +48,11 @@ class PackageComparison(unittest.TestCase):
         self.comparison_revision, self.comparison_tree = repository(self.comparison)
         self.output.mkdir()
         self.event = root / 'event.json'
-        self.event.write_text(json.dumps({'ref': 'feature/follow-the-original-browser-disclosure-in-the-selected-goal'}), encoding='utf-8')
+        self.event.write_text(json.dumps({'ref': 'verify-the-current-firefox-decision-from-today'}), encoding='utf-8')
         self.env = {
             'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_EVENT_PATH': str(self.event),
             'GITHUB_SHA': self.comparison_revision, 'GITHUB_REPOSITORY': 'Ejupi-Labs/kareero-harness',
-            'GITHUB_REF': 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal', 'GITHUB_RUN_ATTEMPT': '1',
+            'GITHUB_REF': 'refs/heads/verify-the-current-firefox-decision-from-today', 'GITHUB_RUN_ATTEMPT': '1',
         }
         self.enterContext(patch.dict(os.environ, self.env))
         self.enterContext(patch.object(package, 'PRODUCT_REVISION', self.product_revision))

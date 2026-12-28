@@ -117,7 +117,7 @@ class ComparisonControls(unittest.TestCase):
                 return check.checked_result({**receipt, **changes}, pins, status, firefox_assets=browser)
 
             self.assertEqual(verify(), receipt)
-            self.assertEqual(receipt["schema"], "paired-today-installed-v2")
+            self.assertEqual(receipt["schema"], "paired-today-transfer-v3")
             self.assertEqual(receipt["cleanupOwners"], [])
             self.assertIsNone(verify(schema="paired-today-installed-v1"))
             self.assertIsNone(verify(cleanupIncomplete=True, cleanupOwners=["desktop"]))

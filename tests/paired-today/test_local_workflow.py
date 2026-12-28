@@ -37,7 +37,7 @@ class LocalComparison(unittest.TestCase):
         job, browser = visit.split("  paired-today:\n")
         self.assertEqual(other.count("github.ref != 'refs/heads/" + package.LOCAL_BRANCH + "'"), 3)
         self.assertNotIn(package.LOCAL_BRANCH, browser)
-        for value in (package.LOCAL_BRANCH, package.PRODUCT_REVISION, paired.OBSERVER[0],
+        for value in (package.LOCAL_BRANCH, package.PRODUCT_REVISION, paired.LOCAL_OBSERVER[0],
                       "github.event_name == 'workflow_dispatch'", "github.run_attempt == 1",
                       "local_observer.py admit", "test_local_workflow", "test_local_desktop", "test_local_listing"):
             self.assertIn(value, job)

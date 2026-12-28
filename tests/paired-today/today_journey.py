@@ -188,7 +188,7 @@ def evidence_binding(rows, browser, manual, stamp, *, both_actions=False):
     articles = [row for row in rows if "VISIBLE" in row["states"]
                 and (row["role"] == "article" or row.get("article") is True)
                 and (indexed_path(row) or ())[:len(browser_path)] == browser_path]
-    if len(articles) != 1:
+    if len(articles) != 1 or "DEFUNCT" in articles[0]["states"]:
         return None
     article_path = indexed_path(articles[0])
     summary_path = indexed_path(browser)
@@ -230,7 +230,8 @@ def evidence_binding(rows, browser, manual, stamp, *, both_actions=False):
         return None
     assess, prepare = assess[0], prepare[0]
     if (not odoo_saved_action().fullmatch(prepare["name"])
-            or any(control["role"] not in BUTTONS or not {"VISIBLE", "ENABLED", "SENSITIVE"} <= control["states"]
+            or any(control["role"] not in BUTTONS or "DEFUNCT" in control["states"]
+                   or not {"VISIBLE", "ENABLED", "SENSITIVE"} <= control["states"]
                    for control in (assess, prepare))):
         return None
     # The unchanged Firefox reader checks the captured timestamp independently.
@@ -245,7 +246,14 @@ def evidence_binding(rows, browser, manual, stamp, *, both_actions=False):
     return article, tuple((indexed_path(control), control["native_owner"], control["role"], control["name"])
                           for control in (assess, prepare))
 
-def later_goal_empty(window):
+
+def early_listing(rows, stamp):
+    facts = {TITLE, EMPLOYER, ADDRESS, EXCERPT, ODOO_SOURCE, stamp}
+    return bool(facts.intersection(visible_values(rows)) or any(
+        browser_action_rows(rows, label, visible_only=True) for label in (ASSESS, PREPARE)))
+
+
+def later_goal_empty(window, stamp):
     reason = "goal-other-empty"
     later = re.compile(re.escape("Open goal, " + OTHER_GOAL + ", ")
                        + r"(?:Most recent goal|Last confirmed in this session)")
@@ -254,7 +262,7 @@ def later_goal_empty(window):
     def empty(rows):
         pair = goal_shelves(rows, earlier=False)
         return (pair and owning_paths(rows, *pair)
-                and not scoped_actions(rows) and not visible(rows, TITLE, "heading"))
+                and not early_listing(rows, stamp))
 
     window.wait(empty, "today-saved-shelves")
     window.click("Back to Today", reason)
@@ -352,14 +360,9 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
             state = disclosure_state(rows, summary)
             if state != "closed":
                 return f"today-saved-shelves-{name}-{state}"
-        if early_listing(rows) or exposed_body(rows, browser) or exposed_body(rows, manual):
+        if early_listing(rows, stamp) or exposed_body(rows, browser) or exposed_body(rows, manual):
             return "today-saved-shelves-early-content"
         return None
-
-    def early_listing(rows):
-        return bool(scoped_actions(rows) or visible(rows, TITLE, "heading")
-                    or local_diagnostics and any(browser_action_rows(rows, label, visible_only=True)
-                                                 for label in (ASSESS, PREPARE)))
 
     original_rows = wait_for_check(window, initial_check, "today-saved-shelves")
     original_browser, original_manual = goal_shelves(original_rows, earlier=True)
@@ -388,7 +391,7 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
         issue = manual_guidance_issue(rows, manual)
         if issue is None and exposed_body(rows, browser):
             issue = "today-manual-shelf-browser-exposed"
-        if issue is None and early_listing(rows):
+        if issue is None and early_listing(rows, stamp):
             issue = "today-manual-shelf-browser-early"
         if issue is not None and not local_diagnostics:
             return "today-manual-shelf-guidance"
@@ -402,7 +405,7 @@ def reopen_original_listing(window, stamp, *, local_diagnostics=False):
     press(window, ODOO_GROUP, DISCLOSURES, "today-browser-shelf", before_browser)
 
     def linked_binding(rows, browser, manual):
-        return evidence_binding(rows, browser, manual, stamp, both_actions=local_diagnostics)
+        return evidence_binding(rows, browser, manual, stamp, both_actions=True)
 
     def linked_check(rows):
         pair = same_shelves(rows)
@@ -500,7 +503,7 @@ def prove_firefox(desktop, stage, firefox, home, workspace, receipt):
                 steps.append("only-owner-changed")
 
                 with visit(desktop, receipt, "fourth") as window:
-                    later_goal_empty(window)
+                    later_goal_empty(window, stamp)
                     steps.append("newer-goal-empty")
                     earlier_goal(window)
                     reopen_original_listing(window, stamp)
@@ -509,8 +512,150 @@ def prove_firefox(desktop, stage, firefox, home, workspace, receipt):
                         "window-identity")
                 verify_closed(workspace, goals, stamp, linked=True, expected=original)
                 steps.append("original-records-unchanged")
-                browser.close()
+                try:
+                    browser.close()
+                finally:
+                    receipt["sharedNotice"] = browser.shared_notice
                 require(browser.observations == list(FIREFOX_STEPS), "firefox-close")
                 steps.append(FIREFOX_STEPS[-1])
         steps.append("fixture-retired")
     steps.append("pairing-removed")
+
+
+def shared_notice_detail(rows, unknown, viewport):
+    """Describe only the disputed branches from the already rejected native snapshot."""
+    from installed_firefox_popup import VISIBLE, descends, permission_interactive, quit_contains
+
+    details = set()
+    for notice in unknown:
+        branch = [row for row in rows if row is notice or descends(row, notice)]
+        if (not branch or any(row.get("permission_marks_complete") is not True
+                              or row.get("permission_attributes") not in ("complete-marked", "complete-unmarked")
+                              for row in branch)):
+            return "ambiguous"
+        # For this particular refusal, complete geometry means that the
+        # presentation checker found conflicting words, controls or bounds.
+        if all(row.get("rect") is not None and quit_contains(row, {"rect": viewport}) for row in branch):
+            return "ambiguous"
+        marks = set().union(*(row.get("permission_marks", ()) for row in branch))
+        actions = marks & {"button-host", "allow", "deny", "inner-button"}
+        text = marks & {"caption", "description", "list-item"}
+        if not marks or marks != actions | text or any(
+                {"allow", "deny"} <= set(row.get("permission_marks", ())) for row in branch):
+            return "ambiguous"
+        kind = "mixed" if actions and text else "actions" if actions else "text"
+        if any(permission_interactive(row) or "ACTIVE" in row["states"] for row in branch):
+            state = "interactive"
+        elif any(VISIBLE <= row["states"] for row in branch):
+            state = "visible"
+        else:
+            state = "inactive"
+        details.add(kind + "-" + state)
+    return next(iter(details)) if len(details) == 1 else "ambiguous"
+
+
+REVIEW_STEPS = (
+    "first-window", "two-goals-created", "first-window-closed", "fresh-goals-verified",
+    "native-pairing-verified", "fixture-ready", *FIREFOX_STEPS[:5],
+    "review-dismissed-without-request", "firefox-closed", "fixture-retired",
+    "pairing-removed", "inbox-still-empty",
+)
+REVIEW_EXIT = "firefox-review-exit"
+
+
+class ReviewOnly(FirefoxSession):
+    """Leave a verified review without asking for permission or activating delivery."""
+
+    def unchanged_authority(self):
+        require(not self.permission_request_started and not self.permission_click_started
+                and not self.permission_click_completed and self.permission_prior is None
+                and self.permission_return is None and not self.send_started
+                and not self.handoff_started and not self.handoff_complete, REVIEW_EXIT)
+
+    def mark(self, step):
+        if step == "firefox-closed":
+            self.unchanged_authority()
+            require(self.closed and self.observations == list(REVIEW_STEPS[6:-4]), REVIEW_EXIT)
+            self.observations.append(step)
+            return
+        require(step in FIREFOX_STEPS[:5], REVIEW_EXIT)
+        super().mark(step)
+
+    def check_departure(self, surface, original):
+        from installed_firefox_popup import (
+            before_native_permission, native, native_identity, permission_context, popup,
+            disputed_permission_window, native_permission_fragments,
+        )
+        self.unchanged_authority()
+        rows, frame, tree = surface
+        require(self.fixture_selected(rows) and popup(rows)[0] is None
+                and tree.selected == self.preopen_tree.selected, REVIEW_EXIT)
+        context = permission_context(rows, self.process.pid)
+        state, _ = self.current_permission(rows)
+        baseline = before_native_permission(rows, state)
+        require(context == self.permission_context and (context, baseline) == self.preopen_notification,
+                REVIEW_EXIT)
+        chrome = native(rows)
+        require(not disputed_permission_window(chrome, context)
+                and not any(native_permission_fragments(chrome)), REVIEW_EXIT)
+        require(all(native_identity(row)[1:] != original[1:] for row in rows), REVIEW_EXIT)
+        known = {identity for _, identity, visible in self.preopen_tree.nodes if visible}
+        panels = {"panel", "internal frame", "menu", "popup menu", "dialog", "file chooser",
+                  "alert", "document web", "notification"}
+        require(all(identity in known for _, identity, visible in tree.nodes
+                    if visible and identity[2] in panels), REVIEW_EXIT)
+        require(not any(row["role"] in {"dialog", "file chooser", "popup menu", "alert"}
+                        and row["states"] & {"ACTIVE", "FOCUSED", "SHOWING"} for row in chrome), REVIEW_EXIT)
+
+    def leave_review(self, stamp):
+        self.unchanged_authority()
+        require(self.observations == list(FIREFOX_STEPS[:5]) and not self.close_started
+                and not self.closed, REVIEW_EXIT)
+        original = self.permission_snapshot(requesting=True)
+        focused = self.focus_review_choice(original, stamp)
+        self.unchanged_authority()
+        # The same two complete observations that precede an ordinary permission
+        # request have established focus. Escape is the only input at this point.
+        self.close_started = True
+        self.close_key("Escape")
+        self.check_departure(self.closing_surface(verify_tabs=True), focused.popup[0])
+        self.check_departure(self.closing_surface(bind_tabs=True), focused.popup[0])
+        self.observations.append("review-dismissed-without-request")
+        self.quit_verified_window()
+
+    def review_only(self):
+        self.navigate_fixture()
+        self.capture_empty_notification_baseline()
+        self.open_popup()
+        self.wait(self.unread, "firefox-unread")
+        self.mark("firefox-unread-preview")
+        stamp = self.read()
+        self.mark("firefox-listing-reviewed")
+        self.leave_review(stamp)
+        self.unchanged_authority()
+
+
+def prove_review(desktop, stage, firefox, home, workspace, receipt):
+    steps = receipt["observations"]
+    with visit(desktop, receipt, "first") as window:
+        create_goal(window, GOAL)
+        create_goal(window, OTHER_GOAL)
+        steps.append("two-goals-created")
+    goals, _ = verify_closed(workspace)
+    steps.append("fresh-goals-verified")
+    with preserve_failure(paired(home, workspace, receipt["package"]["receiverSha256"]), receipt, "pairing"):
+        steps.append("native-pairing-verified")
+        with preserve_failure(fixture(stage), receipt, "fixture"):
+            steps.append("fixture-ready")
+            browser = ReviewOnly(firefox, stage / XPI)
+            with preserve_failure(retire_browser(browser), receipt, "browser"):
+                try:
+                    browser.start()
+                    browser.review_only()
+                    require(browser.closed and browser.observations == list(REVIEW_STEPS[6:-3]), REVIEW_EXIT)
+                finally:
+                    steps.extend(browser.observations)
+        steps.append("fixture-retired")
+    steps.append("pairing-removed")
+    verify_closed(workspace, goals)
+    steps.append("inbox-still-empty")

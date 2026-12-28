@@ -157,8 +157,8 @@ class ReceiverVisit(unittest.TestCase):
                          [call(windows[1], delivery.stamp), call(windows[2], delivery.stamp)])
         windows[1].click.assert_called_once_with("Review later", "inbox-defer")
         controls["confirm_earlier_goal"].assert_called_once_with(windows[2])
-        for name in ("later_goal_empty", "earlier_goal"):
-            controls[name].assert_called_once_with(windows[3])
+        controls["later_goal_empty"].assert_called_once_with(windows[3], delivery.stamp)
+        controls["earlier_goal"].assert_called_once_with(windows[3])
         controls["reopen_original_listing"].assert_called_once_with(windows[3], delivery.stamp, local_diagnostics=True)
         for window in windows:
             window.close.assert_called_once_with()

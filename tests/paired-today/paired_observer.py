@@ -12,8 +12,9 @@ from comparison_package import (
     PackageFailure, archive_identity, checkout, need, regular,
 )
 
-OBSERVER = ("5e75e3ba2c198e1c26a0739071e7cb7dc5e576d5", "39c691e244fa564af1d733cf07cd4ca5ca2abb75")
-EXTENSION = ("3a90005fd529d98b50c2393578e433a98d48f3c0", "d88dfec97349ec5abab6c08f9e3d3d49d032888c")
+LOCAL_OBSERVER = ("5e75e3ba2c198e1c26a0739071e7cb7dc5e576d5", "39c691e244fa564af1d733cf07cd4ca5ca2abb75")
+OBSERVER = ("a811140ecf0c0f863f1bde70146cb324a4c82b8c", "e57a4b1b757eb59679a1403cd837152796134f72")
+EXTENSION = ("3ccdd54e631a89442c4601f999b59ea28ff693dc", "6ab963d9530c9f3ca3464a1cf261f7f8958109c4")
 WORKFLOW = ".github/workflows/linux-desktop.yml"
 HERE = Path(__file__).resolve().parent
 ORIGINAL = {
@@ -27,43 +28,56 @@ ORIGINAL = {
     "installed_inbox_receipts.py": "75c7642a5bc18b7bee49ac205145af5b1bd9b9b30346612a249e3bf79e244490",
     "linux_package_smoke.py": "241ac7185bb7e5f61d07774e8cde2922b082b22a0d70d948c927c7b46a876724",
     "linux_installed.py": "4bea7cae3eaeef1762f958408b51a3691084d3435b3d600fa62040840930d504",
-    "installed_firefox_assets.py": "9e2cfaade96a6f50c168fd222d56d3e19d2b66086fb95e26929ef74a62216382",
+    "installed_firefox_assets.py": "2d8d9938fb93f0e3d37030e57dddeab73fd22eabc3d93a92a142a494d40b99c4",
     "installed_firefox_listing.py": "48ca6a76269bf81075121fb8420e7718a2b5d3a8246f26050f5b470118d8d9a5",
     "installed_firefox_popup.py": "f7e13e89c76acefa233bbced50d07ce53854c1f1dca061c1a1f7bf9c3b5ff0d7",
     "installed_firefox_visit.py": "03c4f0c69757b0d05f0f9fcdfad99f10203721ba10cd9709cdc2fd7c596218d9",
     "run_installed_inbox.sh": "5ed8c179c5664a341f3bedcef8bc3c494eae0b90b44834f5b2e7d3163c4f4bfa"
 }
 REVISED = {
-    "installed_firefox_assets.py": "135cc6687ddb3929e645c416b45ece0d6455b478314719771de9924fbd9b3b54",
-    "installed_inbox_check.py": "5b989b2b3ae8aa2e7264b2243288a96e1963cf30369511feaf9c08101d603549",
+    "installed_firefox_popup.py": "39b61366c8a1a737b8faff39a3e8ba79161c6cf0e0a6cd6cc9b6bc8a20510663",
+    "installed_inbox_check.py": "ca0391e19db6fb22a01306bcaad424a4dd58e75096d562f0c5040fc2a18d26a8",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
-    "run_installed_inbox.sh": "9635cc40ac3088fb3345591167b04aac1bc78c79b038b0c95e7d5142e41c6388"
+    "run_installed_inbox.sh": "6a6abe1a81feade9a0f8a15438d89621354cd7d271db81b766fa4444b0c4c9c7"
 }
-JOURNEY = "af5abded055667ec9b7f1be6b0e67df83c18157e06d2a8ffd57d9bac3c059373"
+JOURNEY = "c3ccab3a6ef4b759876dff93da523d88fbb4ec5490452fd5a6040a97840b99de"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY}
 
 # These are the only edits to the private copy of the frozen test sources.
 # Keep the original browser session, physical input and cold record checks intact.
 CHANGES = {
-    "installed_firefox_assets.py": (
-        (r'''    'extensionRevision': '404e88f8a337a01f96660f40023ce29679185070',
-    'extensionTree': '88d3969e03661c763cf335928b0911155a9c3929',
-    'xpiContentsSha256': 'a83550dc86693e53a7a22772fe67b593ac292a5a4bfca26e3be74c8f35c3c961',
-    'xpiSourceSha256': 'd76d4df468af0afec6208210eeac2cacedca3abef9c023341f46b3a01e962dcb',
-    'fixtureSha256': '994ba8925cbd3b64d8c1a32304b0c4acdea0319e3744a395edd473ee933cffff',
-    'fixtureListingSha256': '68875238e1f549e3bd0a0e79288e827b352980e3941c384170c74c17f589beef',
-''',
-         r'''    'extensionRevision': '3a90005fd529d98b50c2393578e433a98d48f3c0',
-    'extensionTree': 'd88dfec97349ec5abab6c08f9e3d3d49d032888c',
-    'xpiContentsSha256': 'd8f22719bd814665b18e1182f10463319943290e4b76fdd53d8a8caf864079c9',
-    'xpiSourceSha256': '378f0d7670dea1f36ce0ac1879690d513b96fdff08bf3e5bf976e1224326766e',
-    'fixtureSha256': '994ba8925cbd3b64d8c1a32304b0c4acdea0319e3744a395edd473ee933cffff',
-    'fixtureListingSha256': '16240946204e624f1ddc7eed2aaa6ef9be1f7bad0580e5caaf0e0520f89f3fd4',
-'''),
+    "installed_firefox_popup.py": (
+        ('        self.send_started = False', '''        self.shared_notice = None
+        self.send_started = False'''),
+        ('                    raise CheckFailure(firefox_late_quit_notice_refusal(detail))',
+         '''                    if detail is LateQuitNoticeEvidence.SHARED_MARKUP:
+                        from today_journey import shared_notice_detail
+                        self.shared_notice = "ambiguous"
+                        try:
+                            self.shared_notice = shared_notice_detail(chrome, unknown, viewport)
+                        except (KeyError, TypeError, ValueError, AttributeError):
+                            self.shared_notice = "ambiguous"
+                    raise CheckFailure(firefox_late_quit_notice_refusal(detail))'''),
+        ('    def grant_native_offer(self, original, stamp):\n        reason = "firefox-permission-prompt"',
+         '    def focus_review_choice(self, original, stamp):'),
+        ('        self.permission_request_started = True', '''        return final
+
+    def grant_native_offer(self, original, stamp):
+        reason = "firefox-permission-prompt"
+        self.focus_review_choice(original, stamp)
+        self.permission_request_started = True'''),
+        ('        self.request_close(deadline)', '''        self.quit_verified_window(deadline)
+
+    def quit_verified_window(self, deadline=None):
+        require(self.close_started and not self.closed, CLOSE_BROWSER)
+        if deadline is None:
+            deadline = time.monotonic() + 20
+        self.request_close(deadline)'''),
     ),
     "installed_inbox_check.py": (
         ("FIREFOX_SCHEMA = 'installed-firefox-listing-v3'",
-         r'''FIREFOX_SCHEMA = 'paired-today-installed-v2'
+         r'''REVIEW_ONLY = False
+FIREFOX_SCHEMA = 'paired-today-review-v1' if REVIEW_ONLY else 'paired-today-transfer-v3'
 TODAY_FAILURE_AT = {
     'today-inbox': {'firefox-receipt-dismissed', 'third-window', 'fourth-window'},
     'today-inbox-return': {'waiting-item-reviewed'},
@@ -94,11 +108,31 @@ TODAY_FAILURE_AT = {
 ''',
          ""),
         ("FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {",
-         "FIREFOX_FAILURES.update(FAILURES | set(TODAY_FAILURE_AT) | {"),
+         r'''if REVIEW_ONLY:
+    FIREFOX_VISIT = (*FIREFOX_VISIT[:10], *FIREFOX_STEPS[:5], 'review-dismissed-without-request',
+                     'firefox-closed', 'fixture-retired', 'pairing-removed', 'inbox-still-empty', 'scope-retired')
+    FIREFOX_FAILURES.add('firefox-review-exit')
+FIREFOX_FAILURES.update(FAILURES | set(TODAY_FAILURE_AT) | {'''),
+        ("and steps[-1:] != ['original-records-unchanged']",
+         "and steps[-1:] not in ([['firefox-listing-reviewed'], ['review-dismissed-without-request']] if REVIEW_ONLY else [['original-records-unchanged']])"),
         ("        result.update(browser=dict(firefox_assets), permissionReturn=None)",
-         "        result.update(browser=dict(firefox_assets), permissionReturn=None, cleanupIncomplete=False, cleanupOwners=[])"),
+         "        result.update(browser=dict(firefox_assets), permissionReturn=None, sharedNotice=None, cleanupIncomplete=False, cleanupOwners=[])"),
         ("        track = data['permissionReturn']",
-         r'''        owners = data['cleanupOwners']
+         r'''        shared = firefox_late_quit_notice_refusal(LateQuitNoticeEvidence.SHARED_MARKUP)
+        detail = data['sharedNotice']
+        if REVIEW_ONLY and isinstance(data['reason'], str) and data['reason'] in TODAY_FAILURE_AT:
+            return None
+        if data['reason'] == shared:
+            allowed_details = [kind + '-' + state for kind in ('mixed', 'text', 'actions')
+                               for state in ('interactive', 'visible', 'inactive')]
+            if REVIEW_ONLY or detail not in ['ambiguous', *allowed_details]:
+                return None
+        elif detail is not None:
+            return None
+        if data['reason'] == 'firefox-review-exit' and (not REVIEW_ONLY or steps[-1:] not in (
+                ['firefox-listing-reviewed'], ['review-dismissed-without-request'], ['firefox-closed'])):
+            return None
+        owners = data['cleanupOwners']
         if (type(owners) is not list or not all(type(owner) is str for owner in owners)
                 or len(set(owners)) != len(owners) or bool(owners) != data['cleanupIncomplete']):
             return None
@@ -119,6 +153,8 @@ TODAY_FAILURE_AT = {
         track = data['permissionReturn']'''),
         ("        from installed_firefox_visit import prove_firefox",
          r'''        from today_journey import prove_firefox, STEPS, EXTRA_FAILURES
+        if REVIEW_ONLY:
+            from today_journey import prove_review as prove_firefox, REVIEW_STEPS as STEPS
         require(FIREFOX_VISIT[4:-1] == STEPS and set(TODAY_FAILURE_AT) == EXTRA_FAILURES)'''),
         (r'''        with Desktop(launcher, pins['desktopSha256']) as desktop:
             prove_firefox(desktop, stage, args.firefox, home, workspace, receipt)
@@ -310,13 +346,14 @@ def describe(node):'''),
     test "$(git -C "$driver" rev-parse 'HEAD^{tree}')" = "$tree"
     harness_status=$(git -C "$driver" status --porcelain --untracked-files=all)
     test -z "$harness_status"''',
-         r'''    test "${GITHUB_REF:-}" = refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal
+         r'''    test "${GITHUB_REF:-}" = refs/heads/verify-the-current-firefox-decision-from-today
     test "${GITHUB_RUN_ATTEMPT:-}" = 1
     test "${GITHUB_WORKFLOW_SHA:-}" = "${GITHUB_SHA:?}"
+    [[ "$driver" == "$6/driver" || "$driver" == "$6/review" ]] || exit 2
     test "$revision" = 9ad59a9a8096bb68375f125e82878dae915fe491
     test "$tree" = d0bb0b4aaec9c61c6e50145b980a37d948da3a80
     python3 -EB "${GITHUB_WORKSPACE:?}/comparison/tests/paired-today/paired_observer.py" \
-        verify-stage "$6" "$driver" "$archive" "$package_receipt" > /dev/null'''),
+        verify-stage "$6" "$6/driver" "$archive" "$package_receipt" > /dev/null'''),
         ("installed_firefox_popup.py installed_firefox_visit.py)",
          "installed_firefox_popup.py installed_firefox_visit.py today_journey.py)"),
     ),
@@ -351,26 +388,38 @@ def adapt(name, raw):
     return raw
 
 
-def verify_stage(stage):
+REVIEW_CHECK = "9c456cbee466eee97204f7af75f2dca596a6e6107cd79bb556a0bfdcfcce91b7"
+
+
+def stage_pins(review):
+    return {**EXPECTED, "installed_inbox_check.py": REVIEW_CHECK} if review else EXPECTED
+
+
+def verify_stage(stage, *, review=False):
+    pins = stage_pins(review)
     need(stage.is_dir() and stage.resolve() == stage
-         and {file.name for file in stage.iterdir()} == set(EXPECTED), "stage-files")
-    for name, pin in EXPECTED.items():
+         and {file.name for file in stage.iterdir()} == set(pins), "stage-files")
+    for name, pin in pins.items():
         need(digest(read_file(stage / name)) == pin, "stage-member")
 
 
-def stage_sources(source, stage):
+def stage_sources(source, stage, *, review=False):
     need(source.is_dir() and stage.parent.resolve(strict=True) == stage.parent
          and not os.path.lexists(stage), "staging")
     members = {name: adapt(name, read_file(source / name)) for name in ORIGINAL}
     members["today_journey.py"] = read_file(HERE / "today_journey.py")
     need(digest(members["today_journey.py"]) == JOURNEY, "journey")
+    if review:
+        name = "installed_inbox_check.py"
+        members[name] = replace_one(members[name], b"REVIEW_ONLY = False", b"REVIEW_ONLY = True")
+        need(digest(members[name]) == REVIEW_CHECK, "review-receipt")
     stage.mkdir(mode=0o700)
     for name, raw in members.items():
         file = stage / name
         with file.open("xb") as target:
             target.write(raw)
         file.chmod(0o400)
-    verify_stage(stage)
+    verify_stage(stage, review=review)
 
 
 def admit_event(env, event, *, local=False):
@@ -378,7 +427,7 @@ def admit_event(env, event, *, local=False):
     branch = LOCAL_BRANCH if local else BRANCH
     revision = env.get("GITHUB_SHA", "")
     ref = "refs/heads/" + branch
-    need(SHA.fullmatch(revision) and revision not in (PRODUCT_REVISION, OBSERVER[0], EXTENSION[0])
+    need(SHA.fullmatch(revision) and revision not in (PRODUCT_REVISION, OBSERVER[0], LOCAL_OBSERVER[0], EXTENSION[0])
          and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
          and env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_REF") == ref
          and env.get("GITHUB_WORKFLOW_REF") == REPOSITORY + "/" + WORKFLOW + "@" + ref
@@ -402,7 +451,7 @@ def sources(*, local=False):
          and comparison == Path.cwd(), "comparison-checkout")
     identity = checkout(comparison)
     need(identity[0] == revision and checkout(root / "product") == (PRODUCT_REVISION, PRODUCT_TREE)
-         and checkout(root / "observer") == OBSERVER, "source-identity")
+         and checkout(root / "observer") == (LOCAL_OBSERVER if local else OBSERVER), "source-identity")
     return identity
 
 
@@ -459,12 +508,14 @@ def qualify(action, arguments):
     if action == "stage":
         source = Path(os.environ["GITHUB_WORKSPACE"]) / "observer" / "tests" / "desktop-distribution"
         stage_sources(source, stage)
+        stage_sources(source, output / "review", review=True)
     verify_stage(stage)
+    verify_stage(output / "review", review=True)
     need(sources() == identity, "final-checkouts")
     return {**proof, "schema": "paired-today-sources-v1", "observerRevision": OBSERVER[0],
             "observerTree": OBSERVER[1], "extensionRevision": EXTENSION[0], "extensionTree": EXTENSION[1],
             "run": os.environ["GITHUB_RUN_ID"], "xpiSha256": xpi,
-            "stagedSha256": digest(json.dumps(EXPECTED, sort_keys=True, separators=(",", ":")).encode())}
+            "reviewCheckSha256": REVIEW_CHECK, "stagedSha256": digest(json.dumps(EXPECTED, sort_keys=True, separators=(",", ":")).encode())}
 
 
 def main():

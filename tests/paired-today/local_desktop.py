@@ -339,7 +339,7 @@ def prove_return(desktop, home, workspace, receipt, journey):
         steps.append("only-owner-changed")
         protected = protected_application_state(workspace)
         with journey.visit(desktop, receipt, "fourth") as window:
-            journey.later_goal_empty(window)
+            journey.later_goal_empty(window, delivery.stamp)
             steps.append("newer-goal-empty")
             journey.earlier_goal(window)
             journey.reopen_original_listing(window, delivery.stamp, local_diagnostics=True)

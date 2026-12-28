@@ -18,8 +18,8 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$output/package" "$output/anonymous-home"
-extension_revision=3a90005fd529d98b50c2393578e433a98d48f3c0
-extension_tree=d88dfec97349ec5abab6c08f9e3d3d49d032888c
+extension_revision=3ccdd54e631a89442c4601f999b59ea28ff693dc
+extension_tree=6ab963d9530c9f3ca3464a1cf261f7f8958109c4
 anonymous_git() {
     env -i HOME="$output/anonymous-home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
@@ -55,8 +55,10 @@ product_revision=9ad59a9a8096bb68375f125e82878dae915fe491
 product_tree=d0bb0b4aaec9c61c6e50145b980a37d948da3a80
 proof=("$output" "$driver" "${archives[0]}" "$receipt")
 python3 -EB tests/paired-today/paired_observer.py stage "${proof[@]}"
-status=0
-bash "$driver/run_installed_inbox.sh" "${archives[0]}" "$receipt" \
-    "$product_revision" "$product_tree" firefox "$output" || status=$?
-python3 -EB tests/paired-today/paired_observer.py verify-stage "${proof[@]}"
-exit "$status"
+for visit in review driver; do
+    status=0
+    bash "$output/$visit/run_installed_inbox.sh" "${archives[0]}" "$receipt" \
+        "$product_revision" "$product_tree" firefox "$output" || status=$?
+    python3 -EB tests/paired-today/paired_observer.py verify-stage "${proof[@]}"
+    if [[ $status != 0 ]]; then exit "$status"; fi
+done

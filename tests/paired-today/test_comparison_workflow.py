@@ -23,6 +23,7 @@ class ComparisonWorkflow(unittest.TestCase):
                          "ref: " + PRODUCT_REVISION, "ref: " + OBSERVER[0],
                          "path: comparison", "path: product", "path: observer", "paired_observer.py admit"):
             self.assertIn(required, job)
+        self.assertIn("test_firefox_decision", job)
         self.assertEqual(job.count("persist-credentials: false"), 3)
         self.assertEqual(job.count("run_comparison.sh"), 1)
         self.assertNotIn("upload-artifact", job)
@@ -45,6 +46,9 @@ class ComparisonWorkflow(unittest.TestCase):
                          "trap cleanup EXIT", "paired_observer.py verify-stage"):
             self.assertIn(expected, script)
         self.assertEqual(script.count("run_installed_inbox.sh"), 1)
+        self.assertEqual(script.count("for visit in review driver; do"), 1)
+        self.assertIn('bash "$output/$visit/run_installed_inbox.sh"', script)
+        self.assertIn('if [[ $status != 0 ]]; then exit "$status"; fi', script)
         self.assertEqual(script.count("comparison_package.py"), 1)
         self.assertLess(script.index("paired_observer.py admit"), script.index("comparison_package.py"))
         self.assertLess(script.index("comparison_package.py"), script.index("paired_observer.py stage"))

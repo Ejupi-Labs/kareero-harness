@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux-desktop:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/verify-the-current-firefox-decision-from-today' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
@@ -111,7 +111,7 @@ jobs:
           PY
 
   current-linux-release:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/verify-the-current-firefox-decision-from-today' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 release build
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -157,7 +157,7 @@ jobs:
           PY
 
   current-linux-package:
-    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref != 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.ref != 'refs/heads/verify-the-current-firefox-decision-from-today' && github.ref != 'refs/heads/feature/read-the-installed-browser-item-under-its-original-goal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Current candidate Linux x86-64 package verification
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -252,7 +252,7 @@ jobs:
         run: bash tests/paired-today/run_local_listing.sh
 
   paired-today:
-    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/follow-the-original-browser-disclosure-in-the-selected-goal' && github.run_attempt == 1
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/verify-the-current-firefox-decision-from-today' && github.run_attempt == 1
     name: Installed Today and paired Firefox listing
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -278,7 +278,7 @@ jobs:
       - name: Check out the original installed observer
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 5e75e3ba2c198e1c26a0739071e7cb7dc5e576d5
+          ref: a811140ecf0c0f863f1bde70146cb324a4c82b8c
           path: observer
           persist-credentials: false
       - name: Verify the event and offline comparison controls
@@ -292,7 +292,7 @@ jobs:
           cd tests/paired-today
           export PAIRED_OBSERVER="$GITHUB_WORKSPACE/observer/tests"
           export PYTHONPATH="$PAIRED_OBSERVER/desktop-distribution"
-          python3 -BS -m unittest -q test_comparison_workflow test_paired_observer test_comparison_package test_today_journey
+          python3 -BS -m unittest -q test_comparison_workflow test_paired_observer test_comparison_package test_today_journey test_firefox_decision
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
@@ -305,6 +305,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
           rustup toolchain install 1.96.0 --profile minimal
           rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
-      - name: Follow one local Firefox delivery through the earlier goal
+      - name: Leave one review in Firefox and deliver another to the earlier goal
         working-directory: comparison
         run: bash tests/paired-today/run_comparison.sh
