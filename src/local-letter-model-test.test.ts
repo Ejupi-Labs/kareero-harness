@@ -53,7 +53,13 @@ function setup() {
   controller.mount(host);
   controller.render(host);
   dispose.push(controller.unmount);
-  return {...controls(host), controller, host, call};
+  function reopen() {
+    controller.unmount();
+    controller.mount(host);
+    controller.render(host);
+    return controls(host);
+  }
+  return {...controls(host), controller, host, call, reopen};
 }
 
 describe('foreground local letter model test', () => {
@@ -240,7 +246,8 @@ describe('foreground local letter model test', () => {
   it.each([true, false])('retires the original visit on unmount, acknowledged = %s', async acknowledged => {
     const {call, controller, start, host} = setup();
     const first = pending();
-    call.mockReturnValueOnce(first.promise).mockResolvedValueOnce(result('cancelled'));
+    call.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(result('cancelled', {operationId: acknowledged ? operationId : null}));
     start.click();
     if (acknowledged) { first.resolve(result('checking')); await tick(); }
     controller.unmount();
@@ -252,6 +259,185 @@ describe('foreground local letter model test', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(call.mock.calls).toEqual([expected('start', null), expected('stop', acknowledged ? operationId : null)]);
     expect(controls(host).status.textContent).toBe('');
+  });
+
+  it.each([true, false])('blocks the next gesture until the original Stop settles, acknowledged = %s', async acknowledged => {
+    const {call, start, reopen} = setup();
+    const first = pending(), stop = pending();
+    call.mockReturnValueOnce(first.promise).mockReturnValueOnce(stop.promise)
+      .mockResolvedValueOnce(result('missing', {visitId: nextVisit, operationId: nextOperation}));
+    start.click();
+    if (acknowledged) { first.resolve(result('loading')); await tick(); }
+    const current = reopen();
+    expect(current.status.textContent).toBe('Stopping the test…');
+    expect(current.stop.hidden).toBe(true);
+    expect(current.start.getAttribute('aria-disabled')).toBe('true');
+    current.start.click();
+    current.stop.click();
+    first.resolve(result('passed'));
+    await tick();
+    expect(current.status.textContent).toBe('Stopping the test…');
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop', acknowledged ? operationId : null)]);
+    current.start.focus();
+    const space = {key: ' ', code: 'Space', cancelable: true, bubbles: true};
+    if (acknowledged) current.start.dispatchEvent(new Event('pointerdown'));
+    else expect(current.start.dispatchEvent(new KeyboardEvent('keydown', space))).toBe(false);
+    stop.resolve(acknowledged ? result('passed') : result('cancelled', {operationId: null}));
+    await tick();
+    expect(current.status.textContent).toBe('');
+    expect(current.start.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(current.start);
+    if (acknowledged) current.start.dispatchEvent(new Event('pointerup'));
+    else current.start.dispatchEvent(new KeyboardEvent('keyup', space));
+    current.start.click();
+    expect(call).toHaveBeenCalledTimes(2);
+    current.start.dispatchEvent(new Event('pointerdown'));
+    current.start.click();
+    await tick();
+    expect(call.mock.calls[2]).toEqual(expected('start', null, nextVisit));
+    expect(current.status.textContent).toMatch(/Files are missing/);
+  });
+
+  it.each([result('cancelled'), result('stopping', {operationId: null}), result('stopping', {operationId: 'other'}),
+    result('passed')])('keeps an inconsistent visit-only Stop locked across remounts %#', async answer => {
+    const {call, start, reopen} = setup();
+    const first = pending(), retiring = pending();
+    call.mockReturnValueOnce(first.promise).mockReturnValueOnce(retiring.promise);
+    start.click();
+    const current = reopen();
+    retiring.resolve(answer);
+    await tick();
+    expect(current.status.textContent).toMatch(/Shutdown unconfirmed/);
+    first.resolve(result('checking'));
+    const later = reopen();
+    later.start.click();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(later.start.getAttribute('aria-disabled')).toBe('true');
+    expect(later.stop.hidden).toBe(true);
+    expect(later.status.textContent).toMatch(/Shutdown unconfirmed/);
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop', null)]);
+  });
+
+  it('keeps one visit-only Stop and polls only the operation identified by that Stop', async () => {
+    const {call, start, stop, reopen} = setup();
+    const first = pending(), retiring = pending(), final = pending();
+    call.mockReturnValueOnce(first.promise).mockReturnValueOnce(retiring.promise)
+      .mockResolvedValueOnce(result('stopping')).mockReturnValueOnce(final.promise);
+    start.click();
+    stop.click();
+    window.dispatchEvent(new Event('pagehide'));
+    reopen();
+    first.resolve(result('passed', {operationId: nextOperation}));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop', null)]);
+    retiring.resolve(result('stopping'));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(call).toHaveBeenCalledTimes(2);
+    reopen();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.mock.calls[2]).toEqual(expected('status'));
+    await vi.advanceTimersByTimeAsync(500);
+    window.dispatchEvent(new Event('pagehide'));
+    const current = reopen();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(current.stop.hidden).toBe(true);
+    expect(current.start.getAttribute('aria-disabled')).toBe('true');
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop', null), expected('status'), expected('status')]);
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(current.status);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    final.resolve(result('cancelled'));
+    await tick();
+    expect(selection.toString()).toBe('Stopping the test…');
+    expect(current.start.getAttribute('aria-disabled')).toBe('false');
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(current.status.textContent).toBe('');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
+  it('sends Stop even when ordinary status reports stopping and ignores the superseded read', async () => {
+    const {call, start, reopen} = setup();
+    const stale = pending(), stop = pending();
+    call.mockResolvedValueOnce(result('verifying')).mockResolvedValueOnce(result('stopping'))
+      .mockReturnValueOnce(stale.promise).mockReturnValueOnce(stop.promise);
+    start.click();
+    await vi.advanceTimersByTimeAsync(1000);
+    const current = reopen();
+    stale.resolve(result('passed'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(call.mock.calls).toEqual([expected('start', null), expected('status'), expected('status'), expected('stop')]);
+    expect(current.start.getAttribute('aria-disabled')).toBe('true');
+    stop.resolve(result('passed'));
+    await tick();
+    expect(current.status.textContent).toBe('');
+    expect(current.start.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it.each([
+    result('cancelled', {operationId: null}), result('cancelled', {operationId: nextOperation}),
+    result('cancelled', {visitId: nextVisit}), result('stopping', {operationId: 'other'}),
+    result('stopping', {private: true}), result('checking'), result('loading'), result('verifying'),
+    result('unconfirmed'),
+  ])('locks all future mounts for a conflicting or unconfirmed Stop %#', async answer => {
+    const {call, start, reopen} = setup();
+    call.mockResolvedValueOnce(result('loading')).mockResolvedValueOnce(answer);
+    start.click();
+    await tick();
+    const current = reopen();
+    await tick();
+    expect(current.status.textContent).toMatch(/Shutdown unconfirmed/);
+    const later = reopen();
+    later.start.click();
+    expect(later.start.getAttribute('aria-disabled')).toBe('true');
+    expect(later.stop.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop')]);
+  });
+
+  it.each(['passed', 'loading', 'missing', 'unconfirmed', 'wrong operation', 'missing reply'])(
+    'locks retirement after cancellation was acknowledged and status returns %s', async state => {
+      const {call, start, reopen} = setup();
+      const read = pending();
+      call.mockResolvedValueOnce(result('checking')).mockResolvedValueOnce(result('stopping'))
+        .mockReturnValueOnce(read.promise);
+      start.click();
+      await tick();
+      reopen();
+      await vi.advanceTimersByTimeAsync(500);
+      const current = reopen();
+      if (state === 'missing reply') await vi.advanceTimersByTimeAsync(5000);
+      read.resolve(state === 'wrong operation' ? result('cancelled', {operationId: nextOperation})
+        : result(state === 'missing reply' ? 'cancelled' : state));
+      await tick();
+      expect(current.status.textContent).toMatch(/Shutdown unconfirmed/);
+      reopen().start.click();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(call.mock.calls).toEqual([expected('start', null), expected('stop'), expected('status')]);
+    });
+
+  it.each(['missing', 'delayed timer', 'overall deadline'])('does not renew the Stop timeout on remount with %s', async mode => {
+    const {call, start, reopen} = setup();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const stop = pending();
+    call.mockResolvedValueOnce(result('checking')).mockReturnValueOnce(stop.promise);
+    start.click();
+    await tick();
+    if (mode === 'overall deadline') clock.mockReturnValue(239_900);
+    reopen();
+    if (mode === 'missing') await vi.advanceTimersByTimeAsync(4900);
+    const current = reopen();
+    if (mode === 'missing') await vi.advanceTimersByTimeAsync(100);
+    else clock.mockReturnValue(mode === 'overall deadline' ? 240_000 : 5_000);
+    stop.resolve(result('cancelled'));
+    await tick();
+    expect(current.status.textContent).toMatch(/Shutdown unconfirmed/);
+    expect(current.start.getAttribute('aria-disabled')).toBe('true');
+    expect(call.mock.calls).toEqual([expected('start', null), expected('stop')]);
+    clock.mockRestore();
   });
 
   it('holds a single outstanding read and ignores it when Stop wins', async () => {

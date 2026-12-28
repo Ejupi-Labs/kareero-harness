@@ -29,15 +29,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          product=c62c12f629100b144bb8472966153f337a0f3e66
-          tree=c2d848b3b9ee2f4da66437d96955ff8c76227cc6
+          product=5f40e0c49550bf2f8a2b840bbf0c71382b3ca61e
+          tree=53714843418439662268e1072b68cf2c4452448f
           branch=refs/heads/verify-the-foreground-model-command-on-linux-arm
           workflow=.github/workflows/check.yml
           [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_ATTEMPT == 1 ]]
           [[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness && $GITHUB_REF == "$branch" ]]
           [[ $GITHUB_WORKFLOW_REF == "$GITHUB_REPOSITORY/$workflow@$branch" ]]
           [[ $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
-          [[ $(git show -s --format=%P HEAD) == "$product" && $(git rev-parse "$product^{tree}") == "$tree" ]]
+          [[ $(git show -s --format=%P HEAD) == "3de2717690b64fafa3721e5fc320398ad5e2cc00 $product" && $(git rev-parse "$product^{tree}") == "$tree" ]]
           [[ $(git diff --name-only --no-renames "$product" HEAD) == "$workflow" ]]
           [[ $(uname -m) == aarch64 && $RUNNER_ARCH == ARM64 && $(id -u) != 0 ]]
           git switch --detach "$product"

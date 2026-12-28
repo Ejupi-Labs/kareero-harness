@@ -29,6 +29,8 @@ type Visit = {
   operationId?: string;
   phase: keyof typeof phases;
   stopping: boolean;
+  cancellationConfirmed: boolean;
+  retired: boolean;
   serial: number;
   expires: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -43,9 +45,15 @@ function reply(value: unknown, visit: Visit, action: Action) {
   if (version !== 1 || visitId !== visit.visitId || typeof status !== 'string' ||
       !(Object.hasOwn(phases, status) || Object.hasOwn(results, status))) return null;
   if (visit.operationId && operationId !== visit.operationId) return null;
+  // Stop can race a normal terminal result. Once Stop acknowledges cancellation
+  // the registry can only report continued teardown, cancellation or expiry.
+  if (visit.cancellationConfirmed && !['stopping', 'cancelled', 'timeout', 'unconfirmed'].includes(status)) return null;
+  if (action === 'stop' && !visit.operationId) {
+    if (operationId === null && status === 'cancelled') return {operationId, status} as const;
+    if (status !== 'stopping') return null;
+  }
   if (operationId === null) {
-    if (action !== 'start' && !(action === 'stop' && status === 'cancelled')) return null;
-    if (Object.hasOwn(phases, status) || status === 'passed') return null;
+    if (action !== 'start' || !['busy', 'unconfirmed', 'cancelled'].includes(status)) return null;
   } else if (!uuid(operationId)) return null;
   if (Object.hasOwn(phases, status)) {
     const order = Object.keys(phases);
@@ -72,8 +80,71 @@ export function createLocalLetterModelTest(
   // A new Settings mount cannot establish that an uncertain worker stopped.
   let uncertain = false;
   let section: HTMLElement | undefined;
+  let active: Visit | undefined;
+  let update: ((state: Status | null) => void) | undefined;
+
+  function finish(state: keyof typeof results) {
+    const retired = active?.retired;
+    clearTimeout(active?.timer);
+    active = undefined;
+    uncertain = state === 'unconfirmed';
+    update?.(retired && !uncertain ? null : state);
+  }
+
+  // Requests and deadlines belong to this window. A replacement view only
+  // observes shutdown and cannot take over an abandoned operation.
+  function request(visit: Visit, action: Action) {
+    clearTimeout(visit.timer);
+    const serial = ++visit.serial;
+    if (action === 'stop') {
+      visit.stopping = true;
+      visit.phase = 'stopping';
+      update?.('stopping');
+    }
+    const current = () => active === visit && visit.serial === serial;
+    function lost() {
+      if (!current()) return;
+      if (visit.stopping) finish('unconfirmed');
+      else request(visit, 'stop');
+    }
+    const input = {version: 1, action, visitId: visit.visitId,
+      ...(visit.operationId ? {operationId: visit.operationId} : {})};
+    const now = performance.now();
+    const deadline = Math.min(now + 5_000, visit.expires);
+    visit.timer = setTimeout(lost, Math.max(0, Math.ceil(deadline - now)));
+    try {
+      void call('test_local_letter_model', {input}).then(raw => {
+        if (!current()) return;
+        if (performance.now() >= deadline) return lost();
+        clearTimeout(visit.timer);
+        const answer = reply(raw, visit, action);
+        if (!answer) return lost();
+        if (answer.operationId) visit.operationId = answer.operationId;
+        if (!Object.hasOwn(phases, answer.status)) {
+          finish(answer.status as keyof typeof results);
+          return;
+        }
+        visit.phase = answer.status as keyof typeof phases;
+        if (action === 'stop') visit.cancellationConfirmed = true;
+        update?.(visit.phase);
+        visit.timer = setTimeout(() => {
+          if (!current()) return;
+          if (performance.now() >= visit.expires || (visit.retired && !visit.cancellationConfirmed)) return lost();
+          request(visit, 'status');
+        }, Math.min(500, Math.ceil(visit.expires - performance.now())));
+      }).catch(lost);
+    } catch { lost(); }
+  }
+
+  function unmount() {
+    detach?.();
+    detach = undefined;
+    section?.remove();
+    section = undefined;
+  }
 
   function mount(root: HTMLElement) {
+    if (section) unmount();
     const doc = root.ownerDocument;
     const lifetime = new AbortController();
     const {signal} = lifetime;
@@ -99,17 +170,16 @@ export function createLocalLetterModelTest(
     const [start, stop] = panel.querySelectorAll('button');
     const status = panel.querySelector<HTMLElement>('[role="status"]')!;
     const held = new Set<string>();
-    const gestures = new Map<HTMLButtonElement, Visit | undefined>();
+    const gestures = new Map<HTMLButtonElement, Visit | undefined | null>();
     let message = '';
-    let active: Visit | undefined;
 
     function publish() {
       if (!signal.aborted && status.textContent !== message && !overlaps(status)) status.textContent = message;
     }
-    function display(state: Status) {
-      message = state in phases ? phases[state as keyof typeof phases] : results[state as keyof typeof results];
+    function display(state: Status | null) {
+      message = state === null ? '' : state in phases ? phases[state as keyof typeof phases] : results[state as keyof typeof results];
       start.setAttribute('aria-disabled', String(!!active || uncertain));
-      stop.hidden = !active && doc.activeElement !== stop;
+      stop.hidden = (!active || active.retired) && doc.activeElement !== stop;
       stop.setAttribute('aria-disabled', String(!active || active.stopping || active.phase === 'stopping'));
       publish();
     }
@@ -131,68 +201,16 @@ export function createLocalLetterModelTest(
       finally { samples.forEach(sample => sample.remove()); }
     }
 
-    function send(visit: Visit, action: Action) {
-      const input = {version: 1, action, visitId: visit.visitId,
-        ...(visit.operationId ? {operationId: visit.operationId} : {})};
-      return call('test_local_letter_model', {input});
-    }
-    function finish(state: keyof typeof results) {
-      active = undefined;
-      uncertain = state === 'unconfirmed';
-      display(state);
-    }
-    function request(visit: Visit, action: Action) {
-      clearTimeout(visit.timer);
-      const serial = ++visit.serial;
-      if (action === 'stop') {
-        visit.stopping = true;
-        visit.phase = 'stopping';
-        display('stopping');
-      }
-      const current = () => active === visit && visit.serial === serial && !signal.aborted;
-      function lost() {
-        if (!current()) return;
-        clearTimeout(visit.timer);
-        if (visit.stopping) finish('unconfirmed');
-        else request(visit, 'stop');
-      }
-      // A late Start or Status cannot undo a Stop, even if its IPC promise never settles.
-      visit.timer = setTimeout(lost, 5_000);
-      try {
-        void send(visit, action).then(raw => {
-          if (!current()) return;
-          clearTimeout(visit.timer);
-          const answer = reply(raw, visit, action);
-          if (!answer) return lost();
-          if (answer.operationId) visit.operationId = answer.operationId;
-          if (!Object.hasOwn(phases, answer.status)) {
-            finish(answer.status as keyof typeof results);
-            return;
-          }
-          visit.phase = answer.status as keyof typeof phases;
-          display(visit.phase);
-          visit.timer = setTimeout(() => {
-            if (!current()) return;
-            if (performance.now() >= visit.expires) return lost();
-            request(visit, 'status');
-          }, 500);
-        }).catch(lost);
-      } catch { lost(); }
-    }
-
     function leave() {
       if (signal.aborted) return;
       lifetime.abort();
-      const retiring = active;
-      active = undefined;
-      if (!retiring) return;
-      clearTimeout(retiring.timer);
-      if (!retiring.stopping) {
-        try { void send(retiring, 'stop').catch(() => {}); }
-        catch { /* The native lease expires independently of this window. */ }
-      }
+      update = undefined;
+      if (!active) return;
+      active.retired = true;
+      if (!active.stopping) request(active, 'stop');
     }
-    if (uncertain) display('unconfirmed');
+    update = display;
+    display(uncertain ? 'unconfirmed' : active ? 'stopping' : null);
     detach = leave;
     doc.defaultView?.addEventListener('pagehide', leave, {signal});
     doc.addEventListener('selectionchange', publish, {signal});
@@ -208,8 +226,10 @@ export function createLocalLetterModelTest(
       button.addEventListener('pointercancel', () => gestures.delete(button), {signal});
       button.addEventListener('keydown', event => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
-        if (event.repeat || held.has(key(event)) || button.getAttribute('aria-disabled') === 'true') event.preventDefault();
-        else gestures.set(button, active);
+        if (event.repeat || held.has(key(event)) || button.getAttribute('aria-disabled') === 'true') {
+          event.preventDefault();
+          gestures.set(button, null);
+        } else gestures.set(button, active);
         held.add(key(event));
       }, {signal});
     }
@@ -225,7 +245,8 @@ export function createLocalLetterModelTest(
       catch { return finish('startup'); }
       if (!uuid(visitId) || issued.has(visitId)) return finish('startup');
       issued.add(visitId);
-      active = {visitId, phase: 'checking', stopping: false, serial: 0, expires: performance.now() + 240_000};
+      active = {visitId, phase: 'checking', stopping: false, cancellationConfirmed: false, retired: false,
+        serial: 0, expires: performance.now() + 240_000};
       display('checking');
       reveal(start, true);
       request(active, 'start');
@@ -243,11 +264,6 @@ export function createLocalLetterModelTest(
     render(root: HTMLElement) {
       if (section && !root.contains(section)) root.querySelector('#connection-local-model')?.parentElement?.append(section);
     },
-    unmount() {
-      detach?.();
-      detach = undefined;
-      section?.remove();
-      section = undefined;
-    },
+    unmount,
   };
 }
