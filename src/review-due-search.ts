@@ -1,10 +1,10 @@
-import { reviewDueSearch, type DueSearchReview } from './due-campaign-search';
-import type { ActivityRow, createLocalCampaignActivity } from './local-campaign-activity';
-import { type OnlineDiscovery, type attemptStates } from './local-online-discovery';
+import { reviewDueSearch, type DueSearchActivity, type DueSearchCheck, type DueSearchReview } from './due-campaign-search';
+import type { ActivityRow } from './local-campaign-activity';
+import { attemptStates, type OnlineDiscovery } from './local-online-discovery';
 import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type ReviewOptions = {
-  activity: Pick<ReturnType<typeof createLocalCampaignActivity>, 'select'>;
+  activity: DueSearchActivity;
   service: Pick<OnlineDiscovery, 'status' | 'run'>;
   makeId: () => string;
   back: () => void;
@@ -45,12 +45,30 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   heading.tabIndex = -1;
   root.setAttribute('aria-labelledby', heading.id);
 
+  // A modifier change can make WebKit report a held Enter as a new press.
+  // Keep the physical key through the local reply, even if focus has moved.
+  const held = new Set<string>();
+  const lifetime = new AbortController();
+  const enterKey = (event: KeyboardEvent) =>
+    event.code === 'NumpadEnter' || event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
+  doc.defaultView?.addEventListener('keyup', event => {
+    if (event.key === 'Enter') held.delete(enterKey(event));
+  }, { capture: true, signal: lifetime.signal });
+  doc.defaultView?.addEventListener('blur', () => held.clear(), { signal: lifetime.signal });
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.hidden) held.clear();
+  }, { signal: lifetime.signal });
+
   function button(label: string, primary = false) {
     const node = el('button', label);
     node.type = 'button';
     node.className = primary ? 'button button-primary' : 'button button-secondary';
     node.onkeydown = event => {
-      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      if (event.key === 'Enter') {
+        const key = enterKey(event);
+        if (event.repeat || held.has(key)) event.preventDefault();
+        else if (!event.defaultPrevented && !event.isComposing) held.add(key);
+      } else if (event.repeat && event.key === ' ') event.preventDefault();
     };
     return node;
   }
@@ -102,6 +120,86 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     return group;
   }
 
+  function showCheck(review: DueSearchReview, acknowledgement: string) {
+    const controls = el('div');
+    controls.className = 'due-search-results';
+    const section = el('section');
+    section.className = 'due-search-result-area';
+    const title = el('h2', 'Saved results for this run');
+    section.setAttribute('aria-label', title.textContent!);
+    const explanation = el('p', 'Reads saved results on this device. No new search will run.');
+    explanation.id = 'due-search-check-description';
+    const check = button('Check this run');
+    check.setAttribute('aria-describedby', explanation.id);
+    const evidence = el('div');
+    evidence.className = 'due-search-recorded-evidence';
+    section.append(title, evidence,
+      el('p', 'For older or unavailable evidence, use Review recorded runs in Campaign activity.'));
+    controls.append(explanation, check, section);
+    root.append(controls);
+
+    title.onfocus = () => {
+      if (active() && root.contains(title) && doc.activeElement === title) {
+        revealWorkspaceControl(title, evidence.querySelector('li'));
+      }
+    };
+
+    function showEvidence(result: DueSearchCheck) {
+      if (result.state === 'results') {
+        title.tabIndex = 0;
+        if (result.candidates.length) {
+          const list = el('ul');
+          for (const { title, domain } of result.candidates) {
+            const item = el('li');
+            item.append(el('span', title), ' ', el('span', domain));
+            list.append(item);
+          }
+          evidence.append(list, el('p', 'These listings have not been checked again.'));
+        }
+      }
+      if ('run' in result) {
+        const { run } = result;
+        evidence.append(el('p', 'Recorded start: ' + instant(run.startedAt)),
+          el('p', 'Recorded outcome: ' + attemptStates[run.outcome]));
+        if (run.outcome === 'partial') evidence.append(el('p', 'This search has partial coverage.'));
+      }
+      switch (result.state) {
+        case 'ignored':
+        case 'unavailable': return 'Saved history for this run could not be confirmed.';
+        case 'absent': return 'No matching run was found in the most recent records.';
+        case 'uncertain': return 'The saved outcome is still unconfirmed.';
+        case 'unsuccessful': return 'The saved run did not complete successfully.';
+        case 'no-results': return 'No retained results are available for this run.';
+        case 'results': return result.candidates.length ? 'Saved listings are ready to read.' : 'No listings were saved for this run.';
+      }
+    }
+
+    let pending = false;
+    const originalReply = el('p', acknowledgement);
+    originalReply.className = 'due-search-run-reply';
+    check.onfocus = () => {
+      if (active() && root.contains(check) && doc.activeElement === check) revealWorkspaceControl(check, explanation);
+    };
+    check.onclick = async event => {
+      if (event.detail > 1 || pending || !active() || !root.contains(controls) || !controls.contains(check) || !controls.contains(section) || !review.canCheck()) return;
+      pending = true;
+      check.setAttribute('aria-disabled', 'true');
+      if (!originalReply.isConnected) {
+        message.textContent = '';
+        message.replaceWith(originalReply);
+        evidence.after(message);
+      }
+      title.removeAttribute('tabindex');
+      evidence.replaceChildren();
+      message.textContent = 'Checking saved results…';
+      const result = await review.check();
+      if (!active() || !root.contains(controls) || !controls.contains(check) || !controls.contains(section)) return;
+      pending = false;
+      check.removeAttribute('aria-disabled');
+      message.textContent = showEvidence(result);
+    };
+  }
+
   function showPlan(review: DueSearchReview) {
     const limits = el('div');
     limits.className = 'due-search-limits';
@@ -145,7 +243,9 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
       try { result = await review.run(); } catch { result = 'unconfirmed'; }
       if (!active() || !root.contains(decision) || !decision.contains(run)) return;
       const reveal = stationary() && doc.hasFocus() && doc.activeElement === run && doc.getSelection()?.isCollapsed !== false;
-      message.textContent = outcomes[result === 'ignored' ? 'unconfirmed' : result];
+      const acknowledgement = outcomes[result === 'ignored' ? 'unconfirmed' : result];
+      message.textContent = acknowledgement;
+      if (review.canCheck()) showCheck(review, acknowledgement);
       if (reveal) revealWorkspaceControl(run, decision);
     };
     decision.prepend(terms, run);
@@ -159,5 +259,5 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   }, () => {
     if (active()) message.textContent = 'Kareero could not check this search. Return to Campaign activity to refresh.';
   });
-  return () => { live = false; reading.dispose(); root.remove(); };
+  return () => { live = false; lifetime.abort(); reading.dispose(); root.remove(); };
 }

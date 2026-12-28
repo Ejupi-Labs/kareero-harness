@@ -51,3 +51,9 @@ T001 gates all implementation and test work. After T002, add the native checks b
 - [ ] Independently review the [due search contract](contracts/review-one-due-search.md) before implementation. Protect the passive activity list and the existing Agent and worker paths.
 - [ ] Recheck one scheduled occurrence and display its query, limits, authorization and connection in a separate review. Use one explicit goal-scoped run and preserve uncertainty on return.
 - [ ] Exercise the mounted list, actual native adapters with controlled replies, competing claims, keyboard and delayed feedback. Verify the compact and ordinary running screens, independent code and visual review, repository checks and installed acceptance before integration.
+
+## Read one submitted occurrence
+
+- [ ] Review the [original request and result contract](contracts/read-the-results-of-the-search-just-run.md) independently before implementation.
+- [ ] Connect one deliberate local check to the original decision and distinguish the saved record from the provider reply. Keep history and all existing approval limits intact.
+- [ ] Verify owner identity and bounded reads, then inspect regular and enlarged compact keyboard and pointer journeys, including late replies and return. Keep installed and live outcomes separate.
