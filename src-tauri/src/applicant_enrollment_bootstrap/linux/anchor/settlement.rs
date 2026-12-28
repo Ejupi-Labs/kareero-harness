@@ -99,14 +99,13 @@ impl HeldSettlement {
 
     pub(super) fn current(&self, parent: &File) -> bool {
         self.continuity.current()
-            && ObjectWitness::original(parent, true)
-                .as_ref()
-                .is_ok_and(|w| w == &self.body.parent)
-            && ObjectWitness::original(&self.file, false)
-                .as_ref()
-                .is_ok_and(|w| w == &self.body.file)
+            && self.body.parent.rejoin(parent, true).is_ok()
+            && self.body.file.rejoin(&self.file, false).is_ok()
             && observed_leaf(parent, STAGED).is_ok_and(|found| found.is_none())
-            && observed_leaf(parent, PUBLISHED).ok().flatten().as_ref() == Some(&self.body.file)
+            && is_recorded_leaf(
+                Some(&self.body.file),
+                observed_leaf(parent, PUBLISHED).ok().flatten(),
+            )
             && self.continuity.current()
     }
 

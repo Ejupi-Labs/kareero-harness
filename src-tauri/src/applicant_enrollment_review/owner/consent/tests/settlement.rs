@@ -746,6 +746,79 @@ fn fresh_return_checks_only_the_deliberately_chosen_original() {
 }
 
 #[test]
+fn a_renumbered_disk_keeps_the_applicant_verified_after_a_restart() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let registry = reserved_child(&config, &location);
+    let control = config.join("applicant-enrollment");
+    let snapshot = || {
+        (
+            original_bytes(&config),
+            fs::read(control.join(PUBLISHED)).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+        )
+    };
+    let before = snapshot();
+    let _restarted = crate::recorded_object::renumbered_disk::restart();
+    let reviews = ApplicantSetupReviews::default();
+    let (_, choice, _) = fresh_choice(&reviews, &config, &location);
+    assert!(matches!(
+        reviews.returning(&config, &location, NamedCheckTarget::CheckReturn { choice }),
+        NamedEnrollmentResult::Returned { current: true, .. }
+    ));
+    assert_eq!(snapshot(), before);
+
+    let held = |choice_of: &ApplicantSetupReviews| {
+        matches!(
+            choice_of.returning(&config, &location, NamedCheckTarget::ReturnEligibility {}),
+            NamedEnrollmentResult::ReturnAvailable { .. }
+        )
+    };
+    for leaf in [
+        control.join(PUBLISHED),
+        control.join("original.json"),
+        registry.join("applicant-registry.sqlite3"),
+    ] {
+        let displaced = leaf.with_extension("held");
+        fs::rename(&leaf, &displaced).unwrap();
+        fs::copy(&displaced, &leaf).unwrap();
+        let page = ApplicantSetupReviews::default();
+        if held(&page) {
+            // Eligibility reads only the publication. Entry rejoins the rest.
+            let NamedEnrollmentResult::ReturnAvailable { entry } =
+                page.returning(&config, &location, NamedCheckTarget::ReturnEligibility {})
+            else {
+                unreachable!()
+            };
+            assert!(matches!(
+                page.returning(&config, &location, NamedCheckTarget::EnterReturn { entry }),
+                NamedEnrollmentResult::Held
+            ));
+        }
+        fs::rename(&displaced, &leaf).unwrap();
+    }
+    fresh_choice(&ApplicantSetupReviews::default(), &config, &location);
+
+    // A restored or moved profile has new inodes and handles.
+    let displaced = config.join("held-enrollment");
+    fs::rename(&control, &displaced).unwrap();
+    fs::create_dir(&control).unwrap();
+    fs::set_permissions(
+        &control,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    for entry in fs::read_dir(&displaced).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), control.join(entry.file_name())).unwrap();
+    }
+    assert!(!held(&ApplicantSetupReviews::default()));
+}
+
+#[test]
 fn visible_completion_can_attest_parent_sync_with_fresh_custody_after_interruption() {
     let Some((location, config)) = isolated_application_paths() else {
         return;

@@ -25,6 +25,35 @@ impl RecordedObject for crate::store_file::Witness {
     }
 }
 
+/// Makes every witness taken on this thread report another device number, as
+/// after a restart which renumbers the disk. Release builds have no such seam.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod renumbered_disk {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SHIFT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) struct Renumbered;
+
+    impl Drop for Renumbered {
+        fn drop(&mut self) {
+            SHIFT.set(0);
+        }
+    }
+
+    /// The other numbers last until the guard is dropped.
+    pub(crate) fn restart() -> Renumbered {
+        SHIFT.set(1 << 20);
+        Renumbered
+    }
+
+    pub(crate) fn device(actual: u64) -> u64 {
+        actual.wrapping_add(SHIFT.get())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
