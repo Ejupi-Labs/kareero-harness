@@ -118,18 +118,47 @@ it('returns only to the same receipt when its Compare opener is gone', async () 
   expect(read).toHaveBeenCalledTimes(1);
 });
 
+it('moves from Back to the surviving opener once after a withdrawn read', async () => {
+  const view = mount(() => new Promise<SavedCvPair>(() => {}));
+  view.activate(view.trigger);
+  view.availability(false, true);
+  view.availability(false, false);
+  const back = view.control('Back to saved receipt');
+  back.focus();
+  expect(document.activeElement).toBe(back);
+  const returned = vi.fn();
+  view.trigger.addEventListener('focus', returned);
+  back.click();
+  expect(document.activeElement).toBe(view.trigger);
+  expect(returned).toHaveBeenCalledTimes(1);
+  view.outside.focus();
+  document.dispatchEvent(new Event('selectionchange'));
+  await settle();
+  expect(document.activeElement).toBe(view.outside);
+  expect(returned).toHaveBeenCalledTimes(1);
+  view.clear();
+});
+
 it('keeps selected progress through withdrawal and never refocuses on release', async () => {
   const view = mount(() => new Promise<SavedCvPair>(() => {}));
   const selection = document.getSelection()!;
   try {
     view.activate(view.trigger);
-    const progress = view.notice.textContent;
+    const progress = view.notice.textContent, original = view.notice.firstChild;
+    expect(progress).toContain('Reading the saved Plain and Graphical');
     selection.selectAllChildren(view.notice);
+    expect(selection.isCollapsed).toBe(false);
+    expect(selection.toString()).toBe(progress);
     view.availability(false, true);
     expect(selection.toString()).toBe(progress);
+    expect(view.notice.firstChild).toBe(original);
     view.availability(false, false);
-    view.activate(view.control('Back to saved receipt'));
+    // Browser focus changes can collapse a range. Exercise this return
+    // without first moving away from the focused comparison opener.
     expect(document.activeElement).toBe(view.trigger);
+    view.control('Back to saved receipt').click();
+    expect(document.activeElement).toBe(view.trigger);
+    expect(view.notice.firstChild).toBe(original);
     expect(selection.toString()).toBe(progress);
     view.outside.focus();
     selection.removeAllRanges();

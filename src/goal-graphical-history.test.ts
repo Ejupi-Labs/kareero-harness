@@ -609,9 +609,15 @@ it.each(['release', 'retire'] as const)(
     const crossed = structuredClone(f.entry);
     crossed.review.document.fileVersionId = fixtureId(987);
     f.page.reviews = [crossed, f.newer];
+    const refresh = fileButton(f.host, 'Refresh history');
+    refresh.focus();
+    expect(document.activeElement).toBe(refresh);
     const selection = document.getSelection()!;
     selection.selectAllChildren(notice);
     try {
+      expect(selection.isCollapsed).toBe(false);
+      expect(selection.toString()).toBe(progress);
+      expect(notice.firstChild).toBe(original);
       await f.refresh();
       expect(fileButton(panel, 'Read saved file').getAttribute('aria-disabled')).toBe('true');
       expect(opener.getAttribute('aria-disabled')).toBe('true');
