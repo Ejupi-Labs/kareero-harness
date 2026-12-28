@@ -1129,7 +1129,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       } else if (initial) {
         if (node && node !== active) node.focus({ preventScroll: true });
       } else if (node && focus === 'review-heading' && passiveReview && review && review === confirmedOriginal &&
-          review.draft.request.kind === 'letter' && review.document) {
+          old === 'open-' + review.operation.operationId && review.draft.request.kind === 'letter' && review.document) {
         const position = captureDocumentScroll(doc);
         node.focus({ preventScroll: true });
         if (doc.activeElement === node && !doc.hidden && doc.hasFocus() && position.unchanged()) {
