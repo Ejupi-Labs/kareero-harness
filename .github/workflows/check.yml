@@ -14,12 +14,267 @@ on:
         description: Build the ARM64 saved-page test executable for offline verification
         type: boolean
         default: false
+      comparison_mode:
+        description: Build inventories only or visit using independently reviewed pins
+        type: choice
+        options: [inventory, visit]
+        default: inventory
+        required: true
+      comparison_revision:
+        description: Exact verifier revision for the temporary saved letter comparison
+        type: string
+        required: false
+      comparison_workflow:
+        description: Exact workflow SHA for the temporary saved letter comparison
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  saved-letter-controls:
+    name: Verify saved letter comparison controls
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      (inputs.comparison_mode == 'inventory' || inputs.comparison_mode == 'visit') &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare the bounded frame reader
+        run: |
+          set -euo pipefail
+          echo 'Preparing the Ubuntu frame reader'
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          verify_frame_reader() {
+            /usr/bin/timeout -k 2s 15s /usr/bin/python3 -IB - <<'PYTHON'
+          from io import BytesIO
+          from pathlib import Path
+          from subprocess import check_output
+
+          def package(*args):
+              return check_output(['/usr/bin/dpkg-query', *args, 'python3-pil'], text=True, timeout=5)
+
+          if package('-W', '-f=${Status}') != 'install ok installed':
+              raise SystemExit(1)
+          files = set(package('-L').splitlines())
+          import PIL
+          from PIL import Image, PngImagePlugin
+          for module in (PIL, Image, Image.core, PngImagePlugin):
+              path = Path(module.__file__).resolve(strict=True)
+              if path.parent != Path('/usr/lib/python3/dist-packages/PIL') or str(path) not in files:
+                  raise SystemExit(1)
+
+          pixels = [(12, 34, 56), (210, 220, 230)]
+          for mode in ('RGB', 'RGBA'):
+              image = Image.new(mode, (2, 1))
+              expected = pixels if mode == 'RGB' else [(*pixel, 255) for pixel in pixels]
+              image.putdata(expected)
+              source = BytesIO()
+              image.save(source, format='PNG')
+              with Image.open(source, formats=['PNG']) as decoded:
+                  decoded.load()
+                  if decoded.mode != mode or decoded.size != (2, 1) or list(decoded.getdata()) != expected:
+                      raise SystemExit(1)
+                  output = BytesIO()
+                  decoded.convert('RGB').save(output, format='PNG', optimize=False, compress_level=9)
+              with Image.open(output, formats=['PNG']) as result:
+                  if result.mode != 'RGB' or result.size != (2, 1) or list(result.getdata()) != pixels:
+                      raise SystemExit(1)
+          PYTHON
+          }
+          if ! verify_frame_reader >/dev/null 2>&1; then
+            sudo -n /usr/bin/timeout -k 5s 120s /usr/bin/apt-get -qq -o Acquire::Retries=0 update >/dev/null 2>&1
+            sudo -n /usr/bin/timeout -k 5s 90s /usr/bin/apt-get -qq -y -o Acquire::Retries=0 install --no-install-recommends python3-pil >/dev/null 2>&1
+            verify_frame_reader >/dev/null 2>&1
+          fi
+      - name: Check both revisions and synthetic controls
+        run: |
+          cd tests/saved-letter-window
+          bash -n scope.sh
+          bash -n display.sh
+          /usr/bin/python3 -Bs compare.py check
+          /usr/bin/python3 -Bs -m unittest -q
+          node --test test-peer.mjs
+          /usr/bin/python3 -Bs compare.py check
+
+  saved-letter-analysis:
+    name: Analyze the comparison code
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      (inputs.comparison_mode == 'inventory' || inputs.comparison_mode == 'visit') &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config: |
+            paths:
+              - tests/saved-letter-window
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: /saved-letter-window:${{ matrix.language }}
+          upload: never
+          output: comparison-analysis
+      - name: Require completed analysis without findings
+        run: |
+          python3 -ISB - <<'PYTHON'
+          import json
+          from pathlib import Path
+          reports = list(Path('comparison-analysis').glob('*.sarif'))
+          if not reports:
+              raise SystemExit('Missing analysis')
+          for report in reports:
+              runs = json.loads(report.read_bytes()).get('runs')
+              if not runs:
+                  raise SystemExit('Missing analysis runs')
+              for run in runs:
+                  tool = run['tool']
+                  components = [tool['driver'], *tool.get('extensions', [])]
+                  if (tool['driver']['name'] != 'CodeQL' or run.get('results') != []
+                          or not any(component.get('rules') for component in components)
+                          or any(item.get('executionSuccessful') is not True for item in run.get('invocations', []))):
+                      raise SystemExit('Comparison analysis did not confirm a clean run')
+          PYTHON
+
+  saved-letter-inventory:
+    name: Build ${{ matrix.product }} inventory on the ${{ matrix.replica }} independent runner
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      inputs.comparison_mode == 'inventory' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    needs: [saved-letter-controls, saved-letter-analysis]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        replica: [first, second]
+        product: [original, changed]
+    env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Verify the stock builder and inventory without opening a display
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          /usr/bin/python3 -Bs tests/saved-letter-window/compare.py inventory ${{ matrix.product }} ${{ matrix.replica }}
+      - name: Retain only the identity report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: saved-letter-inventory-${{ matrix.product }}-${{ matrix.replica }}
+          path: checked-inventory/report.json
+          retention-days: 1
+          if-no-files-found: error
+
+  saved-letter-window:
+    name: Inspect ${{ matrix.product }} saved letter and packet choice in ${{ matrix.appearance }}
+    if: >-
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.repository_owner == 'Ejupi-Labs' &&
+      inputs.comparison_mode == 'visit' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice' &&
+      github.sha == inputs.comparison_revision &&
+      github.workflow_sha == inputs.comparison_workflow
+    needs: [saved-letter-controls, saved-letter-analysis]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 21
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        appearance: [light, doubled-dark]
+        product: [original, changed]
+    env:
+      LETTER_MODE: ${{ inputs.comparison_mode }}
+      LETTER_VERIFIER_REVISION: ${{ inputs.comparison_revision }}
+      LETTER_VERIFIER_WORKFLOW: ${{ inputs.comparison_workflow }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Prepare an isolated GTK and WebKit display
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(grep -x 'ID=.*' /etc/os-release)" = 'ID=ubuntu'
+          test "$(grep -x 'VERSION_ID=.*' /etc/os-release)" = 'VERSION_ID="22.04"'
+          echo 'Verified stock Ubuntu 22.04 x86-64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends \
+            python3-pil python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+            acl bubblewrap xdg-dbus-proxy dbus dbus-x11 at-spi2-core xvfb xauth xdotool x11-utils \
+            x11-xkb-utils xkb-data xfonts-base openbox fonts-liberation fontconfig
+      - name: Check a saved letter in the running app
+        run: /usr/bin/python3 -Bs tests/saved-letter-window/compare.py ${{ matrix.product }} ${{ matrix.appearance }} ${{ matrix.product }}
+      - name: Retain the verified saved letter views for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: saved-letter-${{ matrix.product }}-${{ matrix.appearance }}
+          path: checked-frames/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
   linux-native:
+    if: github.ref != 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice'
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv' && github.run_attempt == 1 && 100 || 50 }}
     env:
@@ -163,6 +418,7 @@ jobs:
           compression-level: 0
 
   windows-arm64:
+    if: github.ref != 'refs/heads/check-my-saved-letter-against-the-existing-packet-choice'
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
