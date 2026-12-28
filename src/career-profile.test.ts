@@ -50,6 +50,141 @@ function setup(
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);invoke.mockReset().mockResolvedValue('dispatched');isTauri.mockReset().mockReturnValue(false);});
 afterEach(()=>{instance?.dispose();document.getSelection()?.removeAllRanges();document.documentElement.scrollTop=0;document.body.replaceChildren();vi.useRealTimers();});
 
+describe('keeping the active Career profile answer in view', () => {
+  async function editor() {
+    vi.useFakeTimers();
+    const profile = setup();
+    await flush();
+    action('add').click();
+    await vi.advanceTimersByTimeAsync(50);
+    const kind = root.querySelector<HTMLSelectElement>('#profile-kind')!;
+    const contribution = root.querySelector<HTMLTextAreaElement>('#profile-contribution')!;
+    const source = root.querySelector<HTMLInputElement>('#profile-source')!;
+    const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: { height: 480, offsetTop: 0 } });
+    const restoreViewport = () => {
+      if (viewport) Object.defineProperty(window, 'visualViewport', viewport);
+      else Reflect.deleteProperty(window, 'visualViewport');
+    };
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    return { profile, kind, contribution, source, scroll, restoreViewport };
+  }
+
+  function box(input: HTMLElement, top: number, height: number, groupTop: number, groupHeight: number) {
+    vi.spyOn(input, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, top, 400, height));
+    vi.spyOn(input.closest<HTMLElement>('.field')!, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(30, groupTop, 400, groupHeight));
+  }
+
+  function tab(from: HTMLElement, to: HTMLElement, reverse = false) {
+    from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: reverse, bubbles: true }));
+    // jsdom does not move focus as the native Tab default action.
+    to.focus();
+  }
+
+  it.each([
+    { target: 'contribution', top: 409, height: 242, groupTop: 338, groupHeight: 313, distance: 181, reverse: false },
+    { target: 'source', top: 503, height: 42, groupTop: 432, groupHeight: 113, distance: 75, reverse: false },
+    { target: 'contribution', top: 21, height: 242, groupTop: -45, groupHeight: 308, distance: -55, reverse: true },
+    { target: 'contribution', top: 350, height: 242, groupTop: -300, groupHeight: 892, distance: 122, reverse: false },
+  ] as const)('reveals $target and its focus ring (reverse: $reverse, context: $groupHeight px)', async shape => {
+    const view = await editor();
+    try {
+      const input = view[shape.target];
+      const prior = shape.reverse ? view.source : shape.target === 'source' ? view.contribution : view.kind;
+      field(shape.target, 'Original answer with a selection');
+      input.setSelectionRange(2, 8, 'backward');
+      box(input, shape.top, shape.height, shape.groupTop, shape.groupHeight);
+      prior.focus();
+      await vi.advanceTimersByTimeAsync(50);
+      tab(prior, input, shape.reverse);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(view.scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + shape.distance, behavior: 'instant' });
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe('Original answer with a selection');
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 8, 'backward']);
+      field(shape.target, 'Continued typing');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(view.scroll).toHaveBeenCalledTimes(1);
+      expect(view.profile.confirm).not.toHaveBeenCalled();
+    } finally { view.scroll.mockRestore(); view.restoreViewport(); }
+  });
+
+  it.each([
+    'queued focus scroll', 'partial native reveal', 'complete native reveal',
+    'reader wheel', 'pointer press', 'late partial reveal', 'late wheel', 'late reverse scroll',
+  ] as const)(
+    'measures the current answer without displacing user intent after %s', async mode => {
+      const view = await editor();
+      const page = document.scrollingElement ?? document.documentElement;
+      const before = page.scrollTop;
+      let offset = before;
+      const position = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => offset);
+      try {
+        const input = view.contribution;
+        let y = 520;
+        vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, y, 400, 242));
+        vi.spyOn(input.closest<HTMLElement>('.field')!, 'getBoundingClientRect')
+          .mockImplementation(() => new DOMRect(30, y - 100, 400, 342));
+        view.kind.focus();
+        await vi.advanceTimersByTimeAsync(50);
+        tab(view.kind, input);
+        // WebKit can deliver Tab's native scroll between the two frame callbacks.
+        if (mode.startsWith('late')) await vi.advanceTimersByTimeAsync(17);
+        if (mode === 'reader wheel' || mode === 'late wheel') input.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 111 }));
+        if (mode === 'pointer press') input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+        const move = mode === 'queued focus scroll' ? 0 : mode === 'complete native reveal' ? 352
+          : mode === 'late reverse scroll' ? -44 : 111;
+        page.scrollTop = offset = before + move;
+        y -= move;
+        document.dispatchEvent(new Event('scroll'));
+        await vi.advanceTimersByTimeAsync(70);
+        if (mode === 'queued focus scroll' || mode === 'partial native reveal' || mode === 'late partial reveal') {
+          expect(view.scroll).toHaveBeenCalledExactlyOnceWith({ top: before + 292, behavior: 'instant' });
+        } else expect(view.scroll).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(input);
+        expect(view.profile.confirm).not.toHaveBeenCalled();
+      } finally {
+        page.scrollTop = before;
+        position.mockRestore();
+        view.scroll.mockRestore();
+        view.restoreViewport();
+      }
+    },
+  );
+
+  it.each(['already visible', 'pointer', 'focus transfer', 'unmount', 'scroll'] as const)(
+    'leaves reading and selection alone on %s', async mode => {
+      const view = await editor();
+      try {
+        const input = view.contribution;
+        box(input, mode === 'already visible' ? 100 : 409, 242, 40, mode === 'already visible' ? 302 : 611);
+        field('contribution', 'Original answer with a selection');
+        view.kind.focus();
+        await vi.advanceTimersByTimeAsync(50);
+        if (mode === 'pointer') {
+          input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+          input.focus();
+        } else tab(view.kind, input);
+        input.setSelectionRange(3, 10);
+        if (mode === 'pointer') input.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+        if (mode === 'focus transfer') view.kind.focus();
+        if (mode === 'unmount') instance.dispose();
+        if (mode === 'scroll') {
+          document.documentElement.scrollTop = 90;
+          document.dispatchEvent(new Event('scroll'));
+        }
+        await vi.advanceTimersByTimeAsync(50);
+        expect(view.scroll).not.toHaveBeenCalled();
+        expect(input.value).toBe('Original answer with a selection');
+        expect([input.selectionStart, input.selectionEnd]).toEqual([3, 10]);
+        expect(view.profile.confirm).not.toHaveBeenCalled();
+        if (mode !== 'unmount') expect(document.activeElement).toBe(mode === 'focus transfer' ? view.kind : input);
+      } finally { view.scroll.mockRestore(); view.restoreViewport(); }
+    },
+  );
+});
+
 describe('career profile',()=>{
   it.each(['acknowledged', 'missed'])('rechecks the exact scope after an %s confirmation', async (delivery) => {
     const confirmed = { status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant };

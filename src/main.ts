@@ -13,6 +13,7 @@ import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAda
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
+import type { CapturedPacketEntry } from './captured-packet';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
 import { mountGoalMaterialHistory, type HistoryLetterEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
@@ -60,7 +61,8 @@ type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: s
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
 type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
-  | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
+  | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment'; vacancyId: string }
+  | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }> };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
   child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
@@ -456,7 +458,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
           panta: () => openAgentTool(session, { kind: 'panta' }),
           assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
-          packet: vacancyId => openAgentTool(session, { kind: 'packet', vacancyId }),
+          packet: (vacancyId, captured) => openAgentTool(session, { kind: 'packet', vacancyId, captured }),
           campaignPacket: () => openAgentTool(session, { kind: 'campaign-packet' }),
           gmailApprovals: () => openAgentTool(session, { kind: 'gmail-approvals' }),
         });
@@ -812,6 +814,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     function back(action?: AgentAction) {
       if (route !== page) return;
       if (action) from.view.handback = action;
+      from.view.returnPacketVacancy = tool.kind === 'packet' ? tool.captured?.vacancy : undefined;
       from.entry = tool.kind === 'verified-openings' ? page.child?.returnToParent() : page.entry?.move('enter_person_agent');
       from.view.returnFocus = {
         'verified-openings': 'verified-openings', panta: 'search-panta', 'browser-inbox': 'source-inbox', 'online-discovery': 'source-online',
@@ -845,7 +848,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     panel.append(child);
     content.replaceChildren(panel);
     const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
-    backControl.addEventListener('click', () => back());
+    let returnFromTool = () => back();
+    backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();
     if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
       initial: 'brief',
@@ -854,12 +858,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       },
     }, undefined, page.entry);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
-    return tool.kind === 'assessment' ? mountVacancyAssessment(child, scope, () => back())
-      : mountApplicationPacket(child, scope, () => back(), undefined, item => {
-        if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
-          back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
-        }
-      });
+    if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
+    const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
+      if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
+        back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
+      }
+    }, tool.captured, backControl);
+    returnFromTool = () => packet.requestBack(backControl);
+    return packet;
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
@@ -867,7 +873,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
     const active = doc.activeElement;
-    const focus = companyPage ? 'open-followed-companies' : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
+    // A pointer can open Settings without focusing its button first.
+    const focus = companyPage ? 'open-followed-companies'
+      : from.kind === 'agent' && kind === 'settings' ? 'nav-settings'
+      : active instanceof HTMLElement ? active.dataset.focus ?? null : null;
     leaveCurrentGoal(() => {
       epoch++;
       refreshAfterToday = false;
@@ -893,19 +902,22 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function leaveSettings() {
     if (!isSettingsRoute(route)) return;
     const { from, focus, entry } = route;
+    const fromWorkspaceSettings = from.kind === 'agent' && !route.direct && focus === 'nav-settings';
     if (from.kind === 'agent' || from.kind === 'agent-tool') {
       const session = entry?.move('enter_person_agent');
       from.entry = from.kind === 'agent' ? session : session?.move(from.tool.kind === 'panta' ? 'enter_agent_panta_search' : 'suspend_person_agent_view');
     }
     epoch++;
     route = from;
-    if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
+    if (fromWorkspaceSettings) delete from.view.returnFocus;
+    else if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
       void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
       return;
     }
     if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
     else render(focus ?? 'nav-settings');
+    if (fromWorkspaceSettings && route === from) restoreFocus('nav-settings');
     if (from.kind === 'today') void loadToday();
   }
 
