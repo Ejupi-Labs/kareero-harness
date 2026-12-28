@@ -82,6 +82,18 @@ pub(crate) fn read_returning<T>(
     workspace: &Path,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
+    with_returning_control(config, workspace, |original, settlement, _| {
+        allocation::read_returning(original, settlement, project)
+    })
+}
+
+/// Shared existing-only account custody. The visitor runs before either the
+/// account fence or the verified physical route can be released.
+fn with_returning_control<T>(
+    config: &Path,
+    workspace: &Path,
+    visit: impl FnOnce(&HeldControl<'_>, &HeldSettlement, &OriginalContinuity) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     let data_parent = ReviewWorkspace::open(workspace)?;
     let (mut path, components) = account_config_path(config)?;
     for name in components {
@@ -120,7 +132,7 @@ pub(crate) fn read_returning<T>(
         origin: &origin,
         settlement: &settlement,
         parent: path.last().try_clone()?,
-        ancestry,
+        ancestry: ancestry.clone(),
     };
     check_scope(
         &scope,
@@ -137,5 +149,50 @@ pub(crate) fn read_returning<T>(
         review: Box::new(scope),
         context: origin.recovery_context,
     };
-    allocation::read_returning(&original, &settlement, project)
+    visit(&original, &settlement, &ancestry)
+}
+
+/// The stock main-window issuer has no durable grant and accepts no identity
+/// from the renderer. Its single purpose is the first settled public reader.
+pub(crate) struct FirstApplicantAuthority {
+    config: PathBuf,
+}
+
+impl FirstApplicantAuthority {
+    pub(crate) fn new(config: PathBuf) -> Self {
+        Self { config }
+    }
+}
+
+impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
+    fn permits(&self, purpose: crate::saved_goal_entries::ApplicantPurpose) -> bool {
+        use crate::saved_goal_entries::{ApplicantPurpose, SavedGoalFeature};
+        matches!(
+            purpose,
+            ApplicantPurpose::Capture
+                | ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+        )
+    }
+
+    fn retire_on_loss(&self) -> bool {
+        true
+    }
+
+    fn with_hold(
+        &self,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(
+            &dyn crate::saved_goal_entries::HeldApplicantSelection,
+        ) -> Result<(), crate::saved_goal_entries::Unavailable>,
+    ) -> Result<(), crate::saved_goal_entries::Unavailable> {
+        use crate::saved_goal_entries::Unavailable;
+        if goal.is_nil() {
+            return Err(Unavailable);
+        }
+        with_returning_control(&self.config, profile, |original, settlement, ancestry| {
+            allocation::with_first_active(original, settlement, ancestry, visit)
+        })
+        .map_err(|_| Unavailable)
+    }
 }

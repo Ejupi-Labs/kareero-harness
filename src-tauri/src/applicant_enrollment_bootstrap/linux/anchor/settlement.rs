@@ -110,6 +110,10 @@ impl HeldSettlement {
             && self.continuity.current()
     }
 
+    pub(super) fn continuity(&self) -> OriginalContinuity {
+        self.continuity.clone()
+    }
+
     pub(super) fn evidence(&self) -> &OriginalEnrollment {
         &self.body.enrollment
     }

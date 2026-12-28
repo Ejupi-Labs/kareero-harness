@@ -95,3 +95,11 @@ A person returning to a workspace created before enrollment can still open their
 ## Assumptions and boundaries
 
 The feature supplies local applicant enrollment and native admission for future personal writing operations. Actual preference editing, migration between workspaces or OS accounts, provider/model access and delivery retain separate product requirements. Applicants sharing an OS login are separated by Kareero's native application authority. The feature makes no claim of filesystem isolation from another person with the same OS privileges. See the [native contract](contracts/applicant-enrollment.md) and [verification guide](quickstart.md).
+
+## Linux amendment · Read public openings as the confirmed first applicant
+
+After confirming my first applicant I can open a saved goal and read previously verified public openings. I can do this in the current process or after reopening Kareero. The same choice works from the goal and its person-operated Agent session. Checking the earlier enrollment is optional. Reading the public posting does not give a new applicant access to anyone’s files.
+
+For this first consumer require the original, positively settled, uniquely bound applicant and the exact first selection in the original workspace. Issue only the [local discovery and preview permission](../reuse-verified-vacancy-across-goals/spec.md#read-in-a-second-saved-goal-on-linux). When evidence is incomplete, keep the ordinary goal and historical material routes usable. At the protected action explain that the current applicant could not be confirmed, direct the person to Career profile and let them return to their saved work. A goal opened without confirmation needs a fresh opening after setup. Never make someone re-enroll to clear a failed read.
+
+A warm confirmation without independent settlement, deliberate Check, remembered display name, supplied identifier, later selection, another binding or a retired screen cannot authorize this operation. Preserve all prior enrollment, passive Check, legacy and historical guarantees. Continue to hold other consumers and platforms until independently qualified.

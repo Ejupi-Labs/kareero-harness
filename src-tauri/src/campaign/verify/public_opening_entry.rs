@@ -3,7 +3,9 @@ use super::super::public_opening_request::Read;
 use super::{PageOwner, assessment, page_from_snapshot, preview_from_snapshot};
 use crate::{
     campaign::{self, Error, Result},
-    saved_goal_entries::{Entries, HeldSavedGoal, SavedGoalFeature, Unavailable},
+    saved_goal_entries::{
+        ApplicantPurpose, Entries, FeatureReadFailure, HeldSavedGoal, SavedGoalFeature, Unavailable,
+    },
 };
 use std::sync::Arc;
 use tauri::{Manager, WebviewWindow, ipc::Response};
@@ -14,6 +16,11 @@ fn project(
     request: &Read,
     original: Option<(&rusqlite::Connection, crate::store_file::Witness)>,
 ) -> Result<String> {
+    if !held.assessment_history_allowed
+        && (!matches!(request, Read::Search(_) | Read::Preview(_)) || original.is_none())
+    {
+        return Err(Error::ReviewUnavailable);
+    }
     let owner = PageOwner {
         child: held.child_generation,
         parent_generation: held.parent_generation,
@@ -64,8 +71,25 @@ fn project(
     .map_err(|_| Error::StoreUnavailable)
 }
 
+/// Only a positively verified existing Campaign snapshot can close a cursor.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum PublicReadOutcome {
+    Answer(String),
+    StaleCursor,
+}
+
+impl PublicReadOutcome {
+    fn into_wire(self) -> Result<String> {
+        match self {
+            Self::Answer(wire) => Ok(wire),
+            Self::StaleCursor => Err(Error::StaleRevision),
+        }
+    }
+}
+
 mod supported {
     use super::*;
+    use crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity;
     use private_sqlite::{PrivateStore, read_snapshot_with_file_check};
     use std::{
         fs::{File, OpenOptions},
@@ -80,6 +104,7 @@ mod supported {
     pub(super) struct OriginalCampaign {
         parent: File,
         main: Option<File>,
+        continuity: OriginalContinuity,
     }
 
     fn child_path(profile: &File, leaf: &str) -> PathBuf {
@@ -99,6 +124,9 @@ mod supported {
         pub(super) fn pin(held: &HeldSavedGoal<'_>) -> std::result::Result<Self, Unavailable> {
             held.check_current()?;
             let original = Self::open(held.profile, held.original_profile)?;
+            if !held.assessment_history_allowed && original.main.is_none() {
+                return Err(Unavailable);
+            }
             held.check_current()?;
             Ok(original)
         }
@@ -118,25 +146,48 @@ mod supported {
                 Err(e) if e.kind() == ErrorKind::NotFound && absent(original_profile) => None,
                 Err(_) => return Err(Unavailable),
             };
-            Ok(Self { parent, main })
+            let continuity = OriginalContinuity::new().map_err(|_| Unavailable)?;
+            for original in [&parent, original_profile].into_iter().chain(main.iter()) {
+                continuity
+                    .observe(original, false)
+                    .map_err(|_| Unavailable)?;
+            }
+            Ok(Self {
+                parent,
+                main,
+                continuity,
+            })
         }
 
         pub(super) fn read(
             &self,
             held: &HeldSavedGoal<'_>,
             request: &Read,
-            expected: Option<&str>,
-        ) -> std::result::Result<String, Unavailable> {
+            expected: Option<&PublicReadOutcome>,
+        ) -> std::result::Result<PublicReadOutcome, Unavailable> {
             self.with_snapshot(
                 held.profile,
                 held.original_profile,
                 || held.check_current(),
                 |original| {
-                    let wire = project(held, request, original).map_err(|_| Unavailable)?;
-                    if expected.is_some_and(|previous| previous != wire) {
+                    let outcome = match project(held, request, original) {
+                        Ok(wire) => PublicReadOutcome::Answer(wire),
+                        Err(Error::StaleRevision)
+                            if original.is_some()
+                                && matches!(request, Read::Search(input) if input.continuation.is_some()) =>
+                        {
+                            PublicReadOutcome::StaleCursor
+                        }
+                        Err(_) => return Err(Unavailable),
+                    };
+                    // A newly closed cursor can safely request an explicit restart.
+                    // A different positive result cannot replace the original computation.
+                    if outcome != PublicReadOutcome::StaleCursor
+                        && expected.is_some_and(|previous| previous != &outcome)
+                    {
                         return Err(Unavailable);
                     }
-                    Ok(wire)
+                    Ok(outcome)
                 },
             )
         }
@@ -150,6 +201,12 @@ mod supported {
                 Option<(&rusqlite::Connection, crate::store_file::Witness)>,
             ) -> std::result::Result<T, Unavailable>,
         ) -> std::result::Result<T, Unavailable> {
+            let current = || {
+                if !self.continuity.current() {
+                    return Err(Unavailable);
+                }
+                current()
+            };
             current()?;
             let Some(main) = &self.main else {
                 if !absent(original_profile) {
@@ -195,28 +252,146 @@ mod supported {
     }
 }
 
+/// Retain the exact typed request, physical Campaign witness and computed value
+/// until the same protected entry has been admitted again for release.
+pub(crate) struct ComputedPublicRead {
+    original: supported::OriginalCampaign,
+    request: Read,
+    outcome: PublicReadOutcome,
+}
+
+impl ComputedPublicRead {
+    fn compute(held: &HeldSavedGoal<'_>, request: Read) -> std::result::Result<Self, Unavailable> {
+        if !held.assessment_history_allowed
+            && !matches!(&request, Read::Search(_) | Read::Preview(_))
+        {
+            return Err(Unavailable);
+        }
+        let original = supported::OriginalCampaign::pin(held)?;
+        let outcome = original.read(held, &request, None)?;
+        Ok(Self {
+            original,
+            request,
+            outcome,
+        })
+    }
+
+    pub(crate) fn release(
+        self,
+        held: &HeldSavedGoal<'_>,
+    ) -> std::result::Result<PublicReadOutcome, Unavailable> {
+        self.original.read(held, &self.request, Some(&self.outcome))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compute_json(
+        held: &HeldSavedGoal<'_>,
+        request: serde_json::Value,
+    ) -> std::result::Result<Self, Unavailable> {
+        Self::compute(
+            held,
+            serde_json::from_value(request).map_err(|_| Unavailable)?,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn public_read_fixture(profile: &std::path::Path) -> (Uuid, Vec<u8>) {
+    let source = super::tests::goal(profile, "Synthetic producer goal must stay private");
+    for posting in 1..=21 {
+        add_public_read_fixture_opening(profile, source, posting);
+    }
+    (source, public_read_fixture_bytes(profile).unwrap())
+}
+
+#[cfg(test)]
+pub(crate) fn add_public_read_fixture_opening(
+    profile: &std::path::Path,
+    source: Uuid,
+    posting: u32,
+) {
+    use super::tests::{unverified_public_attempt, verify_public_fixture};
+    let at = campaign::now();
+    let input = unverified_public_attempt(profile, source, "public-reader-fixture", posting, at);
+    tauri::async_runtime::block_on(verify_public_fixture(
+        profile,
+        input,
+        at,
+        false,
+        "<h2>Requirements</h2><p>Verified public example.</p>",
+    ))
+    .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn public_read_fixture_bytes(profile: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(profile.join(campaign::FILE))
+}
+
+pub(crate) fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure) -> Error {
+    match (purpose, failure) {
+        (
+            ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
+            FeatureReadFailure::StaleParent,
+        ) => Error::StaleParent,
+        _ => Error::ReviewUnavailable,
+    }
+}
+
+pub(crate) fn complete_read(
+    purpose: ApplicantPurpose,
+    outcome: std::result::Result<PublicReadOutcome, FeatureReadFailure>,
+) -> Result<String> {
+    outcome
+        .map_err(|failure| read_error(purpose, failure))?
+        .into_wire()
+}
+
 pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> Result<Response> {
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let purpose = match &request {
+        Read::Search(_) | Read::Preview(_) => ApplicantPurpose::Feature(feature),
+        Read::History { .. } | Read::Check { .. } => ApplicantPurpose::AssessmentHistory,
+    };
     let state = window
         .try_state::<Arc<Entries>>()
-        .ok_or(Error::ReviewUnavailable)?;
+        .ok_or_else(|| read_error(purpose, FeatureReadFailure::StaleParent))?;
     let entries = Arc::clone(state.inner());
-    let feature = SavedGoalFeature::VerifiedOpenings;
     tauri::async_runtime::spawn_blocking(move || {
         let pending = entries
-            .compute_feature(&window, child, feature, |held| {
-                let original = supported::OriginalCampaign::pin(held)?;
-                let wire = original.read(held, &request, None)?;
-                Ok((original, wire))
+            .compute_feature(&window, child, feature, purpose, |held| {
+                ComputedPublicRead::compute(held, request)
             })
-            .map_err(|_| Error::ReviewUnavailable)?;
-        entries
-            .release_feature(&window, feature, pending, |held, (original, wire)| {
-                original
-                    .read(held, &request, Some(&wire))
-                    .map(Response::new)
-            })
-            .map_err(|_| Error::ReviewUnavailable)
+            .map_err(|failure| read_error(purpose, failure))?;
+        complete_read(
+            purpose,
+            entries.release_feature(&window, feature, purpose, pending, |held, computed| {
+                computed.release(held)
+            }),
+        )
+        .map(Response::new)
     })
     .await
     .map_err(|_| Error::ReviewUnavailable)?
+}
+
+#[cfg(test)]
+#[test]
+fn public_read_refusal_preserves_the_existing_typed_wire_only_for_this_role() {
+    let public = ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings);
+    assert_eq!(
+        serde_json::to_string(&read_error(public, FeatureReadFailure::StaleParent)).unwrap(),
+        "\"stale_parent\""
+    );
+    assert_eq!(
+        serde_json::to_string(&read_error(public, FeatureReadFailure::DomainUnavailable)).unwrap(),
+        "\"review_unavailable\""
+    );
+    assert_eq!(
+        read_error(
+            ApplicantPurpose::AssessmentHistory,
+            FeatureReadFailure::StaleParent
+        ),
+        Error::ReviewUnavailable
+    );
 }
