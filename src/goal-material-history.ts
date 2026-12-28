@@ -911,6 +911,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const opened = await resumeGraphicalDraft(target, {
       review: structuredClone(file), call, workspace: draftOptions.workspace, active,
+      announce: draftOptions.announce, appStatus: draftOptions.appStatus,
+      appStatusPublication: draftOptions.appStatusPublication, correctSource: draftOptions.correctSource,
       onBack: () => returnToHistory(),
       onGraphicalHistory: returnToHistory,
     }).catch(() => null);
