@@ -34,7 +34,8 @@ impl Entries {
             parent,
             issuer,
             ApplicantPurpose::PriorApplicationHistory,
-            |entry, _, _, profile, check, _| {
+            |entry, _, _, selection, check, _| {
+                let profile = selection.original_profile();
                 if !matches!(entry.route, Route::Direct) {
                     return Err(Unavailable);
                 }
@@ -104,7 +105,8 @@ impl Entries {
             child,
             issuer,
             ApplicantPurpose::PriorApplicationHistory,
-            |entry, applicant, goal, profile, check, continuity| {
+            |entry, applicant, goal, selection, check, continuity| {
+                let profile = selection.original_profile();
                 let Route::PriorApplicationHistory {
                     original,
                     parent_generation,
@@ -128,6 +130,10 @@ impl Entries {
                                 goal,
                                 applicant,
                                 parent_generation: *parent_generation,
+                                #[cfg(target_os = "linux")]
+                                assessment_directory: None,
+                                #[cfg(target_os = "linux")]
+                                assessment_facts_allowed: false,
                                 assessment_history_allowed: issuer
                                     .permits(ApplicantPurpose::AssessmentHistory),
                                 continuity,

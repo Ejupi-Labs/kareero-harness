@@ -20,6 +20,10 @@ pub(crate) trait HeldApplicantSelection {
     fn pending_continuity(&self) -> Option<Arc<dyn ApplicantContinuity>> {
         None
     }
+    #[cfg(target_os = "linux")]
+    fn assessment_writing_root(&self) -> Option<&File> {
+        None
+    }
 }
 
 /// A pending response may retain a deny-only witness, but never a selection
@@ -57,12 +61,20 @@ fn include_goal_continuity(
     })))
 }
 
-/// The ordinary first-application proof is usable only for public openings.
+/// A native purpose identifies the limited use of the current selection.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApplicantPurpose {
     Capture,
     Feature(SavedGoalFeature),
     AssessmentHistory,
+    #[cfg(target_os = "linux")]
+    OpeningFacts,
+    #[cfg(target_os = "linux")]
+    OpeningReview,
+    #[cfg(target_os = "linux")]
+    OpeningCommit,
+    #[cfg(target_os = "linux")]
+    OpeningHistory,
     PriorApplicationHistory,
 }
 
@@ -79,6 +91,33 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
         goal: Uuid,
         visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
     ) -> Result<(), Unavailable>;
+    fn with_purpose_hold(
+        &self,
+        purpose: ApplicantPurpose,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        // The default visitor only has a selection, never an assessment grant.
+        #[cfg(target_os = "linux")]
+        if purpose.personal_opening() {
+            return Err(Unavailable);
+        }
+        if !self.permits(purpose) {
+            return Err(Unavailable);
+        }
+        self.with_hold(profile, goal, visit)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ApplicantPurpose {
+    fn personal_opening(self) -> bool {
+        matches!(
+            self,
+            Self::OpeningFacts | Self::OpeningReview | Self::OpeningCommit | Self::OpeningHistory
+        )
+    }
 }
 
 pub(crate) struct SavedGoalApplicantIssuer(pub(crate) Arc<dyn ApplicantAuthority>);
@@ -118,7 +157,7 @@ pub(super) fn with_held_selection<T>(
     }
     let mut action = Some(action);
     let mut output = None;
-    issuer.with_hold(profile, goal, &mut |held| {
+    issuer.with_purpose_hold(purpose, profile, goal, &mut |held| {
         output = Some(action.take().ok_or(Unavailable)?(held)?);
         Ok(())
     })?;
@@ -159,6 +198,12 @@ pub(crate) struct FeatureChild {
     parent_generation: Uuid,
 }
 
+impl FeatureChild {
+    pub(super) fn is_verified_opening(&self) -> bool {
+        self.feature == SavedGoalFeature::VerifiedOpenings
+    }
+}
+
 #[cfg_attr(
     not(target_os = "linux"),
     expect(
@@ -176,12 +221,23 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(crate) applicant: ApplicantSelection,
     pub(crate) parent_generation: Uuid,
     pub(crate) assessment_history_allowed: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) assessment_facts_allowed: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) assessment_directory: Option<&'a File>,
     pub(super) continuity: Continuity,
     #[cfg(test)]
     pub(crate) parent: FeatureParent,
 }
 
 impl HeldSavedGoal<'_> {
+    /// Borrow the original enrolled directory for this decision or its History only.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn assessment_root(&self) -> Result<&File, Unavailable> {
+        self.check_current()?;
+        self.assessment_directory.ok_or(Unavailable)
+    }
+
     /// Call inside the feature's own final admission, before its database commit
     /// or other authorized effect, while its original domain objects are held.
     pub(crate) fn check_current(&self) -> Result<(), Unavailable> {
@@ -219,7 +275,7 @@ impl Entries {
             &Entry,
             ApplicantSelection,
             &Goal,
-            &File,
+            &dyn HeldApplicantSelection,
             &dyn Fn() -> Result<(), Unavailable>,
             Continuity,
         ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
@@ -284,14 +340,8 @@ impl Entries {
                         };
                         recheck()?;
                         action_invoked.set(true);
-                        let result = action(
-                            entry,
-                            selected,
-                            &goal,
-                            held.original_profile(),
-                            &recheck,
-                            continuity.clone(),
-                        );
+                        let result =
+                            action(entry, selected, &goal, held, &recheck, continuity.clone());
                         action_succeeded.set(result.is_ok());
                         recheck()?;
                         result
@@ -306,6 +356,7 @@ impl Entries {
                 }
                 let (value, change) = outcome?;
                 if let Some((handle, route)) = change {
+                    entry.retire_personal_review();
                     entry.handle = handle;
                     entry.route = route;
                     changed = Some(handle);
@@ -332,6 +383,7 @@ impl Entries {
             .as_mut()
             .filter(|entry| entry.handle == handle && entry.caller == *caller)
         {
+            entry.retire_personal_review();
             entry.applicant = None;
         }
         Ok(())
@@ -398,6 +450,7 @@ impl Entries {
 
 #[cfg(target_os = "linux")]
 impl Entries {
+    #[cfg(test)]
     fn with_feature_for<T>(
         &self,
         caller: &Caller,
@@ -406,23 +459,67 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         action: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
+        self.with_feature_purpose_for(
+            caller,
+            handle,
+            feature,
+            ApplicantPurpose::Feature(feature),
+            issuer,
+            action,
+        )
+    }
+
+    fn with_feature_purpose_for<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        feature: SavedGoalFeature,
+        purpose: ApplicantPurpose,
+        issuer: &dyn ApplicantAuthority,
+        action: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        // A different operation cannot borrow a feature’s original navigation grant.
+        let opening_only =
+            purpose.personal_opening() || purpose == ApplicantPurpose::AssessmentHistory;
+        if !(purpose == ApplicantPurpose::Feature(feature)
+            || (opening_only && feature == SavedGoalFeature::VerifiedOpenings))
+            || !issuer.permits(ApplicantPurpose::Feature(feature))
+        {
+            return Err(Unavailable);
+        }
         self.with_applicant_route(
             caller,
             handle,
             issuer,
-            ApplicantPurpose::Feature(feature),
-            |entry, applicant, goal, original_profile, recheck, continuity| {
+            purpose,
+            |entry, applicant, goal, selection, recheck, continuity| {
                 let Route::Feature(child) = entry.route else {
                     return Err(Unavailable);
                 };
                 if child.feature != feature {
                     return Err(Unavailable);
                 }
+                let assessment_directory = match purpose {
+                    ApplicantPurpose::OpeningCommit | ApplicantPurpose::OpeningHistory => {
+                        Some(selection.assessment_writing_root().ok_or(Unavailable)?)
+                    }
+                    _ => None,
+                };
+                if purpose.personal_opening() && continuity.is_none() {
+                    return Err(Unavailable);
+                }
                 action(&HeldSavedGoal {
+                    assessment_directory,
+                    assessment_facts_allowed: matches!(
+                        purpose,
+                        ApplicantPurpose::OpeningFacts
+                            | ApplicantPurpose::OpeningReview
+                            | ApplicantPurpose::OpeningCommit
+                    ),
                     window_instance: entry.window_instance,
                     child_generation: entry.handle,
                     profile: &entry.caller.profile,
-                    original_profile,
+                    original_profile: selection.original_profile(),
                     recheck,
                     goal,
                     applicant,
@@ -458,7 +555,9 @@ impl Entries {
         handle: Uuid,
         purpose: ApplicantPurpose,
     ) -> Result<(), Unavailable> {
-        if purpose != ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings) {
+        if purpose != ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+            && !purpose.personal_opening()
+        {
             return Ok(());
         }
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
@@ -466,6 +565,7 @@ impl Entries {
             entry.handle == handle && entry.caller == *caller
                 && matches!(entry.route, Route::Feature(child) if child.feature == SavedGoalFeature::VerifiedOpenings)
         }) {
+            entry.retire_personal_review();
             entry.applicant = None;
         }
         Ok(())
@@ -481,12 +581,14 @@ impl Entries {
     ) -> Result<PendingFeatureRead<Result<T, Unavailable>>, FeatureReadFailure> {
         let caller = Caller::from_window(window).map_err(|_| FeatureReadFailure::StaleParent)?;
         let issuer = self.read_issuer(window, &caller, child, purpose)?;
-        let mut pending =
-            self.compute_read_for(caller, child, feature, issuer.as_ref(), compute)?;
-        pending.purpose = purpose;
-        Ok(pending)
+        // Carry the actual purpose into both visits. Keep domain failures inside their scope.
+        self.compute_with_purpose(caller, child, feature, purpose, issuer.as_ref(), |held| {
+            Ok(compute(held))
+        })
+        .map_err(|_| FeatureReadFailure::StaleParent)
     }
 
+    #[cfg(test)]
     fn compute_read_for<T>(
         &self,
         caller: Caller,
@@ -501,6 +603,7 @@ impl Entries {
             .map_err(|_| FeatureReadFailure::StaleParent)
     }
 
+    #[cfg(test)]
     fn compute_for<T>(
         &self,
         caller: Caller,
@@ -509,14 +612,33 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         compute: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
     ) -> Result<PendingFeatureRead<T>, Unavailable> {
+        self.compute_with_purpose(
+            caller,
+            child,
+            feature,
+            ApplicantPurpose::Feature(feature),
+            issuer,
+            compute,
+        )
+    }
+
+    fn compute_with_purpose<T>(
+        &self,
+        caller: Caller,
+        child: Uuid,
+        feature: SavedGoalFeature,
+        purpose: ApplicantPurpose,
+        issuer: &dyn ApplicantAuthority,
+        compute: impl FnOnce(&HeldSavedGoal<'_>) -> Result<T, Unavailable>,
+    ) -> Result<PendingFeatureRead<T>, Unavailable> {
         let (value, continuity) =
-            self.with_feature_for(&caller, child, feature, issuer, |held| {
+            self.with_feature_purpose_for(&caller, child, feature, purpose, issuer, |held| {
                 Ok((compute(held)?, held.continuity.clone()))
             })?;
         Ok(PendingFeatureRead {
             caller,
             feature,
-            purpose: ApplicantPurpose::Feature(feature),
+            purpose,
             child,
             value,
             continuity,
@@ -570,16 +692,23 @@ impl Entries {
             self.retire_applicant(caller, child)?;
             return Err(Unavailable);
         }
-        let result = self.with_feature_for(caller, child, feature, issuer, |held| {
-            if !remained_current(&pending.continuity) {
-                return Err(Unavailable);
-            }
-            let value = release(held, pending.value)?;
-            if !remained_current(&pending.continuity) {
-                return Err(Unavailable);
-            }
-            Ok(value)
-        });
+        let result = self.with_feature_purpose_for(
+            caller,
+            child,
+            feature,
+            pending.purpose,
+            issuer,
+            |held| {
+                if !remained_current(&pending.continuity) {
+                    return Err(Unavailable);
+                }
+                let value = release(held, pending.value)?;
+                if !remained_current(&pending.continuity) {
+                    return Err(Unavailable);
+                }
+                Ok(value)
+            },
+        );
         if !remained_current(&pending.continuity) {
             self.retire_applicant(caller, child)?;
             return Err(Unavailable);
@@ -703,4 +832,7 @@ pub(crate) async fn return_from_followed_companies(
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::assert_first_public_routes;
+pub(crate) use tests::{
+    PersonalOpeningEvidence, assert_first_public_routes, assert_personal_opening_cycle,
+    with_first_public_reply_fixture, write_personal_opening_cycle,
+};

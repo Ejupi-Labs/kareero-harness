@@ -752,7 +752,7 @@ impl ApplicantSetupReviews {
         {
             return NamedEnrollmentResult::Held;
         }
-        match result {
+        match result.and_then(|pending| pending.release()) {
             Some((receipt, restart_verified)) => NamedEnrollmentResult::Confirmed {
                 review_id,
                 receipt,

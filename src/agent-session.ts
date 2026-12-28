@@ -38,6 +38,8 @@ type Options = {
   inbox: () => void;
   online: () => void;
   verifiedOpenings?: () => void;
+  verifiedOpeningHistory?: () => void;
+  historyReturnPress?: ListingEnterPress;
   panta: () => void;
   assess: (vacancyId: string) => void;
   packet: (vacancyId: string, entry?: Extract<CapturedPacketEntry, { origin: 'agent' }>) => void;
@@ -324,6 +326,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (view.choosingSource) sourceOptions.replaceChildren(actions(
       button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
       ...(options.verifiedOpenings ? [button('Previously verified openings', 'verified-openings', options.verifiedOpenings)] : []),
+      ...(options.verifiedOpeningHistory ? [button('Requirements and evidence for previously verified openings', 'verified-opening-history', options.verifiedOpeningHistory)] : []),
       button('Search online', 'source-online', options.online),
       button('Open Browser Inbox', 'source-inbox', options.inbox),
       button('Open Panta search', 'search-panta', options.panta),
@@ -422,7 +425,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   panel.append(saved, conversation, work);
   host.replaceChildren(panel);
   title.focus();
-
   const searchKeys = new AbortController();
   const cancelWarningReveal = watchChangedChoiceWarning(panel, check, status, searchKeys.signal);
   let heldWarningStatus: { message: string; besideSearch: boolean } | undefined;
@@ -433,6 +435,54 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     setStatus(message, besideSearch);
   }, { signal: searchKeys.signal });
   const keyOptions = { capture: true, signal: searchKeys.signal };
+  const heldHistoryEvents = new WeakSet<Event>();
+  let historyPress = options.historyReturnPress;
+  if (historyPress) {
+    // Native Return activates Back on keydown. Its repeats belong to the old
+    // control until release, even if the new source action has taken focus.
+    doc.addEventListener('keydown', event => {
+      const press = historyPress;
+      if (!press || event.isComposing) return;
+      const target = event.target;
+      const returning = target === doc.activeElement && (target === title ||
+        target instanceof HTMLButtonElement && panel.contains(target) && target.dataset.agentFocus === 'verified-opening-history');
+      if (isListingEnterModifier(event)) {
+        press.modifierChanged = true;
+        if (returning) heldHistoryEvents.add(event);
+        return;
+      }
+      if (event.key !== 'Enter' || listingEnterKey(event) !== listingEnterKey(press.start)) return;
+      if (press.start.defaultPrevented || !event.repeat && !press.modifierChanged) { historyPress = undefined; return; }
+      if (returning) { event.preventDefault(); heldHistoryEvents.add(event); }
+    }, keyOptions);
+    doc.addEventListener('keyup', event => {
+      if (!historyPress) return;
+      if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(historyPress.start)) historyPress = undefined;
+      else if (isListingEnterModifier(event)) historyPress.modifierChanged = true;
+    }, keyOptions);
+    doc.defaultView?.addEventListener('blur', () => { historyPress = undefined; }, { signal: searchKeys.signal });
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) historyPress = undefined; }, keyOptions);
+  }
+  // The source choices become visible with the session read. A reader who
+  // acts before that read returns owns the new focus, even if it comes back here.
+  let cancelHistoryReturn: (() => void) | undefined;
+  if (view.returnFocus === 'verified-opening-history') {
+    const visit = new AbortController();
+    const input = { capture: true, signal: visit.signal };
+    const cancel = () => {
+      visit.abort();
+      if (view.returnFocus === 'verified-opening-history') delete view.returnFocus;
+      cancelHistoryReturn = undefined;
+    };
+    cancelHistoryReturn = cancel;
+    for (const kind of ['focusin', 'pointerdown', 'input']) doc.addEventListener(kind, cancel, input);
+    doc.addEventListener('keydown', event => { if (!heldHistoryEvents.has(event)) cancel(); }, input);
+    doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) cancel(); }, input);
+    doc.defaultView?.addEventListener('wheel', cancel, { ...input, passive: true });
+    doc.defaultView?.addEventListener('touchmove', cancel, { ...input, passive: true });
+    doc.defaultView?.addEventListener('blur', cancel, input);
+  }
+
   const retryPresses = new Map<string, ListingEnterPress>();
   const heldRetryEvents = new WeakSet<Event>();
   function observeRetryModifier(event: KeyboardEvent) {
@@ -1832,15 +1882,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     // Settings can restore its own focus before this read completes. The
     // pending Browser choice still has to match before we use its packet.
     if (snapshot && current && (view.returnFocus || view.returnPacketVacancy)) {
+      const key = view.returnFocus;
+      cancelHistoryReturn?.();
       const returnedPacket = view.returnPacketVacancy;
       const currentChoice = selected(snapshot);
       const matches = !returnedPacket || !!currentChoice && sameSummary(returnedPacket, currentChoice);
       if (!matches) {
         if (view.handback?.kind === 'use_reviewed_packet') delete view.handback;
         setStatus(changedBrowserChoiceWarning);
-      } else if (view.returnFocus && doc.activeElement === title) focusKey(view.returnFocus);
+      }
       delete view.returnPacketVacancy;
       delete view.returnFocus;
+      if (matches && key && doc.activeElement === title) focusKey(key);
     }
     restorePassage?.();
   }
@@ -1854,6 +1907,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     alive = false;
     searchKeys.abort();
     cancelSearchFocus?.();
+    cancelHistoryReturn?.();
     doc.removeEventListener('selectionchange', releaseEarlierMessages);
     clearEarlierSelection();
     position.dispose();

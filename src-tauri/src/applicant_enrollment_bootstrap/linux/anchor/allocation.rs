@@ -7,6 +7,11 @@ use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
+const REGISTRY_SIDECARS: &[&CStr] = &[
+    c"applicant-registry.sqlite3-wal",
+    c"applicant-registry.sqlite3-shm",
+];
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum AllocationPoint {
     BeforeCreate,
@@ -450,7 +455,8 @@ pub(super) fn enroll_named_fresh_pair(
                     &presentation.workspace_code,
                 ))?
             };
-            let publication = held.preparation_digest().and_then(|preparation_digest| {
+            let preparation_digest = held.preparation_digest().ok();
+            let publication = preparation_digest.and_then(|preparation_digest| {
                 settlement::publish(
                     outer,
                     settlement::OriginalEnrollment {
@@ -463,10 +469,12 @@ pub(super) fn enroll_named_fresh_pair(
                     || created.original_is_current(&held, pair.workspace),
                     |cut| (observe.borrow_mut())(cut),
                 )
+                .ok()
             });
             enrolled = Some(SettledNamedEnrollment {
                 receipt,
-                publication: publication.ok(),
+                preparation_digest,
+                publication,
             });
             Ok(())
         },
@@ -480,8 +488,16 @@ pub(super) fn read_named_receipt(
     writing_root: &File,
     presentation: &ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
-) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
+) -> Result<PendingNamedReceipt, Unconfirmed> {
+    let control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
+    if let Some(expected) = settled.preparation_digest {
+        if preparation_digest(&original.control_log)? != expected {
+            return Err(Unconfirmed);
+        }
+    } else if settled.publication.is_some() {
+        return Err(Unconfirmed);
+    }
     let reviewed = &outer.original.reviewed;
     let operation = super::super::registry::OwnedOperation {
         operation: Uuid::from_bytes(reviewed.operation),
@@ -502,19 +518,26 @@ pub(super) fn read_named_receipt(
     if receipt != settled.receipt {
         return Err(Unconfirmed);
     }
-    let restart_verified = settled
+    let publication = settled
         .publication
         .as_ref()
-        .is_some_and(|publication| publication.matches(outer.path.last()));
-    original
-        .current()
-        .then_some((receipt, restart_verified))
-        .ok_or(Unconfirmed)
+        .and_then(|publication| publication.matching_continuity(outer.path.last()));
+    if !original.current() || !control_names.current() {
+        return Err(Unconfirmed);
+    }
+    Ok(PendingNamedReceipt {
+        receipt,
+        registry: original.continuity.clone(),
+        control_names,
+        registry_names: original.registry_names.clone(),
+        publication,
+    })
 }
 
 pub(super) fn read_returning<T>(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
+    control_names: &AbsentReadNames,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
@@ -536,7 +559,7 @@ pub(super) fn read_returning<T>(
         let original_root =
             pair.open_writing_root(evidence.writing_child, &evidence.writing_original);
         let active_root = pair.open_writing_root(result.active_child, &result.active_root);
-        original_root.is_ok() && active_root.is_ok() && read.current()
+        original_root.is_ok() && active_root.is_ok() && read.current() && control_names.current()
     };
     if !current() {
         return Err(Unconfirmed);
@@ -550,6 +573,12 @@ pub(super) fn read_returning<T>(
     current().then_some(projected).ok_or(Unconfirmed)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectoryAccess {
+    None,
+    PersonalDecision,
+}
+
 /// Keep the prepared-pair fence, writing directory, settlement and the
 /// original account/profile route alive during the complete synchronous use.
 /// The independently read selection is never lent as a detached snapshot.
@@ -557,6 +586,8 @@ pub(super) fn with_first_active(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    access: DirectoryAccess,
     visit: &mut dyn FnMut(
         &dyn crate::saved_goal_entries::HeldApplicantSelection,
     ) -> Result<(), crate::saved_goal_entries::Unavailable>,
@@ -582,20 +613,27 @@ pub(super) fn with_first_active(
     let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
     read.continuity.observe(&root, false)?;
     let profile = outer.data_parent.as_ref().ok_or(Unconfirmed)?;
-    struct PendingPhysicalRead([OriginalContinuity; 4]);
+    struct PendingPhysicalRead {
+        originals: [OriginalContinuity; 4],
+        required_absence: [AbsentReadNames; 2],
+    }
     impl ApplicantContinuity for PendingPhysicalRead {
         fn current(&self) -> bool {
-            self.0.iter().all(OriginalContinuity::current)
+            self.originals.iter().all(OriginalContinuity::current)
+                && self.required_absence.iter().all(AbsentReadNames::current)
         }
     }
-    // These monitor queues contain no account, registry or SQLite lock. They
-    // only remember loss of physical continuity across computation/release.
-    let continuity = Arc::new(PendingPhysicalRead([
-        ancestry.clone(),
-        settlement.continuity(),
-        profile.continuity.clone(),
-        read.continuity.clone(),
-    ]));
+    // These observations contain no account, registry or SQLite lock. They
+    // only remember loss of physical proof across computation and release.
+    let continuity = Arc::new(PendingPhysicalRead {
+        originals: [
+            ancestry.clone(),
+            settlement.continuity(),
+            profile.continuity.clone(),
+            read.continuity.clone(),
+        ],
+        required_absence: [control_names.clone(), read.registry_names.clone()],
+    });
     let current = || {
         read.current()
             && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
@@ -605,12 +643,14 @@ pub(super) fn with_first_active(
                 .open_writing_root(evidence.writing_child, &evidence.writing_original)
                 .is_ok()
             && read.current()
+            && control_names.current()
     };
     struct FirstSelection<'a> {
         profile: &'a File,
         selected: ApplicantSelection,
         current: &'a dyn Fn() -> bool,
         continuity: Arc<PendingPhysicalRead>,
+        assessment_root: Option<&'a File>,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -622,6 +662,9 @@ pub(super) fn with_first_active(
         fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
             (self.current)().then_some(self.selected).ok_or(Unavailable)
         }
+        fn assessment_writing_root(&self) -> Option<&File> {
+            self.assessment_root
+        }
     }
     let held = FirstSelection {
         profile: profile.original_directory(),
@@ -632,6 +675,7 @@ pub(super) fn with_first_active(
         },
         current: &current,
         continuity,
+        assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(&root),
     };
     held.selection().map_err(|_| Unconfirmed)?;
     let outcome = visit(&held).map_err(|_| Unconfirmed);
@@ -802,6 +846,7 @@ struct PreparedRegistryRead<'a> {
     records: Vec<Record>,
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
+    registry_names: AbsentReadNames,
 }
 
 impl<'a> PreparedRegistryRead<'a> {
@@ -860,6 +905,7 @@ impl<'a> PreparedRegistryRead<'a> {
         let name = reserved_name(&outer.original)?;
         let child = held_child(outer.review.workspace(), &name)?.ok_or(Unconfirmed)?;
         continuity.observe(&child, false)?;
+        let registry_names = AbsentReadNames::observe(&child, REGISTRY_SIDECARS)?;
         let main = open_child(&child, REGISTRY, libc::O_PATH)?;
         let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
         continuity.observe(&main, true)?;
@@ -882,6 +928,7 @@ impl<'a> PreparedRegistryRead<'a> {
             records,
             consent,
             continuity,
+            registry_names,
         };
         if !held.current() {
             return Err(Unconfirmed);
@@ -918,18 +965,11 @@ impl<'a> PreparedRegistryRead<'a> {
             && self.continuity.current()
             && self.allocated.still_current()
             && control_matches().unwrap_or(false)
-            && [
-                c"applicant-registry.sqlite3-wal",
-                c"applicant-registry.sqlite3-shm",
-            ]
-            .into_iter()
-            .all(|sidecar| {
-                observed_leaf(&self.allocated.child, sidecar).is_ok_and(|found| found.is_none())
-            })
             && matches!(
                 compare_originals(&self.allocated.objects(), &self.records[3..]),
                 Ok(PreparationStatus::OriginalPairCreated)
             )
+            && self.registry_names.current()
             && self.continuity.current()
     }
 }

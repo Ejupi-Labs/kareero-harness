@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isMatchingPlan } from './campaign-matching';
-import type { AssessInput, HistoryRow, VerifiedAssessmentReceipt } from './verified-opening-assessment';
+import type { AssessInput, AssessmentReview, HistoryRow, VerifiedAssessmentHistory, VerifiedAssessmentReceipt, VerifiedPersonalAssessment } from './verified-opening-assessment';
+import { parseFact, type Fact } from './local-profile-facts';
 import { object } from './campaign-packet-row';
-import { isGoalId, type Invoke } from './local-goals';
+import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
-import type { ObservationVersion } from './verified-opening-observation';
+import type { ObservationVersion, VerifiedSource } from './verified-opening-observation';
 import { VerifiedOpeningEntryUnavailable, type VerifiedOpening, type VerifiedOpeningReader } from './verified-openings';
 
 type Page = Awaited<ReturnType<VerifiedOpeningReader['search']>>;
@@ -51,7 +52,7 @@ function request(value: unknown): value is AssessInput {
     && r.completeness.every(c => object(c) && typeof c.criterion === 'string' && Array.isArray(c.selectedFacts)
       && c.selectedFacts.length <= 32 && c.selectedFacts.every(f => object(f) && isGoalId(f.id) && isGoalId(f.revision)));
 }
-function source(value: unknown) {
+function source(value: unknown): value is VerifiedSource {
   return publication(value) && typeof value.title === 'string' && !!value.title && typeof value.text === 'string' && !!value.text;
 }
 function historyRow(value: unknown): value is HistoryRow {
@@ -84,17 +85,34 @@ function receipt(value: unknown): value is VerifiedAssessmentReceipt {
     && Array.isArray(a.unresolvedCitations) && a.unresolvedCitations.every(citation);
 }
 
+function parseConfirmedFacts(value: unknown): Fact[] | null {
+  if (!Array.isArray(value)) return null;
+  const facts = value.map(parseFact);
+  if (facts.some(fact => !fact) || new Set(facts.map(fact => fact!.id)).size !== facts.length) return null;
+  return facts as Fact[];
+}
+function personalReceipt(value: unknown): value is VerifiedAssessmentReceipt {
+  if (!receipt(value)) return false;
+  const { personal, assessment } = value.decision;
+  if (!object(personal) || typeof personal.assessedAt !== 'number' || !Number.isSafeInteger(personal.assessedAt) || personal.assessedAt <= 0
+    || !Number.isFinite(new Date(personal.assessedAt * 1000).getTime()) || assessment.plan.semantic) return false;
+  const facts = parseConfirmedFacts(personal.facts);
+  return !!facts && facts.length === assessment.plan.selectedFacts.length && facts.every((fact, i) =>
+    fact.id === assessment.plan.selectedFacts[i].id && fact.revision === assessment.plan.selectedFacts[i].revision);
+}
+
 export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_openings'> | undefined,
-  call: Invoke = invoke, controlledHistory = false): VerifiedOpeningReader | undefined {
+  call: Invoke = invoke, controlledHistory = false, personal = false): VerifiedOpeningReader | undefined {
   if (!entry) return;
   let retired = false;
-  const read = async (action: 'search' | 'preview' | 'history' | 'check', request: object) => {
+  const read = async (action: 'search' | 'preview' | 'history' | 'check' | 'facts' | 'review' | 'retire' | 'assess', request: object,
+    personalAction = false) => {
     if (retired) throw new VerifiedOpeningEntryUnavailable();
     let admitted = false;
     try {
       const result = await entry.useCurrent(child => {
         admitted = true;
-        return call('goal_campaign_search', { input: { action: 'current_verified_opening', entry: child, request: { action, ...request } } });
+        return call('goal_campaign_search', { input: { action: personalAction ? 'personal_opening_assessment' : 'current_verified_opening', entry: child, request: { action, ...request } } });
       });
       if (!admitted || retired) throw new VerifiedOpeningEntryUnavailable();
       return result;
@@ -106,10 +124,11 @@ export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_op
       throw error;
     }
   };
-  return {
-    history: controlledHistory ? {
+  function history(personalAction: boolean): VerifiedAssessmentHistory {
+    return {
       async historyPage(continuation) {
-        const value = await read('history', { continuation });
+        const response = read('history', { continuation }, personalAction);
+        const value = await (personalAction ? waitForNativeResponse(response, 15_000) : response);
         if (!object(value) || !Array.isArray(value.rows) || value.rows.length > 20 || !value.rows.every(historyRow)) {
           throw new Error('Saved assessments are unavailable for this entry');
         }
@@ -119,12 +138,50 @@ export function nativeVerifiedOpenings(entry: SavedGoalFeatureEntry<'verified_op
         return { rows: value.rows, next: { after: value.next.after, seal: value.next.seal } };
       },
       async check(original) {
-        const value = await read('check', { original });
+        const response = read('check', { original }, personalAction);
+        const value = await (personalAction ? waitForNativeResponse(response, 30_000) : response);
         if (value === null) return null;
-        if (!receipt(value)) throw new Error('The saved assessment could not be confirmed');
+        if (!receipt(value) || (personalAction ? !personalReceipt(value) : value.decision.personal !== undefined)) {
+          throw new Error('The saved assessment could not be confirmed');
+        }
         return value;
       },
-    } : undefined,
+    };
+  }
+  function confirmedFacts(value: unknown): Fact[] {
+    const facts = parseConfirmedFacts(value);
+    if (!facts) throw new Error('Invalid confirmed contributions');
+    return facts;
+  }
+  const personalAssessment: VerifiedPersonalAssessment | undefined = personal ? {
+    ...history(true),
+    async facts(reference) { return confirmedFacts(await read('facts', { reference }, true)); },
+    async review(reference, criteria, completeness) {
+      const value = await read('review', { reference, criteria, completeness }, true);
+      if (!object(value) || !request(value.receipt)) throw new Error('The review could not be confirmed');
+      const reviewed = value.receipt as AssessInput & Record<string, unknown>;
+      try {
+        if (!source(reviewed.observation) || !isMatchingPlan(reviewed.criteria) || reviewed.criteria.semantic) throw new Error('Invalid local review');
+        const prepared: AssessmentReview = { review: reviewed.review, reviewDigest: reviewed.reviewDigest,
+          criteria: reviewed.criteria, observation: reviewed.observation };
+        return { receipt: prepared, facts: confirmedFacts(value.facts) };
+      } catch (error) {
+        await read('retire', { original: { review: reviewed.review, reviewDigest: reviewed.reviewDigest } }, true).catch(() => undefined);
+        throw error;
+      }
+    },
+    async retire(original) {
+      if (await read('retire', { original }, true) !== null) throw new Error('The review could not be retired');
+    },
+    async assess(original) {
+      const value = await read('assess', { original }, true);
+      if (!personalReceipt(value)) throw new Error('The saved assessment could not be confirmed');
+      return value;
+    },
+  } : undefined;
+  return {
+    history: personalAssessment ?? (controlledHistory ? history(false) : undefined),
+    personalAssessment,
     async search(request) {
       const result = await read('search', request);
       if (!page(result) || (!controlledHistory && result.openings.some(row => row.originGoalLabel !== null))) {

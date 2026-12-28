@@ -1,4 +1,4 @@
-import { mountVerifiedOpeningAssessment, type OriginalAssessment, type VerifiedAssessmentEntry, type VerifiedAssessmentHistory } from './verified-opening-assessment';
+import { assessmentReturn, assessmentsForOpening, mountPersonalOpeningAssessment, mountVerifiedOpeningAssessment, type OriginalAssessment, type VerifiedAssessmentEntry, type VerifiedAssessmentHistory, type VerifiedPersonalAssessment } from './verified-opening-assessment';
 import type { Goal } from './local-goals';
 import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { verifiedOpeningFocus } from './verified-opening-focus';
@@ -27,6 +27,7 @@ export type VerifiedOpeningReader = {
   search(request: { terms: string; continuation: Cursor | null }): Promise<Page>;
   preview(request: { reference: string }): Promise<Preview>;
   assessment?: VerifiedAssessmentEntry;
+  personalAssessment?: VerifiedPersonalAssessment;
   history?: VerifiedAssessmentHistory;
 };
 
@@ -101,7 +102,7 @@ export function mountVerifiedOpenings(
   headingName.id = 'verified-openings-name';
   heading.append(headingName);
   section.setAttribute('aria-labelledby', headingName.id);
-  const exit = button(backLabel, back);
+  const exit = button(backLabel, () => { disposeAssessment?.(); disposeAssessment = undefined; back(); });
   const search = element('form');
   search.className = 'verified-opening-search';
   search.setAttribute('role', 'search');
@@ -163,6 +164,7 @@ export function mountVerifiedOpenings(
   intro.className = 'intro';
   section.append(heading, resultStatus, intro, searchView, previewView, exit);
   host.replaceChildren(section);
+  const parentReturn = assessmentReturn(exit);
 
   const originals = new Map<string, OriginalAssessment>();
   let version = 0;
@@ -176,6 +178,7 @@ export function mountVerifiedOpenings(
   let cancelPreparation: (() => void) | undefined;
   let restartFromNext = false;
   let previewing = false;
+  let disposeAssessment: (() => void) | undefined;
   let focusGeneration = 0;
   let focusArrivals = 0;
   let directionGeneration = 0;
@@ -376,6 +379,7 @@ export function mountVerifiedOpenings(
     const hadFocus = doc.hasFocus();
     const losesFocus = list.contains(active) || previewView.contains(active) || active === more || active === submit || active === emptyAction;
     retired = true;
+    disposeAssessment?.(); disposeAssessment = undefined;
     firstPending = false;
     cancelArrival();
     ++version;
@@ -636,6 +640,7 @@ export function mountVerifiedOpenings(
     const returnToResults = button('Back to search results', () => {
       if (!current(ticket) || !returnToResults.isConnected || !previewView.contains(returnToResults)) return;
       ++version;
+      disposeAssessment?.(); disposeAssessment = undefined;
       previewing = false;
       previewView.replaceChildren();
       searchView.hidden = false;
@@ -655,12 +660,12 @@ export function mountVerifiedOpenings(
         if (preview.citation && matchesSelectedObservation(preview.citation, opening)) {
           showCitation(preview.citation, evidence);
         }
-        if (original) showAssessment(original.source);
+        if (original) showAssessment(original.source, false);
         return;
       }
       const exact = preview.opening;
       const source = preview.observation;
-      if (exact.reference !== opening.reference || !matchesSelectedObservation(exact, opening)
+      if (exact.reference !== opening.reference || exact.employer !== opening.employer || !matchesSelectedObservation(exact, opening)
         || !matchesSelectedObservation(source, opening) || source.title !== opening.title) throw new Error('Different verified opening');
       const previous = originals.get(opening.reference) ?? pending.get(opening.reference);
       if (previous) {
@@ -669,6 +674,7 @@ export function mountVerifiedOpenings(
       }
       status.textContent = 'Original verification available.';
       if (exact.originGoalLabel) evidence.append(element('p', 'Originally verified for ' + exact.originGoalLabel));
+      if (exact.employer) evidence.append(element('p', exact.employer));
       showCitation(source, evidence);
       showAssessment(source);
     } catch (error) {
@@ -676,15 +682,29 @@ export function mountVerifiedOpenings(
       if (!current(ticket)) return;
       status.textContent = 'The original verification could not be read. Return to the results to check again.';
       const original = originalForSelectedRow();
-      if (original) showAssessment(original.source);
+      if (original) showAssessment(original.source, false);
     }
     function originalForSelectedRow() {
-      const original = originals.get(opening.reference) ?? pending.get(opening.reference);
+      const original = reader?.personalAssessment ? [...assessmentsForOpening(pending, opening.reference), ...assessmentsForOpening(originals, opening.reference)]
+        .find(item => matchesSelectedObservation(opening, item.source) && opening.title === item.source.title)
+        : originals.get(opening.reference) ?? pending.get(opening.reference);
       if (!original || !matchesSelectedObservation(opening, original.source) || opening.title !== original.source.title) return;
-      originals.set(opening.reference, original);
+      if (!reader?.personalAssessment) originals.set(opening.reference, original);
       return original;
     }
-    function showAssessment(observation: OriginalAssessment['source']) {
+    function showAssessment(observation: OriginalAssessment['source'], sourceAvailable = true) {
+      const personal = reader?.personalAssessment;
+      if (personal) {
+        const panel = element('section');
+        panel.setAttribute('aria-label', 'Assessment for ' + goal.title);
+        // Keep the action beside the source identity; the complete original
+        // text remains reachable immediately after the personal controls.
+        const citation = evidence.querySelector('.verified-opening-citation');
+        evidence.insertBefore(panel, citation?.nextElementSibling ?? null);
+        disposeAssessment = mountPersonalOpeningAssessment(panel, goal, opening.reference, observation, personal, originals,
+          () => current(ticket), pending, error => { if (error instanceof VerifiedOpeningEntryUnavailable || error === 'stale_parent') retireEntry(); }, focus, sourceAvailable, parentReturn);
+        return;
+      }
       const access = reader?.assessment ?? (originals.has(opening.reference) ? reader?.history : undefined);
       if (!access) return;
       const panel = element('section');
@@ -713,6 +733,7 @@ export function mountVerifiedOpenings(
     restartFromNext = false;
     more.textContent = 'Next page of verified openings';
     ++version;
+    disposeAssessment?.(); disposeAssessment = undefined;
     cancelPreparation?.();
     busy = false;
     next = null;
@@ -739,6 +760,8 @@ export function mountVerifiedOpenings(
   void getPage(false, undefined, undefined, true);
   return { dispose() {
     alive = false;
+    disposeAssessment?.(); disposeAssessment = undefined;
+    parentReturn.dispose();
     cancelPreparation?.();
     retainedRows = undefined;
     blockedKeys.clear();
