@@ -44,3 +44,9 @@ Check the mounted preview and independently verify the installed window. Require
 After saving the two-column document, show the original file name and exact displayed byte count in a distinct passive paragraph before the saved version paragraph. Preserve the existing wording, local-save announcement, emphasis, spacing, focus and History route. Keep the two lines readable when text wraps. Never substitute the earlier Plain file, add a new action or present uncertain work as saved.
 
 Verify the ordered paragraphs, their exact values, the absence of editing controls and their separation from the earlier copy in the mounted workflow. The installed visit of 52233031984 reached the saved notice and stopped while identifying the file. The cause remains open. Keep the installed file name, measured size token, version, viewport, document contents and cold History checks unchanged.
+
+## Identify both saved files as one list
+
+When someone opens **Compare saved CV files** in History, expose the two source files together as a semantic list even in readers that infer list semantics from visible markers. Keep the unbulleted presentation. Use the existing unordered list with an explicit list role. Its two direct items identify Plain then Graphical with the exact saved names and version IDs. Neither is an action. Keep the ordered paragraphs for each layout separate.
+
+Verify the same file list, order and item text before and after switching layouts, together with the existing focus, wording and single-read behavior. Preserve refusal and recovery states, file storage and the receipt. Run 52238363745 reached the reopened comparison and stopped before the Plain reading was verified. The exact cause is unknown. Require the installed visit to verify both lists, the exact file identities and all five paragraphs in each layout, then return to the same receipt without a write.
