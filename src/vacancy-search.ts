@@ -9,7 +9,7 @@ import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountPantaAdvance } from './panta-advance';
 import { pantaCantons as cantons, pantaLocations } from './panta-criteria';
-import { mountSavedPantaCriteria } from './saved-panta-criteria';
+import { mountSavedPantaCriteria, savedPantaCriteriaAvailable } from './saved-panta-criteria';
 import {
   createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
   type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview, type UnresolvedReason, type PendingSource,
@@ -687,19 +687,21 @@ export function mountVacancySearch(
     const roleSelection = preserveRoleSelection(terms, form, savedCriteria.panel, ownsForm);
     retireRoleSelection = roleSelection.dispose;
     const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
-    const currentScope = el('p', 'Your current form stays with this goal while Kareero is open. Use Saved criteria to keep a set after quitting.', 'supporting');
+    const canSave = savedPantaCriteriaAvailable(doc.defaultView);
+    const currentScope = el('p', 'Your current form stays with this goal while Kareero is open.' +
+      (canSave ? ' Use Saved criteria to keep a set after quitting.' : ''), 'supporting');
     const clear = action('Clear current form', () => {
       if (!ownsForm()) return;
       fill(emptyPantaForm());
       // Even if all fields were already blank, retire an earlier Fill or replacement.
       terms.dispatchEvent(new Event('input', { bubbles: true }));
       working?.form.clear();
-      note = 'Current form cleared. Saved criteria are unchanged.';
+      note = canSave ? 'Current form cleared. Saved criteria are unchanged.' : 'Current form cleared.';
       status.textContent = note;
       focusWorkspaceControl(terms, field);
     });
     form.append(field, filters, typeLabel, scope, currentScope,
-      actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger, clear));
+      actions(submit, action('Keep working locally', () => localHome()), ...(canSave ? [savedCriteria.trigger] : []), clear));
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
@@ -712,7 +714,7 @@ export function mountVacancySearch(
       }
       void prepare({ operation: 'search', goalId, ...submitted });
     });
-    if (result) form.prepend(el('p', 'Review search prepares a fresh search. Saved criteria fill this form only.', 'supporting'));
+    if (result) form.prepend(el('p', 'Review search prepares a fresh search.' + (canSave ? ' Saved criteria fill this form only.' : ''), 'supporting'));
     parent.append(form, savedCriteria.panel, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {

@@ -47,12 +47,49 @@ struct Unavailable;
 
 type Storage<T> = Result<T, Unavailable>;
 
-fn no_sidecars(profile: &Path, leaf: &str) -> Storage<()> {
-    for suffix in ["-journal", "-wal", "-shm"] {
+fn absent(profile: &Path, leaf: &str, suffixes: &[&str]) -> Storage<()> {
+    for suffix in suffixes {
         match fs::symlink_metadata(profile.join(format!("{leaf}{suffix}"))) {
             Err(error) if error.kind() == ErrorKind::NotFound => (),
             _ => return Err(Unavailable),
         }
+    }
+    Ok(())
+}
+
+/// Required before publication, when no existing database can own a journal.
+fn no_sidecars(profile: &Path, leaf: &str) -> Storage<()> {
+    absent(profile, leaf, &["-journal", "-wal", "-shm"])
+}
+
+/// An existing database may own the rollback journal of an interrupted write.
+fn no_write_ahead_files(profile: &Path, leaf: &str) -> Storage<()> {
+    absent(profile, leaf, &["-wal", "-shm"])
+}
+
+fn rollback_journal(profile: &Path, leaf: &str) -> Storage<Option<StoreFile>> {
+    let name = format!("{leaf}-journal");
+    match fs::symlink_metadata(profile.join(&name)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(_) => StoreFile::bind(profile, &name, true)
+            .map(Some)
+            .map_err(|_| Unavailable),
+        Err(_) => Err(Unavailable),
+    }
+}
+
+/// Read the main file alone, so that SQLite replays nothing before the file is
+/// known to be this library.
+fn require_library_header(db: &Connection) -> Storage<()> {
+    let mut header = [0; 100];
+    if crate::sqlite_header::read_header(db, c"main", &mut header).map_err(|_| Unavailable)?
+        != crate::sqlite_header::HeaderRead::Present
+        || &header[..16] != b"SQLite format 3\0"
+        || header[18..20] != [1, 1]
+        || header[60..64] != (VERSION as i32).to_be_bytes()
+        || header[68..72] != (APP_ID as i32).to_be_bytes()
+    {
+        return Err(Unavailable);
     }
     Ok(())
 }
@@ -91,8 +128,11 @@ fn connect_file(
     binding
         .rollback_header(allow_empty)
         .map_err(|_| Unavailable)?;
-    no_sidecars(profile, leaf)?;
-    let access = if write {
+    no_write_ahead_files(profile, leaf)?;
+    let journal = rollback_journal(profile, leaf)?;
+    let interrupted = journal.is_some();
+    // Replaying a journal needs write access, also for a list or lookup.
+    let access = if write || interrupted {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -106,9 +146,19 @@ fn connect_file(
     binding
         .rollback_header(&connection, allow_empty)
         .map_err(|_| Unavailable)?;
+    if let Some(journal) = journal {
+        require_library_header(&connection)?;
+        journal.recheck().map_err(|_| Unavailable)?;
+        // The binding closes here, before SQLite may delete or replace the file.
+    }
     binding.recheck().map_err(|_| Unavailable)?;
-    no_sidecars(profile, leaf)?;
+    no_write_ahead_files(profile, leaf)?;
     connection.busy_timeout(WAIT).map_err(|_| Unavailable)?;
+    if interrupted && !write {
+        connection
+            .pragma_update(None, "query_only", "ON")
+            .map_err(|_| Unavailable)?;
+    }
     connection
         .pragma_update(None, "trusted_schema", "OFF")
         .map_err(|_| Unavailable)?;
@@ -238,9 +288,15 @@ fn connect(
         create_directory(profile)?;
     }
     let directory = ProfileLifecycle::for_materials(profile).map_err(|_| Unavailable)?;
-    // A passive or unknown store must not be repaired by SQLite.
-    no_sidecars(profile, FILE)?;
-    let binding = if present(profile)? {
+    let existing = present(profile)?;
+    // A passive or unknown store must not be repaired by SQLite. A journal is
+    // left to the connection, which checks its database before any replay.
+    if existing {
+        no_write_ahead_files(profile, FILE)?;
+    } else {
+        no_sidecars(profile, FILE)?;
+    }
+    let binding = if existing {
         StoreFile::bind(profile, FILE, true).map_err(|_| Unavailable)?
     } else if permit_create {
         publish_empty(profile, &directory, initialize, || Ok(()))?
@@ -660,5 +716,164 @@ mod tests {
         assert!(reply.is_err());
         assert_eq!(fs::read(retired.join(FILE)).unwrap(), original);
         assert_eq!(fs::read(profile.join(FILE)).unwrap(), original);
+    }
+
+    #[test]
+    #[ignore = "child of the interrupted library write tests"]
+    fn interrupted_library_write_child() {
+        let root = std::env::current_dir().unwrap();
+        assert!(
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("interrupted-source-library-"))
+        );
+        let db = Connection::open(root.join("profile").join(FILE)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; DELETE FROM definitions")
+            .unwrap();
+        // Flushing makes SQLite synchronize the journal header before touching the
+        // database. Without it the journal is left with a zeroed header.
+        if root.join("flush").exists() {
+            db.cache_flush().unwrap();
+        }
+        std::process::exit(86);
+    }
+
+    /// Save one entry, then end another process inside a transaction that deletes it.
+    fn interrupted_library(hot: bool) -> (tempfile::TempDir, PathBuf, Entry) {
+        let root = tempfile::Builder::new()
+            .prefix("interrupted-source-library-")
+            .tempdir()
+            .unwrap();
+        let profile = root.path().join("profile");
+        let Reply::Saved { entry, .. } = save(&profile, workshop()) else {
+            panic!("the fixture entry was not saved")
+        };
+        if hot {
+            fs::write(root.path().join("flush"), b"").unwrap();
+        }
+        let name = module_path!().split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{name}::interrupted_library_write_child"),
+                "--ignored",
+            ])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(86),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let journal = fs::read(journal_path(&profile)).unwrap();
+        assert!(journal.len() > 512);
+        let magic = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+        assert_eq!(journal[..8], if hot { magic } else { [0; 8] });
+        (root, profile, entry)
+    }
+
+    fn journal_path(profile: &Path) -> PathBuf {
+        profile.join(format!("{FILE}-journal"))
+    }
+
+    fn listed(profile: &Path) -> Vec<String> {
+        match list(profile) {
+            Reply::Listed { entries } => entries.into_iter().map(|entry| entry.id).collect(),
+            _ => panic!("the library was not listed"),
+        }
+    }
+
+    #[test]
+    fn an_interrupted_write_keeps_committed_entries_usable() {
+        for hot in [false, true] {
+            let (_root, profile, entry) = interrupted_library(hot);
+            let id = entry.id.clone();
+            assert_eq!(listed(&profile), std::slice::from_ref(&id));
+            // SQLite ignores a journal that is not hot and leaves it for the next write.
+            assert_eq!(journal_path(&profile).exists(), !hot);
+            assert!(matches!(open(&profile, entry), Reply::Opened { .. }));
+
+            let (_root, profile, entry) = interrupted_library(hot);
+            assert!(matches!(open(&profile, entry), Reply::Opened { .. }));
+
+            let (_root, profile, entry) = interrupted_library(hot);
+            let mut other = workshop();
+            other.role = "Research".into();
+            assert!(matches!(
+                save(&profile, other),
+                Reply::Saved { created: true, .. }
+            ));
+            assert_eq!(listed(&profile).len(), 2);
+            assert!(listed(&profile).contains(&entry.id));
+
+            let (_root, profile, entry) = interrupted_library(hot);
+            assert!(matches!(remove(&profile, entry), Reply::Removed { .. }));
+            assert!(listed(&profile).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_hot_journal_beside_another_kind_of_database_is_never_replayed() {
+        let (_root, profile, _) = interrupted_library(true);
+        let database = profile.join(FILE);
+        let mut foreign = fs::read(&database).unwrap();
+        foreign[68..72].copy_from_slice(&7_i32.to_be_bytes());
+        fs::write(&database, &foreign).unwrap();
+        let journal = fs::read(journal_path(&profile)).unwrap();
+        assert!(matches!(list(&profile), Reply::Unavailable));
+        assert!(matches!(save(&profile, workshop()), Reply::Unavailable));
+        assert_eq!(fs::read(&database).unwrap(), foreign);
+        assert_eq!(fs::read(journal_path(&profile)).unwrap(), journal);
+    }
+
+    #[test]
+    fn an_unrecognized_journal_or_write_ahead_file_still_refuses_the_library() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        assert!(matches!(
+            save(&profile, workshop()),
+            Reply::Saved { created: true, .. }
+        ));
+        let database = fs::read(profile.join(FILE)).unwrap();
+        let refused = || {
+            assert!(matches!(list(&profile), Reply::Unavailable));
+            assert!(matches!(save(&profile, workshop()), Reply::Unavailable));
+            assert_eq!(fs::read(profile.join(FILE)).unwrap(), database);
+        };
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = profile.join(format!("{FILE}{suffix}"));
+            fs::write(&sidecar, b"").unwrap();
+            refused();
+            fs::remove_file(sidecar).unwrap();
+        }
+        fs::create_dir(journal_path(&profile)).unwrap();
+        refused();
+        fs::remove_dir(journal_path(&profile)).unwrap();
+        #[cfg(unix)]
+        {
+            let target = directory.path().join("elsewhere");
+            fs::write(&target, b"do not touch").unwrap();
+            std::os::unix::fs::symlink(&target, journal_path(&profile)).unwrap();
+            refused();
+            assert_eq!(fs::read(&target).unwrap(), b"do not touch");
+            fs::remove_file(journal_path(&profile)).unwrap();
+            fs::hard_link(&target, journal_path(&profile)).unwrap();
+            refused();
+            assert_eq!(fs::read(&target).unwrap(), b"do not touch");
+        }
+    }
+
+    #[test]
+    fn a_journal_without_a_library_is_not_adopted() {
+        let profile = tempfile::tempdir().unwrap();
+        fs::write(journal_path(profile.path()), b"left alone").unwrap();
+        assert!(matches!(list(profile.path()), Reply::Unavailable));
+        assert!(matches!(
+            save(profile.path(), workshop()),
+            Reply::Unavailable
+        ));
+        assert!(!profile.path().join(FILE).exists());
     }
 }
