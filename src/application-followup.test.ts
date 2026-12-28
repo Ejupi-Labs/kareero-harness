@@ -23,6 +23,8 @@ afterEach(() => {
   disposal?.();
   disposal = null;
   document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function button(label: string) {
@@ -167,6 +169,107 @@ async function selectEarlier() {
   button(earlierLabel).click();
   await vi.waitFor(() => expect(output()).toContain('Delivery is unconfirmed.'));
 }
+
+function compactViewport() {
+  vi.stubGlobal('innerHeight', 480);
+  vi.stubGlobal('scrollY', 700);
+  return vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+}
+
+test('returning to the second attempt reveals its row, falling back to the button for a tall row', async () => {
+  mount(readerCommands(async () => original));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const back = button('Back to applications');
+  back.focus();
+  let tall = false;
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.matches('.application-list > li') && this.textContent?.startsWith(earlierLabel)) {
+      return new DOMRect(10, 410, 500, tall ? 620 : 130);
+    }
+    return this.textContent === earlierLabel ? new DOMRect(10, 420, 400, 60) : new DOMRect();
+  });
+  back.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button(earlierLabel)));
+  expect(scroll.mock.calls).toEqual([[{ top: 770, behavior: 'instant' }]]);
+  const attempt = button(earlierLabel);
+  attempt.blur();
+  tall = true;
+  scroll.mockClear();
+  attempt.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 710, behavior: 'instant' }]]);
+});
+
+test('entering the response note reveals its own label and preserves the draft and selection', async () => {
+  mount(readerCommands(async () => original));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const note = document.querySelector<HTMLTextAreaElement>('#followup-response-note')!;
+  vi.spyOn(note, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 30, 500, 224));
+  vi.spyOn(note.labels[0], 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -26, 500, 48));
+  note.value = 'ask';
+  note.setSelectionRange(1, 3, 'backward');
+  note.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 664, behavior: 'instant' }]]);
+  button(openOriginal).click();
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  button(closeOriginal).click();
+  scroll.mockClear();
+  note.focus();
+  expect(document.activeElement).toBe(note);
+  expect([note.value, note.selectionStart, note.selectionEnd, note.selectionDirection]).toEqual(['ask', 1, 3, 'backward']);
+  note.dispatchEvent(new Event('input', { bubbles: true }));
+  window.dispatchEvent(new Event('scroll'));
+  await Promise.resolve();
+  expect(scroll.mock.calls).toEqual([[{ top: 664, behavior: 'instant' }]]);
+});
+
+test('a late read and manual scrolling leave focus alone until the next document summary', async () => {
+  let answer!: (value: unknown) => void;
+  mount(readerCommands(() => new Promise(resolve => { answer = resolve; })));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.id === 'original-application-title') return new DOMRect(10, 300, 400, 80);
+    if (this.matches('.application-original > [role="status"]') && this.textContent?.startsWith('Reading')) {
+      return new DOMRect(10, 405, 400, 100);
+    }
+    return new DOMRect();
+  });
+  button(openOriginal).click();
+  expect(scroll.mock.calls).toEqual([[{ top: 735, behavior: 'instant' }]]);
+  bounds.mockRestore();
+  scroll.mockClear();
+  const close = button(closeOriginal);
+  const position = vi.spyOn(close, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 300, 90));
+  close.focus();
+  position.mockReturnValue(new DOMRect(10, -120, 300, 90));
+  window.dispatchEvent(new Event('scroll'));
+  answer(original);
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  expect(document.activeElement).toBe(close);
+  const [cv, letter] = document.querySelectorAll<HTMLElement>('.application-original summary');
+  cv.focus();
+  cv.click();
+  vi.spyOn(cv, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -180, 400, 72));
+  window.dispatchEvent(new Event('scroll'));
+  await Promise.resolve();
+  expect(scroll).not.toHaveBeenCalled();
+  vi.spyOn(letter, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 450, 400, 72));
+  letter.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 752, behavior: 'instant' }]]);
+  scroll.mockClear();
+  const body = letter.closest('.application-followup')!;
+  disposal?.();
+  disposal = null;
+  document.body.append(body);
+  letter.blur();
+  letter.focus();
+  expect(scroll).not.toHaveBeenCalled();
+});
 
 test('returning to the older application reads exactly its approval and preserves the follow-up draft', async () => {
   const call = readerCommands(async () => original);

@@ -1,4 +1,5 @@
 import { newGoalId } from './local-goals';
+import { revealWorkspaceControl } from './workspace-focus';
 import type { ApplicationFollowupAdapter, ApplicationSummary, Followup, FollowupChange, FollowupRequest } from './local-application-followup';
 import './application-followup.css';
 
@@ -57,6 +58,19 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     let generation = 0;
     let active = true;
     const current = (value: number) => active && generation === value;
+    // Reveal once on entry. A later reply or a scroll through the document
+    // must not pull the reader back to the control that still has focus.
+    function revealEntry(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || doc.activeElement !== target || !doc.hasFocus() ||
+          !active || !host.contains(body) || !body.contains(target)) return;
+      const label = target.previousElementSibling;
+      const row = target.closest<HTMLElement>('.application-list > li');
+      const feedback = target.closest('.application-original-header')
+        ?.parentElement?.querySelector<HTMLElement>(':scope > [role="status"]');
+      revealWorkspaceControl(target, label instanceof HTMLLabelElement && label.control === target ? label : row ?? feedback);
+    }
+    body.addEventListener('focusin', revealEntry);
     let shown = 20;
     async function list(returnTo?: string) {
       const owner = ++generation;
@@ -139,11 +153,12 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
         panel.append(header, feedback, contents);
         reading = panel;
         area.replaceChildren(panel);
-        title.focus();
         void read();
 
         async function read() {
           feedback.textContent = 'Reading the approved application on this device…';
+          title.focus();
+          if (!ownsPanel()) return;
           try {
             const review = await api.readOriginal(attempt);
             if (!ownsPanel()) return;
@@ -176,7 +191,6 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
             const retry = button('Try reading the original again', () => {
               if (!ownsPanel() || !contents.contains(retry)) return;
               contents.replaceChildren();
-              title.focus();
               void read();
             });
             contents.replaceChildren(actions(retry));
@@ -361,6 +375,11 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       await refresh();
     }
     void list();
-    return {dispose() { active = false; generation++; observing = null; }};
+    return {dispose() {
+      active = false;
+      generation++;
+      observing = null;
+      body.removeEventListener('focusin', revealEntry);
+    }};
   };
 }
