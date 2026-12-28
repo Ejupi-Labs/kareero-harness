@@ -1,6 +1,7 @@
 use super::CriteriaError;
 use crate::{
     goals::{Goal, validate_id},
+    recorded_object::RecordedObject,
     saved_goal_entries::{Caller, Entries, Entry, OriginalGoal, Route, Unavailable},
     vacancies::Geography,
 };
@@ -176,6 +177,12 @@ impl ProfileIdentity {
     }
 }
 
+impl RecordedObject for ProfileIdentity {
+    fn is_same_object(&self, other: &Self) -> bool {
+        (self.device, self.inode).is_same_object(&(other.device, other.inode))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
@@ -192,7 +199,7 @@ impl Record {
     fn validate(&self, goal: &Goal, profile: &ProfileIdentity) -> Result<(), CriteriaError> {
         let snapshot = &self.snapshot;
         if self.version != RECORD_VERSION
-            || &self.profile != profile
+            || !self.profile.is_same_object(profile)
             || self.goal_created_at != goal.created_at
             || snapshot.goal_id != goal.id
             || uuid(&snapshot.revision).is_err()
