@@ -1,0 +1,20 @@
+# Read an approved application after returning to Today
+
+## Outcome and boundaries
+
+A person opening Today → Applications can review the exact message and document text approved for one controlled-portal attempt before following up. A revision to the current CV, a second application with the same title or a renamed goal must not substitute other material. The delivery state on the attempt remains authoritative. Never describe approval, a stopped attempt, an unconfirmed outcome or an available retry as proof of delivery. Keep a confirmed receipt and the existing status visible.
+
+This is a user-initiated local read of the stored approval. It adds no sender, approval, retry of delivery, document opening, copy, export, browser, model, email or network action. It changes no file, database, permissions, native commands or saved identity. The review does not recompute the document bytes or claim that an employer received them. Other history types, outside reports and email reconciliation keep their own flows.
+
+## Design and verification contract
+
+1. Offer **View original application** beside the selected attempt's facts. No automatic document read on list, selection or refresh. Render loading, a retryable local read failure, or the selected approved snapshot in a separate region. Leave the existing follow-up controls, response draft, reminder inputs and pending work in place. Closing, retrying and returning must not save or reset an edit. Keep a way to leave during a pending read. Do not retain review contents on the next attempt.
+2. Use the existing **read_approved_application** command with exactly the selected attempt ID and preview ID in the input. Preserve the existing timeout. Reuse the passive review validation shared with the existing approval view without importing sender behavior or weakening delivery validation. Bind the response to both IDs, goal ID, vacancy ID, packet version, role, source, observation timestamp, destination and its identity, and payload digest. The current goal title is not an immutable identifier. Preserve support for older optional title and version metadata. Reject malformed or mismatched data and unexpected document roles or order. Never substitute a live draft or read a file by name.
+3. Identify the approved version, original message, CV and cover letter clearly. Show literal text in original order with their filenames and recorded file digests. Preserve paragraphs and explicit empty content. Wrap long hashes and text at narrow widths. Make clear these are the saved texts. No extra contact fields, raw error text, data in logs or hidden stale records.
+4. Keep keyboard order, visible focus, live status and headings meaningful. Opening must bring the region into reach. Closing returns focus to the opener. An asynchronous reply must not steal focus after the person moves on. Invalidate reads on close, replacement, Back and unmount, including a return to the same attempt. An independent follow-up refresh or failure must not discard the reader or cause an extra read.
+
+## Implementation and acceptance order
+
+- [ ] Share the existing pure review schema and add a passive adapter method. Prove exact arguments, stale identity and metadata refusals, malformed form and document checks and unchanged sender behavior.
+- [ ] Mount the local reader in the selected attempt. Exercise all five delivery states, two same-title applications, earlier approval after revision, long text and literal markup, retry, repeated actions, delayed success and failure, pending and unsaved edits, focus restoration and an unavailable follow-up. Remount to simulate a cold return. Check requests and absence of mutations.
+- [ ] Check the actual original and changed interfaces with synthetic records, keyboard navigation, focus, long messages and hashes in narrow light and enlarged dark views. Confirm independent implementation and experience review, CI and applicable analysis. Independently verify the installed cold read against the same approved record without contacting an employer. Record controlled, installed and spoken evidence separately.
