@@ -1,5 +1,6 @@
 import { reviewDueSearch, type DueSearchActivity, type DueSearchCheck, type DueSearchReview } from './due-campaign-search';
 import type { ActivityRow } from './local-campaign-activity';
+import type { OfferRunReview } from './saved-run-candidates';
 import { attemptStates, type OnlineDiscovery } from './local-online-discovery';
 import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
@@ -8,6 +9,7 @@ type ReviewOptions = {
   service: Pick<OnlineDiscovery, 'status' | 'run'>;
   makeId: () => string;
   back: () => void;
+  offerReview?: OfferRunReview;
 };
 
 const outcomes: Record<keyof typeof attemptStates | 'idle' | 'unconfirmed' | 'not_due', string> = {
@@ -37,9 +39,10 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     return node;
   };
   let live = true;
+  let retireReview: (() => void) | undefined;
   const root = el('section');
   root.className = 'detail campaign-activity-settings campaign-due-review';
-  const active = () => live && root.isConnected && !root.hidden && host.contains(root);
+  const active = () => live && root.isConnected && !root.closest('[hidden], [inert]') && host.contains(root);
   const heading = el('h1', 'Review due search');
   heading.id = 'due-search-heading';
   heading.tabIndex = -1;
@@ -153,9 +156,9 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     function showEvidence(result: DueSearchCheck) {
       if (result.state === 'results') {
         title.tabIndex = 0;
-        if (result.candidates.length) {
+        if (result.results.candidates.length) {
           const list = el('ul');
-          for (const { title, domain } of result.candidates) {
+          for (const { title, domain } of result.results.candidates) {
             const item = el('li');
             item.append(el('span', title), ' ', el('span', domain));
             list.append(item);
@@ -165,8 +168,8 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
           evidence.append(el('p', 'No listings were saved for this run.'));
         }
       }
-      if ('run' in result) {
-        const { run } = result;
+      const run = result.state === 'results' ? result.results.run : 'run' in result ? result.run : undefined;
+      if (run) {
         evidence.append(el('p', 'Recorded start: ' + instant(run.startedAt)),
           el('p', 'Recorded outcome: ' + attemptStates[run.outcome]));
         if (run.outcome === 'partial') evidence.append(el('p', 'This search has partial coverage.'));
@@ -181,9 +184,15 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
         case 'unsuccessful': return 'Run unsuccessful';
         case 'no-results': return 'Results unavailable';
         case 'results': {
-          const count = result.candidates.length;
+          const count = result.results.candidates.length;
+          if (count && options.offerReview) {
+            const list = evidence.querySelector('ul');
+            const available = () => active() && !pending && root.contains(controls) && controls.contains(check) &&
+              controls.contains(section) && section.contains(evidence) && evidence.contains(list) && !evidence.closest('[hidden], [inert]');
+            retireReview = options.offerReview(evidence, result.results, available);
+          }
           const saved = count ? `${count} saved ${count === 1 ? 'listing' : 'listings'}` : 'No saved listings';
-          return result.run.outcome === 'partial' ? 'Partial · ' + saved : saved;
+          return result.results.run.outcome === 'partial' ? 'Partial · ' + saved : saved;
         }
       }
     }
@@ -197,6 +206,8 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     check.onclick = async event => {
       if (event.detail > 1 || pending || !active() || !root.contains(controls) || !controls.contains(check) || !controls.contains(section) || !review.canCheck()) return;
       pending = true;
+      retireReview?.();
+      retireReview = undefined;
       check.setAttribute('aria-disabled', 'true');
       if (!originalReply.isConnected) {
         message.textContent = '';
@@ -275,5 +286,12 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
   }, () => {
     if (active()) message.textContent = 'Kareero could not check this search. Return to Campaign activity to refresh.';
   });
-  return () => { live = false; lifetime.abort(); reading.dispose(); root.remove(); };
+  return () => {
+    if (!live) return;
+    live = false;
+    retireReview?.();
+    lifetime.abort();
+    reading.dispose();
+    root.remove();
+  };
 }

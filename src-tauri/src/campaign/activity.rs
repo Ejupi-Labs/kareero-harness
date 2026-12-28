@@ -7,6 +7,7 @@ use crate::{
 use tauri::{Manager, Runtime};
 
 mod runs;
+pub(super) use runs::{check_recorded, valid_record_key};
 
 const PAGE_LIMIT: usize = 20;
 const SCAN_LIMIT: usize = 256;
@@ -179,7 +180,7 @@ fn unavailable<T>(_: T) -> Failure {
     Failure::Unavailable
 }
 
-fn valid_revision(value: i64) -> bool {
+pub(super) fn valid_revision(value: i64) -> bool {
     (1..=MAX_REVISION).contains(&value)
 }
 
@@ -187,7 +188,7 @@ fn valid_seconds(value: i64) -> bool {
     (0..=253_402_300_799).contains(&value)
 }
 
-fn canonical_id(value: Uuid) -> bool {
+pub(super) fn canonical_id(value: Uuid) -> bool {
     value.get_version_num() == 4 && value.get_variant() == uuid::Variant::RFC4122
 }
 
@@ -559,6 +560,29 @@ fn last_attempt(
     })
 }
 
+fn check_debits(
+    tx: &Transaction<'_>,
+    campaign: &str,
+    revision: i64,
+    used: u8,
+) -> ActivityResult<()> {
+    // Every current attempt debits this revision in the same writer transaction.
+    // The existing unique index bounds this check even when older history overflows.
+    let recorded: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM (
+            SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2 LIMIT ?3
+         )",
+            params![campaign, revision, i64::from(used) + 1],
+            |r| r.get(0),
+        )
+        .map_err(unavailable)?;
+    if recorded != i64::from(used) {
+        return Err(Failure::Unavailable);
+    }
+    Ok(())
+}
+
 fn project_row(
     tx: &Transaction<'_>,
     raw: PlanRow,
@@ -574,20 +598,7 @@ fn project_row(
     } = raw;
     let campaign = id.to_string();
     let controls = activity_controls(tx, &campaign, revision)?;
-    // Every current attempt debits this revision in the same writer transaction.
-    // The existing unique index bounds this check even when older history overflows.
-    let recorded: i64 = tx
-        .query_row(
-            "SELECT count(*) FROM (
-            SELECT 1 FROM attempts WHERE campaign=?1 AND revision=?2 LIMIT ?3
-         )",
-            params![campaign, revision, i64::from(used) + 1],
-            |r| r.get(0),
-        )
-        .map_err(unavailable)?;
-    if recorded != i64::from(used) {
-        return Err(Failure::Unavailable);
-    }
+    check_debits(tx, &campaign, revision, used)?;
     let (unresolved_current, unresolved_earlier) = unresolved(tx, &campaign, revision)?;
     let last = last_attempt(
         tx,

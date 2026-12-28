@@ -955,6 +955,79 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   min-block-size: 1.5em;
   line-height: 1.5;
 }
+.recorded-candidate-choice {
+  display: grid;
+  gap: .55rem;
+  justify-items: start;
+  min-inline-size: 0;
+  margin-block-start: .4rem;
+  padding-block-start: .9rem;
+  border-block-start: 1px solid var(--border);
+}
+.recorded-candidate-choice > p {
+  margin: 0;
+  line-height: 1.5;
+  max-inline-size: 53ch;
+}
+.recorded-candidate-choice > [role="status"] { min-block-size: 1.5em; }
+.recorded-candidate-choice > .button,
+.recorded-candidate-steps .button {
+  max-inline-size: 100%;
+  min-block-size: 2.75rem;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  scroll-margin-block: .85rem;
+}
+.recorded-candidate-steps,
+.recorded-candidate-review {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.recorded-candidate-review > h1 {
+  margin-block: .3rem .6rem;
+  line-height: 1.22;
+  scroll-margin-block: 1rem;
+}
+.recorded-candidate-review > p { margin: 0; max-inline-size: 60ch; }
+.recorded-candidate-review > .campaign-identity { font-weight: 600; color: var(--muted); }
+.recorded-candidate-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  row-gap: .8rem;
+  margin-block-start: 1.5rem;
+  padding-block: 1rem 2rem;
+  border-block-start: 1px solid var(--border);
+}
+.recorded-candidate-steps :is(h2, h3, p, ol) { margin: 0; }
+.recorded-candidate-steps > [role="status"] { min-block-size: 1.5em; max-inline-size: 60ch; }
+.recorded-candidate-steps > div {
+  inline-size: 100%;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .65rem;
+  justify-items: start;
+}
+.recorded-candidate-steps > div:empty { display: none; }
+.recorded-candidate-steps > div > ol {
+  inline-size: 100%;
+  padding-inline-start: 1.65rem;
+}
+.recorded-candidate-steps > div > ol > li { padding: .8rem .25rem .95rem; }
+.recorded-candidate-steps > div > ol > li + li { border-block-start: 1px solid var(--border); }
+.recorded-candidate-steps > div > ol > li::marker { color: var(--muted); font-weight: 600; }
+.recorded-candidate-steps > div > ol > li > p { margin-block-start: .3rem; }
+.recorded-candidate-steps > div > ol > li > .button { margin-block-start: .8rem; }
+.recorded-candidate-steps > div > .button {
+  background: var(--action);
+  color: var(--action-ink);
+  border-color: var(--action);
+}
+.recorded-candidate-choice .button[aria-disabled="true"],
+.recorded-candidate-steps .button[aria-disabled="true"] { cursor: default; color: var(--muted); background: var(--canvas); }
+
 .due-search-recorded-evidence:empty { display: none; }
 .due-search-recorded-evidence { display: grid; gap: .5rem; }
 .due-search-recorded-evidence ul { padding-inline-start: 1.5rem; }

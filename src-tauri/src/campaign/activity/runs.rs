@@ -102,7 +102,7 @@ impl Attempt {
     }
 }
 
-pub(super) fn valid_record_key(input: &str) -> bool {
+pub(in crate::campaign) fn valid_record_key(input: &str) -> bool {
     input.len() == 64
         && input
             .bytes()
@@ -111,7 +111,8 @@ pub(super) fn valid_record_key(input: &str) -> bool {
 
 fn exact(
     tx: &Transaction<'_>,
-    row: &Row,
+    campaign: Uuid,
+    revision: i64,
     group: Group,
     operation: Uuid,
     checked_at: i64,
@@ -124,13 +125,62 @@ fn exact(
     let found = tx
         .query_row(
             &format!("SELECT {METADATA} FROM attempts WHERE id=?1 AND campaign=?2 {scope}"),
-            params![operation.to_string(), row.campaign_id.to_string()],
+            params![operation.to_string(), campaign.to_string()],
             metadata,
         )
         .optional()
         .map_err(unavailable)?
         .ok_or(Failure::Stale)?;
-    Attempt::validate(found, row.revision, checked_at)
+    Attempt::validate(found, revision, checked_at)
+}
+
+// Use the caller's candidate transaction, including during child admission.
+// The activity key describes the full stored evidence, not the displayed labels.
+pub(in crate::campaign) fn check_recorded(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    scope: advance::Occurrence,
+    checked_at: i64,
+    key: &str,
+) -> Result<()> {
+    let campaign = scope.campaign_id;
+    let revision = scope.expected_revision;
+    let plan = exact_plan(tx, goal, campaign, revision).map_err(|_| Error::StaleRevision)?;
+    let id = campaign.to_string();
+    check_debits(tx, &id, revision, plan.used).map_err(|_| Error::StoreUnavailable)?;
+    let settings = activity_controls(tx, &id, revision).map_err(|_| Error::StoreUnavailable)?;
+    if settings.paused
+        || settings.revoked
+        || !valid_seconds(checked_at)
+        || checked_at >= plan.plan.expires_at
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    if unresolved(tx, &id, revision).map_err(|_| Error::StoreUnavailable)? != (false, false) {
+        return Err(Error::UncertainAttempt);
+    }
+    let attempt = exact(
+        tx,
+        campaign,
+        revision,
+        Group::All,
+        scope.operation_id,
+        checked_at,
+    )
+    .map_err(|_| Error::StaleOccurrence)?;
+    if attempt.revision != revision || attempt.status != "completed" {
+        return Err(Error::StaleOccurrence);
+    }
+    let (run, _) = read_run(tx, campaign, attempt).map_err(|_| Error::ReviewUnavailable)?;
+    if run.record_key.as_deref() != Some(key) {
+        return Err(Error::StaleEvidence);
+    }
+    if !matches!(run.outcome, Outcome::Completed | Outcome::Partial)
+        || !matches!(run.candidate_count, Some(1..=CANDIDATE_LIMIT))
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
 }
 
 fn candidates(evidence: Evidence, status: &str) -> ActivityResult<Option<Vec<Candidate>>> {
@@ -249,7 +299,16 @@ pub(super) fn list(
     cursor: Option<&Cursor>,
 ) -> ActivityResult<ReplyStatus> {
     let anchor = cursor
-        .map(|cursor| exact(tx, &row, group, cursor.operation_id, checked_at))
+        .map(|cursor| {
+            exact(
+                tx,
+                row.campaign_id,
+                row.revision,
+                group,
+                cursor.operation_id,
+                checked_at,
+            )
+        })
         .transpose()?;
     let reverse = cursor.is_some_and(|cursor| cursor.direction == Direction::Previous);
     let order = if reverse { "ASC" } else { "DESC" };
@@ -333,7 +392,14 @@ pub(super) fn results(
     operation: Uuid,
     record_key: &str,
 ) -> ActivityResult<ReplyStatus> {
-    let selected = exact(tx, &row, Group::All, operation, checked_at)?;
+    let selected = exact(
+        tx,
+        row.campaign_id,
+        row.revision,
+        Group::All,
+        operation,
+        checked_at,
+    )?;
     let (run, candidates) = read_run(tx, row.campaign_id, selected)?;
     if run.record_key.as_deref() != Some(record_key) {
         return Err(Failure::Stale);
