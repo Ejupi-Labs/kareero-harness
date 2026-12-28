@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const changed = window.compareDueSearch;
+  const loseReply = window.loseDueReply;
+  const saved = { title: 'Rail assistant', domain: 'jobs.example.org' };
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
   const key = number => '123e4567-e89b-42d3-a456-' + String(number).padStart(12, '0');
   const firstGoal = { id: key(1), title: 'Support', createdAt: '2026-04-19T09:00:00.000Z' };
@@ -17,7 +19,8 @@
   const calls = [], events = [], callbacks = new Set();
   const identities = new WeakMap();
   let nextIdentity = 0, nextCallback = 0, failure = null;
-  let paint = 0, pending = null, completed = null;
+  let paint = 0, pending = null, completed = null, pendingResult = null;
+  let checkActivation = null, resultDelivered = false;
   function rememberPaint() {
     paint++;
     window.requestAnimationFrame(rememberPaint);
@@ -53,6 +56,7 @@
     ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
     ...(changed === true ? [
       ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
+      ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'run_results'],
       ['read_campaign_activity', 'after'],
     ] : []),
     ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
@@ -66,9 +70,9 @@
     },
     unregisterCallback(token) { callbacks.delete(token); },
     async invoke(command, args = {}) {
-      if (failure || typeof changed !== 'boolean') return deny();
+      if (failure || typeof changed !== 'boolean' || typeof loseReply !== 'boolean' || (loseReply && !changed)) return deny();
       const scheduled = routeCalls[calls.length];
-      if (!scheduled || command !== scheduled[0] || pending) return deny();
+      if (!scheduled || command !== scheduled[0] || pending || pendingResult) return deny();
       const label = scheduled[1];
       const input = args?.input;
       const checkedAt = checkedTime();
@@ -89,7 +93,18 @@
           if (label === 'select') {
             if (!exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision')) return deny();
             value = { version: 1, status: 'selection', checkedAt, row: activityRow(true) };
+          } else if (label === 'run_results') {
+            if (!completed || !checkActivation || checkActivation !== targets().checkNode ||
+                !exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision', 'operationId', 'recordKey') ||
+                input.operationId !== completed.operationId || input.recordKey !== completed.recordKey) return deny();
+            calls.push([command, label]);
+            return new Promise(resolve => {
+              pendingResult = { resolve, value: { version: 1, status: 'run_results', checkedAt,
+                row: activityRow(true), run: completed, candidates: [saved] } };
+            });
           } else {
+            const reviewRead = changed && calls.length === 6;
+            if (reviewRead && (!completed || !checkActivation || checkActivation !== targets().checkNode)) return deny();
             if (!exact(input, 'version', 'action', 'goalId', 'campaignId', 'revision', 'group', 'cursor')
                 || input.group !== 'all' || input.cursor !== null) return deny();
             value = { version: 1, status: 'runs', checkedAt, row: activityRow(true), group: 'all',
@@ -114,8 +129,8 @@
               || [firstGoal.id, secondGoal.id, firstId, secondId, connection.id, connection.generation].includes(request.requestId)
               || request.expectedRevision !== revision || request.expectedDue !== due) return deny();
           calls.push([command, label]);
-          return new Promise(resolve => {
-            pending = { resolve, operationId: request.requestId, startedAt: checkedAt };
+          return new Promise((resolve, reject) => {
+            pending = { resolve, reject, operationId: request.requestId, startedAt: checkedAt };
           });
         }
       }
@@ -126,10 +141,23 @@
   function release() {
     if (failure || changed !== true || !pending || completed) return deny('release');
     checkedTime();
-    const { resolve, operationId, startedAt } = pending;
-    completed = { operationId, revision, due, startedAt, outcome: 'completed', candidateCount: 0, recordKey: 'b'.repeat(64) };
+    const { resolve, reject, operationId, startedAt } = pending;
+    completed = { operationId, revision, due, startedAt, outcome: 'completed', candidateCount: 1, recordKey: 'b'.repeat(64) };
     pending = null;
-    resolve({ version: 1, status: 'completed', operationId, campaignId: secondId, revision });
+    if (loseReply) reject(Error('fixture-response-lost'));
+    else resolve({ version: 1, status: 'completed', operationId, campaignId: secondId, revision });
+    return true;
+  }
+
+  function releaseResult() {
+    if (failure || !pendingResult || !completed || !checkActivation || resultDelivered) return deny('release-result');
+    const view = targets();
+    if (checkActivation !== view.checkNode || view.checkProgress !== 'checking') return deny('release-result');
+    checkedTime();
+    const { resolve, value } = pendingResult;
+    pendingResult = null;
+    resultDelivered = true;
+    resolve(structuredClone(value));
     return true;
   }
 
@@ -208,12 +236,26 @@
         !named(details[1], 'Run ' + expected.operationId)) return null;
     return summary;
   }
+  function historyResultControl(node, expected) {
+    const actions = [...(node?.querySelectorAll(':scope > button') ?? [])];
+    if (expected.candidateCount === 0) {
+      return actions.length === 0 && [...(node?.querySelectorAll(':scope > p') ?? [])]
+        .filter(paragraph => visible(paragraph) && named(paragraph, 'No saved candidates.')).length === 1;
+    }
+    const action = actions[0];
+    const results = one(node, ':scope > div[id="saved-results-' + expected.operationId + '"]');
+    return expected.candidateCount === 1 && actions.length === 1 && visible(action) &&
+      named(action, 'Show saved results') &&
+      action.getAttribute('aria-label') === 'Show saved results · ' + instant(expected.startedAt) + ' · ' + expected.operationId &&
+      action.getAttribute('aria-expanded') === 'false' && action.getAttribute('aria-controls') === results?.id &&
+      results?.hidden === true && !results.textContent && !results.children.length;
+  }
   function matchesRun(node, expected) {
     const heading = one(node, ':scope > .campaign-run-title > h3');
     const identity = one(node, ':scope > .campaign-run-title > .campaign-identity');
     return visible(heading) && named(heading, 'Search completed') && visible(identity) &&
       named(identity, (expected.revision === revision ? 'Current plan' : 'Earlier plan') + ' · Revision ' + expected.revision) &&
-      runDisclosure(node, expected) !== null &&
+      runDisclosure(node, expected) !== null && historyResultControl(node, expected) &&
       [...(node?.querySelectorAll(':scope > p') ?? [])].some(paragraph =>
         visible(paragraph) && named(paragraph, 'Started ' + instant(expected.startedAt)));
   }
@@ -224,6 +266,47 @@
           matchesRun(cards[index + 1], item))) return null;
     return cards[1];
   }
+  const readyText = 'Ready to run once.';
+  const runningText = 'Running this search… Leaving this page will not cancel it.';
+  const runReply = loseReply
+    ? 'Kareero could not confirm this run. Check recorded runs before taking any further action.'
+    : 'Search completed. Open recorded runs in Campaign activity to see the results.';
+  const localText = 'Reads saved results on this device. No new search will run.';
+  const listingText = 'Saved results for this run';
+  const checkingText = 'Checking saved results…';
+  const checkedText = 'Saved listings are ready to read.';
+  function savedListing(area, evidence, title, run) {
+    const list = one(evidence, ':scope > ul');
+    const item = list?.firstElementChild;
+    const copies = [...(evidence?.querySelectorAll(':scope > p') ?? [])];
+    if (!run || !visible(item) || list.children.length !== 1 || item.tagName !== 'LI' ||
+        item.children.length !== 2 || ![...item.children].every(node => node.tagName === 'SPAN' && visible(node)) ||
+        !named(item.children[0], saved.title) || !named(item.children[1], saved.domain) ||
+        !named(item, saved.title + ' ' + saved.domain) || evidence.children.length !== 4 ||
+        evidence.firstElementChild !== list || copies.length !== 3 ||
+        !copies.every(visible) || !named(copies[0], 'These listings have not been checked again.') ||
+        !named(copies[1], 'Recorded start: ' + instant(run.startedAt)) ||
+        !named(copies[2], 'Recorded outcome: Search completed') ||
+        title.tabIndex !== 0 || title.getAttribute('tabindex') !== '0' ||
+        area.querySelectorAll('a, button, input, textarea, select, [tabindex]').length !== 1) return null;
+    return item;
+  }
+
+  function checkSection(review) {
+    const wrapper = one(review, ':scope > .due-search-results');
+    const node = namedControl(review, 'Check this run');
+    const localNote = one(wrapper, ':scope > p[id="due-search-check-description"]');
+    const area = one(wrapper, ':scope > section.due-search-result-area[aria-label="Saved results for this run"]');
+    const title = one(area, ':scope > h2');
+    const evidence = one(area, ':scope > .due-search-recorded-evidence');
+    if (!visible(wrapper) || !visible(node) || node.parentElement !== wrapper || node.type !== 'button' ||
+        node.getAttribute('aria-describedby') !== localNote?.id || !visible(localNote) || !named(localNote, localText) ||
+        one(document, '[id="due-search-check-description"]') !== localNote || localNote.nextElementSibling !== node ||
+        node.nextElementSibling !== area || !visible(area) || !visible(title) || area.firstElementChild !== title ||
+        !named(title, listingText) || title.nextElementSibling !== evidence || !evidence) return null;
+    return { node, localNote, area, title, evidence };
+  }
+
   function targets() {
     const main = one(document, 'main#main-content');
     const activity = one(main, 'section.campaign-activity:not(.campaign-run-history):not([hidden])');
@@ -265,7 +348,7 @@
       return cardOwner && named(node, name) && node.getAttribute('aria-label') ===
         name + ' · ' + cardGoal.title + ' · ' + expectedCardQuery + ' · ' + compactId(cardId) ? node : null;
     };
-    const status = one(root, route === 'review' ? '.due-search-decision > p[role="status"]' : '.campaign-checks > p[role="status"]');
+    const status = one(root, route === 'review' ? 'p[role="status"]' : '.campaign-checks > p[role="status"]');
     const reviewQuery = one(review, '.due-search-summary > #due-search-query');
     const reviewDetails = one(review, ':scope > details.campaign-activity-references');
     const decision = one(review, ':scope > .due-search-decision');
@@ -278,6 +361,22 @@
     const limits = one(review, '.due-search-limits');
     const groups = reviewGroups(limits);
     const reviewPlan = reviewOwner && groups.length === 3 && decisionTerms(note, run);
+    const check = reviewPlan ? checkSection(review) : null;
+    const reply = one(decision, ':scope > p.due-search-run-reply');
+    const runDisabled = run?.getAttribute('aria-disabled') === 'true';
+    const originalReply = completed && runDisabled &&
+      ((status?.parentElement === decision && !reply && named(status, runReply)) ||
+        (check && status?.parentElement === check.area && visible(reply) && named(reply, runReply)));
+    const checkNode = check?.node ?? null;
+    const disabledCheck = checkNode?.getAttribute('aria-disabled') === 'true';
+    const empty = check?.evidence.children.length === 0 && check.title.getAttribute('tabindex') === null;
+    const item = check && resultDelivered ? savedListing(check.area, check.evidence, check.title, completed) : null;
+    let checkProgress = 'none';
+    if (originalReply && check && (!checkActivation || checkActivation === checkNode)) {
+      if (calls.length === 6 && !checkActivation && !disabledCheck && empty) checkProgress = 'ready';
+      else if (pendingResult && disabledCheck && empty && named(status, checkingText)) checkProgress = 'checking';
+      else if (resultDelivered && !disabledCheck && item && named(status, checkedText)) checkProgress = 'checked';
+    }
     const historyDetails = one(history, '.intro > details.campaign-activity-references');
     const historyNavigation = one(history, ':scope > .campaign-pages[role="group"][aria-label="Recorded search runs"]');
     const runList = one(history, ':scope > .campaign-run-list');
@@ -297,6 +396,7 @@
       reviewBack: namedControl(review, 'Back to campaign activity'), reviewRefs: one(reviewDetails, ':scope > summary'),
       authorization: reviewPlan ? groups[0] : null, destination: reviewPlan ? groups[1] : null,
       requestLimits: reviewPlan ? groups[2] : null, run: reviewPlan ? run : null,
+      check: checkNode, listing: checkProgress === 'checked' ? check.title : null,
       historyBack: namedControl(history, 'Back to activity'), historyRefs: one(historyDetails, ':scope > summary'),
       historyUnconfirmed: namedControl(historyNavigation, 'Unconfirmed', ':scope > button'),
       historyAll: namedControl(historyNavigation, 'All runs', ':scope > button'),
@@ -308,13 +408,13 @@
     const dueEvidence = dueExpected ? dueButtons.length === 1 && controls.due === dueButtons[0] : dueButtons.length === 0;
     return { main, root, heading, card, route, controls, firstRun, active: document.activeElement,
       page: cardOwner ? second ? 'second' : 'first' : 'none', cardQuery, reviewQuery, note, status,
-      limits, runTitle: one(runOutcome, ':scope > h3'), runOutcome,
+      limits, runTitle: one(runOutcome, ':scope > h3'), runOutcome, checkNode, checkProgress,
+      localNote: check?.localNote ?? null, savedListing: checkProgress === 'checked' ? item : null,
       qualified: { card: !!cardOwner && dueEvidence, review: !!reviewPlan, history: !!historyOwner },
       historyOutcome: historyOwner ? completed ? 'current-completed' : 'earlier-completed' : 'none',
-      progress: reviewPlan && named(status, 'Ready to run once.') && !pending && !completed
-        ? 'ready' : reviewPlan && pending && named(status, 'Running this search… Leaving this page will not cancel it.')
-          ? 'pending' : reviewPlan && completed && named(status, 'Search completed. Open recorded runs in Campaign activity to see the results.')
-            ? 'completed' : 'other',
+      progress: reviewPlan && visible(status) && named(status, readyText) && !runDisabled && !pending && !completed
+        ? 'ready' : reviewPlan && visible(status) && runDisabled && pending && named(status, runningText)
+          ? 'pending' : reviewPlan && originalReply ? loseReply ? 'unconfirmed' : 'completed' : 'other',
     };
   }
 
@@ -334,7 +434,7 @@
     return {
       document: document.hasFocus() && document.visibilityState === 'visible' && window === top,
       route: view.route, page: view.page, qualified: view.qualified,
-      progress: view.progress, historyOutcome: view.historyOutcome,
+      progress: view.progress, checkProgress: view.checkProgress, historyOutcome: view.historyOutcome,
       focus: owner(view.active, view.controls), focused: id(view.active),
       controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
         node && { id: id(node), visible: visible(node),
@@ -359,22 +459,40 @@
     }
   }
 
-  for (const kind of ['keydown', 'keyup', 'click']) {
+  for (const kind of ['keydown', 'keyup', 'click', 'mousedown', 'mouseup']) {
     window.addEventListener(kind, event => {
-      if (events.length >= 250) { failure ??= 'event-count'; return; }
       const view = targets();
+      const pointerEdge = kind === 'mousedown' || kind === 'mouseup';
+      if (pointerEdge && !(loseReply && completed && view.route === 'review')) return;
+      if (events.length >= 250) { failure ??= 'event-count'; return; }
+      const mouse = pointerEdge || kind === 'click';
       const node = event.target instanceof Element
-        ? (kind === 'click' ? event.target.closest('button,summary,a') : event.target) : null;
+        ? (mouse ? event.target.closest('button,summary,a') : event.target) : null;
+      const checkClick = kind === 'click' && node !== null && node === view.checkNode;
+      const controlFocus = node !== null && node === view.checkNode && document.activeElement === node;
+      if (checkClick) {
+        if (view.checkProgress !== 'ready' || checkActivation || !event.isTrusted ||
+            !document.hasFocus() || !controlFocus || event.detail !== (loseReply ? 1 : 0) ||
+            event.button !== 0 || event.buttons !== 0 || event.shiftKey || event.ctrlKey ||
+            event.altKey || event.metaKey || event.getModifierState?.('AltGraph')) failure ??= 'check-event';
+        else checkActivation = node;
+      }
+      const px = value => Number.isFinite(value) && Math.abs(value) <= 4096 ? value : null;
       events.push({ kind, trusted: event.isTrusted, owner: owner(node, view.controls), identity: id(node),
-        key: kind === 'click' ? null : logicalKey(event),
-        code: kind === 'click' ? '' : ['Enter', 'Tab', 'ShiftLeft'].includes(event.code) ? event.code : 'other',
+        key: mouse ? null : logicalKey(event),
+        code: mouse ? '' : ['Enter', 'Tab', 'ShiftLeft'].includes(event.code) ? event.code : 'other',
         keyCode: Number.isInteger(event.keyCode) && event.keyCode >= 0 && event.keyCode <= 65535
           ? event.keyCode : null,
         shift: event.shiftKey, control: event.ctrlKey, alt: event.altKey, meta: event.metaKey,
         altGraph: typeof event.getModifierState === 'function' ? event.getModifierState('AltGraph') : null,
         focused: document.hasFocus(), observedAt: clock(),
         repeat: event.repeat ?? false, composing: event.isComposing ?? false,
-        detail: kind === 'click' ? event.detail : 0 });
+        detail: mouse ? event.detail : 0,
+        ...(pointerEdge || checkClick ? {
+          button: Number.isInteger(event.button) && event.button >= 0 && event.button <= 4 ? event.button : null,
+          buttons: Number.isInteger(event.buttons) && event.buttons >= 0 && event.buttons <= 31 ? event.buttons : null,
+          clientX: px(event.clientX), clientY: px(event.clientY), controlFocus,
+        } : {}) });
     }, true);
   }
 
@@ -482,11 +600,11 @@
         [key, measure(node, node?.tagName === 'BUTTON')])),
       cardQuery: measure(v.cardQuery), reviewQuery: measure(v.reviewQuery),
       disclosure: measure(v.note), limits: measure(v.limits), historyTitle: measure(v.runTitle),
-      runOutcome: measure(v.runOutcome),
+      runOutcome: measure(v.runOutcome), localNote: measure(v.localNote), savedListing: measure(v.savedListing),
     };
   }
   Object.defineProperty(window, 'dueVisit', { value: Object.freeze({
-    inspect, geometry, paint: () => paint, release,
+    inspect, geometry, paint: () => paint, release, releaseResult,
     trace: offset => Number.isInteger(offset) && offset >= 0 && offset <= events.length
       ? { events: events.slice(offset), count: events.length, calls: calls.map(row => [...row]),
         refused: failure !== null, failure,

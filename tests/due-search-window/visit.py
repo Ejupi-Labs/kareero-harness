@@ -13,14 +13,15 @@ HISTORY = {'history': 'heading', 'history-owner': 'historyRefs',
            'history-back': 'historyBack', 'history-run': 'historyRun', 'resumed': 'runs'}
 REVIEW = {'campaign': 'due', 'review': 'heading', 'terms': 'reviewRefs',
           'authorization': 'authorization', 'destination': 'destination', 'request-limits': 'requestLimits',
-          'decision': 'run', 'pending': 'run', 'completed': 'run',
+          'decision': 'run', 'pending': 'run', 'settled': 'run',
+          'check-action': 'check', 'checking': 'check', 'checked': 'check', 'listing': 'listing',
           'back': 'reviewBack', 'returned': 'runs'}
 FOCUS = {'original': {**COMMON, 'campaign': 'runs', **HISTORY},
          'changed': {**COMMON, **REVIEW, **HISTORY}}
 SCOPES = {key: tuple(value) for key, value in FOCUS.items()}
 FRAMES = SCOPES['changed']
 PHASES = ('today', 'open-activity', 'advance', 'inspect', 'submit', 'reply',
-          'return-controls', 'return-activity', 'records', 'return-history', *FRAMES)
+          'local-read', 'read-answer', 'return-controls', 'return-activity', 'records', 'return-history', *FRAMES)
 KEYS = ('Tab', 'Return', 'shift+Tab')
 REVERSE_KEYS = ('shift-tab', 'unidentified', 'empty', 'x11-reverse-tab')
 REVERSE_FAILURES = ('changed-call', 'event-count', 'time', 'trust-focus', 'owner', 'activation',
@@ -49,13 +50,14 @@ def expected_calls(scope):
     activity, service = 'read_campaign_activity', 'goal_campaign_search'
     route = [['get_today', None], [activity, 'first'], [activity, 'after']]
     if scope == 'changed':
-        route.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'], [activity, 'after']])
+        route.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'],
+                      [activity, 'runs'], [activity, 'run_results'], [activity, 'after']])
     return route + [[activity, 'runs'], [activity, 'after']]
 
 
 # Heading aliases distinguish the three different active regions. We expect
 # the *same* activity heading, card and history button when the panel closes.
-def movements(scope):
+def movements(scope, appearance='light'):
     def forward(*owners):
         return [('Tab', name) for name in owners]
 
@@ -63,7 +65,10 @@ def movements(scope):
              ('Return', 'activityTitle'), *forward('activityBack', 'refresh', 'firstPage', 'previous')]
     if scope == 'changed':
         moves += [('Tab', 'due'), ('Return', 'reviewTitle'), *forward('reviewBack', 'reviewRefs', 'authorization', 'destination', 'requestLimits', 'run'),
-                  ('Return', 'run'), ('shift+Tab', 'requestLimits'), ('shift+Tab', 'destination'),
+                  ('Return', 'run'), ('Tab', 'check'),
+                  ('primary' if appearance == 'doubled-dark' else 'Return', 'check'),
+                  ('Tab', 'listing'), ('shift+Tab', 'check'), ('shift+Tab', 'run'),
+                  ('shift+Tab', 'requestLimits'), ('shift+Tab', 'destination'),
                   ('shift+Tab', 'authorization'), ('shift+Tab', 'reviewRefs'), ('shift+Tab', 'reviewBack'),
                   ('Return', 'runs')]
     else:
@@ -78,13 +83,13 @@ def role(label):
     return 'heading' if label in ('activityTitle', 'reviewTitle', 'historyTitle') else label
 
 
-def valid_ledger(ledger, scope):
-    if (type(scope) is not str or scope not in SCOPES or type(ledger) is not dict
+def valid_ledger(ledger, scope, appearance='light'):
+    if (type(appearance) is not str or appearance not in FONTS or type(scope) is not str or scope not in SCOPES or type(ledger) is not dict
             or ledger.keys() != {'calls', 'keys', 'focusIds'}
             or ledger['calls'] != expected_calls(scope)):
         return False
     rows, focus_ids = ledger['keys'], ledger['focusIds']
-    expected = movements(scope)
+    expected = movements(scope, appearance)
     if (type(rows) is not list or not len(expected) < len(rows) <= len(expected) + 24
             or type(focus_ids) is not list or len(focus_ids) != len(SCOPES[scope])
             or not all(integer(value) for value in focus_ids)):
@@ -280,12 +285,35 @@ def check_edges(edges, key, before, after, *, start, end):
     return True
 
 
+def primary_check_edges(edges, owner, point, *, start, end):
+    """Match the single button press, release and activation to the checked center."""
+    if (type(edges) is not list or len(edges) != 3 or owner[0] != 'check' or not integer(owner[1])
+            or not integer(start, 0, 120_000_000) or not integer(end, start, 120_000_000)
+            or not integer(point[0], 0, 599) or not integer(point[1], 0, 479)):
+        return False
+    latest = start
+    for edge, kind, buttons in zip(edges, ('mousedown', 'mouseup', 'click'), (1, 0, 0), strict=True):
+        if (type(edge) is not dict or edge.get('kind') != kind
+                or not integer(edge.get('observedAt'), latest, end)
+                or any(edge.get(key) is not True for key in ('trusted', 'focused', 'controlFocus'))
+                or any(edge.get(key) is not False for key in ('shift', 'control', 'alt', 'meta', 'altGraph', 'repeat', 'composing'))
+                or not integer(edge.get('identity')) or (edge.get('owner'), edge.get('identity')) != owner
+                or not integer(edge.get('button'), 0, 0) or not integer(edge.get('buttons'), buttons, buttons)
+                or not integer(edge.get('detail'), 1, 1)
+                or not integer(edge.get('clientX'), point[0], point[0])
+                or not integer(edge.get('clientY'), point[1], point[1])):
+            return False
+        latest = edge['observedAt']
+    return True
+
+
 class Journey:
     def __init__(self, ui, scope):
         self.ui = ui
         self.scope = scope
         self.offset = 0
         self.gestures = []
+        self.appearance = ui.appearance
         self.plan = expected_calls(scope)
         self.calls = self.plan[:1]
         self.focus_ids = []
@@ -341,23 +369,24 @@ class Journey:
                     and integer(item['id']) and state['focus'] == focus and state['focused'] == item['id'])
 
     def send(self, key, before, *, expect=None, add=0):
-        self.ui.require(integer(before['focused']) and len(self.gestures) < 60, 'target')
+        self.ui.require(integer(before['focused']) and len(self.gestures) < 70, 'target')
         start = None
         reverse = key == 'shift+Tab'
         first = (before['focus'], before['focused'])
         if key == 'Return':
             self.ui.require(self.target(before, first[0]), 'target')
         if reverse:
-            review_edges = {'run': 'requestLimits', 'requestLimits': 'destination',
+            review_edges = {'listing': 'check', 'check': 'run', 'run': 'requestLimits', 'requestLimits': 'destination',
                             'destination': 'authorization', 'authorization': 'reviewRefs', 'reviewRefs': 'reviewBack'}
             history_edges = {'historyRun': 'historyRefresh', 'historyRefresh': 'historyAll',
                              'historyAll': 'historyUnconfirmed', 'historyUnconfirmed': 'historyBack'}
-            review = before.get('route') == 'review' and self.scope == 'changed' and before.get('progress') == 'completed' and before.get('qualified', {}).get('review') is True
+            review = before.get('route') == 'review' and self.scope == 'changed' and before.get('progress') == (
+                'unconfirmed' if self.appearance == 'doubled-dark' else 'completed') and before.get('qualified', {}).get('review') is True
             history = before.get('route') == 'history' and before.get('qualified', {}).get('history') is True
             allowed = review_edges if review else history_edges if history else {}
             destination = before['controls'].get(expect)
             self.ui.require(first[0] in allowed and expect == allowed[first[0]] and destination
-                            and destination['visible'] and not destination['disabled'] and integer(destination['id'])
+                            and destination['visible'] and destination['disabled'] is (expect == 'run') and integer(destination['id'])
                             and self.reverse_ids.get(first[0]) == first[1]
                             and self.reverse_ids.get(expect) == destination['id'], 'reverse-owner')
             reverse_owners = (first, (expect, destination['id']))
@@ -400,8 +429,22 @@ class Journey:
             self.ui.require(time.monotonic() < self.ui.deadline, 'reverse-time-4')
             released_trace = repeated
 
-        preflight()
-        self.ui.key(key, preflight, reverse_edge if reverse else None)
+        point = None
+        if key == 'primary':
+            self.ui.require(self.appearance == 'doubled-dark' and self.scope == 'changed' and
+                            self.target(before, 'check') and expect == 'check' and add == 2, 'target')
+
+            def approve_center():
+                nonlocal point
+                left, top, right, bottom = self.ui.read('window.dueVisit.geometry().check.box')
+                point = ((left + right) // 128, (top + bottom) // 128)
+                preflight()
+                return True
+
+            self.ui.primary_check(approve_center)
+        else:
+            preflight()
+            self.ui.key(key, preflight, reverse_edge if reverse else None)
         after = self.state()
         self.ui.require(integer(after['focused']) and (expect is None or after['focus'] == expect), 'target')
         ledger = self.trace(reverse=reverse)
@@ -413,7 +456,11 @@ class Journey:
         else:
             # Browser releases during navigation can belong to the outgoing
             # control. Never accept a third owner or an untrusted activation.
-            valid = check_edges(ledger['events'], key, first, latest, **bounds)
+            if key == 'primary':
+                valid = point is not None and latest == first and primary_check_edges(
+                    ledger['events'], first, point, **bounds)
+            else:
+                valid = check_edges(ledger['events'], key, first, latest, **bounds)
             if key == 'Return' and add:
                 valid = valid or check_edges(ledger['events'], key, first, first, **bounds)
             self.ui.require(valid, 'ledger')
@@ -431,7 +478,7 @@ class Journey:
     def capture(self, name, state):
         self.ui.phase(name)
         focus = FOCUS[self.scope][name]
-        self.ui.require(self.target(state, focus, name in ('pending', 'completed')), 'target')
+        self.ui.require(self.target(state, focus, name in ('pending', 'settled', 'checking')), 'target')
 
         def snapshot(*, after_capture=False):
             self.ui.require(self.state() == state, 'content')
@@ -472,6 +519,34 @@ class Journey:
             state = after
         return state
 
+    def recorded_result(self, before, original):
+        self.ui.require(before['checkProgress'] == 'ready' and before['controls']['listing'] is None, 'content')
+        state = self.forward(before, 'check')
+        self.capture('check-action', state)
+        self.ui.phase('local-read')
+        action = 'primary' if self.appearance == 'doubled-dark' else 'Return'
+        checking = self.send(action, state, expect='check', add=2)
+        self.reviewed(checking, original)
+        controls = {**state['controls'], 'check': {**state['controls']['check'], 'disabled': True}}
+        self.ui.require(checking['checkProgress'] == 'checking' and checking['identity'] == state['identity']
+                        and checking['controls'] == controls, 'content')
+        self.capture('checking', checking)
+        self.ui.phase('read-answer')
+        self.ui.owner()
+        self.frozen()
+        self.ui.require(self.state() == checking and self.ui.read('window.dueVisit.releaseResult()') is True, 'release')
+        checked = self.ready(lambda value: value.get('checkProgress') == 'checked', 'content')
+        self.reviewed(checked, original)
+        listing = checked['controls']['listing']
+        self.ui.require(checked['identity'] == state['identity'] and listing and listing['visible']
+                        and not listing['disabled'] and checked['controls'] == {**state['controls'], 'listing': listing},
+                        'content')
+        self.capture('checked', checked)
+        state = self.forward(checked, 'listing')
+        self.capture('listing', state)
+        self.reverse_ids.update({name: state['controls'][name]['id'] for name in ('check', 'listing')})
+        return state
+
     def review(self, state):
         self.ui.phase('inspect')
         state = self.send('Return', state, expect='heading', add=2)
@@ -497,14 +572,18 @@ class Journey:
         self.ui.owner()
         self.frozen()
         self.ui.require(self.state() == pending and self.ui.read('window.dueVisit.release()') is True, 'release')
-        completed = self.ready(lambda value: value.get('progress') == 'completed', 'content')
-        self.reviewed(completed, 'completed')
-        self.ui.require(completed['identity'] == pending['identity']
-                        and completed['controls'] == pending['controls'], 'content')
-        self.capture('completed', completed)
+        original = 'unconfirmed' if self.appearance == 'doubled-dark' else 'completed'
+        settled = self.ready(lambda value: value.get('progress') == original, 'content')
+        self.reviewed(settled, original)
+        check = settled['controls']['check']
+        self.ui.require(pending['controls']['check'] is None and pending['checkProgress'] == 'none'
+                        and check and check['visible'] and not check['disabled']
+                        and settled['identity'] == pending['identity']
+                        and settled['controls'] == {**pending['controls'], 'check': check}, 'content')
+        self.capture('settled', settled)
+        state = self.recorded_result(settled, original)
         self.ui.phase('return-controls')
-        state = completed
-        for target in ('requestLimits', 'destination', 'authorization', 'reviewRefs', 'reviewBack'):
+        for target in ('check', 'run', 'requestLimits', 'destination', 'authorization', 'reviewRefs', 'reviewBack'):
             state = self.send('shift+Tab', state, expect=target)
         self.capture('back', state)
         self.ui.phase('return-activity')
@@ -564,7 +643,7 @@ class Journey:
         self.capture('resumed', state)
         self.frozen()
         proof = {'calls': self.calls, 'keys': self.gestures, 'focusIds': self.focus_ids}
-        self.ui.require(valid_ledger(proof, self.scope), 'ledger')
+        self.ui.require(valid_ledger(proof, self.scope, self.appearance), 'ledger')
         return proof
 
 

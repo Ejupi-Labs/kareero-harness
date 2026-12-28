@@ -34,12 +34,13 @@ def observation(scope='original', appearance='light'):
                 data[label] = deepcopy(data['heading'])
         rows.append({'name': name, 'focus': focus, 'measurements': deepcopy(data),
                      'layout': window.layout(data, focus), 'sha256': sha256(image).hexdigest()})
-    evidence = ledger(scope)
+    evidence = ledger(scope, appearance)
+    keys = sum(action[0] != 'primary' for action in evidence['keys'])
     return {'schema': 'due-search-window-v1', 'product': scope, 'appearance': appearance, 'scope': scope,
             'outcome': 'observed', 'viewport': {'width': width, 'height': height},
             'dark': appearance == 'doubled-dark', 'defaultFont': visit.FONTS[appearance],
             'versions': {'gtk': '3.24.0', 'webkit': '2.48.0'}, 'inventory': inventory,
-            'served': inventory, 'frames': rows, 'keyCount': len(evidence['keys']), 'ledger': evidence}, image
+            'served': inventory, 'frames': rows, 'keyCount': keys, 'ledger': evidence}, image
 
 
 def write_case(folder, report, image):
@@ -54,7 +55,8 @@ class ReceiptTests(unittest.TestCase):
         for scope in ('original', 'changed'):
             report, _ = observation(scope)
             for name, context in [('history-run', 'runOutcome'), ('decision', 'disclosure'),
-                                  ('pending', 'status'), ('completed', 'reviewQuery'),
+                                  ('pending', 'status'), ('settled', 'reviewQuery'),
+                                  ('checking', 'status'), ('checked', 'savedListing'), ('listing', 'localNote'),
                                   ('request-limits', 'destination'), ('destination', 'limits')]:
                 if scope == 'original' and name != 'history-run':
                     continue
@@ -65,6 +67,15 @@ class ReceiptTests(unittest.TestCase):
                 target['layout'] = window.layout(target['measurements'], target['focus'])
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(invalid, scope, 'light', scope)
+
+    def test_pointer_input_cannot_replace_keyboard_evidence_or_add_a_key(self):
+        report, _ = observation('changed', 'doubled-dark')
+        report['keyCount'] += 1
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_report(report, 'changed', 'doubled-dark', 'changed')
+        report['ledger'] = ledger('changed', 'light')
+        with self.assertRaises(receipt.ReceiptError):
+            receipt.checked_report(report, 'changed', 'doubled-dark', 'changed')
 
     def test_exact_product_scope_frame_order_and_layout(self):
         for scope in ('original', 'changed'):

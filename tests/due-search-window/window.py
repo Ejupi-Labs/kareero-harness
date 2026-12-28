@@ -298,13 +298,13 @@ MEASUREMENTS = ('activity', 'heading', 'status', 'cardTitle', 'activityBack', 'r
                 'previous', 'next', 'due', 'settings', 'runs', 'cardRefs', 'reviewBack', 'reviewRefs',
                 'authorization', 'destination', 'requestLimits', 'run', 'historyBack', 'historyRefs',
                 'historyUnconfirmed', 'historyAll', 'historyRefresh', 'historyRun', 'cardQuery',
-                'reviewQuery', 'disclosure', 'limits', 'historyTitle', 'runOutcome')
+                'reviewQuery', 'disclosure', 'limits', 'historyTitle', 'runOutcome', 'check', 'listing', 'localNote', 'savedListing')
 CONTEXT = ('heading', 'cardQuery', 'reviewQuery', 'disclosure', 'limits', 'status', 'historyTitle',
-           'authorization', 'destination', 'requestLimits', 'runOutcome')
+           'authorization', 'destination', 'requestLimits', 'runOutcome', 'localNote', 'savedListing')
 BUTTONS = {'activity', 'activityBack', 'refresh', 'firstPage', 'previous', 'next', 'due', 'settings',
-           'runs', 'reviewBack', 'run', 'historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh'}
+           'runs', 'reviewBack', 'run', 'check', 'historyBack', 'historyUnconfirmed', 'historyAll', 'historyRefresh'}
 FOCUS = {'heading', 'next', 'due', 'runs', 'reviewRefs', 'run', 'historyRefs', 'reviewBack', 'historyBack',
-         'authorization', 'destination', 'requestLimits', 'historyRun'}
+         'authorization', 'destination', 'requestLimits', 'historyRun', 'check', 'listing'}
 
 
 def valid_appearance(value, appearance):
@@ -340,6 +340,10 @@ def layout(value, focus):
     require(focus in FOCUS and valid_measure(value.get(focus)), 'geometry')
     def whole(item):
         return inside(item['box'], item['clip']) and all(inside(line, item['clip']) for line in item['lines'])
+    if focus == 'check':
+        require(valid_measure(value.get('localNote')), 'geometry')
+    if focus == 'listing':
+        require(valid_measure(value.get('savedListing')), 'geometry')
     target = value[focus]
     x, y, right, bottom = target['box']
     width, offset = target['outline']
@@ -350,7 +354,8 @@ def layout(value, focus):
               'historyBack': ('historyTitle',), 'next': ('cardQuery',),
               'authorization': ('destination',), 'destination': ('authorization', 'requestLimits'),
               'requestLimits': ('destination', 'disclosure'), 'historyRun': ('runOutcome',),
-              'reviewRefs': ('reviewQuery',), 'historyRefs': ('historyTitle',)}
+              'reviewRefs': ('reviewQuery',), 'historyRefs': ('historyTitle',),
+              'check': ('localNote',), 'listing': ('savedListing',)}
     def separated(item):
         x1, y1, x2, y2 = item['box']
         return ring[2] <= x1 or x2 <= ring[0] or ring[3] <= y1 or y2 <= ring[1]
@@ -379,6 +384,7 @@ class Window:
         self.dark = appearance == 'doubled-dark'
         self.font = journey.FONTS[appearance]
         self.keys = 0
+        self.primary_used = False
         self.frames = []
         self.failure = None
         self.loaded = False
@@ -672,6 +678,36 @@ class Window:
                 time.sleep(min(.005, remaining))
         require(time.monotonic() < self.deadline, reason)
 
+    def primary_check(self, preflight):
+        require(self.scope == 'changed' and self.appearance == 'doubled-dark' and
+                not self.primary_used and callable(preflight) and self.keys < MAX_INPUT, 'input')
+        self.owner()
+        before = self.read('window.dueVisit?.geometry()')
+        require(valid_geometry(before, self.appearance), 'geometry')
+        flags = layout(before, 'check')
+        require(all(flags[name] for name in ('actionWhole', 'focusOutline', 'clearSeparation',
+                                              'noHorizontalOverflow', 'localNoteWhole')), 'geometry')
+        left, top, right, bottom = before['check']['box']
+        x, y = (left + right) // 128, (top + bottom) // 128
+        require(left < x * 64 < right and top < y * 64 < bottom and
+                0 <= x < self.width and 0 <= y < self.height, 'target')
+        self.xdo('mousemove', '--window', str(self.xid), str(x), str(y), reason='input')
+        self.pump_after_input(.09)
+        self.owner()
+        after = self.read('window.dueVisit?.geometry()')
+        require(valid_geometry(after, self.appearance) and after['check'] == before['check'] and
+                after['localNote'] == before['localNote'] and after['viewport'] == before['viewport'] and
+                after['scroll'] == before['scroll'], 'geometry')
+        after_flags = layout(after, 'check')
+        require(all(after_flags[name] for name in ('actionWhole', 'focusOutline', 'clearSeparation',
+                                                    'noHorizontalOverflow', 'localNoteWhole')), 'geometry')
+        self.owner()
+        require(preflight() is True, 'target')
+        self.primary_used = True
+        self.xdo('click', '1', reason='input')
+        self.pump_after_input(.09)
+        self.owner()
+
     def appearance_ready(self):
         self.settings()
         return valid_appearance(self.read('window.dueVisit?.geometry()'), self.appearance)
@@ -743,11 +779,12 @@ def main(args):
             modules = gtk_modules()
         except (ImportError, ValueError, RuntimeError):
             raise Refused('gtk') from None
-        peer = 'window.compareDueSearch = ' + ('true' if product == 'changed' else 'false') + ';\n' + text.decode('utf-8')
+        peer = ('window.compareDueSearch = ' + ('true' if product == 'changed' else 'false') + ';\n' +
+                'window.loseDueReply = ' + ('true' if product == 'changed' and appearance == 'doubled-dark' else 'false') + ';\n' + text.decode('utf-8'))
         window = Window(modules, output, appearance, scope, SUBJECTS[product][2], peer,
                         time.monotonic() + 42)
         ledger = journey.visit(window, scope)
-        require(len(window.frames) == len(journey.SCOPES[scope]) and window.keys == len(ledger['keys']), 'export')
+        require(len(window.frames) == len(journey.SCOPES[scope]) and window.keys == len(ledger['keys']) - (1 if product == 'changed' and appearance == 'doubled-dark' else 0), 'export')
         gtk, wk = window.gtk, window.webkit
 
         def version(library):

@@ -24,6 +24,9 @@ def geometry(appearance='light', focus='heading'):
              'font': '16px' if appearance == 'light' else '32px', 'dark': appearance != 'light', 'timeZone': True,
              **dict.fromkeys(window.MEASUREMENTS)}
     value[focus] = measurement([1800, 5000, 13000, 7000], clip)
+    if focus in ('check', 'listing'):
+        context = 'localNote' if focus == 'check' else 'savedListing'
+        value[context] = measurement([1800, 8000, 13000, 9500], clip, edge=False)
     if focus != 'heading':
         value['heading'] = measurement([1800, 1000, 13000, 2500], clip, edge=False)
     return value
@@ -75,6 +78,49 @@ class DueWindowTests(unittest.TestCase):
         viewer.xdo.assert_called_once_with('keydown', 'Shift_L', reason='input')
         edge.assert_called_once_with(1)
 
+    def test_primary_check_uses_one_owned_visible_center_and_one_preflight(self):
+        viewer = object.__new__(window.Window)
+        viewer.scope, viewer.appearance = 'changed', 'doubled-dark'
+        viewer.width, viewer.height = window.SIZES[viewer.appearance]
+        viewer.keys, viewer.primary_used, viewer.xid = 12, False, 77
+        viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+        sample = geometry('doubled-dark', 'check')
+        viewer.read = Mock(side_effect=[sample, sample])
+        preflight = Mock(return_value=True)
+        viewer.primary_check(preflight)
+        self.assertEqual(viewer.xdo.call_args_list, [call('mousemove', '--window', '77', '115', '93', reason='input'),
+                                                     call('click', '1', reason='input')])
+        preflight.assert_called_once_with()
+        self.assertEqual(viewer.keys, 12)
+        with self.assertRaises(window.Refused): viewer.primary_check(preflight)
+        self.assertEqual(viewer.xdo.call_count, 2)
+
+    def test_primary_check_refuses_wrong_scope_occlusion_movement_and_failed_preflight(self):
+        for fault in ('scope', 'appearance', 'occluded', 'clipped', 'moved', 'preflight'):
+            with self.subTest(fault=fault):
+                viewer = object.__new__(window.Window)
+                viewer.scope, viewer.appearance = ('original' if fault == 'scope' else 'changed'), ('light' if fault == 'appearance' else 'doubled-dark')
+                viewer.width, viewer.height = window.SIZES[viewer.appearance]
+                viewer.keys, viewer.primary_used, viewer.xid = 0, False, 77
+                viewer.owner, viewer.xdo, viewer.pump_after_input = Mock(), Mock(), Mock()
+                first = geometry(viewer.appearance, 'check')
+                if fault == 'occluded':
+                    first['check']['paintedHits'][4] = False; first['check']['unobscured'] = False
+                if fault == 'clipped': first['localNote']['clip'][3] = 100
+                second = geometry(viewer.appearance, 'check')
+                if fault == 'moved': second['check']['box'][0] += 1
+                viewer.read = Mock(side_effect=[first, second])
+                with self.assertRaises(window.Refused): viewer.primary_check(Mock(return_value=fault != 'preflight'))
+                self.assertFalse(any(c.args[:2] == ('click', '1') for c in viewer.xdo.call_args_list))
+                self.assertEqual(viewer.keys, 0)
+
+    def test_check_and_listing_require_owned_context(self):
+        for target, label in (('check', 'localNote'), ('listing', 'savedListing')):
+            value = geometry('doubled-dark', target)
+            self.assertTrue(window.layout(value, target)[label + 'Whole'])
+            value[label] = None
+            with self.assertRaises(window.Refused): window.layout(value, target)
+
     def test_asset_inventory_rejects_wrong_bytes_extra_members_and_links(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); (root / 'assets').mkdir()
@@ -111,7 +157,8 @@ class DueWindowTests(unittest.TestCase):
 
     def test_decision_and_history_context_can_be_clipped_while_focus_stays_whole(self):
         for target, label in [('run', 'disclosure'), ('historyRun', 'runOutcome'),
-                              ('requestLimits', 'destination'), ('destination', 'authorization')]:
+                              ('requestLimits', 'destination'), ('destination', 'authorization'),
+                              ('check', 'localNote'), ('listing', 'savedListing')]:
             data = geometry('doubled-dark', focus=target)
             data[label] = measurement([2000, -2000, 10000, 300], data[target]['clip'], edge=False)
             self.assertTrue(window.valid_geometry(data, 'doubled-dark'))

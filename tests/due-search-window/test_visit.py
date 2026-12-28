@@ -4,7 +4,7 @@ import unittest
 
 import visit
 
-def ledger(scope):
+def ledger(scope, appearance='light'):
     # Independent route template. Only the changed build may issue a run.
     activity, service = 'read_campaign_activity', 'goal_campaign_search'
     history = [[activity, 'runs'], [activity, 'after']]
@@ -28,7 +28,8 @@ def ledger(scope):
     send('Tab', 'firstPage', 7)
     send('Tab', 'previous', 8)
     if scope == 'changed':
-        calls.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'], [activity, 'after']])
+        calls.extend([[activity, 'select'], [service, 'status'], [service, 'run_due'],
+                      [activity, 'runs'], [activity, 'run_results'], [activity, 'after']])
         send('Tab', 'due', 9)
         send('Return', 'heading', 10)
         send('Tab', 'reviewBack', 11)
@@ -38,13 +39,18 @@ def ledger(scope):
         send('Tab', 'requestLimits', 21)
         send('Tab', 'run', 13)
         send('Return', 'run', 13)
+        send('Tab', 'check', 26)
+        send('primary' if appearance == 'doubled-dark' else 'Return', 'check', 26)
+        send('Tab', 'listing', 27)
+        send('shift+Tab', 'check', 26)
+        send('shift+Tab', 'run', 13)
         send('shift+Tab', 'requestLimits', 21)
         send('shift+Tab', 'destination', 20)
         send('shift+Tab', 'authorization', 19)
         send('shift+Tab', 'reviewRefs', 12)
         send('shift+Tab', 'reviewBack', 11)
         send('Return', 'runs', 14)
-        ids = [6, 3, 9, 10, 12, 19, 20, 21, 13, 13, 13, 11, 14]
+        ids = [6, 3, 9, 10, 12, 19, 20, 21, 13, 13, 13, 26, 26, 26, 27, 11, 14]
     else:
         send('Tab', 'settings', 15)
         send('Tab', 'runs', 14)
@@ -95,6 +101,43 @@ class DueVisitTests(unittest.TestCase):
                         self.assertFalse(visit.valid_ledger(swapped, scope))
             self.assertFalse(visit.valid_ledger({**proof, 'extra': []}, scope))
             self.assertFalse(visit.valid_ledger(None, scope))
+
+    def test_only_the_compact_changed_visit_uses_a_primary_click(self):
+        for appearance in ('light', 'doubled-dark'):
+            proof = ledger('changed', appearance)
+            self.assertTrue(visit.valid_ledger(proof, 'changed', appearance))
+            self.assertFalse(visit.valid_ledger(proof, 'changed',
+                                                'light' if appearance == 'doubled-dark' else 'doubled-dark'))
+            index = next(i for i, key in enumerate(proof['keys']) if key[1] == key[3] == 'check')
+            for replace in ('other', 'Tab', 'shift+Tab'):
+                wrong = deepcopy(proof)
+                wrong['keys'][index][0] = replace
+                self.assertFalse(visit.valid_ledger(wrong, 'changed', appearance))
+            for call in ('runs', 'run_results'):
+                wrong = deepcopy(proof)
+                wrong['calls'].insert(6, ['read_campaign_activity', call])
+                self.assertFalse(visit.valid_ledger(wrong, 'changed', appearance))
+
+    def test_checked_primary_edges_belong_to_one_focused_button_at_one_point(self):
+        target, point = ('check', 26), (184, 320)
+        edges = [{**edge(kind, None, '', target), 'controlFocus': True, 'detail': 1,
+                  'buttons': buttons, 'button': 0, 'clientX': point[0], 'clientY': point[1], 'observedAt': stamp}
+                 for stamp, kind, buttons in [(101, 'mousedown', 1), (102, 'mouseup', 0), (103, 'click', 0)]]
+
+        def accepted(records):
+            return visit.primary_check_edges(records, target, point, start=100, end=104)
+
+        self.assertTrue(accepted(edges))
+        self.assertFalse(accepted(edges[::-1]))
+        self.assertFalse(accepted(edges + [edges[-1]]))
+        for index in range(3):
+            self.assertFalse(accepted(edges[:index] + edges[index + 1:]))
+            for name, value in [('kind', 'keydown'), ('focused', False), ('controlFocus', False), ('owner', 'run'),
+                                ('identity', 27), ('trusted', False), ('observedAt', 99), ('shift', True),
+                                ('clientX', 185), ('clientY', 321), ('button', 1), ('buttons', 2), ('detail', 2)]:
+                bad = deepcopy(edges)
+                bad[index][name] = value
+                self.assertFalse(accepted(bad), (index, name))
 
     def test_focus_must_return_to_the_same_controls_in_the_same_order(self):
         for index in (0, 1, 7, 11, 14, 17, 22):

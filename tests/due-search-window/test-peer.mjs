@@ -3,16 +3,28 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-function load(changed) {
+function load(changed, loseDueReply = false) {
   const handlers = new Map();
-  const window = { compareDueSearch: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
-  class Element {}
+  const window = { compareDueSearch: changed, loseDueReply,
+    addEventListener(name, callback) { handlers.set(name, callback); } };
+  class Element { closest() { return this; } }
   let wall = 1_800_000_000_000;
   class Clock extends Date { static now() { return wall; } }
   const document = { hasFocus: () => true, visibilityState: 'visible', querySelectorAll: () => [], activeElement: new Element() };
-  runInNewContext(readFileSync(new URL('./peer.js', import.meta.url), 'utf8'),
-    { window, top: window, structuredClone, performance, document, Element, Date: Clock });
+  const source = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
+    .replace('  function targets() {', '  function targets() { if (window.testTargets) return window.testTargets;');
+  runInNewContext(source, { window, top: window, structuredClone, performance, document, Element, Date: Clock });
+  const point = (target, user = {}) => ({ target, isTrusted: true, shiftKey: false, ctrlKey: false,
+    altKey: false, metaKey: false, button: 0, buttons: 0, clientX: 120, clientY: 210, detail: Number(loseDueReply),
+    getModifierState: () => false, ...user });
   return { invoke: window.__TAURI_INTERNALS__.invoke, ...window.dueVisit, handlers, document,
+    aim() {
+      const checkNode = new Element();
+      document.activeElement = checkNode;
+      window.testTargets = { route: 'review', checkNode, checkProgress: 'ready', controls: { check: checkNode } };
+      return { checkNode, event: (kind, fields) => handlers.get(kind)(point(checkNode, fields)),
+        phase: checkProgress => { window.testTargets.checkProgress = checkProgress; } };
+    },
     advance(seconds) { wall += seconds * 1000; } };
 }
 
@@ -34,8 +46,10 @@ async function begin(peer) {
   const history = { input: { version: 1, action: 'runs', ...binding, group: 'all', cursor: null } };
   const request = (action, data) => ({ input: { goalId: binding.goalId, action,
     request: { version: 1, campaignId: binding.campaignId, ...data } } });
-  return { before, after, select, history, status: request('status', { includeChoices: true }),
-    run: request('run_due', { requestId: '423e4567-e89b-42d3-a456-000000000001',
+  const operationId = '423e4567-e89b-42d3-a456-000000000001';
+  const results = { input: { version: 1, action: 'run_results', ...binding, operationId, recordKey: 'b'.repeat(64) } };
+  return { before, after, select, history, results, status: request('status', { includeChoices: true }),
+    run: request('run_due', { requestId: operationId,
       expectedRevision: binding.revision, expectedDue: before.nextDue }) };
 }
 
@@ -68,7 +82,7 @@ test('original visits the later saved campaign and returns from earlier complete
 
 test('one prepared occurrence waits for release and the same result is recorded on the original campaign', async () => {
   const peer = load(true);
-  const { history, before, after, run } = await reviewed(peer);
+  const { history, before, after, run, results } = await reviewed(peer);
   let settled = false;
   const waiting = peer.invoke('goal_campaign_search', run).then(reply => { settled = true; return reply; });
   await Promise.resolve();
@@ -79,6 +93,17 @@ test('one prepared occurrence waits for release and the same result is recorded 
   assert.equal(reply.campaignId, before.campaignId);
   assert.equal(reply.revision, before.revision);
   assert.equal(reply.status, 'completed');
+  const aim = peer.aim();
+  aim.event('click');
+  const checked = await peer.invoke('read_campaign_activity', history);
+  let resultArrived = false;
+  const reading = peer.invoke('read_campaign_activity', results).then(value => { resultArrived = true; return value; });
+  await Promise.resolve();
+  assert.equal(resultArrived, false);
+  aim.phase('checking');
+  assert.equal(peer.releaseResult(), true);
+  assert.deepEqual((await reading).run, checked.runs[0]);
+  assert.equal(checked.runs[0].candidateCount, 1);
   const afterRun = (await peer.invoke('read_campaign_activity', after)).rows[0];
   assert.equal(afterRun.nextDue, before.nextDue + 3600);
   assert.equal(afterRun.used, before.used + 1);
@@ -92,6 +117,7 @@ test('one prepared occurrence waits for release and the same result is recorded 
   assert.deepEqual(structuredClone(peer.trace(0).calls), [
     ['get_today', null], ['read_campaign_activity', 'first'], ['read_campaign_activity', 'after'],
     ['read_campaign_activity', 'select'], ['goal_campaign_search', 'status'], ['goal_campaign_search', 'run_due'],
+    ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'run_results'],
     ['read_campaign_activity', 'after'], ['read_campaign_activity', 'runs'], ['read_campaign_activity', 'after'],
   ]);
   assert.equal(peer.trace(0).refused, false);
@@ -241,7 +267,7 @@ test('fractional rounded arcs stay painted under integer floor and ceil', () => 
 function visibleReviewFixtures() {
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {',
-      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, instant, expires, prior };\n  function targets() {');
+      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, instant, expires, prior };\n  function targets() {');
   const window = { addEventListener() {} };
   const idMatches = [];
   const document = { querySelectorAll: () => idMatches, getElementById: name => idMatches.find(node => node.id === name) };
@@ -260,10 +286,18 @@ function fixtureElement(tagName, textContent = '', ...children) {
       switch (selector) {
       case ':scope > details.campaign-activity-references': return children.filter(child => child.tagName === 'DETAILS');
       case ':scope > summary': return children.filter(child => child.tagName === 'SUMMARY');
+      case ':scope > button': return children.filter(child => child.tagName === 'BUTTON');
+      case ':scope > ul': return children.filter(child => child.tagName === 'UL');
+      case 'a, button, input, textarea, select, [tabindex]':
+        return children.filter(child => child.tagName === 'A' || child.tagName === 'BUTTON' || child.attrs.tabindex != null);
       case ':scope > p': return children.filter(child => child.tagName === 'P');
       case ':scope > .campaign-run-title > h3': return children[0].children.filter(child => child.tagName === 'H3');
       case ':scope > .campaign-run-title > .campaign-identity': return children[0].children.filter(child => child.tagName === 'P');
-      default: throw new Error('unexpected fixture selector');
+      default: {
+        const id = /^:scope > div\[id="([^"]+)"\]$/u.exec(selector)?.[1];
+        if (id) return children.filter(child => child.tagName === 'DIV' && child.id === id);
+        throw new Error('unexpected fixture selector');
+      }
       }
     },
   };
@@ -334,16 +368,27 @@ test('the entire decision block is a unique visible description beside the origi
 
 test('first history focus target belongs to the exact first completed row and closed disclosure', () => {
   const { historyEntry, runDisclosure, instant, prior } = visibleReviewFixtures();
-  const current = { ...prior, operationId: '423e4567-e89b-42d3-a456-000000000001', revision: 2 };
+  const current = { ...prior, operationId: '423e4567-e89b-42d3-a456-000000000001', revision: 2, candidateCount: 1 };
   const card = run => {
     const summary = fixtureElement('SUMMARY', 'Run ' + run.operationId.slice(0, 8) + '…' + run.operationId.slice(-8));
     const details = fixtureElement('DETAILS', '', summary, fixtureElement('P', 'Scheduled ' + instant(run.due)),
       fixtureElement('P', 'Run ' + run.operationId));
     details.open = false;
+    const extra = [];
+    if (!run.candidateCount) extra.push(fixtureElement('P', 'No saved candidates.'));
+    else {
+      const button = fixtureElement('BUTTON', 'Show saved results');
+      const results = fixtureElement('DIV');
+      results.id = 'saved-results-' + run.operationId;
+      results.hidden = true;
+      button.attrs = { 'aria-label': 'Show saved results · ' + instant(run.startedAt) + ' · ' + run.operationId,
+        'aria-expanded': 'false', 'aria-controls': results.id };
+      extra.push(button, results);
+    }
     return fixtureElement('ARTICLE', '',
       fixtureElement('DIV', '', fixtureElement('H3', 'Search completed'),
         fixtureElement('P', (run.revision === 2 ? 'Current' : 'Earlier') + ' plan · Revision ' + run.revision)),
-      fixtureElement('P', 'Started ' + instant(run.startedAt)), details);
+      fixtureElement('P', 'Started ' + instant(run.startedAt)), details, ...extra);
   };
   const first = card(prior), completed = card(current), heading = fixtureElement('H2', 'Recorded search history');
   const list = fixtureElement('DIV', '', heading, first);
@@ -359,4 +404,92 @@ test('first history focus target belongs to the exact first completed row and cl
   completed.children[2].open = false;
   completed.children[2].children[2].textContent = 'Run ' + prior.operationId;
   assert.equal(historyEntry(list, [current, prior]), null);
+});
+
+test('compact visit loses only the reply and preserves the exact saved operation and trusted mouse edges', async () => {
+  const peer = load(true, true);
+  const { history, before, run, results } = await reviewed(peer);
+  const lost = assert.rejects(peer.invoke('goal_campaign_search', run), /fixture-response-lost/u);
+  assert.equal(peer.release(), true);
+  await lost;
+  assert.equal(peer.trace(0).calls.length, 6);
+  const aim = peer.aim();
+  aim.event('mousedown', { buttons: 1 });
+  aim.event('mouseup');
+  aim.event('click');
+  const page = await peer.invoke('read_campaign_activity', history);
+  assert.equal(page.row.used, before.used + 1);
+  assert.equal(page.runs[0].operationId, results.input.operationId);
+  const waiting = peer.invoke('read_campaign_activity', results);
+  aim.phase('checking');
+  assert.equal(peer.releaseResult(), true);
+  const answer = await waiting;
+  assert.deepEqual(answer.run, page.runs[0]);
+  assert.deepEqual(answer.candidates, [{ title: 'Rail assistant', domain: 'jobs.example.org' }]);
+  assert.deepEqual([...peer.trace(0).events].map(edge => [
+    edge.kind, edge.owner, edge.trusted, edge.controlFocus, edge.button, edge.buttons, edge.clientX, edge.clientY,
+  ]), [
+    ['mousedown', 'check', true, true, 0, 1, 120, 210],
+    ['mouseup', 'check', true, true, 0, 0, 120, 210],
+    ['click', 'check', true, true, 0, 0, 120, 210],
+  ]);
+  assert.throws(() => peer.releaseResult(), /fixture-refused/u);
+  assert.equal(peer.trace(0).failure, 'release-result');
+});
+
+test('rejects automatic checking, untrusted or wrong-method Check, and crossed retained identity', async () => {
+  for (const fault of ['automatic', 'untrusted', 'wrong-method', 'wrong-owner', 'wrong-key', 'wrong-operation']) {
+    const peer = load(true);
+    const { history, run, results } = await reviewed(peer);
+    const started = peer.invoke('goal_campaign_search', run);
+    assert.equal(peer.release(), true);
+    await started;
+    const aim = peer.aim();
+    if (fault === 'untrusted') aim.event('click', { isTrusted: false });
+    if (fault === 'wrong-method') aim.event('click', { detail: 1 });
+    if (['wrong-owner', 'wrong-key', 'wrong-operation'].includes(fault)) {
+      aim.event('click');
+      await peer.invoke('read_campaign_activity', history);
+      if (fault === 'wrong-owner') peer.aim();
+      if (fault === 'wrong-key') results.input.recordKey = 'a'.repeat(64);
+      if (fault === 'wrong-operation') results.input.operationId = '123e4567-e89b-42d3-a456-000000000201';
+      await assert.rejects(peer.invoke('read_campaign_activity', results), /fixture-refused/u);
+      assert.equal(peer.trace(0).calls.length, 7);
+    } else {
+      await assert.rejects(peer.invoke('read_campaign_activity', history), /fixture-refused/u);
+      assert.equal(peer.trace(0).calls.length, 6);
+    }
+    assert.equal(peer.trace(0).refused, true);
+  }
+});
+
+test('saved listing requires the sole inert row and exact independently displayed start and outcome', () => {
+  const { savedListing, instant, prior } = visibleReviewFixtures();
+  const title = fixtureElement('H2', 'Saved results for this run');
+  title.tabIndex = 0;
+  title.attrs.tabindex = '0';
+  const position = fixtureElement('SPAN', 'Rail assistant');
+  const domain = fixtureElement('SPAN', 'jobs.example.org');
+  const item = fixtureElement('LI', 'Rail assistant jobs.example.org', position, domain);
+  const list = fixtureElement('UL', '', item);
+  const disclaimer = fixtureElement('P', 'These listings have not been checked again.');
+  const time = fixtureElement('P', 'Recorded start: ' + instant(prior.startedAt));
+  const outcome = fixtureElement('P', 'Recorded outcome: Search completed');
+  const evidence = fixtureElement('DIV', '', list, disclaimer, time, outcome);
+  const area = fixtureElement('SECTION', '', title, evidence);
+  assert.equal(savedListing(area, evidence, title, prior), item);
+  domain.textContent = 'wrong.example.org';
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  domain.textContent = 'jobs.example.org';
+  list.children.push(item);
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  list.children.pop();
+  area.children.push(fixtureElement('A', 'An active link'));
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  area.children.pop();
+  time.textContent = 'Recorded start: ' + instant(prior.startedAt + 1);
+  assert.equal(savedListing(area, evidence, title, prior), null);
+  time.textContent = 'Recorded start: ' + instant(prior.startedAt);
+  outcome.textContent = 'Recorded outcome: Search incomplete';
+  assert.equal(savedListing(area, evidence, title, prior), null);
 });

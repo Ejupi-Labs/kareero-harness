@@ -125,7 +125,10 @@ FRAME_FIELDS = frozenset({'name', 'focus', 'measurements', 'layout', 'sha256'})
 
 
 def required_context(name):
-    if name in ('authorization', 'destination', 'request-limits', 'decision', 'pending', 'completed'):
+    if name in ('check-action', 'checking', 'checked', 'listing'):
+        context = ('reviewQuery', 'disclosure', 'status', 'localNote', 'check')
+        return context + (('listing', 'savedListing') if name in ('checked', 'listing') else ())
+    if name in ('authorization', 'destination', 'request-limits', 'decision', 'pending', 'settled'):
         return ('authorization', 'destination', 'requestLimits', 'limits', 'disclosure', 'reviewQuery', 'status')
     if name == 'history-run':
         return ('runOutcome', 'historyTitle')
@@ -156,8 +159,9 @@ def checked_report(value, product, appearance, scope):
            and all(name in expected and digest == expected[name] for name, digest in served.items()))
     ledger = value['ledger']
     insist(type(ledger) is dict and ledger.keys() == {'calls', 'keys', 'focusIds'}
-           and visit.valid_ledger(ledger, scope) and type(ledger['keys']) is list
-           and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys']))
+           and visit.valid_ledger(ledger, scope, appearance) and type(ledger['keys']) is list
+           and type(value['keyCount']) is int and value['keyCount'] == len(ledger['keys'])
+           - (1 if scope == 'changed' and appearance == 'doubled-dark' else 0))
     rows = value['frames']
     names = visit.SCOPES[scope]
     insist(type(rows) is list and len(rows) == len(names))
