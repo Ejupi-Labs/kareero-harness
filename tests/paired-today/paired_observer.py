@@ -35,8 +35,8 @@ ORIGINAL = {
     "run_installed_inbox.sh": "5ed8c179c5664a341f3bedcef8bc3c494eae0b90b44834f5b2e7d3163c4f4bfa"
 }
 REVISED = {
-    "installed_firefox_popup.py": "6696b3284d3324096d55adae73d7376b9740aee2cda41f65f66cc64c2dd86589",
-    "installed_inbox_check.py": "d741e73a1d7f7d05f2ae2e5579d5d369e2e5d669f728c6b8ef45b8937c86dde4",
+    "installed_firefox_popup.py": "702b2a512ea4e6dca4b7a4587ae6bc95c78592ba0d7985eb76c9cce15e680e38",
+    "installed_inbox_check.py": "308f639bc68d49a969661601cf84369cc9af0eb65f59b4ac0114e0872c8f7321",
     "installed_desktop_window.py": "afe3bbbb30af20d63ec2beaee44a6a85bc9816bcfb3ead464c52fe399c5d2bea",
     "run_installed_inbox.sh": "f49316a2ee3f2930023b22d6e4f051c2e0cb88b5a9b0975eb773aa0d6392c2be"
 }
@@ -48,6 +48,25 @@ EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY, "question_presen
 # Keep the original browser session, physical input and cold record checks intact.
 CHANGES = {
     "installed_firefox_popup.py": (
+        ('''    if bound:
+        require_picker_focus(not any("FOCUSED" in row["states"] and row["path"] != root["path"]
+                                     and not descends(row, root) for row in native_rows), "outside")
+    if focused:
+        require_picker_focus(VISIBLE <= focused[0]["states"], "hidden")
+        require_picker_focus(inner is None or picker_descendant(focused[0], inner), "outside")''',
+         '''    if bound:
+        require_picker_focus(not any("FOCUSED" in row["states"] and row["path"] != root["path"]
+                                     and not descends(row, root) for row in native_rows), "outside-outer")
+    if focused:
+        require_picker_focus(VISIBLE <= focused[0]["states"], "hidden")
+        if inner is not None and not picker_descendant(focused[0], inner):
+            raise PickerFocusFailure("outer-root" if focused[0] is root else
+                                     "inner-root" if focused[0] is inner else "outer-descendant")'''),
+        ('                raise CheckFailure(f"{PICKER_FOCUS}-{stage}-{failed.predicate}") from None',
+         '''                predicate = failed.predicate
+                if stage != "dialog" and predicate in ("outside-outer", "outer-root", "inner-root", "outer-descendant"):
+                    predicate = "outside"
+                raise CheckFailure(f"{PICKER_FOCUS}-{stage}-{predicate}") from None'''),
         ('        self.send_started = False', '''        self.shared_notice = None
         self.question_cleanup_failed = False
         self.send_started = False'''),
@@ -121,6 +140,12 @@ CHANGES = {
         self.request_close(deadline)'''),
     ),
     "installed_inbox_check.py": (
+        ('''    for predicate in ("missing", "competing", "outside", "hidden", "initial", "partial", "chooser")
+)''',
+         '''    for predicate in ("missing", "competing", "outside", "hidden", "initial", "partial", "chooser")
+    if (phase, predicate) != ("dialog", "outside")
+) | frozenset("firefox-file-picker-focus-dialog-" + boundary for boundary in (
+    "outside-outer", "outer-root", "inner-root", "outer-descendant"))'''),
         ("FIREFOX_SCHEMA = 'installed-firefox-listing-v3'",
          r'''REVIEW_ONLY = False
 FIREFOX_SCHEMA = 'paired-today-review-v1' if REVIEW_ONLY else 'paired-today-transfer-v3'
@@ -447,7 +472,7 @@ def adapt(name, raw):
     return raw
 
 
-REVIEW_CHECK = "6c14335f98e09433af6cc11872e3730638603ed7eedf5ee9b3b7bbd155992576"
+REVIEW_CHECK = "6323ba6cfabd96d2e277d801fe047b5369c6296d40845b67b46faed1ef38e8a6"
 
 
 def stage_pins(review):

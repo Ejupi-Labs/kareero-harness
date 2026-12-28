@@ -30,6 +30,69 @@ class FirefoxDecision(unittest.TestCase):
     def read(self, **edits):
         return self.check.checked_result({**self.receipt, **edits}, self.pins, 0, firefox_assets=self.browser)
 
+    def test_dialog_boundaries_retire_before_file_entry(self):
+        today = self.stage(review=False)
+        import installed_firefox_popup as popup
+
+        title = "Synthetic chooser"
+        captions = (title,) * 4
+        view = (0, 0, 960, 700)
+        chain = (("application", "Firefox"), ("dialog", title), ("panel", ""),
+                 ("file chooser", "Browse local files"), ("table", "Files"))
+        for focus, boundary in enumerate(("outside-outer", "outer-root", "outer-descendant", "inner-root", None)):
+            with self.subTest(boundary=boundary):
+                rows = []
+                for index, (role, name) in enumerate(chain):
+                    states = {"VISIBLE", "SHOWING", "FOCUSABLE", "SENSITIVE", "ENABLED"}
+                    if index == 1:
+                        states.add("ACTIVE")
+                    if index == focus:
+                        states.add("FOCUSED")
+                    rows.append(dict(role=role, name=name, states=states, owner=7, rect=(10, 10, 400, 300),
+                                     path=(0,) * (index + 1), ancestors=chain[:index], native_path="/" + str(index)))
+
+                def observe(*args, **kwargs):
+                    return popup.accessible_picker(rows, captions, view, bound_titles=(captions, captions)), view
+
+                session = today.FirefoxSession(Path("browser"), Path("addon"))
+                session.wait_for_picker = Mock(return_value="target")
+                session.observe_picker = Mock(side_effect=observe)
+                session.process = Mock()
+                session.process.poll.return_value = 0
+                session.require_retired = Mock()
+                with patch.object(popup, "input_command", side_effect=today.CheckFailure("after-dialog")) as press, \
+                        self.assertRaises(today.CheckFailure) as failed, \
+                        today.preserve_failure(today.retire_browser(session), self.receipt, "browser"):
+                    session.load_file()
+                session.observe_picker.assert_called_once()
+                session.require_retired.assert_called_once_with()
+                self.assertFalse(self.receipt["cleanupIncomplete"])
+                if boundary is None:
+                    self.assertEqual(failed.exception.reason, "after-dialog")
+                    press.assert_called_once_with("xdotool", "key", "--clearmodifiers", "ctrl+l",
+                                                  reason=popup.PICKER_LOCATION)
+                else:
+                    press.assert_not_called()
+                    self.assertEqual(failed.exception.reason, "firefox-file-picker-focus-dialog-" + boundary)
+
+    def test_only_exact_dialog_refusals_at_the_opened_prefix(self):
+        for review in (True, False):
+            self.stage(review)
+            steps = self.check.FIREFOX_VISIT
+            stop = steps.index("firefox-opened") + 1
+            for boundary in ("outside-outer", "outer-root", "inner-root", "outer-descendant"):
+                with self.subTest(review=review, boundary=boundary):
+                    reason = "firefox-file-picker-focus-dialog-" + boundary
+                    data = dict(reason=reason, observations=list(steps[:stop]),
+                                viewports=[dict(width=960, height=700)] * (1 if review else 2))
+                    self.assertIsNotNone(self.read(**data))
+                    for size in (stop - 1, stop + 1):
+                        self.assertIsNone(self.read(**{**data, "observations": list(steps[:size])}))
+                    for wrong in (reason + "-extra", reason.replace("-dialog-", "-location-"),
+                                  "firefox-file-picker-focus-dialog-outside"):
+                        self.assertIsNone(self.read(**{**data, "reason": wrong}))
+                    self.assertIsNone(self.read(**data, outcome="PASS"))
+
     def test_isolated_review_closes_before_an_inbox_exists(self):
         today = self.stage()
         window = Mock(viewport={"width": 960, "height": 700})
