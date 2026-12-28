@@ -638,6 +638,51 @@ fn a_preexisting_child_cannot_claim_a_fresh_reservation_and_a_missing_durable_ch
 
 #[test]
 fn a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite() {
+    const SELECTOR: &str = "applicant_enrollment_bootstrap::linux::anchor::tests::a_live_review_lends_only_its_completed_original_inactive_pair_to_passive_sqlite";
+    const CHILD: &str = "KAREERO_PASSIVE_PAIR_TEST";
+    const COMPLETE: &str = "Original passive registry assertions completed";
+
+    // A concurrent fork can inherit a writable descriptor until exec. Its
+    // last close can then arrive during the immutable read. Keep other
+    // workspace tests parallel while this fixture owns its writers alone.
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", SELECTOR, "--test-threads=1", "--nocapture"])
+            .env(CHILD, SELECTOR)
+            .output()
+            .unwrap();
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                && diagnostics.lines().filter(|line| *line == COMPLETE).count() == 1,
+            "The isolated registry assertions did not complete: {diagnostics}"
+        );
+        return;
+    }
+    assert_eq!(env::var(CHILD).unwrap(), SELECTOR);
+    verify_passive_registry_read();
+    verify_late_writable_close();
+    eprintln!("{COMPLETE}");
+}
+
+fn verify_late_writable_close() {
+    let dir = fixture();
+    let path = dir.path().join("closed-writer");
+    let writer = File::create_new(&path).unwrap();
+    let last_writer = writer.try_clone().unwrap();
+    drop(writer);
+    let initial = fs::read(&path).unwrap();
+    let reader = File::open(&path).unwrap();
+    let continuity = OriginalContinuity::new().unwrap();
+    continuity.observe(&reader, true).unwrap();
+    assert!(continuity.current());
+    drop(last_writer);
+    assert!(!continuity.current());
+    assert_eq!(fs::read(&path).unwrap(), initial);
+    assert!(!continuity.current());
+}
+
+fn verify_passive_registry_read() {
     use super::super::registry::OriginalRegistryPair;
     use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 
