@@ -110,7 +110,7 @@ describe('native connection action boundary', () => {
   it('refuses malformed input and foreign or malformed model reports', async () => {
     const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
     const native = createNativeConnectionActions(call);
-    for (const invalid of ['', id.toUpperCase(), requestId.replace('-4111-', '-5111-')]) {
+    for (const invalid of ['', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'.toUpperCase(), requestId.replace('-4111-', '-5111-')]) {
       expect(await native.checkSavedLocalModel(invalid, generation)).toEqual({status: 'unavailable'});
       expect(await native.checkSavedLocalModel(id, invalid)).toEqual({status: 'unavailable'});
     }

@@ -178,7 +178,12 @@ impl Sender {
             if Instant::now() >= limit_at {
                 return Err(Status::Unavailable);
             }
-            unique_json::decode(&bytes)
+            let decoded = unique_json::decode(&bytes)?;
+            // Decoding is synchronous. The outer timeout cannot preempt it.
+            if Instant::now() >= limit_at {
+                return Err(Status::Unavailable);
+            }
+            Ok(decoded)
         })
         .await
         .map_err(|_| Status::Unavailable)?

@@ -337,6 +337,80 @@ async fn first_response_hold_bad_framing_redirect_or_lost_socket_never_uses_anot
     }
 }
 
+#[tokio::test]
+async fn legacy_catalog_requires_reconnection_without_opening_a_socket() {
+    let directory = tempfile::tempdir().unwrap();
+    let (listener, port) = listener();
+    let selected = setup(directory.path(), port);
+    let path = directory.path().join(CATALOG);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        inspect_fixture(directory.path(), input(&selected)).await,
+        Err(Status::Unavailable)
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[tokio::test]
+async fn truncated_properties_and_oversized_inventory_are_never_model_evidence() {
+    for truncated in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let (listener, port) = listener();
+        let selected = setup(directory.path(), port);
+        let peer = thread::spawn(move || {
+            let mut socket = take_peer(&listener);
+            exact_get(&mut socket, "/props?autoload=false", port);
+            let properties = serde_json::to_vec(&props()).unwrap();
+            if truncated {
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    properties.len() + 1
+                )
+                .unwrap();
+                socket.write_all(&properties).unwrap();
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                respond(&mut socket, "200 OK", &properties, false);
+                exact_get(&mut socket, "/v1/models?autoload=false", port);
+                // Everything except the length is a valid response.
+                let mut inventory = serde_json::to_vec(&models()).unwrap();
+                inventory.resize(64 * 1024 + 1, b' ');
+                respond(&mut socket, "200 OK", &inventory, false);
+            }
+            assert_closed(&mut socket);
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        });
+        let result = inspect_fixture(directory.path(), input(&selected)).await;
+        peer.join().unwrap();
+        assert_eq!(result, Err(Status::Unavailable));
+    }
+}
+
+#[tokio::test]
+async fn a_silent_properties_peer_is_released_at_the_first_read_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let (listener, port) = listener();
+    let selected = setup(directory.path(), port);
+    let peer = thread::spawn(move || {
+        let mut socket = take_peer(&listener);
+        exact_get(&mut socket, "/props?autoload=false", port);
+        socket
+            .set_read_timeout(Some(READ_TIME + Duration::from_secs(3)))
+            .unwrap();
+        assert_closed(&mut socket);
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    });
+    let result = inspect_fixture(directory.path(), input(&selected)).await;
+    peer.join().unwrap();
+    assert_eq!(result, Err(Status::Unavailable));
+}
+
 #[test]
 fn typed_reports_do_not_infer_readiness_from_similarity() {
     assert_eq!(profile::properties(&props(), MODEL), Ok(()));
