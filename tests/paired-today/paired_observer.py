@@ -41,7 +41,7 @@ REVISED = {
     "run_installed_inbox.sh": "f49316a2ee3f2930023b22d6e4f051c2e0cb88b5a9b0975eb773aa0d6392c2be"
 }
 JOURNEY = "c3ccab3a6ef4b759876dff93da523d88fbb4ec5490452fd5a6040a97840b99de"
-PRESENTATION = "0bb996b7a9424b79ba9b851df8e530acd54a8326058bd4adea026b2e482c92e6"
+PRESENTATION = "69ee49689a30c709295c518a6d60c4821f1837c0dbb3b43a72cb383ad8086e73"
 EXPECTED = {**ORIGINAL, **REVISED, "today_journey.py": JOURNEY, "question_presentation.py": PRESENTATION}
 
 # These are the only edits to the private copy of the frozen test sources.

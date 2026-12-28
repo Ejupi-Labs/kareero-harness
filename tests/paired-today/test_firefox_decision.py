@@ -244,6 +244,9 @@ class FirefoxDecision(unittest.TestCase):
         if fault.startswith("pair-"):
             session.preopen_notification = (context, SimpleNamespace(identity=((0, 0, 0), "/empty", 7)))
             first_node, second_node = (root, child) if fault == "pair-root" else (child, root)
+            if fault in ("pair-next", "pair-competing"):
+                parent = root if fault == "pair-next" else Node("/transient", "notification", frame)
+                second_node = Node("/another-child", "label", parent)
             queue = [(0.01, movement, empty, 1), (0.20, show, first_node, 1), (0.31, show, second_node, 1)]
         if fault.startswith("popup-"):
             removal = (0.01, "object:children-changed:remove", frame, int(fault == "popup-index"))
@@ -387,12 +390,16 @@ class FirefoxDecision(unittest.TestCase):
         return None
 
     def test_transfer_still_requires_the_reviewed_permission_choice_once(self):
-        for fault in ("none", "early", "empty-add", "empty-show", "pair-child", "pair-root", "popup-depart"):
+        for fault in ("none", "early", "empty-add", "empty-show", "pair-child", "pair-root", "pair-next", "popup-depart"):
             with self.subTest(fault=fault):
                 self.assertIsNone(self.question(fault))
                 self.assertEqual(self.keys, ["Return"])
                 self.assertEqual(len(self.samples), 2)
                 self.assertGreaterEqual(self.samples[0], 0.70 if fault.startswith(("empty-", "pair-", "popup-")) else 0.51)
+                if fault == "pair-next":
+                    # The second child is absent from both complete snapshots.
+                    # It must neither replace the witness nor restart settling.
+                    self.assertLess(self.samples[0], 0.81)
                 self.assertAlmostEqual(self.samples[1]-self.samples[0], 0.12)
                 self.assertEqual(self.listener.deregister.call_count, self.listener.register_with_app.call_count)
 
@@ -404,6 +411,7 @@ class FirefoxDecision(unittest.TestCase):
                               ("lost", "settle-source"), ("selection", "settle-context"),
                               ("deactivated", "settle-context"), ("fixture", "context"), ("crossed", "identity"),
                               ("late-between", "settle-movement"), ("pair-changed", "identity"),
+                              ("pair-competing", "settle-identity"),
                               ("pair-missing", "identity"), ("popup-index", "await-removal"),
                               ("popup-twice", "await-removal"), ("popup-opaque", "await-removal"),
                               ("popup-owner", "await-removal"), ("popup-edge", "await-removal"),
