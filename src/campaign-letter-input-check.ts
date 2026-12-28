@@ -18,6 +18,14 @@ const guidance = {
   selection_size: 'Choose fewer facts or a shorter excerpt to fit 12,288 bytes.',
 };
 
+const pending = 'Checking sources on this device…';
+
+function countMessage(factCount: number, selectedBytes: number) {
+  const total = selectedBytes.toLocaleString('en-US');
+  return factCount + (factCount === 1 ? ' confirmed fact' : ' confirmed facts') +
+    ' · ' + total + ' of 12,288 UTF-8 bytes. Text fits. Model, full request and token limit still unchecked.';
+}
+
 function explain(value: unknown, chosen: MaterialRequest) {
   const unknown = guidance.source_unavailable;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return unknown;
@@ -37,9 +45,7 @@ function explain(value: unknown, chosen: MaterialRequest) {
   const excerpt = encode.encode(chosen.narrative?.excerpt ?? '').length;
   const vacancy = selectedBytes - excerpt - facts.reduce((sum, length) => sum + length, 0);
   if (facts.some(length => length < 1 || length > 2_000) || excerpt > 2_400 || vacancy < 1 || vacancy > 4_096) return unknown;
-  const total = selectedBytes.toLocaleString('en-US');
-  return factCount + (factCount === 1 ? ' confirmed fact' : ' confirmed facts') +
-    ' · ' + total + ' of 12,288 bytes. The selected text fits. The model, complete request and token limit still need checking.';
+  return countMessage(factCount, selectedBytes);
 }
 
 type CheckOptions = {
@@ -65,6 +71,7 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
   check.textContent = 'Check model draft inputs';
   check.setAttribute('aria-describedby', description.id);
   const status = doc.createElement('p');
+  status.id = description.id + '-status';
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
   panel.append(description, check, status);
@@ -87,25 +94,73 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
 
   let version = 0;
   let checking = false;
+  const owns = () => !signal.aborted && panel.isConnected && panel.contains(check) && panel.contains(status)
+    && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
+  let deferred: { choice: MaterialRequest; message: string } | undefined;
+
+  function publish() {
+    if (!deferred || !owns()) return;
+    const selection = doc.getSelection();
+    if (selection && !selection.isCollapsed) {
+      for (let i = 0; i < selection.rangeCount; i++) {
+        if (selection.getRangeAt(i).intersectsNode(status)) return;
+      }
+    }
+    const { choice, message } = deferred;
+    deferred = undefined;
+    if (options.current(choice) && options.eligible()) status.textContent = message;
+    else refresh();
+  }
+  doc.addEventListener('selectionchange', publish, { signal });
+  doc.addEventListener('pointerup', publish, { signal });
+  doc.addEventListener('pointercancel', publish, { signal });
+
   function refresh(composing = false) {
     version++;
     checking = false;
+    deferred = undefined;
+    status.style.removeProperty('min-block-size');
     const input = options.request();
     const available = !composing && options.eligible() && input.facts.length > 0 && localLetterLanguage(input.language);
     if (available) check.removeAttribute('aria-disabled');
     else check.setAttribute('aria-disabled', 'true');
     status.textContent = composing ? '' : !localLetterLanguage(input.language)
-      ? 'For a local model draft, choose it for Italian or fr-CH for Swiss French.'
+      ? 'Use it for Italian or fr-CH for Swiss French.'
       : !input.facts.length ? 'Choose at least one confirmed fact.'
         : !available ? 'Check the selected sources before continuing.' : '';
+    check.setAttribute('aria-describedby', status.textContent ? description.id + ' ' + status.id : description.id);
   }
   doc.addEventListener('visibilitychange', () => {
     if (doc.hidden) { held.clear(); refresh(); }
   }, { signal });
-  check.onfocus = () => revealWorkspaceControl(check, description);
+  check.onfocus = () => {
+    if (doc.getSelection()?.isCollapsed === false) return;
+    const hint = check.hasAttribute('aria-disabled') && !checking && status.textContent;
+    revealWorkspaceControl(check, hint ? panel : description);
+  };
+
+  function revealAnswer(count: number) {
+    if (doc.activeElement !== check || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return;
+    // Measure the closed answers in the status cell at the current width and font.
+    // Tabular figures let one sample cover each possible formatted digit count.
+    const counts = [9, 99, 999, 9_999, 12_288].map(bytes => countMessage(count, bytes));
+    const samples = [...Object.values(guidance), ...counts].map(message => {
+      const sample = doc.createElement('p');
+      sample.setAttribute('aria-hidden', 'true');
+      sample.textContent = message;
+      return sample;
+    });
+    status.style.removeProperty('min-block-size');
+    status.after(...samples);
+    try {
+      // Keep later content stationary even if the reader moves on before the reply.
+      const height = status.getBoundingClientRect().height;
+      if (height > 0) status.style.minBlockSize = Math.ceil(height) + 'px';
+      revealWorkspaceControl(check, status);
+    } finally { for (const sample of samples) sample.remove(); }
+  }
+
   check.onclick = async event => {
-    const owns = () => !signal.aborted && panel.isConnected && panel.contains(check) && panel.contains(status)
-      && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
     if (!owns() || checking || event.detail > 1 || check.hasAttribute('aria-disabled') || !options.eligible()) return;
     const chosen = options.request();
     if (chosen.kind !== 'letter' || !chosen.facts.length || !localLetterLanguage(chosen.language) ||
@@ -113,7 +168,10 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
     const ticket = ++version;
     checking = true;
     check.setAttribute('aria-disabled', 'true');
-    status.textContent = 'Checking the selected sources on this device…';
+    deferred = { choice: chosen, message: pending };
+    publish();
+    if (ticket !== version || !owns()) return;
+    revealAnswer(chosen.facts.length);
     let answer: unknown;
     try {
       answer = await options.read(structuredClone(chosen), structuredClone(options.publication));
@@ -122,8 +180,9 @@ export function createLetterInputCheck(doc: Document, options: CheckOptions) {
     if (!options.current(chosen) || !options.eligible()) { refresh(); return; }
     checking = false;
     check.removeAttribute('aria-disabled');
-    status.textContent = explain(answer, chosen);
+    deferred = { choice: chosen, message: explain(answer, chosen) };
+    publish();
   };
   refresh();
-  return { panel, refresh, dispose() { lifetime.abort(); version++; status.textContent = ''; } };
+  return { panel, refresh, dispose() { lifetime.abort(); version++; deferred = undefined; status.textContent = ''; } };
 }
