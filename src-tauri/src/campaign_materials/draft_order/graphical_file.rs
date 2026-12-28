@@ -522,8 +522,7 @@ fn load<T>(
     id: Uuid,
     action: impl FnOnce(Record) -> Result<T, Error>,
 ) -> Result<Option<T>, Error> {
-    read_with_store(root, |db, _| read_record(db, id)?.map(action).transpose())
-    .map(Option::flatten)
+    read_with_store(root, |db, _| read_record(db, id)?.map(action).transpose()).map(Option::flatten)
 }
 
 pub(crate) fn check(
@@ -639,12 +638,8 @@ fn review(
                 }
                 let mut current =
                     layout_preview::compose_current(root, db, &composition, selected)?;
-                let picture = retained_photo::include_confirmed(
-                    db,
-                    &composition,
-                    photo,
-                    &mut current,
-                )?;
+                let picture =
+                    retained_photo::include_confirmed(db, &composition, photo, &mut current)?;
                 if current.draft.request.facts.is_empty()
                     || current.content_digest != content_digest
                     || current.byte_length != byte_length
@@ -744,8 +739,8 @@ pub(super) fn save_with_hook(
         &record.frozen.composition,
         |selected, expiry| {
             write(root, |db, materials| {
-                let record = read_record(db, operation.operation_id)?
-                    .ok_or(Error::ReviewUnavailable)?;
+                let record =
+                    read_record(db, operation.operation_id)?.ok_or(Error::ReviewUnavailable)?;
                 record.require_scope(goal, Some(&operation.review_digest))?;
                 if record.claim.is_some() {
                     return Ok((false, None));
@@ -813,8 +808,7 @@ pub(super) fn save_with_hook(
     hook(SavePoint::AfterClaim)?;
     // Only the original claimant can reserve the exact Documents destination.
     write(root, |db, materials| {
-        let record = read_record(db, operation.operation_id)?
-            .ok_or(Error::WriteOutcomeUnknown)?;
+        let record = read_record(db, operation.operation_id)?.ok_or(Error::WriteOutcomeUnknown)?;
         record.require_scope(goal, Some(&operation.review_digest))?;
         let claim = record
             .claim
@@ -855,8 +849,7 @@ pub(super) fn save_with_hook(
     })?;
     // The durable execution proof is now present. No later caller can reach the importer.
     write(root, |db, materials| {
-        let record = read_record(db, operation.operation_id)?
-            .ok_or(Error::WriteOutcomeUnknown)?;
+        let record = read_record(db, operation.operation_id)?.ok_or(Error::WriteOutcomeUnknown)?;
         record.require_scope(goal, Some(&operation.review_digest))?;
         let claim = record
             .claim

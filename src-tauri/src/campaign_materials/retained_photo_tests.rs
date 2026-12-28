@@ -683,7 +683,12 @@ fn history_opens_saved_files_reviewed_with_a_photo_and_after_removing_it() {
             .change(&empty, Uuid::new_v4(), use_stage(&stage, "fit"))
             .unwrap();
         let with_photo = editor.review(&included).unwrap();
-        let with_photo = apply(&reviews, root, &save_request(goal_id, &with_photo.operation)).unwrap();
+        let with_photo = apply(
+            &reviews,
+            root,
+            &save_request(goal_id, &with_photo.operation),
+        )
+        .unwrap();
         let removed = editor
             .change(&included, Uuid::new_v4(), json!({"kind":"remove"}))
             .unwrap();
@@ -748,10 +753,17 @@ fn saved_two_column_files_and_photo_edits_survive_a_copied_profile() {
 
         let checked = readback(root, goal_id, &saved.operation);
         assert_eq!(json!(checked), json!(saved));
-        assert_eq!(state(&readback(root, goal_id, &unsaved.operation)), "reviewed");
+        assert_eq!(
+            state(&readback(root, goal_id, &unsaved.operation)),
+            "reviewed"
+        );
         let file = saved.document.as_ref().unwrap();
-        crate::campaign_materials::document_origin(root, &file.file_version_id, &file.content_digest)
-            .unwrap();
+        crate::campaign_materials::document_origin(
+            root,
+            &file.file_version_id,
+            &file.content_digest,
+        )
+        .unwrap();
         read_saved(root, &saved_read_request(goal_id, &saved.operation, file)).unwrap();
         let cold = Reviews::default();
         let reopened = Editor {
