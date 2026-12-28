@@ -94,11 +94,70 @@ class ReceiptTests(unittest.TestCase):
                 view._evidence(rows, EXPECTED, 2)
 
     def test_heading_status_and_identity_fail_separately(self):
-        for index, code in ((0, 'heading'), (1, 'status'), (3, 'item')):
+        for index, code in ((0, 'heading'), (1, 'status'), (3, 'item-name-other')):
             rows = assessment()
             rows[index]['name'] = 'wrong'
             with self.assertRaisesRegex(CheckFailure, '^receipt-'+code+'$'):
                 view._evidence(rows, EXPECTED, 2)
+
+    def test_list_boundary_refuses_the_first_structural_mismatch(self):
+        for change, code in (
+                (lambda rows: rows[2].update(count=2, name='other'), 'list-count'),
+                (lambda rows: rows.append(rows[3].copy()), 'list-count'),
+                (lambda rows: rows[2].update(text='other'), 'list-projection'),
+                (lambda rows: rows[3].update(path=(1, 0)), 'list-ancestry'),
+                (lambda rows: rows.insert(3, row('extra', path=(3,))), 'list-order'),
+                (lambda rows: rows[3]['states'].remove('VISIBLE'), 'list-visibility'),
+                (lambda rows: rows[4]['states'].add('EDITABLE'), 'list-visibility'),
+                (lambda rows: rows[4].update(count=1), 'item-leaves'),
+                (lambda rows: rows[4].update(path=(2, 0, 3)), 'item-leaves'),
+                (lambda rows: rows[4]['states'].add('FOCUSABLE'), 'marker'),
+                (lambda rows: rows[3].update(name='', text=''), 'item-empty')):
+            rows = assessment()
+            change(rows)
+            with self.subTest(code=code), self.assertRaisesRegex(CheckFailure, '^receipt-'+code+'$'):
+                view._evidence(rows, EXPECTED, 2)
+        with self.assertRaisesRegex(CheckFailure, '^receipt-list-previous$'):
+            view._previous(row('', path=(2, 0)))
+
+    def test_item_name_precedes_text_and_neither_can_absorb_the_action(self):
+        for field in ('name','text'):
+            for suffix, code in ((' '+view.DOCUMENTS, 'action'), (view.DOCUMENTS, 'action'),
+                                 (view.OBJECT+'extra', 'object'), ('other', 'other')):
+                rows = assessment()
+                item = rows[3]
+                item[field] = item['name'] + suffix
+                if field == 'name':
+                    item['text'] = 'another disagreement'
+                reason = 'receipt-item-' + field + '-' + code
+                self.assertIn(reason, view.FAILURES)
+                with self.subTest(reason=reason), self.assertRaisesRegex(CheckFailure, '^'+reason+'$'):
+                    view._evidence(rows, EXPECTED, 2)
+
+    def test_residual_child_never_supplies_the_missing_identity(self):
+        for role, value, code in (('text', '•', 'marker'), ('text', view.DOCUMENTS, 'label'),
+                                  ('text', assessment()[3]['name'], 'label'),
+                                  ('text', 'other', 'text'), ('paragraph', '•', 'child')):
+            rows = assessment()
+            rows[3].update(count=3, name='', text='')
+            rows[5]['path'] = (2, 0, 2)
+            rows.insert(5, row(value, role, path=(2, 0, 1)))
+            with self.subTest(code=code), self.assertRaisesRegex(CheckFailure, '^receipt-extra-'+code+'$'):
+                view._evidence(rows, EXPECTED, 2)
+
+    def test_member_diagnostics_apply_to_each_owning_list(self):
+        for make, step, index in ((receipt, 5, 11), (receipt, 6, 14), (restored, 7, 6), (restored, 3, 12)):
+            rows = make()
+            item = rows[index]
+            item.update(text=item['name'], name='')
+            view._evidence(rows, EXPECTED, step)
+            item['text'] += view.OBJECT + 'other'
+            with self.subTest(index=index), self.assertRaisesRegex(CheckFailure, '^receipt-item-text-object$'):
+                view._evidence(rows, EXPECTED, step)
+        rows = receipt()
+        rows[9]['path'] = (8,)
+        with self.assertRaisesRegex(CheckFailure, '^receipt-list-previous$'):
+            view._evidence(rows, EXPECTED, 5)
 
     def test_history_action_is_a_sibling_before_the_file_list(self):
         for change in (

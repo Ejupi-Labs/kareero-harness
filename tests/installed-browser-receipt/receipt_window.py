@@ -12,7 +12,12 @@ FAILURES = tuple(step + '-unavailable' for step in STEPS) + (
     'receipt-transition', 'receipt-settlement', 'receipt-event',
     'receipt-traversal', 'receipt-refresh', 'receipt-missing', 'receipt-duplicate',
     'receipt-process', 'receipt-focus', 'receipt-ancestry', 'receipt-changed', 'receipt-readback',
-    'receipt-heading', 'receipt-status', 'receipt-item', 'receipt-marker', 'receipt-action', 'receipt-travel')
+    'receipt-heading', 'receipt-status', 'receipt-item', 'receipt-marker', 'receipt-action', 'receipt-travel',
+    'receipt-list-count', 'receipt-list-projection', 'receipt-list-ancestry', 'receipt-list-order',
+    'receipt-list-visibility', 'receipt-item-leaves', 'receipt-item-empty', 'receipt-list-previous',
+    'receipt-extra-child', 'receipt-extra-marker', 'receipt-extra-label', 'receipt-extra-text',
+    'receipt-item-name-action', 'receipt-item-name-object', 'receipt-item-name-other',
+    'receipt-item-text-action', 'receipt-item-text-object', 'receipt-item-text-other')
 GOAL = 'Synthetic bakery goal'
 POSTING = 'Synthetic bakery'
 OPEN = 'Open goal, ' + GOAL + ', Most recent goal'
@@ -61,20 +66,35 @@ def _ordered(rows, labels, reason):
         cursor = positions[0]
 
 
+def _residual(child, label, action):
+    if child['role'] != 'text':
+        return 'receipt-extra-child'
+    values = _values(child)
+    if values == {'•'}:
+        return 'receipt-extra-marker'
+    if values == {label} or action is not None and values == {DOCUMENTS}:
+        return 'receipt-extra-label'
+    return 'receipt-extra-text'
+
+
 def _item(rows, label, action=None):
     """Only this one direct row can explain its embedded native objects."""
     lists = [row for row in rows if row['role'] == 'list']
     items = [row for row in rows if row['role'] == 'list item']
-    require(len(lists) == len(items) == 1, ITEM)
+    require(len(lists) == len(items) == 1, 'receipt-list-count')
     owner, item = lists[0], items[0]
     path = owner['path']
-    require(owner['count'] == 1 and _values(owner) <= {OBJECT} and item['path'] == path+(0,)
-            and rows.index(item) == rows.index(owner)+1, ITEM)
+    require(owner['count'] == 1, 'receipt-list-count')
+    require(_values(owner) <= {OBJECT}, 'receipt-list-projection')
+    require(item['path'] == path+(0,), 'receipt-list-ancestry')
+    require(rows.index(item) == rows.index(owner)+1, 'receipt-list-order')
     branch = [row for row in rows if row['path'][:len(path)] == path]
-    require(all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] for row in branch), ITEM)
+    require(all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states'] for row in branch),
+            'receipt-list-visibility')
     children = branch[2:]
     require(item['count'] == len(children) and all(row['count'] == 0 for row in children)
-            and [row['path'] for row in children] == [path+(0, i) for i in range(len(children))], ITEM)
+            and [row['path'] for row in children] == [path+(0, i) for i in range(len(children))],
+            'receipt-item-leaves')
     if action is not None:
         require(children and children[-1] is action and action['text'] in ('', DOCUMENTS), ACTION)
         children.pop()
@@ -82,10 +102,13 @@ def _item(rows, label, action=None):
     if marker:
         require(not children[0]['states'] & {'FOCUSED', 'FOCUSABLE'}, MARKER)
         children.pop(0)
-    require(not children, ITEM)
-    values = _values(item)
-    require(values, ITEM)
-    for value in values:
+    if children:
+        raise CheckFailure(_residual(children[0], label, action))
+    require(_values(item), 'receipt-item-empty')
+    for field in ('name', 'text'):
+        value = item[field]
+        if value == '':
+            continue
         if value.startswith(OBJECT):
             require(marker, MARKER)
             value = value[1:].lstrip()
@@ -94,13 +117,18 @@ def _item(rows, label, action=None):
         if value.endswith(OBJECT):
             require(action is not None, ACTION)
             value = value[:-1].rstrip()
-        require(value == label, ITEM)
+        if value != label:
+            if action is not None and value in (label + DOCUMENTS, label + ' ' + DOCUMENTS):
+                reason = 'action'
+            else:
+                reason = 'object' if OBJECT in value else 'other'
+            raise CheckFailure('receipt-item-' + field + '-' + reason)
     return owner
 
 
 def _previous(owner, offset=1):
     address = owner['path']
-    require(address and address[-1] >= offset, ITEM)
+    require(address and address[-1] >= offset, 'receipt-list-previous')
     return address[:-1]+(address[-1]-offset,)
 
 
@@ -171,8 +199,8 @@ def _receipt(rows, expected):
     split = _heading(view, 'Saved documents', CHANNEL)
     chosen = _heading(view, 'Documents selected for this attempt', CHANNEL)
     require(not any(row['role'] in ('list', 'list item') for row in view[:chosen]), CHANNEL)
-    require(_previous(_item(view[chosen+1:split], member)) == view[chosen]['path'], ITEM)
-    require(_previous(_item(view[split+1:], 'synthetic.pdf · CV')) == view[split]['path'], ITEM)
+    require(_previous(_item(view[chosen+1:split], member)) == view[chosen]['path'], 'receipt-list-previous')
+    require(_previous(_item(view[split+1:], 'synthetic.pdf · CV')) == view[split]['path'], 'receipt-list-previous')
 
 
 def _evidence(rows, expected, step):
