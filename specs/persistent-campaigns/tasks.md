@@ -57,3 +57,5 @@ T001 gates all implementation and test work. After T002, add the native checks b
 - [ ] Review the [original request and result contract](contracts/read-the-results-of-the-search-just-run.md) independently before implementation.
 - [ ] Connect one deliberate local check to the original decision and distinguish the saved record from the provider reply. Keep history and all existing approval limits intact.
 - [ ] Verify owner identity and bounded reads, then inspect regular and enlarged compact keyboard and pointer journeys, including late replies and return. Keep installed and live outcomes separate.
+
+- [ ] Verify [candidate review from a recorded result](contracts/review-candidates-from-recorded-results.md) across the just-checked result and a later recorded page. Test the original native transaction, explicit processing, eligible application preparation, Back and reopen. Keep controlled, visual, installed, provider and spoken evidence separate.
