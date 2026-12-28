@@ -68,6 +68,32 @@ class ReceiptTests(unittest.TestCase):
                 with self.assertRaises(receipt.ReceiptError):
                     receipt.checked_report(invalid, scope, 'light', scope)
 
+    def test_a_real_count_must_stay_visible_at_the_same_action(self):
+        for appearance in ('light', 'doubled-dark'):
+            report, _ = observation('changed', appearance)
+            for name in ('checking', 'checked'):
+                for defect in ('button', 'page', 'scroll', 'clipped', 'covered', 'overlap'):
+                    with self.subTest(appearance=appearance, name=name, defect=defect):
+                        changed = deepcopy(report)
+                        frame = next(row for row in changed['frames'] if row['name'] == name)
+                        data = frame['measurements']
+                        target, status = data['check'], data['status']
+                        if defect == 'button':
+                            target['box'][0] += 64
+                        elif defect == 'page':
+                            data['scroll'][-1] += 64
+                        elif defect == 'scroll':
+                            target['scroll'].append([400, 400, 50, 80, 0, 64])
+                        elif defect == 'clipped':
+                            status['clip'][3] = status['lines'][0][3] - 1
+                        elif defect == 'covered':
+                            status['paintedHits'][1] = status['unobscured'] = False
+                        else:
+                            data['status'] = deepcopy(target)
+                        frame['layout'] = window.layout(data, 'check')
+                        with self.assertRaises(receipt.ReceiptError):
+                            receipt.checked_report(changed, 'changed', appearance, 'changed')
+
     def test_pointer_input_cannot_replace_keyboard_evidence_or_add_a_key(self):
         report, _ = observation('changed', 'doubled-dark')
         report['keyCount'] += 1

@@ -135,6 +135,30 @@ def required_context(name):
     return ()
 
 
+def confirm_local_answer(rows):
+    by_name = {row['name']: row for row in rows}
+    initial = by_name['check-action']['measurements']
+    origin = initial['check']
+    for name in ('check-action', 'checking', 'checked'):
+        frame = by_name[name]
+        data = frame['measurements']
+        target = data['check']
+        # The result list can make the document longer. Neither its reading
+        # position nor the action that received the gesture may change.
+        insist(data['scroll'][-2:] == initial['scroll'][-2:]
+               and [s[-2:] for s in target['scroll']] == [s[-2:] for s in origin['scroll']]
+               and all(target[k] == origin[k] for k in ('box', 'lines', 'clip'))
+               and all(frame['layout'][k] for k in ('actionWhole', 'localNoteWhole', 'clearSeparation',
+                                                    'noHorizontalOverflow')))
+        if name != 'check-action':
+            status = data['status']
+            insist(frame['layout']['statusWhole'] and status['unobscured'])
+            x, y, right, bottom = target['box']
+            edge = max(0, sum(target['outline']))
+            a, b, c, d = status['box']
+            insist(right + edge <= a or c <= x - edge or bottom + edge <= b or d <= y - edge)
+
+
 def checked_report(value, product, appearance, scope):
     insist(value.keys() == CASE_FIELDS and value['schema'] == 'due-search-window-v1'
            and type(scope) is str and scope == product and scope in visit.SCOPES
@@ -173,6 +197,8 @@ def checked_report(value, product, appearance, scope):
                and all(row['measurements'][label] is not None for label in required_context(name))
                and type(row['layout']) is dict and all(type(flag) is bool for flag in row['layout'].values())
                and row['layout'] == window.layout(row['measurements'], focus))
+    if scope == 'changed':
+        confirm_local_answer(rows)
     return width, height
 
 

@@ -274,7 +274,7 @@
   const localText = 'Reads saved results on this device. No new search will run.';
   const listingText = 'Saved results for this run';
   const checkingText = 'Checking saved results…';
-  const checkedText = 'Saved listings are ready to read.';
+  const checkedText = '1 saved listing';
   function savedListing(area, evidence, title, run) {
     const list = one(evidence, ':scope > ul');
     const item = list?.firstElementChild;
@@ -295,16 +295,26 @@
   function checkSection(review) {
     const wrapper = one(review, ':scope > .due-search-results');
     const node = namedControl(review, 'Check this run');
-    const localNote = one(wrapper, ':scope > p[id="due-search-check-description"]');
+    const action = one(wrapper, ':scope > .due-search-check');
+    const localNote = one(action, ':scope > p[id="due-search-check-description"]');
+    const feedback = one(action, ':scope > .due-search-check-feedback');
     const area = one(wrapper, ':scope > section.due-search-result-area[aria-label="Saved results for this run"]');
     const title = one(area, ':scope > h2');
     const evidence = one(area, ':scope > .due-search-recorded-evidence');
-    if (!visible(wrapper) || !visible(node) || node.parentElement !== wrapper || node.type !== 'button' ||
+    if (!visible(wrapper) || !visible(action) || action.parentElement !== wrapper || !visible(node) || node.parentElement !== action || node.type !== 'button' ||
         node.getAttribute('aria-describedby') !== localNote?.id || !visible(localNote) || !named(localNote, localText) ||
         one(document, '[id="due-search-check-description"]') !== localNote || localNote.nextElementSibling !== node ||
-        node.nextElementSibling !== area || !visible(area) || !visible(title) || area.firstElementChild !== title ||
+        action.firstElementChild !== localNote || node.nextElementSibling !== feedback || !visible(feedback) ||
+        feedback.nextElementSibling !== null || action.nextElementSibling !== area || !visible(area) || !visible(title) || area.firstElementChild !== title ||
         !named(title, listingText) || title.nextElementSibling !== evidence || !evidence) return null;
-    return { node, localNote, area, title, evidence };
+    return { node, localNote, feedback, area, title, evidence };
+  }
+
+  function originalReplyOwned(status, decision, reply, check) {
+    if (status?.getAttribute('aria-atomic') !== 'true' || status?.getAttribute('role') !== 'status' || !check) return false;
+    return (status.parentElement === decision && !reply && named(status, runReply) && check.feedback.children.length === 0) ||
+      (status.parentElement === check.feedback && check.feedback.children.length === 1 &&
+       check.feedback.firstElementChild === status && visible(reply) && named(reply, runReply));
   }
 
   function targets() {
@@ -364,9 +374,7 @@
     const check = reviewPlan ? checkSection(review) : null;
     const reply = one(decision, ':scope > p.due-search-run-reply');
     const runDisabled = run?.getAttribute('aria-disabled') === 'true';
-    const originalReply = completed && runDisabled &&
-      ((status?.parentElement === decision && !reply && named(status, runReply)) ||
-        (check && status?.parentElement === check.area && visible(reply) && named(reply, runReply)));
+    const originalReply = completed && runDisabled && originalReplyOwned(status, decision, reply, check);
     const checkNode = check?.node ?? null;
     const disabledCheck = checkNode?.getAttribute('aria-disabled') === 'true';
     const empty = check?.evidence.children.length === 0 && check.title.getAttribute('tabindex') === null;

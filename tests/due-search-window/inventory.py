@@ -9,12 +9,12 @@ SUBJECTS = {
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
         'index.html': '93d196cc533900b5821385a2f22948e9d350fb68cad42c742c73c0195d55881f',
     }),
-    'changed': ('b714e00709210e03f00a813a761deed2c0b90d8b', 'cc3775d962b2fb1c8815c09a5a871ffc13aae6c2', {
-        'assets/index-COt09hrE.js': '7ea64b84168d698ada2dc2c0973839697e5b8dc0cbd518e13c415d2ff720ba25',
-        'assets/index-BXG7SGc6.css': 'baaff71156bd8869e39c9c5bb0a8bad7a8a973a6dca45449e582a313643dd4ee',
+    'changed': ('79399e70f365e2c7750dcf0bb4ebdf62cb692043', '2de49e7cd3c17334cacc9cf84a1a313e8cea9d53', {
+        'assets/index-COSbzXRL.js': 'e253c882efeaf7ad5e6cce26a1e6225c5212f4f296a2e282e75dad09e918930a',
+        'assets/index-CLwPERaA.css': 'e44901bf7601452662fa73fb8d01e9c61fcdcb2509c334b4f618b01b2df7442d',
         'assets/kareero-mark-B3JJ36A4.png': '7993ea922d81d30207e4cabc1f02d8937a5308b2165f12fc4fbed5b737f56633',
         'assets/vortex-TZ2F-ThR.png': 'ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d',
         'assets/vortex-static-CXf2UleK.png': 'ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20',
-        'index.html': '8fe7975e3946a2d97d305bc6ddb8b8e8e8068d45680f46aa6baea69af2c8c29b',
+        'index.html': '8ad67bd44b552c41447e8e57e9089de9a757cf9d9edc143fc6f0530ab00248c2',
     }),
 }

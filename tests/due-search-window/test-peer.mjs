@@ -267,7 +267,7 @@ test('fractional rounded arcs stay painted under integer floor and ceil', () => 
 function visibleReviewFixtures() {
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {',
-      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, instant, expires, prior };\n  function targets() {');
+      '  window.__test = { reviewGroups, decisionTerms, historyEntry, runDisclosure, savedListing, checkSection, originalReplyOwned, instant, expires, prior };\n  function targets() {');
   const window = { addEventListener() {} };
   const idMatches = [];
   const document = { querySelectorAll: () => idMatches, getElementById: name => idMatches.find(node => node.id === name) };
@@ -492,4 +492,46 @@ test('saved listing requires the sole inert row and exact independently displaye
   time.textContent = 'Recorded start: ' + instant(prior.startedAt);
   outcome.textContent = 'Recorded outcome: Search incomplete';
   assert.equal(savedListing(area, evidence, title, prior), null);
+});
+
+
+test('original reply and unique atomic status stay on their exact decision and feedback owners', () => {
+  const { originalReplyOwned } = visibleReviewFixtures();
+  const status = fixtureElement('P', 'Search completed. Open recorded runs in Campaign activity to see the results.');
+  status.attrs.role = 'status'; status.attrs['aria-atomic'] = 'true';
+  const decision = fixtureElement('DIV'); const feedback = fixtureElement('DIV');
+  status.parentElement = decision;
+  assert.equal(originalReplyOwned(status, decision, null, {feedback}), true);
+  status.attrs['aria-atomic'] = 'false'; assert.equal(originalReplyOwned(status, decision, null, {feedback}), false);
+  status.attrs['aria-atomic'] = 'true'; status.attrs.role = 'alert'; assert.equal(originalReplyOwned(status, decision, null, {feedback}), false);
+  status.attrs.role = 'status';
+  const reply = fixtureElement('P', status.textContent);
+  status.parentElement = feedback; feedback.children.push(status);
+  assert.equal(originalReplyOwned(status, decision, reply, {feedback}), true);
+  reply.textContent = 'Other outcome'; assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
+  reply.textContent = 'Search completed. Open recorded runs in Campaign activity to see the results.';
+  feedback.children.push(fixtureElement('P')); assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
+  feedback.children.pop(); status.parentElement = fixtureElement('DIV');
+  assert.equal(originalReplyOwned(status, decision, reply, {feedback}), false);
+});
+
+
+test('check action requires its own ordered local explanation, feedback and result area', () => {
+  const {checkSection, idMatches} = visibleReviewFixtures();
+  const note=fixtureElement('P','Reads saved results on this device. No new search will run.'); note.id='due-search-check-description'; idMatches.push(note);
+  const button=fixtureElement('BUTTON','Check this run'); button.type='button'; button.attrs['aria-describedby']=note.id;
+  const feedback=fixtureElement('DIV'); const action=fixtureElement('DIV','',note,button,feedback);
+  const title=fixtureElement('H2','Saved results for this run'); const evidence=fixtureElement('DIV');
+  const area=fixtureElement('SECTION','',title,evidence); const wrapper=fixtureElement('DIV','',action,area); const review=fixtureElement('SECTION','',wrapper);
+  note.nextElementSibling=button; button.nextElementSibling=feedback; feedback.nextElementSibling=null; action.nextElementSibling=area; title.nextElementSibling=evidence;
+  button.parentElement=action; action.parentElement=wrapper;
+  review.querySelectorAll = q => q === ':scope > .due-search-results' ? [wrapper] : q === 'button' ? [button] : [];
+  wrapper.querySelectorAll = q => q === ':scope > .due-search-check' ? [action] : q.startsWith(':scope > section.') ? [area] : [];
+  action.querySelectorAll = q => q.startsWith(':scope > p') ? [note] : q === ':scope > .due-search-check-feedback' ? [feedback] : [];
+  area.querySelectorAll = q => q === ':scope > h2' ? [title] : q === ':scope > .due-search-recorded-evidence' ? [evidence] : [];
+  assert.equal(checkSection(review)?.node,button);
+  button.parentElement=wrapper; assert.equal(checkSection(review),null); button.parentElement=action;
+  button.attrs['aria-describedby']='other'; assert.equal(checkSection(review),null); button.attrs['aria-describedby']=note.id;
+  action.nextElementSibling=null; assert.equal(checkSection(review),null); action.nextElementSibling=area;
+  idMatches.push(note); assert.equal(checkSection(review),null);
 });
