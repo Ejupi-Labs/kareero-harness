@@ -234,3 +234,150 @@ it.each([
   run.click(); await flush();
   expect(view.online.mock.calls).toHaveLength(2);
 });
+
+const checkedRun = (outcome: 'completed' | 'partial', count: number) => ({
+  operationId: id(90), revision: row.revision, due: row.nextDue, startedAt: checkedAt - 30,
+  outcome, candidateCount: count, recordKey: 'a'.repeat(64),
+});
+const newerRun = { operationId: id(91), revision: row.revision, due: checkedAt - 20,
+  startedAt: checkedAt - 10, outcome: 'completed', candidateCount: 1, recordKey: 'b'.repeat(64) };
+const advanced = { ...row, used: 2, nextDue: checkedAt + 3540,
+  last: { kind: 'attempt', revision: row.revision, startedAt: newerRun.startedAt, outcome: 'completed' } };
+const savedPage = (run: ReturnType<typeof checkedRun>) => ({ version: 1, status: 'runs', checkedAt,
+  row: advanced, group: 'all', hasPrevious: false, hasNext: false, runs: [newerRun, run] });
+const savedResults = (run: ReturnType<typeof checkedRun>, candidates: Array<{ title: string; domain: string }>) =>
+  ({ version: 1, status: 'run_results', checkedAt, row: advanced, run, candidates });
+
+async function openSubmittedReview(activity: Invoke, discovery: Invoke) {
+  const view = mount(activity, discovery); await flush();
+  await view.press(view.button('Campaign activity')); await view.press(view.button('Next'));
+  await view.press(view.button('Review due search'));
+  return view;
+}
+
+it.each([
+  { outcome: 'partial' as const, candidates: [{ title: 'Loading assistant', domain: 'jobs.example.org' }] },
+  { outcome: 'completed' as const, candidates: [] as Array<{ title: string; domain: string }> },
+])('checks the submitted $outcome run instead of a newer run for the same-title goal', async ({ outcome, candidates }) => {
+  const run = checkedRun(outcome, candidates.length);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run, candidates));
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockResolvedValueOnce({ version: 1, status: outcome,
+    operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+  const view = await openSubmittedReview(activity, discovery);
+  expect(view.button('Check this run')).toBeUndefined();
+  const original = view.button('Run due search'); original.focus(); original.click(); original.click(); await flush();
+  const check = view.button('Check this run');
+  expect(check).toBeTruthy();
+  expect(view.host.textContent).toContain('Reads saved results on this device. No new search will run.');
+  expect(view.native.mock.calls).toHaveLength(3);
+  await view.press(check);
+  check.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+  await flush();
+  expect(document.activeElement).toBe(check);
+  expect(view.host.querySelector('.due-search-result-area h2')?.getAttribute('tabindex')).toBe('0');
+  expect(view.native.mock.calls.slice(3)).toEqual([
+    ['read_campaign_activity', envelope('runs', { goalId: other.id, campaignId: row.campaignId,
+      revision: row.revision, group: 'all', cursor: null })],
+    ['read_campaign_activity', envelope('run_results', { goalId: other.id, campaignId: row.campaignId,
+      revision: row.revision, operationId: id(90), recordKey: 'a'.repeat(64) })],
+  ]);
+  const results = view.host.querySelector<HTMLElement>('[aria-label="Saved results for this run"]')!;
+  expect(results).toBeTruthy();
+  if (outcome === 'partial') {
+    expect(results.textContent?.toLowerCase()).toContain('partial');
+    expect(results.textContent).toContain('Loading assistant');
+    expect(results.textContent).toContain('jobs.example.org');
+  } else expect(results.textContent).toMatch(/\b0\b|no (saved |matching )?(results|listings)/i);
+  expect(results.querySelector('a')).toBeNull();
+  expect(results.textContent).not.toContain(id(90));
+  expect(results.textContent).not.toContain('a'.repeat(64));
+  expect(view.online.mock.calls.map(([, args]) => (args?.input as { action: string }).action)).toEqual(['status', 'run_due']);
+  original.click(); await flush();
+  expect(view.online).toHaveBeenCalledTimes(2);
+});
+
+it.each(['lost', 'malformed', 'read unavailable'] as const)(
+  'allows a deliberate check of the original request after %s without claiming zero from a failed read', async scenario => {
+    const run = checkedRun('partial', 1);
+    const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+      .mockResolvedValueOnce(selection());
+    if (scenario === 'read unavailable') activity.mockResolvedValueOnce({ version: 1, status: 'unavailable' });
+    else activity.mockResolvedValueOnce(savedPage(run)).mockResolvedValueOnce(savedResults(run,
+      [{ title: 'Loading assistant', domain: 'jobs.example.org' }]));
+    const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status);
+    if (scenario === 'lost') discovery.mockRejectedValueOnce(Error('private provider details'));
+    else if (scenario === 'malformed') discovery.mockResolvedValueOnce({ invalid: true });
+    else discovery.mockResolvedValueOnce({ version: 1, status: 'partial', operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+    const view = await openSubmittedReview(activity, discovery);
+    await view.press(view.button('Run due search'));
+    const check = view.button('Check this run'); expect(check).toBeTruthy();
+    await view.press(check);
+    const region = view.host.querySelector<HTMLElement>('[aria-label="Saved results for this run"]')!;
+    expect(region).toBeTruthy();
+    expect(view.host.textContent).not.toContain('private provider details');
+    if (scenario === 'read unavailable') {
+      expect(region.textContent).not.toMatch(/\b0\b|no (saved |matching )?(results|listings)/i);
+      expect(view.native.mock.calls.filter(([, args]) => (args?.input as { action: string }).action === 'run_results')).toHaveLength(0);
+      expect(view.host.textContent).toContain('Review recorded runs');
+    } else expect(region.textContent).toContain('Loading assistant');
+    expect(view.online).toHaveBeenCalledTimes(2);
+  });
+
+it('prevents repeated or late checks from reading another decision after Back', async () => {
+  const held = pending();
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockReturnValueOnce(held.promise).mockResolvedValueOnce(laterPage);
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockResolvedValueOnce({ version: 1, status: 'completed',
+    operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+  const view = await openSubmittedReview(activity, discovery);
+  await view.press(view.button('Run due search'));
+  const check = view.button('Check this run'); check.focus();
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }));
+  await flush(); expect(view.native).toHaveBeenCalledTimes(3);
+  check.click(); check.click(); await flush();
+  expect(view.host.textContent).toContain('Checking saved results');
+  expect(view.native).toHaveBeenCalledTimes(4);
+  await view.press(view.button('Back to campaign activity'));
+  const focus = document.activeElement, text = view.host.textContent;
+  held.resolve(savedPage(checkedRun('completed', 0))); await flush();
+  expect(document.activeElement).toBe(focus);
+  expect(view.host.textContent).toBe(text);
+  expect(view.native.mock.calls.filter(([, args]) => (args?.input as { action: string }).action === 'run_results')).toHaveLength(0);
+  expect(view.online).toHaveBeenCalledTimes(2);
+});
+
+it('does not expose a check until the original submitted request settles', async () => {
+  const request = pending();
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection());
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockReturnValueOnce(request.promise);
+  const view = await openSubmittedReview(activity, discovery);
+  expect(view.button('Check this run')).toBeUndefined();
+  const run = view.button('Run due search'); run.click(); run.click(); await flush();
+  expect(view.button('Check this run')).toBeUndefined();
+  expect(view.native).toHaveBeenCalledTimes(3);
+  request.resolve({ version: 1, status: 'completed', operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+  await flush(); expect(view.button('Check this run')).toBeTruthy();
+  expect(view.online).toHaveBeenCalledTimes(2);
+});
+
+it('does not paint an already requested result after returning to activity', async () => {
+  const delayed = pending(), run = checkedRun('partial', 1);
+  const activity = vi.fn<Invoke>().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(laterPage)
+    .mockResolvedValueOnce(selection()).mockResolvedValueOnce(savedPage(run))
+    .mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(laterPage);
+  const discovery = vi.fn<Invoke>().mockResolvedValueOnce(status).mockResolvedValueOnce({ version: 1, status: 'partial',
+    operationId: id(90), campaignId: row.campaignId, revision: row.revision });
+  const view = await openSubmittedReview(activity, discovery);
+  await view.press(view.button('Run due search'));
+  const check = view.button('Check this run'); check.click(); await flush();
+  expect(view.native).toHaveBeenCalledTimes(5);
+  await view.press(view.button('Back to campaign activity'));
+  const before = view.host.textContent, focus = document.activeElement;
+  delayed.resolve(savedResults(run, [{ title: 'Loading assistant', domain: 'jobs.example.org' }])); await flush();
+  expect(view.host.textContent).toBe(before);
+  expect(view.host.textContent).not.toContain('Loading assistant');
+  expect(document.activeElement).toBe(focus);
+  expect(view.online).toHaveBeenCalledTimes(2);
+});
