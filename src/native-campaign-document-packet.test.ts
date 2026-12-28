@@ -130,7 +130,11 @@ describe('native campaign packet adapter', () => {
     root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${created.fileVersionId}"]`)!.click();
     root.querySelector<HTMLInputElement>('[data-packet-focus="role-' + created.fileVersionId + '-cover_letter"]')!.click();
     root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
-    expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member, { role: 'cover_letter', fileVersionId: created.fileVersionId, filename: created.filename, contentDigest: created.contentDigest }] } });
+    // The refreshed library is [copy, created, doc]. Review follows library order, skipping the unchecked copy.
+    const letter = { role: 'cover_letter', fileVersionId: created.fileVersionId, filename: created.filename, contentDigest: created.contentDigest };
+    expect(call.mock.calls.filter(([name]) => name === 'review_campaign_document_packet')).toEqual([
+      ['review_campaign_document_packet', { input: { ...context, members: [letter, member] } }],
+    ]);
     expect(root.textContent).toContain(`Version ${doc.fileVersionId}`); expect(root.textContent).toContain(`Version ${created.fileVersionId}`); controller.dispose();
   });
 });
