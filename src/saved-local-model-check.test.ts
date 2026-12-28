@@ -367,6 +367,136 @@ describe('saved local model check', () => {
   });
 });
 
+function tabKey(owner: Element, reverse = false, key = 'Tab') {
+  const fire = (type: string, value: string, code: string, shiftKey: boolean) =>
+    (document.activeElement ?? owner).dispatchEvent(new KeyboardEvent(type, {
+      key: value, code, shiftKey, bubbles: true, cancelable: true,
+    }));
+  expect(document.activeElement).toBe(owner);
+  if (reverse) fire('keydown', 'Shift', 'ShiftLeft', true);
+  const native = fire('keydown', key, 'Tab', reverse);
+  return {native, release() {
+    fire('keyup', key, 'Tab', reverse);
+    if (reverse) fire('keyup', 'Shift', 'ShiftLeft', false);
+  }};
+}
+
+async function clickSecondAfterTab() {
+  const ui = setup();
+  await tick();
+  const [firstButton, button] = ui.buttons();
+  const previous = firstButton.closest('.connection-entry')!.querySelector<HTMLButtonElement>(
+    '[data-connection-action="native-disconnect"]')!;
+  const clicked = vi.fn();
+  previous.addEventListener('click', clicked);
+  previous.focus();
+  const forward = tabKey(previous);
+  expect(forward.native).toBe(true);
+  button.focus(); // jsdom has no Tab default navigation.
+  forward.release();
+  const mouse = (type: string, buttons: number) => button.dispatchEvent(new MouseEvent(type, {
+    bubbles: true, cancelable: true, detail: 1, button: 0, buttons,
+  }));
+  mouse('pointerdown', 1);
+  expect(mouse('mousedown', 1)).toBe(false);
+  mouse('pointerup', 0);
+  mouse('mouseup', 0);
+  expect(mouse('click', 0)).toBe(true);
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  return {...ui, button, previous, clicked};
+}
+
+it.each([
+  ['Tab', {status: 'stale'}, 'Refresh Settings'],
+  ['Unidentified', {status: 'evidence_missing', reason: 'owner_unverified'}, 'Settings match'],
+  ['Tab', {status: 'unavailable'}, 'Check unavailable'],
+] as const)('returns from a focused second check with one reverse %s after %o', async (key, result, text) => {
+  const ui = await clickSecondAfterTab();
+  ui.pending.resolve({version: 1, connectionId: second, generation, ...result});
+  await tick();
+  const status = ui.button.closest('.connection-entry')!.querySelector('[role="status"]')!;
+  const answer = status.firstChild;
+  expect(status.textContent).toContain(text);
+  const count = ui.call.mock.calls.length;
+  const reverse = tabKey(ui.button, true, key);
+  expect(reverse.native).toBe(false);
+  reverse.release();
+  expect(document.activeElement).toBe(ui.previous);
+  expect(ui.previous.closest('.connection-entry')!.textContent).toContain('11434');
+  expect(status.firstChild).toBe(answer);
+  expect(ui.clicked).not.toHaveBeenCalled();
+  ui.button.focus();
+  const again = tabKey(ui.button, true);
+  expect(again.native).toBe(true);
+  again.release();
+  expect(ui.call).toHaveBeenCalledTimes(count);
+  expect(ui.checks()).toHaveLength(1);
+  ui.controller.dispose();
+});
+
+it.each(['after Disconnect', 'before Check'])('leaves Shift+Tab native when a button appears %s', async location => {
+  const ui = await clickSecondAfterTab();
+  ui.pending.resolve({version: 1, connectionId: second, generation, status: 'stale'});
+  await tick();
+  expect(ui.button.closest('.connection-entry')!.textContent).toContain('Refresh Settings');
+  const inserted = document.createElement('button');
+  inserted.type = 'button';
+  inserted.textContent = 'New action';
+  if (location === 'after Disconnect') ui.previous.after(inserted);
+  else ui.button.before(inserted);
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  const reverse = tabKey(ui.button, true);
+  expect(reverse.native).toBe(true);
+  reverse.release();
+  expect(focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(ui.button);
+  expect(ui.clicked).not.toHaveBeenCalled();
+  expect(ui.checks()).toHaveLength(1);
+  ui.controller.dispose();
+});
+
+it.each(['pending', 'forward', 'replaced', 'ambiguous', 'hidden', 'disabled', 'intervening row', 'focus failed', 'other check',
+  'refresh', 'unmount'])('leaves reverse navigation native after %s', async fault => {
+  const ui = await clickSecondAfterTab();
+  if (fault === 'pending') {
+    const pending = tabKey(ui.button, true);
+    expect(pending.native).toBe(true);
+    pending.release();
+  }
+  if (fault === 'refresh') {
+    ui.setRows([entry(first,11434,replacement), entry(second,11435)]);
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')!.click();
+    await tick();
+    expect(ui.buttons()[1]).not.toBe(ui.button);
+    ui.buttons()[1].focus();
+  }
+  if (fault === 'unmount') ui.controller.unmount();
+  ui.pending.resolve({version: 1, connectionId: second, generation, status: 'stale'});
+  await tick();
+  const current = ui.buttons()[1];
+  if (fault === 'refresh' || fault === 'unmount') expect(ui.host.textContent).not.toContain('Refresh Settings');
+  if (fault === 'replaced') ui.previous.replaceWith(ui.previous.cloneNode(true));
+  if (fault === 'ambiguous') ui.previous.after(ui.previous.cloneNode(true));
+  if (fault === 'hidden') ui.previous.hidden = true;
+  if (fault === 'disabled') ui.previous.setAttribute('aria-disabled', 'true');
+  if (fault === 'intervening row') current.closest('.connection-entry')!.before(document.createElement('article'));
+  if (fault === 'focus failed') vi.spyOn(ui.previous, 'focus').mockImplementation(() => {});
+  if (fault === 'other check') { ui.buttons()[0].click(); await tick(); }
+  if (fault === 'forward') {
+    const forward = tabKey(current);
+    expect(forward.native).toBe(true);
+    forward.release();
+  }
+  const reverse = tabKey(current, true);
+  expect(reverse.native).toBe(true);
+  reverse.release();
+  expect(document.activeElement).toBe(current);
+  expect(ui.clicked).not.toHaveBeenCalled();
+  expect(ui.checks()).toHaveLength(fault === 'other check' ? 2 : 1);
+  ui.controller.dispose();
+});
+
 it('protects the focused saved check on a plain press without replacing click or Tab', async () => {
   const ui = setup();
   await tick();
