@@ -204,8 +204,11 @@ function assertDocuments(panel: HTMLElement, saved: Saved) {
   for (const [heading, expected] of [['CV', saved.reviewed.documents.cv], ['Cover letter', saved.reviewed.documents.letter]] as const) {
     const title = [...panel.querySelectorAll('h3')].find(node => node.textContent === heading);
     expect(title, heading).toBeDefined();
-    const contents = [...title!.parentElement!.querySelectorAll('h4,p')].map(node => node.textContent);
-    expect(contents).toEqual(expected.map(part => part.text));
+    const nodes = [...title!.parentElement!.children];
+    const first = title!.hasAttribute('aria-describedby') ? 1 : 0;
+    expect(nodes[first]).toBe(title);
+    const contents = nodes.slice(first + 1).map(node => [node.tagName, node.textContent]);
+    expect(contents).toEqual(expected.map(part => [part.style === 'body' ? 'P' : 'H4', part.text]));
   }
   const factsInFile = saved.reviewed.facts;
   expect(panel.textContent).toContain(factsInFile[0].source);
@@ -232,6 +235,9 @@ async function readBothDocuments(panel: HTMLElement, saved: Saved, copy: 'Previe
   } else {
     expect(new Set(versions.map(node => node.id)).size).toBe(2);
     for (const [index, identity] of versions.entries()) {
+      expect(identity).toBeInstanceOf(HTMLParagraphElement);
+      expect(identity.hasAttribute('tabindex')).toBe(false);
+      expect(identity.hasAttribute('role')).toBe(false);
       expect(identity.textContent).toBe('Version ' + saved.version + ' · ' + copy);
       expect(identity.nextElementSibling).toBe(headings[index]);
       expect(identity.tabIndex).toBe(-1);
@@ -830,7 +836,9 @@ describe('returning to the same captured application from either view', () => {
     const heading = label.nextElementSibling as HTMLElement;
     expect(heading.textContent).toBe('Cover letter');
     expect(label.textContent).toBe('Version 1 · Earlier copy');
-    const first = heading.parentElement!.querySelector('p')!;
+    const first = heading.parentElement!.querySelector('h3 ~ p')!;
+    expect(first).not.toBe(label);
+    expect(first.textContent).toBe(version1.reviewed.documents.letter.find(part => part.style === 'body')!.text);
     const read = button(view.panel(), 'Read cover letter');
     const height = window.visualViewport?.height ?? window.innerHeight;
     const start = window.visualViewport?.offsetTop ?? 0;
