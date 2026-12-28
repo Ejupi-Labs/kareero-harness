@@ -2,25 +2,49 @@ import { browserAssessmentId, validBrowserListing, type BrowserListing } from '.
 import { validEvidenceSource, validSelection, type AssessmentScope, type PostingChoice } from './local-assessments';
 import type { AgentPacket, AgentVacancy } from './local-agent-session';
 import { isGoalId } from './local-goals';
-import type { HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } from './local-packets';
+import type { CapturedAttachments, HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } from './local-packets';
 import { parseFact } from './local-profile-facts';
 
 export type CapturedPacketEntry =
-  | { origin: 'goal'; listing: BrowserListing }
-  | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null };
+  | { origin: 'goal'; listing: BrowserListing; goalTitle?: string }
+  | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null; goalTitle?: string };
 
 const unavailable = () => new Error('packet_response_unavailable');
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value);
-const fields = (value: unknown, keys: string[]) =>
-  record(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+function nativePrototype(prototype: object, constructor: typeof Object | typeof Array): boolean {
+  const member = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+  return typeof member === 'function' && Function.prototype.toString.call(member) === Function.prototype.toString.call(constructor);
+}
+function record(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || (Object.getPrototypeOf(prototype) === null && nativePrototype(prototype, Object));
+}
+const fields = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+  record(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return !!descriptor?.enumerable && Object.hasOwn(descriptor, 'value');
+  });
+
+function denseArray(value: unknown[]): boolean {
+  const keys = Object.keys(value);
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(prototype) && nativePrototype(prototype, Array) && Reflect.ownKeys(value).length === value.length + 1 &&
+    keys.length === value.length && keys.every((key, index) => key === String(index) &&
+      Object.hasOwn(Object.getOwnPropertyDescriptor(value, key)!, 'value'));
+}
 
 function exact(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) && Array.isArray(right))
-    return left.length === right.length && left.every((value, i) => exact(value, right[i]));
+    return denseArray(left) && denseArray(right) && left.length === right.length && left.every((value, i) => exact(value, right[i]));
   return record(left) && record(right) && fields(left, Object.keys(right)) &&
     Object.keys(right).every((key) => exact(left[key], right[key]));
+}
+
+// A profile visit can add facts. It cannot change which observation or
+// saved version the applicant was editing, even if the job titles match.
+export function samePacketOrigin(left: PacketContext, right: PacketContext): boolean {
+  return exact(left.postings, right.postings) && exact(left.history, right.history);
 }
 
 function capture(value: unknown): value is BrowserListing {
@@ -69,11 +93,8 @@ const savedTime = (value: string) => typeof value === 'string' && value.includes
 const sameRow = (left: HistoryItem, right: HistoryItem) =>
   left.version === right.version && left.operationId === right.operationId && left.savedAt === right.savedAt;
 
-export function validateCapturedContext(
-  scope: AssessmentScope, context: PacketContext, entry?: CapturedPacketEntry, previous?: PacketContext,
-): void {
-  const posting = capturedPosting(context, scope);
-  const listing = posting.source.browserObservation!;
+function confirmEntry(scope: AssessmentScope, listing: BrowserListing, entry?: CapturedPacketEntry): void {
+  if (browserAssessmentId(listing) !== scope.vacancyId) throw unavailable();
   if (entry?.origin === 'goal' && (!capture(entry.listing) || !exact(entry.listing, listing))) throw unavailable();
   if (entry?.origin === 'agent') {
     const vacancy = entry.vacancy;
@@ -81,6 +102,13 @@ export function validateCapturedContext(
         vacancy.title !== listing.payload.title || vacancy.employer !== listing.payload.employer ||
         vacancy.observedAt !== listing.payload.observedAt) throw unavailable();
   }
+}
+
+export function validateCapturedContext(
+  scope: AssessmentScope, context: PacketContext, entry?: CapturedPacketEntry, previous?: PacketContext,
+): void {
+  const posting = capturedPosting(context, scope);
+  confirmEntry(scope, posting.source.browserObservation!, entry);
   const operations = new Set<string>();
   for (const [index, row] of context.history.entries()) {
     if (!fields(row, ['version', 'operationId', 'savedAt']) || !positiveVersion(row.version) ||
@@ -103,7 +131,7 @@ export function validateCapturedContext(
 // A frozen historical fact need not still exist in the profile. A repeated
 // revision must, however, describe the same confirmed fact. A current review
 // additionally requires every selected fact to be present in the context.
-function factsMatch(context: PacketContext, reviewed: Reviewed): boolean {
+function factsMatch(context: PacketContext | undefined, reviewed: Reviewed): boolean {
   const picks = reviewed.draft.facts;
   if (picks.length !== reviewed.facts.length || picks.length > 32 ||
       new Set(picks.map((pick) => pick.id)).size !== picks.length) throw unavailable();
@@ -111,7 +139,7 @@ function factsMatch(context: PacketContext, reviewed: Reviewed): boolean {
   for (const [index, fact] of reviewed.facts.entries()) {
     const pick = picks[index];
     if (!parseFact(fact) || pick.id !== fact.id || pick.revision !== fact.revision) throw unavailable();
-    const current = context.facts.find((item) => item.id === fact.id && item.revision === fact.revision);
+    const current = context?.facts.find((item) => item.id === fact.id && item.revision === fact.revision);
     if (!current) allCurrent = false;
     else if (!exact(current, fact)) throw unavailable();
   }
@@ -128,6 +156,52 @@ export function validateCapturedPreview(context: PacketContext, preview: Preview
     throw unavailable();
 }
 
+// The writer omits blank lines and trims Unicode white space. Keep the two
+// ordered sets of approved contributions distinct even when a fact is used
+// in only one document. The native store checks the full saved bytes.
+function confirmReviewedWords(reviewed: Reviewed): void {
+  const { draft, documents, facts } = reviewed;
+  const strip = (text: string) => text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const lines = (text: string) => text.split('\n').map(strip).filter(Boolean);
+  if (!draft.narrativeApproved || !strip(draft.narrative) || !draft.facts.length) throw unavailable();
+  const cv: string[] = [], letter: string[] = [];
+  for (const [index, pick] of draft.facts.entries()) {
+    const original = strip(facts[index].contribution);
+    const words = [strip(pick.cv), strip(pick.letter)].filter(Boolean);
+    if (!words.length || (!pick.wordingApproved && words.some(text => text !== original))) throw unavailable();
+    cv.push(...lines(pick.cv));
+    letter.push(...lines(pick.letter));
+  }
+  function includesInOrder(side: 'cv' | 'letter', expected: string[]) {
+    let next = 0;
+    for (const paragraph of documents[side]) {
+      if (paragraph.style !== 'body') continue;
+      for (const line of lines(paragraph.text)) {
+        if (line === expected[next]) next++;
+      }
+    }
+    return next === expected.length;
+  }
+  if (!cv.length || !letter.length || !includesInOrder('cv', cv) ||
+      !includesInOrder('letter', [...lines(draft.narrative), ...letter])) throw unavailable();
+}
+
+// A native receipt binds the frozen draft to one admitted operation. It does
+// not establish the newest version or authorize a new application. In
+// particular, do not manufacture current facts or a history from this reply.
+export function validateRecoveredCapture(
+  scope: AssessmentScope, entry: CapturedPacketEntry | undefined, operation: Operation, value: Saved,
+): void {
+  if (!entry || !validOperation(operation, scope) || !exact(value.operation, operation) ||
+      !positiveVersion(value.version) || !savedTime(value.savedAt) ||
+      value.version !== value.reviewed.draft.baseVersion + 1) throw unavailable();
+  const { source, draft } = value.reviewed;
+  validatePosting({ source, selection: draft.selection }, scope);
+  confirmEntry(scope, source.browserObservation!, entry);
+  factsMatch(undefined, value.reviewed);
+  confirmReviewedWords(value.reviewed);
+}
+
 export function validateCapturedVersion(
   context: PacketContext, value: Saved, options: { row?: HistoryItem; preview?: Preview | null; operation?: Operation },
 ): void {
@@ -136,6 +210,7 @@ export function validateCapturedVersion(
       !savedTime(value.savedAt) || value.version !== value.reviewed.draft.baseVersion + 1) throw unavailable();
   evidenceMatches(posting, { source: value.reviewed.source, selection: value.reviewed.draft.selection });
   factsMatch(context, value.reviewed);
+  confirmReviewedWords(value.reviewed);
   const row: HistoryItem = { version: value.version, operationId: value.operation.operationId, savedAt: value.savedAt };
   if (context.history.some((item) =>
     (item.version === row.version || item.operationId === row.operationId) && !sameRow(item, row))) throw unavailable();
@@ -158,6 +233,62 @@ export function currentCapturedVersion(context: PacketContext, value: Saved): bo
   } catch {
     return false;
   }
+}
+
+export function sameCapturedVersion(left: Saved, right: Saved): boolean {
+  return exact(left, right);
+}
+
+// A file review repeats the complete saved record. Check its closed shape as
+// well as the existing capture, selection, fact and version relationships.
+export function validateCapturedPacketRecord(value: Saved): void {
+  const { operation, version, savedAt, reviewed } = value;
+  const { draft, source, facts, documents } = reviewed;
+  if (!fields(value, ['operation', 'version', 'savedAt', 'reviewed']) ||
+      !fields(reviewed, ['draft', 'source', 'facts', 'reviewedAt', 'documents']) ||
+      !fields(draft, ['selection', 'baseVersion', 'name', 'contact', 'narrative', 'narrativeApproved', 'facts']) ||
+      !denseArray(draft.facts) || !draft.facts.every(pick => fields(pick, ['id', 'revision', 'cv', 'letter', 'wordingApproved'])) ||
+      !denseArray(facts) || !facts.every(fact => fields(fact, ['id', 'kind', 'contribution', 'source', 'revision', 'confirmedAt'])) ||
+      !fields(documents, ['cv', 'letter']) || ![documents.cv, documents.letter].every(paragraphs =>
+        denseArray(paragraphs) && paragraphs.every(paragraph => fields(paragraph, ['style', 'text']))) || !isGoalId(operation.goalId))
+    throw unavailable();
+  const row = { version, savedAt, operationId: operation.operationId };
+  const frozen = { postings: [{ source, selection: draft.selection }], facts, history: [row] };
+  validateCapturedContext(operation, frozen);
+  validateCapturedVersion(frozen, value, { row });
+}
+
+export function validCapturedAttachmentReply(value: unknown): value is { packet: unknown; attachments: CapturedAttachments['attachments'] } {
+  if (!fields(value, ['packet', 'attachments'])) return false;
+  const attachments = value.attachments;
+  if (!Array.isArray(attachments) || !denseArray(attachments) || attachments.length !== 2) return false;
+  return ['CV.docx', 'Cover letter.docx'].every((name, index) => {
+    const item: unknown = attachments[index];
+    return fields(item, ['name', 'bytes', 'sha256']) && item.name === name &&
+      typeof item.bytes === 'number' && Number.isSafeInteger(item.bytes) && item.bytes > 0 &&
+      typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(item.sha256);
+  });
+}
+
+// A confirmed export must describe this exact comparison. The only new data
+// is a display location, never a path that we pass back to the desktop.
+export function confirmedAttachmentFolder(value: unknown, review: CapturedAttachments): string {
+  const { operation, version } = review.packet;
+  if (!fields(value, ['operation', 'version', 'attachments', 'folder']) ||
+      !exact(value.operation, operation) || value.version !== version || !exact(value.attachments, review.attachments) ||
+      typeof value.folder !== 'string' ||
+      /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value.folder)) throw unavailable();
+
+  const path = value.folder;
+  const windowsDrive = /^(?:\\\\\?\\)?[A-Za-z]:\\/u.exec(path);
+  const parts = windowsDrive
+    ? path.slice(windowsDrive[0].length).split('\\')
+    : path.slice(1).split('/');
+  if ((windowsDrive ? path.includes('/') : !path.startsWith('/')) ||
+      parts.some(part => !part || part === '.' || part === '..') ||
+      parts.at(-3) !== 'application-exports' || !/^packet-[A-Za-z0-9]+$/u.test(parts.at(-2) ?? '') ||
+      parts.at(-1) !== 'Version ' + version) throw unavailable();
+  return path;
 }
 
 export function selectedPacketVersion(context: PacketContext, entry?: CapturedPacketEntry, opened?: Saved): number | null {

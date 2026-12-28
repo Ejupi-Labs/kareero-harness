@@ -201,8 +201,8 @@ describe('manual listing import in the normal desktop renderer', () => {
     expect(f.records.get(uuid(11))?.goalId).toBeNull();
     await app.click('Link to selected goal'); await app.click('Return to this goal');
     expect(app.root.querySelector('h1')?.textContent).toBe(recent.title);
-    const shelf = [...app.root.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent?.includes('Entered manually'))!;
-    shelf.open = true;
+    const shelf = app.root.querySelector('.manual-shelf .saved-group')!;
+    shelf.querySelector<HTMLButtonElement>(':scope > button')!.click();
     await vi.waitFor(() => expect(shelf.textContent).toContain(fields.title));
     expect(shelf.textContent).toContain('Entered manually');
     expect(f.calls('list_goal_manual_listings').at(-1)?.[1]).toEqual({ goalId: recent.id, afterListingId: null });
@@ -402,19 +402,19 @@ describe('linked manual listing pages', () => {
     const api = createManualListings(call);
     const { dispose } = mountGoalManualListings(host, recent.id, api, vi.fn());
     cleanup.push(dispose);
-    return { host, call, dispose, group: host.querySelector('details')!, summary: host.querySelector('summary')! };
+    return { host, call, dispose, group: host.querySelector('.saved-group')!, toggle: host.querySelector<HTMLButtonElement>('.saved-group > button')! };
   }
 
   it('retains the original page, identity and cursor after invalid, crossed and unavailable continuations', async () => {
     let reply: unknown = head;
-    const { call, group, summary } = mount(async () => reply);
-    expect(summary.textContent).toContain('Checking');
+    const { call, group, toggle } = mount(async () => reply);
+    expect(toggle.textContent).toContain('Checking');
     await settle();
-    expect(group.open).toBe(false);
-    expect(summary.textContent).toMatch(/Entered manually.*1 loaded/);
-    group.open = true;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toMatch(/Entered manually.*1 loaded/);
+    toggle.click();
     const original = group.querySelector('article')!;
-    const action = () => group.querySelector('button')!;
+    const action = () => group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
     const expected = ['list_goal_manual_listings', { goalId: recent.id, afterListingId: first.listingId }];
     for (const failed of [
       { listings: [second, first], nextAfterListingId: null },
@@ -425,7 +425,7 @@ describe('linked manual listing pages', () => {
       const next = action();
       next.focus(); next.click(); next.click();
       await settle();
-      expect(summary.textContent).toMatch(/1 loaded.*unavailable/i);
+      expect(toggle.textContent).toMatch(/1 loaded.*unavailable/i);
       expect(group.querySelector('article')).toBe(original);
       expect(group.textContent).not.toContain(second.title);
       expect(call.mock.calls.at(-1)).toEqual(expected);
@@ -434,11 +434,56 @@ describe('linked manual listing pages', () => {
     reply = { listings: [second], nextAfterListingId: null };
     action().click();
     await settle();
-    expect(summary.textContent).toContain('2 linked');
+    expect(toggle.textContent).toContain('2 linked');
     expect(group.querySelectorAll('article')).toHaveLength(2);
     expect(group.querySelector('article')).toBe(original);
     expect(call.mock.calls).toEqual([['list_goal_manual_listings', { goalId: recent.id, afterListingId: null }],
       ...Array(6).fill(expected)]);
+  });
+
+  it.each([true, false])('keeps a closed source and outside focus through a pending page (success = %s)', async accepted => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    const { call, group, toggle } = mount(async () => head);
+    const body = group.querySelector<HTMLElement>('.saved-rows')!;
+    try {
+      await settle();
+      toggle.click();
+      const original = body.querySelector('article')!;
+      const pagination = () => body.querySelector<HTMLButtonElement>('.saved-pagination button')!;
+      const more = pagination();
+      expect(more.textContent).toBe('Load more linked listings');
+      call.mockImplementationOnce(async () => pending);
+      more.focus(); more.click();
+      expect(body.getAttribute('aria-busy')).toBe('true');
+      toggle.click();
+      outside.focus();
+      expect(body.hidden).toBe(true);
+      finish(accepted ? { listings: [second], nextAfterListingId: null } : null);
+      await settle();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(body.hidden).toBe(true);
+      expect(body.querySelector('article')).toBe(original);
+      expect(document.activeElement).toBe(outside);
+      expect(call).toHaveBeenCalledTimes(2);
+      toggle.click();
+      expect(body.hidden).toBe(false);
+      expect(body.querySelectorAll('article')).toHaveLength(accepted ? 2 : 1);
+      expect(call).toHaveBeenCalledTimes(2);
+      if (!accepted) {
+        const retry = pagination();
+        expect(retry.textContent).toBe('Try reading linked listings again');
+        call.mockResolvedValueOnce({ listings: [second], nextAfterListingId: null });
+        retry.click();
+        await settle();
+        expect(call.mock.calls.at(-1)).toEqual([
+          'list_goal_manual_listings', { goalId: recent.id, afterListingId: first.listingId },
+        ]);
+        expect(body.querySelectorAll('article')).toHaveLength(2);
+      }
+    } finally { outside.remove(); }
   });
 
   it('ignores the late completion of an earlier goal', async () => {
@@ -463,21 +508,23 @@ describe('the empty manual instruction on a saved goal', () => {
     let complete!: (result: ManualListingPage) => void;
     f.native.mockImplementationOnce(() => new Promise<ManualListingPage>(resolve => { complete = resolve; }));
     await app.click('Open goal');
-    const manual = app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    const browser = app.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
-    const summary = manual.querySelector<HTMLElement>(':scope > summary')!;
-    const browserSummary = browser.querySelector<HTMLElement>(':scope > summary')!;
-    const browserBefore = { node: browser, summary: browserSummary, open: browser.open, text: browser.textContent };
+    const manual = app.root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    const browser = app.root.querySelector<HTMLElement>('.browser-shelf .saved-group')!;
+    const toggle = manual.querySelector<HTMLButtonElement>(':scope > button')!;
+    const browserToggle = browser.querySelector<HTMLButtonElement>(':scope > button')!;
+    const browserBefore = { node: browser, toggle: browserToggle, open: browserToggle.getAttribute('aria-expanded'), text: browser.textContent };
     expect(browser.textContent).toContain(browserListing.payload.title);
     expect(f.browser.mock.calls).toEqual([['get_goal_browser_listings', { goalId: recent.id }]]);
     const body = manual.querySelector<HTMLElement>(':scope > .saved-rows')!;
-    const status = summary.querySelector<HTMLElement>('[role="status"]')!;
+    const status = manual.querySelector<HTMLElement>(':scope > [role="status"]')!;
     expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(toggle.getAttribute('aria-controls')).toBe(body.id);
+    expect(manual.querySelectorAll('[role="status"]')).toHaveLength(1);
     if (route === 'retry') {
-      expect(summary.textContent).toMatch(/unavailable/i);
+      expect(toggle.textContent).toMatch(/unavailable/i);
       expect(body.getAttribute('aria-busy')).toBe('false');
       expect(body.textContent).not.toContain(guidance);
-      summary.focus(); summary.click(); await settle();
+      toggle.focus(); toggle.click(); await settle();
       const retry = [...manual.querySelectorAll('button')].find(button => button.textContent === 'Try reading linked listings again')!;
       expect(retry).toBeTruthy(); retry.focus(); retry.click(); await settle();
     }
@@ -485,29 +532,35 @@ describe('the empty manual instruction on a saved goal', () => {
     expect(status.textContent).toContain('Checking linked listings');
     expect(body.textContent).not.toContain(guidance);
     complete({ listings: [], nextAfterListingId: null }); await settle();
-    if (route === 'retry') expect(document.activeElement).toBe(summary);
-    expect(summary.querySelector('[role="status"]')).toBe(status);
-    expect(status.textContent).toBe('No manually entered listings linked to this goal.');
+    if (route === 'retry') expect(document.activeElement).toBe(toggle);
+    expect(manual.querySelector(':scope > [role="status"]')).toBe(status);
+    expect(status.textContent).toBe('Entered manually, No manually entered listings linked to this goal.');
+    expect(toggle.getAttribute('aria-label')).toBe(status.textContent);
+    expect(toggle.querySelector('.saved-count')?.textContent).toBe('No manually entered listings linked to this goal.');
     expect(manual.querySelector(':scope > .saved-rows')).toBe(body);
     expect(body.hasAttribute('aria-busy')).toBe(false);
     const reads = f.calls('list_goal_manual_listings').length;
     expect(reads).toBe(route === 'retry' ? 2 : 1);
-    if (manual.open) { summary.focus(); summary.click(); }
-    expect(manual.open).toBe(false);
-    summary.focus(); summary.click(); await settle();
-    expect(manual.open).toBe(true);
-    expect(document.activeElement).toBe(summary);
+    if (toggle.getAttribute('aria-expanded') === 'true') { toggle.focus(); toggle.click(); }
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body.hidden).toBe(true);
+    toggle.focus(); toggle.click(); await settle();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(body.hidden).toBe(false);
+    expect(document.activeElement).toBe(toggle);
     const direct = [...body.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent === guidance);
     expect(direct).toHaveLength(1);
     expect(body.textContent?.split(guidance)).toHaveLength(2);
     expect(body.querySelector('div, ul, ol, article, button, .saved-pagination')).toBeNull();
     expect(app.root.querySelector('h1')?.textContent).toBe(recent.title);
-    expect(app.root.querySelector('.browser-shelf details')).toBe(browserBefore.node);
-    expect(browser.querySelector(':scope > summary')).toBe(browserBefore.summary);
-    expect(browser.open).toBe(browserBefore.open);
+    expect(app.root.querySelector('.browser-shelf .saved-group')).toBe(browserBefore.node);
+    expect(browser.querySelector(':scope > button')).toBe(browserBefore.toggle);
+    expect(browserToggle.getAttribute('aria-expanded')).toBe(browserBefore.open);
     expect(browser.textContent).toBe(browserBefore.text);
-    summary.click(); expect(manual.open).toBe(false);
-    summary.click(); expect(manual.open).toBe(true);
+    toggle.click(); expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body.hidden).toBe(true);
+    toggle.click(); expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(body.hidden).toBe(false);
     await settle();
     expect(f.calls('list_goal_manual_listings')).toHaveLength(reads);
     expect(f.calls('save_manual_listing')).toHaveLength(0);
@@ -519,9 +572,12 @@ describe('the empty manual instruction on a saved goal', () => {
     const f = fixture(); const app = f.mount(); await settle();
     f.native.mockResolvedValueOnce({ listings: [], nextAfterListingId: uuid(30) });
     await app.click('Open goal');
-    const manual = app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    expect(manual.querySelector('summary')?.textContent).toMatch(/unavailable/i);
-    manual.open = true;
+    const manual = app.root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    const toggle = manual.querySelector<HTMLButtonElement>(':scope > button')!;
+    expect(toggle.textContent).toMatch(/unavailable/i);
+    toggle.focus(); toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(manual.querySelector<HTMLElement>(':scope > .saved-rows')!.hidden).toBe(false);
     expect(manual.textContent).not.toContain(guidance);
     expect([...manual.querySelectorAll('button')].some(button => button.textContent === 'Try reading linked listings again')).toBe(true);
     expect(f.calls('list_goal_manual_listings')).toHaveLength(1);
@@ -539,13 +595,13 @@ it.each(['selected', 'scrolled', 'focused'])('keeps the later %s position and a 
     ? more : { listings: [first], nextAfterListingId: first.listingId });
   cleanup.push(mountGoalManualListings(host, recent.id, read, vi.fn()).dispose);
   await settle();
-  const group = host.querySelector('details')!;
-  group.open = true;
-  const control = group.querySelector('button')!;
+  const group = host.querySelector('.saved-group')!;
+  const toggle = group.querySelector<HTMLButtonElement>(':scope > button')!;
+  toggle.click();
+  const control = group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
   control.focus();
   control.click();
-  const summary = group.querySelector('summary')!;
-  if (movement === 'focused') summary.focus();
+  if (movement === 'focused') toggle.focus();
   if (movement === 'scrolled') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 160 }));
   const selection = document.getSelection()!;
   if (movement === 'selected') {
@@ -555,7 +611,7 @@ it.each(['selected', 'scrolled', 'focused'])('keeps the later %s position and a 
   const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   complete({ listings: [{ ...first, listingId: uuid(46), title: 'Second listing' }], nextAfterListingId: null });
   await settle();
-  expect(document.activeElement).toBe(movement === 'focused' ? summary : group.querySelectorAll('h3')[1]);
+  expect(document.activeElement).toBe(movement === 'focused' ? toggle : group.querySelectorAll('h3')[1]);
   expect(scroll).not.toHaveBeenCalled();
   if (movement === 'selected') {
     expect(selection.toString()).toBe(first.title.slice(1, 6));
@@ -585,6 +641,82 @@ describe('manual listing decisions before the evidence', () => {
   const saved = /^This listing is saved without a goal\.$/;
   const choose = 'Choose a saved goal';
   const recovery = 'kareero.manual-listing.pending';
+
+  function measureManualResult(app: ManualView, action: string, layout: 'short' | 'tall' | 'visible' = 'short') {
+    const heading = app.root.querySelector<HTMLElement>('main h1')!;
+    const decision = app.root.querySelector<HTMLElement>('.listing-decision')!;
+    const status = decision.querySelector<HTMLElement>('.listing-status')!;
+    const initial = 310;
+    let position = initial;
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(480);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => position);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((p?: ScrollToOptions | number) => {
+      if (typeof p === 'object' && p.top !== undefined) position = p.top;
+    });
+    const offset = layout === 'visible' ? 65 : 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const rect = (top: number, height: number) => new DOMRect(38, top + initial - position + offset, 524, height);
+      if (heading.textContent !== 'Listing saved' && heading.textContent !== 'Listing linked') return new DOMRect();
+      if (this === heading) return rect(layout === 'tall' ? -370 : -48, 77);
+      if (this === decision) return rect(layout === 'tall' ? -278 : 44, 830);
+      if (this === status) return rect(layout === 'tall' ? 142 : 166, layout === 'tall' ? 261 : 100);
+      if (this.tagName === 'BUTTON' && this.textContent === action) return rect(layout === 'tall' ? 430 : 290, 97);
+      return new DOMRect();
+    });
+    return { scroll, heading, status };
+  }
+
+  it.each(['Save', 'Check save', 'Link', 'Check link', 'Link from Today'])(
+    'keeps the short %s result and its exact next action together above the remaining evidence', async step => {
+      const link = step === 'Link' || step === 'Check link' || step === 'Link from Today';
+      const fromToday = step === 'Link from Today';
+      const { f, app } = link ? await assignFrom(fromToday ? 'Today' : 'goal', recent) : await firstSave('goal');
+      const action = !link ? choose : fromToday ? 'Back to Listings' : 'Return to this goal';
+      const { scroll, heading, status } = measureManualResult(app, action);
+      f.faults.saveLost = step === 'Check save';
+      f.faults.linkLost = step === 'Check link';
+      await activate(app, link ? 'Link to selected goal' : 'Save listing');
+      if (step.startsWith('Check')) {
+        expect(scroll).not.toHaveBeenCalled();
+        await activate(app, link ? 'Check this link' : 'Check this save');
+      }
+      const target = continuation(app, action, link ? /Linked to/ : saved);
+      expect(heading.textContent).toBe(link ? 'Listing linked' : 'Listing saved');
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 252, behavior: 'instant' });
+      expect(heading.getBoundingClientRect().top).toBe(10);
+      expect(status.getBoundingClientRect().top).toBeGreaterThan(heading.getBoundingClientRect().bottom);
+      expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(link ? 1 : 0);
+      window.dispatchEvent(new WheelEvent('wheel', { deltaY: 123 }));
+      window.dispatchEvent(new Event('resize')); await settle();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(target);
+    });
+
+  it.each(['tall', 'visible'] as const)('prioritizes the status and ring for a %s saved result', async layout => {
+    const { app } = await firstSave('Today');
+    const { scroll, status } = measureManualResult(app, choose, layout);
+    await activate(app, 'Save listing');
+    const target = continuation(app, choose, saved);
+    if (layout === 'visible') expect(scroll).not.toHaveBeenCalled();
+    else expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 367, behavior: 'instant' });
+    expect(status.getBoundingClientRect().top).toBeGreaterThanOrEqual(10);
+    expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+  });
+
+  it('leaves the later reading position alone when the manual save finishes', async () => {
+    const { app, f } = await firstSave('goal');
+    let complete!: () => void;
+    f.faults.holdSave = new Promise(resolve => { complete = resolve; });
+    const { scroll } = measureManualResult(app, choose);
+    await activate(app, 'Save listing');
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    complete(); await settle();
+    expect(document.activeElement).not.toBe(app.action(choose));
+    expect(scroll).not.toHaveBeenCalled();
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
 
   it.each((['Today', 'goal'] as const).flatMap(from => ['Enter', 'NumpadEnter', 'pointer', 'without focus'].flatMap(input =>
     ['immediate', 'delayed', 'lost', 'retry'].map(response => ({ from, input, response })))))(
@@ -2010,8 +2142,9 @@ describe('manual listing decisions before the evidence', () => {
   it('keeps the open source and exact return action after a failed goal read and explicit retry', async () => {
     const f = fixture(); const app = f.mount(); await settle();
     await app.click('Open goal');
-    const group = () => app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
-    group().open = true;
+    const group = () => app.root.querySelector('.manual-shelf .saved-group')!;
+    const toggle = () => group().querySelector<HTMLButtonElement>(':scope > button')!;
+    toggle().click();
     await app.click('Add listing manually');
     await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
     await app.click('Link to selected goal');
@@ -2020,7 +2153,7 @@ describe('manual listing decisions before the evidence', () => {
     expect(document.activeElement).toBe(app.action('Try opening again'));
     await app.click('Try opening again');
     expect(read.mock.calls).toEqual([[recent.id], [recent.id]]);
-    expect(group().open).toBe(true);
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
     expect(group().textContent).toContain('1 linked');
     expect(document.activeElement).toBe(app.action('Add listing manually'));
     expect(f.calls('link_manual_listing')).toHaveLength(1);
