@@ -134,12 +134,18 @@ describe('foreground local letter model test', () => {
     stop.focus();
     const blur = vi.fn();
     stop.addEventListener('blur', blur);
+    expect(status.textContent).toBe('Loading Qwen3 4B…');
+    expect(document.activeElement).toBe(stop);
     const selection = document.getSelection()!;
     const range = document.createRange();
     range.selectNodeContents(status);
+    // Focusing the button can leave a collapsed range. Model a new selection
+    // of the message, including in engines that support only one range.
+    selection.removeAllRanges();
     selection.addRange(range);
     const text = selection.toString();
-    expect(text).toContain('Loading Qwen3');
+    expect(text).toBe(status.textContent);
+    expect(selection.isCollapsed).toBe(false);
     const removals: Node[] = [];
     const changed = new MutationObserver(records => {
       for (const record of records) removals.push(...record.removedNodes);
