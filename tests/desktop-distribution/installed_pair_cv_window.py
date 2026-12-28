@@ -414,6 +414,16 @@ def numbered_paragraph(item, content, index, text):
     marker_reason = 'pair-cv-words-word-marker'
     cv.require(all(not row['states'].intersection({'FOCUSABLE', 'FOCUSED'})
                    for row in [item, *content]), 'pair-cv-words-word-owner')
+    # WebKit can project the separate marker as one object before the
+    # words. Only the direct paragraph supplies the reading position.
+    if text and item['name'] == text and item['text'] == '\ufffc' + text and len(content) == 2:
+        marker, paragraph = content
+        if (marker['address'] == (*item['address'], 0) and marker['role'] == 'text'
+                and marker['name'] == '' and marker['text'] == f'{index}.'
+                and paragraph['address'] == (*item['address'], 1) and paragraph['role'] == 'paragraph'
+                and paragraph['name'] == '' and paragraph['text'] == text):
+            return paragraph
+
     markers = [row for row in content if row['role'] in ('list marker', 'list item marker')
                or any(re.fullmatch(r'[0-9]+\.', value) for value in cv.text_values(row))]
     if markers:
@@ -464,6 +474,8 @@ def ordered_list(tree, owner, expected, key):
     for index, (item, text) in enumerate(zip(items, expected), 1):
         content = cv.children(rows, item)
         if key == 'word':
+            if text and item['text'] == '\ufffc' + text:
+                cv.require(item['address'] == (*owner['address'], index - 1), prefix + 'order')
             paragraph = numbered_paragraph(item, content, index, text)
             start = rows.index(item) + 1
             cv.require(rows[start:start + len(content)] == content, prefix + 'order')

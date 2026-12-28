@@ -449,6 +449,57 @@ class PairWindow(unittest.TestCase):
                 self.assertIs(groups['word-4'][0], leaf)
                 self.assertEqual(len({groups[f'word-{i}'][0]['address'] for i in (1, 2, 3)}), 3)
 
+    def test_native_number_and_direct_paragraph_are_independent_at_every_position(self):
+        for layout in ('Plain', 'Graphical'):
+            tree = rows(layout)
+            paragraphs = []
+            for index in range(5):
+                item, marker, paragraph = tree[-15 + 3 * index:][:3]
+                item.update(name=paragraph['text'], text='\ufffc' + paragraph['text'])
+                marker.update(role='text', name='')
+                paragraph['name'] = ''
+                paragraphs.append(paragraph)
+            groups = pair.comparison(tree, SEED, SAVED, OPENER, layout, '2,345')
+            for index, paragraph in enumerate(paragraphs):
+                self.assertIs(groups[f'word-{index}'][0], paragraph)
+            self.assertEqual([row['text'] for row in paragraphs[1:4]], [base.ORIGINAL] * 3)
+            self.assertEqual(len({row['address'] for row in paragraphs}), 5)
+
+    def test_native_number_cannot_replace_or_reassign_repeated_words(self):
+        tree = rows('Plain')
+        # Position three is surrounded by identical text at positions two and four.
+        item, marker, paragraph = tree[-9:-6]
+        item.update(name=base.ORIGINAL, text='\ufffc' + base.ORIGINAL)
+        marker.update(role='text', name='')
+        paragraph['name'] = ''
+        self.assertIs(pair.comparison(tree, SEED, SAVED, OPENER, 'Plain', '2,345')['word-2'][0], paragraph)
+        for part, changes in (
+                (0, dict(name='')), (0, dict(name=base.REVISED)),
+                (0, dict(text='\ufffc\ufffc' + base.ORIGINAL)), (0, dict(text='\ufffc ' + base.ORIGINAL)),
+                (0, dict(text='\ufffc' + base.REVISED)), (0, dict(states={'VISIBLE', 'FOCUSED'})),
+                (1, dict(text='2.')), (1, dict(text='03.')), (1, dict(name='3.')),
+                (1, dict(role='static')), (1, dict(role='list marker')), (1, dict(states={'VISIBLE', 'EDITABLE'})),
+                (1, dict(address=(1, 17, 1, 2))), (1, dict(address=(1, 17, 2, 0, 0))),
+                (2, dict(name=base.ORIGINAL)), (2, dict(text='')), (2, dict(text=base.REVISED)),
+                (2, dict(role='text')), (2, dict(states=set())), (2, dict(states={'VISIBLE', 'FOCUSABLE'})),
+                (2, dict(address=(1, 17, 2, 2))), (2, dict(address=(1, 17, 2, 0, 1)))):
+            bad = deepcopy(tree)
+            bad[-9 + part].update(changes)
+            with self.subTest(part=part, changes=changes), self.assertRaises(CheckFailure):
+                pair.comparison(bad, SEED, SAVED, OPENER, 'Plain', '2,345')
+        wrapped = deepcopy(tree)
+        for row in wrapped[-9:-6]:
+            row['address'] = (*item['address'], 0, *row['address'][3:])
+        wrapped.insert(-9, node(item['address'], '', 'section'))
+        with self.assertRaises(CheckFailure):
+            pair.comparison(wrapped, SEED, SAVED, OPENER, 'Plain', '2,345')
+        for children in ([paragraph], [marker], [paragraph, marker], [marker, marker, paragraph],
+                         [marker, paragraph, paragraph],
+                         [marker, paragraph, node((*paragraph['address'], 0), base.ORIGINAL, 'text')],
+                         [marker, paragraph, node((*item['address'], 2), '', 'static')]):
+            with self.assertRaises(CheckFailure):
+                pair.comparison(tree[:-8] + children + tree[-6:], SEED, SAVED, OPENER, 'Plain', '2,345')
+
     def test_refuse_substituted_or_ambiguous_numbered_paragraphs(self):
         for fault in ('item alone', 'prefixed', 'item name', 'item text', 'orphan', 'double placeholder',
                       'placeholder name', 'displaced', 'wrong role', 'two paragraphs', 'nested paragraph',
