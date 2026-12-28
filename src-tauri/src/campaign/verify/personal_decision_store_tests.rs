@@ -281,6 +281,50 @@ fn personal_decision_prepublication_failure_leaves_no_name_and_late_loss_remains
 
 #[test]
 fn personal_decision_disputed_scope_and_late_passive_loss_do_not_disclose() {
+    use std::{env, process::Command};
+
+    const CHILD: &str = "KAREERO_ISOLATED_PERSONAL_RECEIPT_CASE";
+    const SELECTOR: &str = concat!(
+        "campaign::verify::public_openings::assessment::personal_store::tests::",
+        "personal_decision_disputed_scope_and_late_passive_loss_do_not_disclose",
+    );
+    const COMPLETE: &str = "PERSONAL_RECEIPT_DISPUTED_SCOPE_AND_LATE_LOSS_VERIFIED";
+
+    // A concurrent fork can retain an open file description until exec.
+    // Isolate only this handoff so every copy is accounted for in the test.
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                SELECTOR,
+                "--test-threads=1",
+                "--nocapture",
+                "--color=never",
+            ])
+            .env(CHILD, SELECTOR)
+            .output()
+            .unwrap();
+        let summary = String::from_utf8_lossy(&output.stdout);
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                && summary
+                    .lines()
+                    .filter(|line| *line == "running 1 test")
+                    .count()
+                    == 1
+                && summary.contains("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
+                && diagnostics.lines().filter(|line| *line == COMPLETE).count() == 1,
+            "The isolated receipt assertions did not complete: {diagnostics}"
+        );
+        return;
+    }
+    assert_eq!(env::var(CHILD).unwrap(), SELECTOR);
+    verify_disputed_receipt_and_late_loss();
+    eprintln!("{COMPLETE}");
+}
+
+fn verify_disputed_receipt_and_late_loss() {
     let (temp, root) = writing_root();
     let owner = scope();
     let operation = Uuid::from_u128(1);
@@ -294,7 +338,13 @@ fn personal_decision_disputed_scope_and_late_passive_loss_do_not_disclose() {
             same,
         )
         .unwrap();
+    let retained = writer.root.try_clone().unwrap();
     drop(writer);
+    assert!(matches!(
+        Store::new(&root, owner, false, current),
+        Err(Error::StoreUnavailable)
+    ));
+    drop(retained);
     let other = Uuid::from_u128(2);
     let oversized = temp.path().join(leaf_name(owner, other).unwrap());
     let file = File::create(&oversized).unwrap();
