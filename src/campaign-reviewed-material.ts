@@ -933,7 +933,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       const intro = doc.createElement('p');
       intro.className = 'intro';
       intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.';
-      const back: HTMLButtonElement = materialButton(doc, 'Back to packet', 'back', options.onBack,
+      const back: HTMLButtonElement = materialButton(doc, 'Back to packet', 'back', () => { retireInputCheck(); options.onBack(); },
         backHeld(), () => preparationHeader?.back === back && section.parentElement === host && !backHeld());
       const lifetime = new AbortController();
       preparationHeader = { section, back, lifetime };
@@ -1083,10 +1083,11 @@ export function createCampaignReviewedMaterial(options: Options) {
     const reviewDraft = button('Review draft text', 'review', () => void create(), !ready());
     form.append(reviewDraft);
     const readInputs = service.checkLetterInputs;
-    if (kind === 'letter' && readInputs && letterPublication && !loading && !pending && !awaitingReview &&
-        (context.pantaContextId ? !!expectedPublication && samePublication(letterPublication, expectedPublication)
-          : !!context.campaignId)) {
-      inputCheck = createLetterInputCheck(doc, {
+    function makeInputCheck() {
+      if (kind !== 'letter' || !readInputs || !letterPublication || loading || pending || awaitingReview ||
+          (context.pantaContextId ? !expectedPublication || !samePublication(letterPublication, expectedPublication)
+            : !context.campaignId)) return;
+      return createLetterInputCheck(doc, {
         publication: letterPublication,
         request,
         describeId: choicesId + '-model-inputs',
@@ -1095,8 +1096,9 @@ export function createCampaignReviewedMaterial(options: Options) {
           !letterEditor && host === root && root.contains(form) && sameLocalChoice(choice),
         read: (choice, publication) => bounded(readInputs(choice, publication), options.deadlineMs ?? 10_000),
       });
-      form.append(inputCheck.panel);
     }
+    inputCheck = makeInputCheck();
+    if (inputCheck) form.append(inputCheck.panel);
     let localSection: HTMLElement | undefined;
     function refreshLocalControls() {
       if (!localSection) return;
@@ -1155,11 +1157,18 @@ export function createCampaignReviewedMaterial(options: Options) {
       viewIntent++;
       const previousLanguage = language;
       language = lang.value.trim();
-      inputCheck?.refresh(composingLanguage || event instanceof InputEvent && event.isComposing);
       if (previousLanguage !== language) {
+        const previousPanel = inputCheck?.panel;
+        if (previousPanel) {
+          retireInputCheck();
+          inputCheck = makeInputCheck();
+          if (inputCheck) previousPanel.replaceWith(inputCheck.panel);
+          else previousPanel.remove();
+        }
         invalidateLocalChoice();
         refreshLocalControls();
       }
+      inputCheck?.refresh(composingLanguage || event instanceof InputEvent && event.isComposing);
       root.querySelector('[data-material-source-announcement]')?.remove();
       if (review) {
         retainedSaveDisplay?.abort();

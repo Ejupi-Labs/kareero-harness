@@ -91,7 +91,9 @@ it('retires old checks after input ABA and does not reclaim later focus', async 
   first.resolve({ status: 'checked', factCount: 1, selectedBytes: 909 }); await flush();
   expect(document.activeElement).toBe(target);
   expect(app.host.textContent).not.toContain('909');
+  expect(old.isConnected).toBe(false);
   old.click(); await flush(); expect(app.checks()).toHaveLength(1);
+  app.checkButton().click(); await flush(); expect(app.checks()).toHaveLength(2);
   expect(app.control('review')).toBeTruthy();
 });
 
@@ -120,7 +122,8 @@ it('never checks without a supported language and an explicitly selected fact', 
 it('does not repeat a held activation or let a stale source answer start a worker', async () => {
   const reply = pending(); const app = setup('Campaign', () => reply.promise); await flush();
   app.language('it'); app.choose(); const check = app.checkButton(); check.focus();
-  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }));
+  expect(check.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false);
   await flush(); expect(app.checks()).toHaveLength(0);
   check.click(); check.click(); await flush(); expect(app.checks()).toHaveLength(1);
   reply.resolve({ status: 'source_changed' }); await flush();
@@ -129,7 +132,45 @@ it('does not repeat a held activation or let a stale source answer start a worke
   expect(app.control('review')).toBeTruthy();
 });
 
- it('keeps the ordinary review action usable without running a source check', async () => {
+it.each(['Enter', 'NumpadEnter'])('does not repeat a settled input check until %s is released', async code => {
+  const app = setup('Campaign', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 }));
+  await flush();
+  app.language('it');
+  app.choose();
+  const check = app.checkButton();
+  check.focus();
+  async function press(shiftKey: boolean) {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', code, shiftKey, repeat: false, bubbles: true, cancelable: true });
+    if (check.dispatchEvent(event)) check.click();
+    await flush();
+    return event.defaultPrevented;
+  }
+  expect(await press(false)).toBe(false);
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true, bubbles: true }));
+  expect(await press(true)).toBe(true);
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: code === 'Enter' ? 'NumpadEnter' : 'Enter', bubbles: true }));
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', code: 'ShiftLeft', bubbles: true }));
+  expect(await press(false)).toBe(true);
+  expect(app.checks()).toHaveLength(1);
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code, bubbles: true }));
+  expect(await press(false)).toBe(false);
+  check.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code, bubbles: true }));
+  expect(app.checks()).toHaveLength(2);
+  expect(document.activeElement).toBe(check);
+});
+
+it('does not enable the source check for a different adoption of the same Panta job', async () => {
+  const app = setup('Panta', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 }),
+    { ...publication, verificationId: id(90) });
+  await flush();
+  app.language('it');
+  app.choose();
+  expect(app.checkButton()).toBeFalsy();
+  expect(app.checks()).toHaveLength(0);
+  expect(app.control('review')).toBeTruthy();
+});
+
+it('keeps the ordinary review action usable without running a source check', async () => {
   const app = setup('Campaign', async () => ({ status: 'checked', factCount: 1, selectedBytes: 27 })); await flush();
   app.language('it'); app.choose(); app.control('review').click(); await flush();
   expect(app.checks()).toHaveLength(0);
