@@ -181,6 +181,8 @@ export function attachSavedCvPair(
       : 'The saved wording matches in both files.');
     const identities = text('ul');
     identities.className = 'saved-cv-pair-files';
+    // Keep the list available to WebKit readers when its markers are hidden.
+    identities.setAttribute('role', 'list');
     for (const [label, document] of [['Plain', pair.plain.document], ['Graphical', file.document]] as const) {
       identities.append(text('li', label + ' · ' + document.filename + ' · File version ' + document.fileVersionId));
     }
