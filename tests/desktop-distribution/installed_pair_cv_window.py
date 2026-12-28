@@ -5,7 +5,7 @@ import re
 import installed_panta_cv_history as history
 import installed_panta_cv_window as panta
 import installed_sourced_cv_window as cv
-from installed_desktop_window import DISCLOSURES
+from installed_desktop_window import DISCLOSURES, SELECTS
 
 
 LAYOUT = 'Compare CV layouts'
@@ -14,6 +14,9 @@ GENERATED = 'Generated file details · DOCX'
 PROOF = 'Review and file details'
 REVIEW = 'Review graphical CV'
 SAVE = 'Save this document'
+PENDING = {REVIEW: 'Reviewing the exact two-column CV…', SAVE: 'Saving the reviewed file locally…'}
+REVIEWED = 'Revision 3 reviewed. Save this document to create its own local file.'
+SAVED = 'Two-column CV saved locally. Find this version in Document review history.'
 COMPARE = 'Compare saved CV files'
 TOGGLES = (*cv.BUTTONS, 'toggle button')
 SIZE = re.compile(r'([1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,7}) bytes · Editable Word document\.')
@@ -25,11 +28,16 @@ def words(seed):
     return [cv.publication(seed, 'chosen')['title'], cv.ORIGINAL, cv.ORIGINAL, cv.ORIGINAL, cv.REVISED]
 
 
-def projection(tree, node, text, reason):
+def projection(tree, node, text, reason, *, painted=False):
     # WebKit may repeat one paragraph down a single chain of text nodes.
     # Siblings are separate occurrences, even if they have the same words.
     cv.require(not any('EDITABLE' in parent['states'] and cv.descendant(parent, node) for parent in tree), reason)
     last = None
+    drawn = None
+    if painted:
+        for parent in tree:
+            if cv.descendant(parent, node) and parent['role'] in cv.VALUES:
+                cv.require('VISIBLE' in parent['states'] and not cv.text_values(parent), reason)
     for row in [node, *cv.children(tree, node)]:
         cv.require('EDITABLE' not in row['states'], reason)
         if row is not node and not cv.text_values(row):
@@ -37,7 +45,10 @@ def projection(tree, node, text, reason):
         cv.require('VISIBLE' in row['states'] and (row['role'] in cv.VALUES or row['role'] == node['role'])
                    and cv.text_values(row) == {text} and (last is None or cv.descendant(last, row)), reason)
         last = row
-    return node
+        if painted and row['rect'] and min(row['rect'][2:]) > 0:
+            drawn = row
+    cv.require(not painted or drawn is not None, reason)
+    return drawn if painted else node
 
 
 def value(tree, text, reason, roles=cv.VALUES):
@@ -65,54 +76,135 @@ def press(window, label, reason, *, roles=cv.BUTTONS, reverse=False, verify=None
     return node['address']
 
 
-def disclosure(tree, label):
-    reason = 'pair-cv-details'
+def disclosure(tree, label, reason='pair-cv-details'):
     cv.require(label in (GENERATED, PROOF, 'Reading order'), reason)
     return [cv.unique([row for row in tree if row['role'] in (*DISCLOSURES, 'unknown')
                        and cv.AVAILABLE <= row['states'] and {'FOCUSABLE', 'FOCUSED'} & row['states']
                        and (row['name'] or row['text'].removeprefix('\ufffc')) == label], reason)]
 
 
-def expand(window, label):
+def expand(window, label, verify=None):
     reason = 'pair-cv-details'
     select = lambda tree: disclosure(tree, label)
     cv.focus_choice(window, select, reason)
-    row = cv.focused(window.snapshot(), select, reason)
+    tree = window.snapshot()
+    row = cv.focused(tree, select, reason)
     cv.require('EXPANDED' not in row['states'] and cv.in_view(row, window.client()), reason)
+    if verify:
+        verify(tree)
     window.key('Return', reason)
 
 
-def appearance(tree, graphical):
-    reason = 'pair-cv-layout'
+def appearance(tree, graphical, reason='pair-cv-layout', *, locked=False):
     for label, chosen in (('Plain', not graphical), ('Graphical', graphical)):
         row = cv.unique(cv.named_controls(tree, label, ('radio button',), enabled=False), reason)
-        cv.require(cv.AVAILABLE <= row['states'] and ('CHECKED' in row['states']) == chosen, reason)
+        enabled = row['states'] & {'ENABLED', 'SENSITIVE'}
+        cv.require((not enabled if locked else cv.AVAILABLE <= row['states'])
+                   and ('CHECKED' in row['states']) == chosen, reason)
     if graphical:
         value(tree, 'Let sections flow in their saved order.', reason)
 
 
-def preview(tree, seed, plain):
-    reason = 'pair-cv-preview'
-    appearance(tree, True)
-    title = value(tree, 'Graphical · Estimated layout', reason, {'heading'})
-    note = value(tree, 'Estimated columns. Word can wrap text and move it between pages differently.', reason)
-    groups = {'title': [title], 'estimate': [note], 'choice': [value(tree, CHOICE, reason)],
-              'photo': [value(tree, 'Photo off', reason)],
-              'source': [value(tree, f'Existing Plain file: {history.FILENAME} · Version {plain}', reason)],
-              'ready': [value(tree, 'Layout ready for revision 3. The actual pages have not been inspected.', reason)]}
-    # The four equal-height fact paragraphs split two per estimated column.
+def preview(tree, seed, plain, phase='changed', *, locked=False):
+    prefix = f'pair-cv-preview-{phase}-'
+    appearance(tree, True, prefix + 'appearance', locked=locked)
+    if not locked:
+        cv.require(not any(cv.readonly(tree, text) for text in PENDING.values()), prefix + 'ready')
+    for label, expected in (('Column widths', 'Equal'), ('Section placement', 'Automatic flow')):
+        reason = prefix + 'selector'
+        control = cv.unique(cv.named_controls(tree, label, SELECTS, enabled=False), reason)
+        # WebKit need not advertise a selection. Always require the effective
+        # summary below, and never let it override a contradictory selection.
+        # Native radios are disabled. The selects only receive aria-disabled.
+        cv.require((cv.AVAILABLE <= control['states'] or (locked and not control['states'] & {'ENABLED', 'SENSITIVE'}))
+                   and control.get('selected') in (set(), {expected}), reason)
+
+    groups = {}
+
+    def evidence(key, text, roles=cv.VALUES):
+        reason = prefix + key
+        row = cv.exact_value(tree, text, reason, roles)
+        groups[key] = [projection(tree, row, text, reason, painted=True)]
+        return row
+
+    title = evidence('heading', 'Graphical · Estimated layout', {'heading'})
+    note = evidence('note', 'Estimated columns. Word can wrap text and move it between pages differently.')
+    cv.require(tree.index(title) < tree.index(note), prefix + 'note')
+    evidence('choice', CHOICE)
+    evidence('photo', 'Photo off')
+    evidence('plain', f'Existing Plain file: {history.FILENAME} · Version {plain}')
+    evidence('ready', 'Layout ready for revision 3. The actual pages have not been inspected.')
+    order, = disclosure(tree, 'Reading order', prefix + 'order')
+    details, = disclosure(tree, GENERATED, prefix + 'generated')
+    cv.require(tree.index(note) < tree.index(order), prefix + 'order')
+    cv.require(tree.index(order) < tree.index(details), prefix + 'generated')
+
     opening, *body = words(seed)
-    expected = [opening, 'Left column', *body[:2], 'Right column', *body[2:]]
-    order, = disclosure(tree, 'Reading order')
-    cv.require(tree.index(order) < tree.index(disclosure(tree, GENERATED)[0]), reason)
+    markers = ('Left column', 'Right column')
+    expected = [opening, markers[0], *body[:2], markers[1], *body[2:]]
     rows = tree[tree.index(note) + 1:tree.index(order)]
     matches = [row for row in rows if row['role'] in cv.VALUES and cv.text_values(row)
                and not cv.descendant(note, row) and 'VISIBLE' in row['states']]
     lines = [row for row in matches if not any(cv.descendant(parent, row) for parent in matches)]
-    cv.require(tree.index(title) < tree.index(note) and len(lines) == len(expected), reason)
+    positions = [i for i, row in enumerate(lines) if cv.text_values(row).intersection(markers)]
+    cv.require(len(positions) == 2, prefix + 'markers')
+    cv.require(len(lines) == len(expected), prefix + 'count')
+    cv.require(positions == [1, 4], prefix + 'markers')
     for i, (row, text) in enumerate(zip(lines, expected)):
-        groups[f'line-{i}'] = [projection(tree, row, text, reason)]
+        reason = prefix + ('markers' if i in positions else 'words')
+        groups[f'line-{i}'] = [projection(tree, row, text, reason, painted=True)]
     return groups
+
+
+def wait_groups(window, details, reason, *, settled=False, pending=None):
+    # Only the existing initial wait may observe an incomplete preview.
+    # After it settles a changed preview must stop even during a file wait.
+    last = 'pair-cv-preview-wait-empty' if reason == 'pair-cv-preview' else reason
+
+    def ready(tree):
+        nonlocal last
+        if pending and pending(tree):
+            return False
+        try:
+            details(tree)
+            return True
+        except cv.CheckFailure as failed:
+            if settled or (str(failed) != reason and not str(failed).startswith('pair-cv-preview-wait-')):
+                raise
+            last = str(failed)
+            return False
+
+    try:
+        return window.wait(ready, reason)
+    except cv.CheckFailure as failed:
+        if str(failed) == reason:
+            raise cv.CheckFailure(last) from None
+        raise
+
+
+def read_groups(window, details, reason, initial=None, *, settled=False, pending=None):
+    tree = wait_groups(window, initial or details, reason, settled=settled, pending=pending)
+    required = tuple(details(tree))
+    cv.require(required, reason)
+    seen = set()
+
+    def collect(rows, viewport):
+        groups = details(rows)
+        cv.require(tuple(groups) == required, reason)
+        seen.update(key for key, nodes in groups.items() if nodes and all(cv.in_view(node, viewport) for node in nodes))
+
+    def incomplete():
+        for key in required:
+            if key in seen:
+                continue
+            if key.startswith('line-'):
+                key = 'markers' if key in ('line-1', 'line-4') else 'words'
+            if key in ('heading', 'note', 'choice', 'photo', 'plain', 'ready', 'markers', 'words'):
+                return 'pair-cv-preview-view-' + key
+        return reason
+
+    window.scan(collect, lambda: len(seen) == len(required), reason, incomplete_reason=incomplete)
+    cv.require(len(seen) == len(required), incomplete())
 
 
 def generated(tree):
@@ -131,6 +223,20 @@ def generated(tree):
     return (length, digest), {'size': [size], 'marker': [marker], 'digest': [code]}
 
 
+def file_pending(tree, action, seed, plain, identity):
+    # This observation can only keep the original wait open. It cannot mark
+    # completion, supply viewport evidence or authorize another gesture.
+    notices = [text for text in PENDING.values() if cv.readonly(tree, text)]
+    if not notices:
+        return False
+    reason = 'pair-cv-review-pending' if action == REVIEW else 'pair-cv-save-pending'
+    cv.require(notices == [PENDING[action]] and not cv.readonly(tree, REVIEWED) and not cv.readonly(tree, SAVED), reason)
+    value(tree, notices[0], reason)
+    preview(tree, seed, plain, locked=True)
+    cv.require(generated(tree)[0] == identity, reason)
+    return True
+
+
 def save_graphical(window, seed, plain, mark):
     reason = 'pair-cv-layout'
     press(window, LAYOUT, reason, seed=seed)
@@ -143,50 +249,61 @@ def save_graphical(window, seed, plain, mark):
     appearance(window.snapshot(), True)
     mark('agent-layout-opened')
     press(window, 'Preview layout', reason, verify=lambda tree: appearance(tree, True), seed=seed)
-    cv.read_groups(window, lambda tree: preview(tree, seed, plain), 'pair-cv-preview')
-    expand(window, GENERATED)
-    tree = cv.wait_details(window, generated, 'pair-cv-details')
+
+    def settled(rows):
+        return preview(rows, seed, plain)
+
+    read_groups(window, settled, 'pair-cv-preview', lambda rows: preview(rows, seed, plain, 'wait'))
+    expand(window, GENERATED, verify=settled)
+
+    def opened(rows):
+        settled(rows)
+        return generated(rows)
+
+    tree = wait_groups(window, opened, 'pair-cv-details')
     identity, _ = generated(tree)
     length, digest = identity
 
     def checked(rows):
+        groups = settled(rows)
         observed, details = generated(rows)
         cv.require(observed == identity, 'pair-cv-details')
-        return {**details, **preview(rows, seed, plain)}
+        return {**details, **groups}
 
-    cv.read_groups(window, checked, 'pair-cv-details')
+    read_groups(window, checked, 'pair-cv-details', settled=True)
     mark('agent-graphical-previewed')
     reason = 'pair-cv-layout-review'
     press(window, REVIEW, reason, reverse=True, verify=checked, seed=seed)
 
     def reviewed(rows):
         groups = checked(rows)
-        groups['status'] = [value(rows, 'Revision 3 reviewed. Save this document to create its own local file.', reason)]
+        groups['status'] = [value(rows, REVIEWED, reason)]
         groups['save'] = [cv.unique(cv.named_controls(rows, SAVE, cv.BUTTONS), reason)]
         return groups
 
-    cv.read_groups(window, reviewed, reason)
+    read_groups(window, reviewed, reason, pending=lambda rows: file_pending(rows, REVIEW, seed, plain, identity))
     mark('agent-graphical-reviewed')
     press(window, SAVE, 'pair-cv-save', verify=reviewed, seed=seed)
 
     def saved(rows):
         reason = 'pair-cv-save'
         groups = checked(rows)
-        groups['status'] = [value(rows, 'Two-column CV saved locally. Find this version in Document review history.', reason)]
+        groups['status'] = [value(rows, SAVED, reason)]
         groups['name'] = [value(rows, f'{history.FILENAME} · {length:,} bytes', reason)]
         row, label = matching(rows, VERSION, reason)
         version = label.removeprefix('Saved file version ')
         cv.require(version not in (plain, seed['letter']['file']['fileVersionId']), reason)
         return version, {**groups, 'version': [row]}
 
-    version, _ = saved(cv.wait_details(window, saved, 'pair-cv-save'))
+    version, _ = saved(wait_groups(window, saved, 'pair-cv-save',
+                                  pending=lambda rows: file_pending(rows, SAVE, seed, plain, identity)))
 
     def confirmed(rows):
         observed, groups = saved(rows)
         cv.require(observed == version, 'pair-cv-save')
         return groups
 
-    cv.read_groups(window, confirmed, 'pair-cv-save')
+    read_groups(window, confirmed, 'pair-cv-save', settled=True)
     mark('agent-graphical-saved')
     press(window, 'Back to CV', 'pair-cv-return', reverse=True, verify=confirmed)
     cv.arrived_named(window, LAYOUT, cv.BUTTONS, 'pair-cv-return')

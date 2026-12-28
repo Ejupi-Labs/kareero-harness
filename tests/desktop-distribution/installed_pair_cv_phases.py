@@ -9,5 +9,13 @@ REOPEN_STEPS = (*panta.REOPEN_STEPS[:2], 'history-graphical-selected', 'history-
                 'history-graphical-read', 'history-comparison-closed', *panta.REOPEN_STEPS[-3:])
 FAILURES = panta.FAILURES | {
     'pair-cv-layout', 'pair-cv-preview', 'pair-cv-details', 'pair-cv-layout-review', 'pair-cv-save',
-    'pair-cv-history', 'pair-cv-identity', 'pair-cv-words', 'pair-cv-return',
+    'pair-cv-history', 'pair-cv-identity', 'pair-cv-words', 'pair-cv-return', 'pair-cv-preview-wait-empty',
+    'pair-cv-review-pending', 'pair-cv-save-pending',
 }
+FAILURES |= {f'pair-cv-preview-{phase}-{group}' for phase in ('wait', 'changed') for group in (
+    'appearance', 'selector', 'heading', 'note', 'choice', 'photo', 'plain', 'ready',
+    'order', 'generated', 'markers', 'count', 'words',
+)}
+FAILURES |= {'pair-cv-preview-view-' + group for group in (
+    'heading', 'note', 'choice', 'photo', 'plain', 'ready', 'markers', 'words',
+)}

@@ -7,10 +7,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_installed_panta_cv_window as base
+from installed_pair_cv_phases import FAILURES
 from test_installed_sourced_cv_window import CheckFailure, cv, node
 
 with patch.dict(sys.modules, {
-        'installed_desktop_window': SimpleNamespace(DISCLOSURES=(*cv.BUTTONS, 'toggle button')),
+        'installed_desktop_window': SimpleNamespace(DISCLOSURES=(*cv.BUTTONS, 'toggle button'),
+                                                    SELECTS=('combo box', 'list box')),
         'installed_sourced_cv_window': cv, 'installed_panta_cv_history': base.history,
         'installed_panta_cv_window': base.driver}):
     pair = base.load('installed_pair_cv_window')
@@ -66,6 +68,8 @@ def estimate():
                                16: 'push button', 17: 'push button'}.get(i, 'paragraph'))
             for i, label in enumerate(labels)]
     tree[1]['states'].add('CHECKED')
+    for label, selection in (('Column widths', 'Equal'), ('Section placement', 'Automatic flow')):
+        tree.append(dict(node((len(tree),), label, 'combo box', text=''), selected={selection}))
     return tree
 
 
@@ -92,18 +96,197 @@ class PairWindow(unittest.TestCase):
         child = node((15, 0), base.REVISED, 'text')
         nested = node((15, 0, 0), base.REVISED, 'static')
         valid = tree[:16] + [child, nested] + tree[16:]
-        self.assertEqual(pair.preview(valid, SEED, base.VERSION)['line-6'], [tree[15]])
+        self.assertEqual(pair.preview(valid, SEED, base.VERSION)['line-6'], [nested])
+        nested['rect'] = None
+        self.assertEqual(pair.preview(valid, SEED, base.VERSION)['line-6'], [child])
         for children in ([node((15, 0), base.ORIGINAL, 'text')],
                          [child, node((15, 1), base.REVISED, 'static')],
                          [node((15, 0), base.REVISED, 'text', editable=True)]):
             bad = tree[:16] + children + tree[16:]
             for action in (pair.REVIEW, pair.SAVE):
                 window = Mock()
-                window.snapshot.return_value = bad + [node((21,), action, 'push button', focused=True)]
+                window.snapshot.return_value = bad + [node((23,), action, 'push button', focused=True)]
                 with patch.object(cv, 'focus_choice'), self.assertRaises(CheckFailure):
                     pair.press(window, action, 'pair-cv-preview',
                                verify=lambda rows: pair.preview(rows, SEED, base.VERSION))
                 window.key.assert_not_called()
+
+    def test_preview_stops_are_closed_and_preserve_the_same_ordered_evidence(self):
+        for index, key in ((1, 'appearance'), (21, 'selector'), (7, 'heading'), (8, 'note'), (4, 'choice'),
+                           (3, 'photo'), (5, 'plain'), (6, 'ready'), (16, 'order'), (17, 'generated'),
+                           (10, 'markers'), (14, 'count'), (15, 'words')):
+            tree = estimate()
+            if key == 'words':
+                tree[index]['name'] = tree[index]['text'] = base.ORIGINAL
+            else:
+                tree.pop(index)
+            for phase in ('wait', 'changed'):
+                expected = f'pair-cv-preview-{phase}-{key}'
+                with self.subTest(expected=expected), self.assertRaises(CheckFailure) as failure:
+                    pair.preview(tree, SEED, base.VERSION, phase)
+                self.assertEqual(str(failure.exception), expected)
+                self.assertIn(expected, FAILURES)
+
+    def test_effective_choice_does_not_override_a_conflicting_select(self):
+        tree = estimate()
+        tree[21]['selected'] = tree[22]['selected'] = set()
+        pair.preview(tree, SEED, base.VERSION)
+        for index, selection in ((21, {'Equal', 'Wider left'}), (22, {'Start section 2'}), (21, None)):
+            broken = deepcopy(tree)
+            broken[index]['selected'] = selection
+            with self.assertRaisesRegex(CheckFailure, '^pair-cv-preview-changed-selector$'):
+                pair.preview(broken, SEED, base.VERSION)
+        for broken in (tree + [tree[22]], tree[:4] + tree[5:], tree[:3] + tree[4:]):
+            with self.assertRaises(CheckFailure):
+                pair.preview(broken, SEED, base.VERSION)
+
+    def test_markers_and_ancestor_conflicts_are_not_paragraphs(self):
+        for fault in ('duplicate', 'moved', 'conflicting', 'hidden', 'parent'):
+            tree = estimate()
+            if fault == 'duplicate':
+                tree.insert(11, node((10, 1), 'Left column', 'static'))
+                tree.insert(12, node((10, 2), 'Left column', 'static'))
+            elif fault == 'moved':
+                tree[12], tree[13] = tree[13], tree[12]
+            elif fault == 'conflicting':
+                tree[10]['text'] = 'Right column'
+            elif fault == 'hidden':
+                tree[10]['states'].discard('VISIBLE')
+            else:
+                tree[15]['address'] = (15, 0)
+                tree.insert(15, node((15,), 'Other words', showing=False))
+            with self.subTest(fault=fault), self.assertRaises(CheckFailure):
+                pair.preview(tree, SEED, base.VERSION)
+
+    def test_only_the_initial_wait_can_settle_and_every_group_must_be_seen(self):
+        ready = estimate()
+        pending = ready[:6] + ready[7:]
+        for fault, expected in (('delayed', None), ('pending', 'wait-ready'), ('changed', 'changed-ready'),
+                                ('partial', 'view-words'), ('blank', 'changed-markers')):
+            window = Mock()
+
+            def wait(predicate, reason):
+                for tree in ([pending] if fault == 'pending' else [pending, ready]):
+                    if predicate(tree):
+                        return tree
+                raise CheckFailure(reason)
+
+            def scan(collect, done, reason, incomplete_reason):
+                rows = deepcopy(ready)
+                if fault == 'partial':
+                    rows[15]['states'].discard('SHOWING')
+                if fault == 'blank':
+                    rows[13]['rect'] = (0, 0, 0, 0)
+                collect(pending if fault == 'changed' else rows, None)
+                if not done():
+                    raise CheckFailure(incomplete_reason())
+
+            window.wait.side_effect = wait
+            window.scan.side_effect = scan
+
+            def observe():
+                pair.read_groups(window, lambda tree: pair.preview(tree, SEED, base.VERSION), 'pair-cv-preview',
+                                 lambda tree: pair.preview(tree, SEED, base.VERSION, 'wait'))
+
+            if expected:
+                with self.subTest(expected=expected), self.assertRaises(CheckFailure) as failure:
+                    observe()
+                self.assertEqual(str(failure.exception), 'pair-cv-preview-' + expected)
+                self.assertIn(str(failure.exception), FAILURES)
+            else:
+                observe()
+            window.wait.assert_called_once()
+            self.assertEqual(window.scan.call_count, int(fault != 'pending'))
+            window.key.assert_not_called()
+
+    def test_changed_preview_revokes_the_pending_detail_action(self):
+        tree = estimate()
+        tree[17]['states'].add('FOCUSED')
+        tree[3]['text'] = 'Photo unavailable'
+        window = Mock()
+        window.snapshot.return_value = tree
+        with patch.object(cv, 'focus_choice'), self.assertRaisesRegex(CheckFailure, '^pair-cv-preview-changed-photo$'):
+            pair.expand(window, pair.GENERATED, verify=lambda rows: pair.preview(rows, SEED, base.VERSION))
+        window.key.assert_not_called()
+        window.snapshot.assert_called_once()
+
+    def test_file_wait_and_return_cannot_recover_a_changed_preview(self):
+        broken = estimate()
+        broken[5]['text'] = 'Different Plain file'
+        window = Mock()
+        window.wait.side_effect = lambda ready, reason: ready(broken)
+        verify = lambda rows: pair.preview(rows, SEED, base.VERSION)
+        with self.assertRaisesRegex(CheckFailure, '^pair-cv-preview-changed-plain$'):
+            pair.wait_groups(window, verify, 'pair-cv-save')
+        window.snapshot.return_value = broken + [node((23,), 'Back to CV', 'push button', focused=True)]
+        with patch.object(cv, 'focus_choice'), self.assertRaisesRegex(CheckFailure, '^pair-cv-preview-changed-plain$'):
+            pair.press(window, 'Back to CV', 'pair-cv-return', reverse=True, verify=verify)
+        window.key.assert_not_called()
+        window.scan.assert_not_called()
+
+    def test_only_exact_locked_review_and_save_can_keep_their_own_wait_open(self):
+        for action, notice, final in (
+                (pair.REVIEW, 'Reviewing the exact two-column CV…', pair.REVIEWED),
+                (pair.SAVE, 'Saving the reviewed file locally…', pair.SAVED)):
+            identity = (2345, SAVED.graphical_digest)
+            stage = 'pair-cv-layout-review' if action == pair.REVIEW else 'pair-cv-save'
+            busy = estimate() + [node((23,), notice, 'status bar')]
+            done = estimate() + [node((23,), final, 'status bar')]
+            for index in (0, 1, 21, 22):
+                busy[index]['states'].difference_update({'ENABLED', 'SENSITIVE'})
+
+            def pending(tree):
+                return pair.file_pending(tree, action, SEED, base.VERSION, identity)
+
+            def complete(tree):
+                pair.preview(tree, SEED, base.VERSION)
+                pair.value(tree, final, stage)
+                self.assertEqual(pair.generated(tree)[0], identity)
+
+            def wait(predicate, reason):
+                self.assertFalse(predicate(first))
+                self.assertTrue(predicate(done))
+                return done
+
+            window = Mock()
+            window.wait.side_effect = wait
+            first = busy
+            self.assertIs(pair.wait_groups(window, complete, stage, pending=pending), done)
+            window.wait.assert_called_once()
+            for fault in ('word', 'choice', 'photo', 'selection', 'one-lock', 'unlock', 'digest', 'size',
+                          'wrong-action', 'mixed', 'duplicate', 'missing', 'locked-completion'):
+                first = deepcopy(busy)
+                if fault in ('word', 'choice', 'photo', 'digest', 'size'):
+                    index = {'word': 15, 'choice': 4, 'photo': 3, 'digest': 20, 'size': 18}[fault]
+                    text = {'digest': 'a' * 64, 'size': '2,346 bytes · Editable Word document.'}.get(fault, 'Different')
+                    first[index]['name'] = first[index]['text'] = text
+                elif fault == 'selection':
+                    first[21]['selected'] = {'Wider right'}
+                elif fault in ('one-lock', 'unlock'):
+                    first[0]['states'].update(cv.AVAILABLE)
+                    if fault == 'unlock':
+                        first[1]['states'].update(cv.AVAILABLE)
+                elif fault == 'wrong-action':
+                    first[-1] = node((23,), pair.PENDING[pair.SAVE if action == pair.REVIEW else pair.REVIEW], 'status bar')
+                elif fault in ('mixed', 'duplicate'):
+                    first.append(node((24,), final if fault == 'mixed' else notice, 'status bar'))
+                elif fault == 'missing':
+                    first.pop()
+                else:
+                    first[-1] = done[-1]
+                with self.subTest(action=action, fault=fault), self.assertRaises(CheckFailure) as failure:
+                    pair.wait_groups(window, complete, stage, pending=pending)
+                self.assertIn(str(failure.exception), FAILURES)
+
+            def expired(predicate, reason):
+                self.assertFalse(predicate(busy))
+                raise CheckFailure(reason)
+
+            window.wait.side_effect = expired
+            with self.assertRaisesRegex(CheckFailure, '^' + stage + '$'):
+                pair.wait_groups(window, complete, stage, pending=pending)
+            window.key.assert_not_called()
+            window.scan.assert_not_called()
 
     def test_file_details_do_not_discard_conflicting_text(self):
         tree = estimate()
