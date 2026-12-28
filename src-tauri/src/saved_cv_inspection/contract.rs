@@ -10,18 +10,24 @@ mod inspection_lock;
 pub(crate) use inspection_lock::InspectionFileLock;
 
 // The custody supplier and the reader-state tests share these admission identities.
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 #[path = "contract/operations.rs"]
 mod operations;
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 pub use operations::*;
 
 // Library reader-state tests use the Unix profile ordering gate. The standalone
 // test target also loads these portable contracts on Windows.
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 #[path = "contract/reading.rs"]
 mod reading;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 pub use reading::*;
 
 pub type Id = String;

@@ -307,6 +307,13 @@ impl PageSet {
     }
 }
 
+pub(crate) fn coverage_commitment(binding: &SavedBinding, pages: &PageSet) -> Hash {
+    fn evidence_digest(value: &impl Serialize) -> Hash {
+        sha256(&serde_json::to_vec(value).expect("closed inspection evidence serializes"))
+    }
+    evidence_digest(&(evidence_digest(binding), pages))
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResumePosition {
@@ -314,6 +321,7 @@ pub struct ResumePosition {
     pub page: PageKey,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PositionOrder {
@@ -325,6 +333,7 @@ pub struct PositionOrder {
     pub visit_id: Option<Id>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PositionVisit {
@@ -333,6 +342,7 @@ pub struct PositionVisit {
     pub predecessor_id: Option<Id>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "outcome",
@@ -356,6 +366,7 @@ pub enum PositionReservation {
     },
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "outcome",
@@ -614,6 +625,7 @@ pub enum AdmissionReadback {
     },
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "outcome",

@@ -223,8 +223,11 @@ export function attachSectionDrag(list: HTMLOListElement, options: Options) {
     grip.addEventListener('pointerdown', event => begin(grip, index, event), { signal: lifetime.signal });
     row.classList.add('campaign-cv-grippable'); row.append(grip);
   });
-  return () => {
-    lifetime.abort();
+  function cancel() {
     if (active) finish(active, null, 'retire');
+  }
+  return {
+    cancel,
+    dispose() { lifetime.abort(); cancel(); },
   };
 }

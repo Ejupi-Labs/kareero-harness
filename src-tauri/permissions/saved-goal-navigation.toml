@@ -2,3 +2,8 @@
 identifier = "allow-person-goal-navigation"
 description = "Open or leave a local saved goal, use its person-operated Agent and enter or return from a supported applicant-scoped feature."
 commands.allow = ["open_saved_goal_entry", "enter_person_agent", "suspend_person_agent_view", "leave_saved_goal_entry", "enter_verified_openings", "return_from_verified_openings", "enter_prior_application_history", "read_prior_application_posting", "read_prior_application_history", "read_previous_application_report_saves", "offer_prior_application_report", "return_from_prior_application_history", "enter_followed_companies", "return_from_followed_companies"]
+
+[[permission]]
+identifier = "allow-move-saved-materials-entry"
+description = "Transfer a current original goal to its material History, discovery or document review."
+commands.allow = ["move_saved_materials_entry"]

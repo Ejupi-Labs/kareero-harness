@@ -1,0 +1,30 @@
+# Compare a packet’s Word CV with its latest saved draft
+
+## The decision before using this packet
+
+A person prepared a CV and letter, saved the packet and later changed the CV draft. Before deciding whether to use the old packet, they want to see exactly what changed. This extends [reading the original member](packet-document-identity.md#verify-the-original-cv-read). Direct and Agent use the same packet reader, with the same control over delivery as before.
+
+### Two distinct questions
+
+Open **Read saved CV** on the exact member. Keep its file version and confirmed original available. Explain the existing **Compare saved text** as checking the Word text against the original review. Beside it, offer a deliberate **Compare with current draft** when the current host can read the original review and its draft. Entering the page, opening a packet, confirming a file and using the first comparison never start the second.
+
+On a confirmed result, name the saved Word file and the revision checked. Use the same change descriptions as the saved-file History reader. Show moved, added, omitted and revised sections with saved and current wording in reading order. Say when the wording and order are the same. Preserve the Word reader's distinction for equivalent text. If a repeated source precludes pairing, present both complete versions in order. Only saved words and their order are checked. Do not imply that unsaved edits were included, a page layout was inspected, the application was approved or any file was replaced.
+
+### Prove the same file and draft
+
+1. Freeze the original packet version and review, ordered members, chosen member index, goal, Campaign and posting, assessment, eligibility and original publication, generated CV operation and full saved-file receipt. Use only a confirmed packet reader result. Require the exact scope, digest, document version and identity throughout. Reacquire the original from the packet owner on this action. Never match a title, filename, digest alone or the most recent generic save.
+2. Use the existing passive `read_campaign_cv_draft` with that material context and the exact original generated review operation. The native review lookup must establish that operation as a verified revision of this draft. Pin the returned draft ID for the subsequent read. Never fall back to a context-only query. A generic generated CV can have no working draft. It may later be taken over and become the verified original revision. The comparison cannot initiate takeover or create anything.
+3. Validate full draft responses, including source, context, publication, operation, retained revisions, current head, paragraph provenance and any required membership evidence. Bracket a fresh packet Word text comparison with two independently validated reads of the same draft. Check that the selected packet and original are still exact before publishing a result. Require the same binding, root, revision and complete compared content. A competing change, unavailable reader, missing draft, stale or crossed evidence, malformed reply, unsupported document or mismatch cannot produce an unchanged or changed result.
+4. Use only a matching Word result for the frozen reference and review. Compare the actual decoded paragraphs, the approved earlier review and the verified current text with the shared saved-section comparison. Preserve the authority of each existing native owner. Reuse passive commands and the existing permission boundary. No new native capability, write, migration, file repair, editor takeover, delivery request, model call or network access.
+
+### Reading, interruption and return
+
+Use the packet's existing interaction ownership, cancellation and repeated-press protections. Permit one comparison at a time. Announce progress and a single result within a bounded wait. A late reply after navigation, another packet choice, Back, a superseding request or loss of the active reader cannot replace content, redirect focus, trigger an extra read or interrupt a selection. Retire on the same focus, scroll, selection or pointer changes as the saved text reader. Keep the active result and identity together, let the person select and copy text, and keep the keyboard outline visible. Long references and columns must fit at 600 × 480 and enlarged text. Keep reading order when stacking columns.
+
+If the draft comparison fails, explain that the current draft comparison could not be verified and allow a fresh deliberate comparison. A previously confirmed Word text remains a historical observation. Do not claim fresh verification of a failed original. **Close comparison** returns to the initiating draft action, with the earlier reader intact. A new comparison checks the latest saved revision again. **Back to packet** returns to the exact member. Preserve all prior choices, the letter, pending preparation and delivery settings.
+
+## Acceptance
+
+- Begin with failing tests. Exercise both entry points and the native operation link, including a generic export without a draft, later takeover, ordinary saved revisions, edited wording, reordered facts, additions and omissions, repeated sources, equivalent text and unchanged results. Verify the same exact attempt after restart.
+- Cover two same-title vacancies, identical file bytes in different versions, a different review of the same posting, broken or replaced file and packet evidence, unrelated draft, malformed or crossed draft responses, a change during comparison, a timeout and an interrupted read. No unintended empty comparison, fallback, retry or mutation is acceptable.
+- Exercise keyboard and pointer, key repeat and a held second press, departure, selection, reading scroll and a fresh action after a later edit. Verify a long file identity, compact, enlarged, light and dark views, status and a complete visible outline. Compare behavior in the shared reader and the installed product independently. Inspect original packet choices and the two retained Word files before and after the visit. Keep graphical files, page decisions, sending and approval outside this comparison.

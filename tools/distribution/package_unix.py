@@ -32,6 +32,9 @@ COUNTER_REVISION = "44d50873b56b568c28ef2ad8d6445069feaa9fbd"
 COUNTER_TREE = "d9a0286da91d6acebcd27f80712561a2ede99699"
 COUNTER_DIR = "src-tauri/native/local-letter-counter/"
 LINUX_OVERLAY = "src-tauri/tauri.linux.conf.json"
+INSPECTION_VARIANT = "cv-inspection-workspace"
+INSPECTION_INPUT = "tools/distribution/linux-cv-inspection.txt"
+INSPECTION_TITLE = b"Create workspace for CV inspection records"
 LINUX_SOURCE_INPUTS = (
     "LICENSE", "package.json", "package-lock.json", "src-tauri/Cargo.toml",
     "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
@@ -129,7 +132,9 @@ def verify_counter_source(repository):
         raise ValueError("The optional counter source tree differs from the pinned input.")
 
 
-def capture_linux_source(product, rev, counter):
+def capture_linux_source(product, rev, counter, *, cv_inspection_workspace=False):
+    if counter and cv_inspection_workspace:
+        raise ValueError("Select only one optional Linux package feature.")
     if revision(product, pinned=True) != rev:
         raise ValueError("The selected source revision changed.")
     tree = git_source(["rev-parse", f"{rev}^{{tree}}"], product).strip()
@@ -143,6 +148,8 @@ def capture_linux_source(product, rev, counter):
         paths.append(LINUX_OVERLAY)
     if counter:
         paths.extend(COUNTER_INPUTS)
+    if cv_inspection_workspace:
+        paths.append(INSPECTION_INPUT)
     captured = {}
     for path in paths:
         entry = git_source(["ls-tree", rev, "--", path], product).strip()
@@ -166,7 +173,14 @@ def capture_linux_source(product, rev, counter):
     instructions = captured["tools/distribution/linux-install.txt"]
     if instructions != instructions.rstrip() + b"\n":
         raise ValueError("Linux instructions must end in exactly one LF with no other trailing whitespace.")
-    for name in ("package_unix.py", "linux_install.py", "linux-install.txt"):
+    local_inputs = ["package_unix.py", "linux_install.py", "linux-install.txt"]
+    if cv_inspection_workspace:
+        guidance = captured[INSPECTION_INPUT]
+        if (not guidance.startswith(INSPECTION_TITLE + b"\n")
+                or guidance.count(INSPECTION_TITLE) != 1 or guidance != guidance.rstrip() + b"\n"):
+            raise ValueError("Invalid CV inspection workspace installation guidance.")
+        local_inputs.append("linux-cv-inspection.txt")
+    for name in local_inputs:
         if (HERE / name).read_bytes() != captured["tools/distribution/" + name]:
             raise ValueError("The Linux packager and installer must match the selected product source.")
     if revision(product, pinned=True) != rev:
@@ -174,7 +188,7 @@ def capture_linux_source(product, rev, counter):
     return tree, captured
 
 
-def linux_source_record(rev, tree, machine, version, counter, captured, instructions):
+def linux_source_record(rev, tree, machine, version, counter, captured, instructions, *, cv_inspection_workspace=False):
     counter_source = None
     if counter:
         counter_source = {"repository": COUNTER_REPOSITORY, "revision": COUNTER_REVISION,
@@ -183,7 +197,7 @@ def linux_source_record(rev, tree, machine, version, counter, captured, instruct
         "schema": 1, "repository": REPOSITORY, "revision": rev, "tree": tree,
         "sourceUrl": REPOSITORY + "/tree/" + rev,
         "platform": {"os": "linux", "architecture": machine, "version": version},
-        "variant": "local-letter-counter" if counter else "default",
+        "variant": INSPECTION_VARIANT if cv_inspection_workspace else "local-letter-counter" if counter else "default",
         "license": {"spdx": "AGPL-3.0-only", "scope": "Kareero Harness first-party code",
                     "path": "LICENSE", **identity(captured["LICENSE"])},
         "inputs": {name: identity(data) for name, data in captured.items()},
@@ -258,14 +272,17 @@ def check_linux_desktop_dbus(desktop):
             raise ValueError("Linux desktop defines D-Bus symbols. Check for a vendored D-Bus dependency.")
 
 
-def linux_archive(product, programs, dest, rev, version, *, local_letter_counter=False):
+def linux_archive(product, programs, dest, rev, version, *, local_letter_counter=False, cv_inspection_workspace=False):
+    if local_letter_counter and cv_inspection_workspace:
+        raise ValueError("Select only one optional Linux package feature.")
+    optional = {"cv_inspection_workspace": True} if cv_inspection_workspace else {}
     machine = platform.machine()
     arch = {"aarch64": 183, "x86_64": 62}[machine]
     if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("Invalid Linux package version.")
     if local_letter_counter and machine != "aarch64":
         raise ValueError("The optional local letter counter requires Linux ARM64.")
-    tree, captured = capture_linux_source(product, rev, local_letter_counter)
+    tree, captured = capture_linux_source(product, rev, local_letter_counter, **optional)
     contents = {name: (programs / name).read_bytes() for name in LINUX_BINS}
     for name, data in contents.items():
         if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != arch:
@@ -279,7 +296,7 @@ def linux_archive(product, programs, dest, rev, version, *, local_letter_counter
             executable = Path(checked) / program
             executable.write_bytes(contents[program])
             executable.chmod(0o700)
-            verify_linux_package_program(executable, product, rev, local_letter_counter)
+            verify_linux_package_program(executable, product, rev, local_letter_counter, **optional)
     contents.update({
         "linux_install.py": captured["tools/distribution/linux_install.py"],
         "pair_listing_browser.py": captured["tools/pair_listing_browser.py"],
@@ -292,14 +309,20 @@ def linux_archive(product, programs, dest, rev, version, *, local_letter_counter
     if local_letter_counter:
         instructions += b"\n\n" + captured[COUNTER_DIR + "NOTICE.txt"]
         name += "-local-letter-counter"
+    if cv_inspection_workspace:
+        instructions = captured[INSPECTION_INPUT] + b"\n" + instructions
+        name += "-" + INSPECTION_VARIANT
+    if instructions.count(INSPECTION_TITLE) != int(cv_inspection_workspace):
+        raise ValueError("Unexpected CV inspection workspace installation guidance.")
     if not instructions or len(instructions) > 65536:
         raise ValueError("Linux installation instructions exceed their format bound.")
     contents["INSTALL.txt"] = instructions
-    contents["SOURCE.json"] = linux_source_record(rev, tree, machine, version, local_letter_counter, captured, instructions)
+    contents["SOURCE.json"] = linux_source_record(rev, tree, machine, version, local_letter_counter, captured,
+                                                  instructions, **optional)
     manifest = {"format": 3, "revision": rev, "version": version, "architecture": machine,
                 "files": {name: identity(data) for name, data in contents.items()}}
     contents["release.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
-    if capture_linux_source(product, rev, local_letter_counter) != (tree, captured):
+    if capture_linux_source(product, rev, local_letter_counter, **optional) != (tree, captured):
         raise ValueError("The tracked Linux inputs changed during archive assembly.")
     with (dest / (name + ".tar.gz")).open("xb") as file, gzip.GzipFile(
             filename="", fileobj=file, mode="wb", mtime=0) as zipped, tarfile.open(fileobj=zipped, mode="w") as archive:
@@ -343,21 +366,32 @@ def mac_archive(product, programs, dest, rev, version, identifier):
     return archive
 
 
-def verify_linux_package_program(binary, product, rev, enabled):
+def verify_linux_package_program(binary, product, rev, enabled, *, cv_inspection_workspace=False):
+    if enabled and cv_inspection_workspace:
+        raise ValueError("Select only one optional Linux package feature.")
+    diagnostic_options = {"stderr": subprocess.PIPE} if cv_inspection_workspace else {}
     expected = f"{rev} {'counter' if enabled else 'default'}"
+    if cv_inspection_workspace:
+        expected = f"{rev} {INSPECTION_VARIANT}"
     result = subprocess.run([binary, "--check-linux-package"], cwd=product,
-                            check=True, stdout=subprocess.PIPE, text=True, timeout=10)
-    if result.stdout.strip() != expected:
+                            check=True, stdout=subprocess.PIPE, text=not cv_inspection_workspace, timeout=10,
+                            **diagnostic_options)
+    correct = (result.stdout == (expected + "\n").encode() and result.stderr == b"" if cv_inspection_workspace
+               else result.stdout.strip() == expected)
+    if not correct:
         raise ValueError(f"{binary.name} did not verify the expected Linux package identity ({expected}).")
     dynamic = output(["readelf", "--wide", "--dynamic", binary], product)
     if re.search(r"\((?:RPATH|RUNPATH)\)|Shared library: \[lib(?:llama|ggml|mtmd|cpp-httplib)", dynamic):
         raise ValueError(f"{binary.name} introduces an upstream counter library or a runtime search path.")
 
 
-def build(product, dest, local_letter_counter_source=None):
+def build(product, dest, local_letter_counter_source=None, *, cv_inspection_workspace=False):
     config_dir = product / "src-tauri"
     linux = sys.platform == "linux" and platform.machine() in ("aarch64", "x86_64")
     mac = sys.platform == "darwin" and platform.machine() == "arm64"
+    if cv_inspection_workspace and (not linux or local_letter_counter_source is not None):
+        raise ValueError("The CV inspection workspace requires a native Linux build without the optional counter.")
+    optional = {"cv_inspection_workspace": True} if cv_inspection_workspace else {}
     if not linux and not mac:
         raise ValueError("Build on the named Linux or macOS target.")
     rev = revision(product, pinned=linux)
@@ -365,7 +399,7 @@ def build(product, dest, local_letter_counter_source=None):
         raise ValueError("The optional local letter counter requires a native Linux ARM64 build.")
     if local_letter_counter_source is not None:
         verify_counter_source(local_letter_counter_source)
-    source_snapshot = capture_linux_source(product, rev, local_letter_counter_source is not None) if linux else None
+    source_snapshot = capture_linux_source(product, rev, local_letter_counter_source is not None, **optional) if linux else None
     if linux:
         base = json.loads(source_snapshot[1]["src-tauri/tauri.conf.json"])
     else:
@@ -397,6 +431,8 @@ def build(product, dest, local_letter_counter_source=None):
         tauri += ["--features", "local-letter-counter"]
         desktop_env = {**desktop_env, LOCAL_LETTER_COUNTER_SOURCE: str(local_letter_counter_source),
                        LOCAL_LETTER_COUNTER_PACKAGE_BUILD: uuid4().hex}
+    if cv_inspection_workspace:
+        tauri += ["--features", INSPECTION_VARIANT]
     command(tauri + ["--", "--locked", "--bin", "kareero", "--bin", "kareero-cli"], product, desktop_env)
     command(["cargo", "build", "--release", "--locked", "--manifest-path",
              str(product / "src-tauri/crates/provider-connections/Cargo.toml"), "--bin", SECRET_HELPER], product, env)
@@ -415,24 +451,35 @@ def build(product, dest, local_letter_counter_source=None):
     with tempfile.TemporaryDirectory(prefix=".package-", dir=dest) as stage:
         if linux:
             archive = linux_archive(product, programs, Path(stage), rev, version,
-                                    local_letter_counter=local_letter_counter_source is not None)
+                                    local_letter_counter=local_letter_counter_source is not None, **optional)
         else:
             archive = mac_archive(product, programs, Path(stage), rev, version,
                                   overlay.get("identifier", base["identifier"]))
         final = dest / archive.name
-        if linux and capture_linux_source(product, rev, local_letter_counter_source is not None) != source_snapshot:
+        if linux and capture_linux_source(product, rev, local_letter_counter_source is not None, **optional) != source_snapshot:
             raise RuntimeError("The product checkout changed before publication.")
         os.link(archive, final)
     print(json.dumps({"product": rev, "platform": platform.platform(), "package": str(final),
                       "bytes": final.stat().st_size, "sha256": digest(final.read_bytes())}))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--product", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--local-letter-counter-source", type=Path,
                         help="build the static counter from the pinned llama.cpp repository on Linux ARM64")
+    parser.add_argument("--cv-inspection-workspace", action="count", default=0,
+                        help="build the CV inspection workspace qualification package on native Linux")
     args = parser.parse_args()
+    if args.cv_inspection_workspace > 1:
+        parser.error("Specify --cv-inspection-workspace only once.")
+    if args.cv_inspection_workspace and args.local_letter_counter_source is not None:
+        parser.error("Select only one optional Linux package feature.")
+    optional = {"cv_inspection_workspace": True} if args.cv_inspection_workspace else {}
     build(args.product.resolve(), args.output.resolve(),
-          args.local_letter_counter_source.resolve() if args.local_letter_counter_source else None)
+          args.local_letter_counter_source.resolve() if args.local_letter_counter_source else None, **optional)
+
+
+if __name__ == "__main__":
+    main()

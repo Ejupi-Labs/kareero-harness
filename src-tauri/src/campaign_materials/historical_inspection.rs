@@ -10,7 +10,7 @@ use crate::{
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
-mod original;
+pub(super) mod original;
 #[cfg(unix)]
 use crate::{
     career_documents::{DocumentMember, DocumentOrigin},

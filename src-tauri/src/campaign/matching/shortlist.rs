@@ -25,11 +25,43 @@ struct Entry {
     organization: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_posting: Option<CurrentPosting>,
     disposition: Disposition,
     rank: u8,
     findings: Vec<CriterionFinding>,
     holds: Vec<&'static str>,
     unresolved_citations: Vec<Citation>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CurrentPosting {
+    organization: Option<String>,
+    source_url: String,
+}
+
+fn current_posting(observation: &OfficialObservation) -> Option<CurrentPosting> {
+    // Eligibility has just rechecked the exact saved official observation. Its
+    // public URL must still identify that publication, even without History.
+    if observation.transport.is_some() || !observation.has_adoptable_identity() {
+        return None;
+    }
+    if observation.identity.authority == "greenhouse" {
+        let (tenant, posting_id) =
+            provider_connections::greenhouse::publication_identity(&observation.source_url)?;
+        if observation.identity.tenant != tenant
+            || observation.identity.posting_id != posting_id
+            || observation.api_url
+                != format!("https://boards-api.greenhouse.io/v1/boards/{tenant}/jobs/{posting_id}")
+        {
+            return None;
+        }
+    }
+    Some(CurrentPosting {
+        organization: observation.organization.clone(),
+        source_url: observation.source_url.clone(),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -103,6 +135,11 @@ fn project(
         .and_then(|source| reqwest::Url::parse(&source.source_url).ok())
         .and_then(|url| url.host_str().map(str::to_owned));
     let public = crate::campaign::prior_application_history::original_version(tx, &saved).ok();
+    let current_posting = if disposition == Disposition::Eligible && public.is_none() {
+        observation.as_ref().and_then(current_posting)
+    } else {
+        None
+    };
     let organization = public.and_then(|source| source.organization.clone());
     let source_url = public.map(|source| source.source_url.clone());
     let original_title = public.map(|source| source.title.clone());
@@ -124,6 +161,7 @@ fn project(
         source_host,
         organization,
         source_url,
+        current_posting,
         disposition,
         rank: saved.rank,
         findings: saved.findings,

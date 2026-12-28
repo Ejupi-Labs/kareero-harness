@@ -1,5 +1,5 @@
 //! Exact admission identities shared with the native custody supplier.
-use super::{Hash, Id, SavedBinding, valid_id};
+use super::{Hash, Id, SavedBinding, valid_hash, valid_id};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -51,7 +51,9 @@ impl AdmissionRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmissionHistory {
     VerifiedUnusedStore,
+    #[cfg(test)]
     VerifiedUnusedBinding,
+    #[cfg(test)]
     Established,
     Unavailable,
 }
@@ -64,6 +66,52 @@ pub struct AdmissionLockWitness {
     pub nonce: Uuid,
 }
 
+/// Compact identity of the current native confirmation for one original.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "PassageCommitmentFields")]
+pub struct PassageCommitment {
+    operation: Uuid,
+    revision: u32,
+    evidence_digest: Hash,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassageCommitmentFields {
+    operation: Uuid,
+    revision: u32,
+    evidence_digest: Hash,
+}
+
+impl TryFrom<PassageCommitmentFields> for PassageCommitment {
+    type Error = &'static str;
+
+    fn try_from(fields: PassageCommitmentFields) -> Result<Self, Self::Error> {
+        Self::new(fields.operation, fields.revision, fields.evidence_digest)
+            .ok_or("invalid passage commitment")
+    }
+}
+
+impl PassageCommitment {
+    pub(crate) fn new(operation: Uuid, revision: u32, evidence_digest: Hash) -> Option<Self> {
+        (operation.get_version_num() == 4
+            && operation.get_variant() == uuid::Variant::RFC4122
+            && revision > 0
+            && valid_hash(&evidence_digest))
+        .then_some(Self {
+            operation,
+            revision,
+            evidence_digest,
+        })
+    }
+}
+
+fn present_commitment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PassageCommitment>, D::Error> {
+    PassageCommitment::deserialize(deserializer).map(Some)
+}
+
 /// The profile owner retains this exact identity before the inspection store may publish.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -74,9 +122,17 @@ pub struct AdmissionReservation {
     pub store_witness: Uuid,
     pub first_snapshot: bool,
     pub lock: AdmissionLockWitness,
+    #[serde(
+        default,
+        deserialize_with = "present_commitment",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub passage_commitment: Option<PassageCommitment>,
 }
 
+#[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum ReservationResult {
     /// This call definitely made no reservation.
     Refused,
@@ -134,15 +190,18 @@ pub trait AdmissionProvenance: Send + Sync {
     /// attempt, store and lock. Refuse profile-wide reuse, changed binding or lock, or an
     /// overlapping unpublished reservation for this binding. First use requires positive
     /// unused history. A Retry retains the exact predecessor revalidated by inspection.
+    #[cfg(test)]
     fn reserve(&self, reservation: &AdmissionReservation) -> ReservationResult;
 
     /// Atomically fence the exact unpublished reservation before allowing the local witness
     /// write. Return true only to the caller that acquired this permission. From here on
     /// neither Continue nor replay may try to reconstruct a missing snapshot.
+    #[cfg(test)]
     fn fence_publication(&self, reservation: &AdmissionReservation) -> bool;
 
     /// Once the local witness is synced and verified under the same lock, atomically advance
     /// the exact fenced reservation to SnapshotPublicationClaimed. Only the caller that
     /// acquires this permission may install the snapshot. An uncertain reply holds publication.
+    #[cfg(test)]
     fn claim_snapshot_publication(&self, reservation: &AdmissionReservation) -> bool;
 }

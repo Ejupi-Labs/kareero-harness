@@ -111,7 +111,7 @@ pub(crate) fn compare(
     bytes: &[u8],
     review: &RetainedReview,
 ) -> Result<Vec<Paragraph>, ContentError> {
-    use ContentError::{BindingUnconfirmed, Different};
+    use ContentError::BindingUnconfirmed;
     let binding = saved.binding();
     if review.key != binding.review
         || bytes.len() as u64 != binding.byte_length
@@ -119,6 +119,16 @@ pub(crate) fn compare(
     {
         return Err(BindingUnconfirmed);
     }
+    compare_retained_text(bytes, review)
+}
+
+/// Pure text comparison after the caller has established custody of the exact
+/// retained file and the origin of its review.
+pub(crate) fn compare_retained_text(
+    bytes: &[u8],
+    review: &RetainedReview,
+) -> Result<Vec<Paragraph>, ContentError> {
+    use ContentError::{BindingUnconfirmed, Different};
     let parsed = parse_docx(bytes)?;
     if !review.supported() {
         return Err(BindingUnconfirmed);

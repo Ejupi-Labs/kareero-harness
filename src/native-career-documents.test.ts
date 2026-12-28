@@ -74,8 +74,7 @@ describe('native document library', () => {
     host.querySelector<HTMLButtonElement>('[data-document-focus="choose"]')!.click(); await flush();
     host.querySelector<HTMLButtonElement>('[data-document-focus="import"]')!.click(); await flush(); library.dispose();
     const packet = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); packet.mount(host); await flush();
-    host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); const role = host.querySelector<HTMLSelectElement>('select')!;
-    role.value = 'cv'; role.dispatchEvent(new Event('change')); host.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
+    host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); host.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click(); host.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member] } });
     expect(host.textContent).toContain('Synthetic opportunity'); expect(host.textContent).toContain('synthetic.pdf');
     packet.dispose(); host.remove();

@@ -1,15 +1,18 @@
 //! Desktop bodies only. The app owner registers state, commands and capability.
 use crate::{
     campaign::Error,
-    campaign_document_packet::{self, GoalPackets, Member, Operation, Receipt, Reviews},
+    campaign_document_packet::{
+        self, GoalPackets, Member, Operation, Receipt, Reviews,
+        saved_cv::{CompareLookup, Lookup, Reason, Reply},
+    },
     vacancy_assessment::Selection,
 };
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 use uuid::Uuid;
 
-fn root(app: &AppHandle) -> Result<PathBuf, Error> {
+fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Error> {
     app.path()
         .app_local_data_dir()
         .map_err(|_| Error::StoreUnavailable)
@@ -133,6 +136,52 @@ pub(crate) async fn check_campaign_document_packet(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_saved_campaign_packet_cv<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Reply, Error> {
+    let tauri::ipc::InvokeBody::Json(envelope) = request.body() else {
+        return Ok(Reply::unavailable(Reason::ReferenceUnavailable));
+    };
+    let lookup = match Lookup::parse(window.label(), envelope) {
+        Ok(lookup) => lookup,
+        Err(reason) => return Ok(Reply::unavailable(reason)),
+    };
+    let unavailable = || Reply::unavailable(Reason::WorkspaceUnavailable);
+    let Ok(path) = root(window.app_handle()) else {
+        return Ok(unavailable());
+    };
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+            .await
+            .unwrap_or_else(|_| unavailable()),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn compare_saved_campaign_packet_cv_text<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Reply, Error> {
+    let tauri::ipc::InvokeBody::Json(envelope) = request.body() else {
+        return Ok(Reply::unavailable(Reason::ReferenceUnavailable));
+    };
+    let lookup = match CompareLookup::parse(window.label(), envelope) {
+        Ok(lookup) => lookup,
+        Err(reason) => return Ok(Reply::unavailable(reason)),
+    };
+    let unavailable = || Reply::unavailable(Reason::WorkspaceUnavailable);
+    let Ok(path) = root(window.app_handle()) else {
+        return Ok(unavailable());
+    };
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || lookup.read(&path))
+            .await
+            .unwrap_or_else(|_| unavailable()),
+    )
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ description = "A local career goal app"
 edition = "2024"
 
 [features]
+cv-inspection-workspace = []
 enrollment-custody-proof = []
 owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
 local-letter-counter = []

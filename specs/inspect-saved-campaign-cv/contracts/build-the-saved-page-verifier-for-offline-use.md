@@ -1,0 +1,18 @@
+# Build a test executable for offline verification of saved Word pages
+
+The [earlier Word page comparison](read-an-earlier-word-file-before-resuming-the-current-cv.md) needs the current native library tests on Linux ARM64 and the original independently verified Writer, Poppler and font profile. Separate compilation and conversion. Retain all ordinary Checks and platform requirements. Nothing here enables an inspection feature, builds an installer, authorizes a release or changes how an applicant's file is handled.
+
+## Trusted test build
+
+Use the repository's existing manual Checks workflow. Run a separate job only on a deliberate first manual dispatch for the reviewed saved CV branch in this repository. Require an explicit selection for the build. Deny other branches, pull requests, push events, forks and retries. Use the existing pinned checkout, Node, Rust, build dependencies and artifact action. No stored checkout credential, environment secret, write token, cache input from application data or optional product feature. Build from the event revision using the locked dependency graph on the project's Linux ARM64 runner.
+
+- Check the exact event commit and its tree, working tree and index before and after the build. Select one completed Cargo library test target by package, crate, test profile and Linux ARM64 architecture. Require one ordinary executable under that build's output, no links or substituted targets. Check the ELF format and the unique ignored test selector. Never run conversion or collect applicant data on the hosted runner.
+- Pass only that uninstalled test executable and a small fixed manifest as a one-day Actions test artifact. Use a unique name for this revision, run and attempt. Record commit, tree, dependency locks, workflow identity, runner architecture, compiler identity, executable length and SHA-256. No absolute host paths in the manifest, credentials, worktrees, logs, private inputs or page outputs. Keep the candidate and the artifact identity separate from any release.
+
+## Offline admission and exercise
+
+1. Require the exact intended commit, tree, source and workflow, one successful manual first attempt in the expected repository and branch, exact job and artifact identity, archive digest and recorded binary digest. Reject unexpected files, duplicate paths, links, oversized or malformed contents and extra or mismatched fields. Validate the target, interpreter, required libraries and versioned symbols against the isolated local runtime before execution. Stop on incompatibility. Never run a downloaded binary on the ordinary desktop or with the user's account or network.
+2. Run only the existing named ignored library test in an isolated offline fixture with the two controlled export options. Use the existing current component hashes, actual native source and custody, private temporary home, original artifact verification and independent new-process read. No display, existing profile, host mail, provider, credentials or application authority. Bound memory, runtime and writes. Refuse an unavailable or changed component without replacing its expected identity.
+3. Require both the short Campaign and flowing retained Panta projections. Verify the earlier DOCX, page count, every image and text digest, ordered text, later editable draft and cold readback. Test the same read-only interface and return controls with these inputs. Do not equate compilation, a previous fixture, a screenshot or a synthetic view with this proof.
+
+Test target selection, emitted manifest, dispatch and artifact constraints, incompatible inputs and independent local admission before relying on results. A failed stage leaves later stages open.

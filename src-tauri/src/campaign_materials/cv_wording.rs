@@ -226,6 +226,17 @@ impl AuthoredWording {
         Ok(())
     }
 
+    pub(super) fn for_included_facts(&self, facts: &[super::ProfileFact]) -> Option<Self> {
+        let mut visible = self.clone();
+        let VersionedWording::RevisionOne { edits, .. } = &mut visible.0;
+        edits.retain(|edit| {
+            facts.iter().any(|fact| {
+                fact.id == edit.anchor.fact_id && fact.revision == edit.anchor.fact_revision
+            })
+        });
+        (!edits.is_empty()).then_some(visible)
+    }
+
     pub(super) fn binding(&self) -> (Uuid, &Operation) {
         let VersionedWording::RevisionOne { draft_id, root, .. } = &self.0;
         (*draft_id, root)

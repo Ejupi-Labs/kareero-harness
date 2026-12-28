@@ -838,11 +838,7 @@ fn child(root: &Path, action: &str) -> Output {
 fn wait_for_signal(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !path.is_file() {
-        assert!(
-            Instant::now() < deadline,
-            "barrier did not signal {}",
-            path.display()
-        );
+        assert!(Instant::now() < deadline, "barrier did not signal");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -5174,7 +5170,7 @@ fn authored_file_claim_and_head_preserve_both_native_winner_orders() {
 }
 
 #[test]
-fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use() {
+fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact() {
     use crate::campaign_document_packet::{self as packet, Member, Role};
 
     tauri::async_runtime::block_on(async {
@@ -5250,17 +5246,48 @@ fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use(
             .unwrap();
         let earlier = packet.save(root, &earlier.operation).unwrap();
         let before = fs::read(root.join("career-documents.sqlite3")).unwrap();
-        assert!(
-            packet
-                .review(
-                    root,
-                    campaign_id,
-                    adoption.assessment,
-                    &adoption.selection,
-                    &[exact_member(&authored), letter_member]
-                )
-                .is_err()
+        let local = packet
+            .review(
+                root,
+                campaign_id,
+                adoption.assessment,
+                &adoption.selection,
+                &[exact_member(&authored), letter_member],
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&local).unwrap()["binding"]["localPreparation"],
+            "edited_cv"
         );
+        let local = packet.save(root, &local.operation).unwrap();
+        let channel = |operation: &packet::Operation| {
+            use crate::goal_agent::companion_delivery::{
+                Packet, PacketContextInput, packet_context,
+            };
+            packet_context(
+                root,
+                PacketContextInput {
+                    goal_id: Uuid::parse_str(&adoption.selection.goal_id).unwrap(),
+                    campaign_id,
+                    assessment_id: adoption.assessment,
+                    packet: Packet {
+                        packet_version_id: operation.packet_version_id,
+                        review_digest: operation.review_digest.clone(),
+                    },
+                },
+            )
+            .unwrap()
+        };
+        // This campaign reports an email address. A browser form also requires
+        // an official API observation, independently of the packet origin.
+        assert!(earlier.allows_channel_context(root).unwrap());
+        let earlier_context = channel(&earlier.operation);
+        assert!(earlier_context.reference.is_none() && earlier_context.inspection_id.is_none());
+        assert!(earlier_context.channel_review.is_none());
+        assert!(!local.allows_channel_context(root).unwrap());
+        let local_context = channel(&local.operation);
+        assert!(local_context.reference.is_none() && local_context.inspection_id.is_none());
+        assert!(local_context.channel_review.is_none());
         let substituted = packet::retain_equal_byte_member_for_approval_fixture(
             root,
             &earlier,
@@ -5270,6 +5297,15 @@ fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use(
             packet::check(root, &substituted.operation).unwrap(),
             Some(substituted.clone())
         );
+        assert!(
+            serde_json::to_value(&substituted).unwrap()["binding"]
+                .get("localPreparation")
+                .is_none()
+        );
+        assert!(!substituted.allows_channel_context(root).unwrap());
+        let unmarked_context = channel(&substituted.operation);
+        assert!(unmarked_context.reference.is_none() && unmarked_context.inspection_id.is_none());
+        assert!(unmarked_context.channel_review.is_none());
         crate::goal_agent::tests::assert_synthetic_approval_holds_equal_byte_authored_file(
             root,
             &adoption.selection.goal_id,
@@ -5341,6 +5377,13 @@ pub(super) fn inspect_next_commit(root: &Path, connection: &Connection, expires_
     });
 }
 
+#[cfg(target_os = "linux")]
+#[path = "original_export_journeys.rs"]
+mod original_export_journeys;
+#[cfg(target_os = "linux")]
+#[path = "original_export_processes.rs"]
+mod original_processes;
+
 #[path = "authored_storage_tests.rs"]
 mod authored_storage;
 pub(in crate::campaign_materials) use authored_storage::project_predecessor;
@@ -5368,3 +5411,141 @@ mod layout_preview_checks;
 
 #[path = "graphical_file_tests.rs"]
 mod graphical_files;
+
+#[path = "packet_saved_cv_tests.rs"]
+mod packet_saved_cv;
+
+#[cfg(target_os = "linux")]
+struct ReservationWriter {
+    root: std::path::PathBuf,
+    original: crate::store_file::StoreFile,
+    identity: crate::store_file::Witness,
+    pause_first: bool,
+    before: usize,
+    acquired: usize,
+    file_route: Option<&'static str>,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static RESERVATION_WRITER: std::cell::RefCell<Option<ReservationWriter>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_ready() {
+    reservation_writer_pause("WRITER PREPARED");
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_pause(message: &str) {
+    use std::io::{BufRead, Write};
+    println!("{message}");
+    std::io::stdout().flush().unwrap();
+    let mut reply = String::new();
+    std::io::stdin()
+        .lock()
+        .take(18)
+        .read_line(&mut reply)
+        .unwrap();
+    assert_eq!(reply, "continue\n");
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_arm(root: &Path, pause_first: bool) {
+    RESERVATION_WRITER.with(|writer| {
+        assert!(writer.borrow().is_none());
+        let original = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap();
+        let identity = original.witness().unwrap();
+        *writer.borrow_mut() = Some(ReservationWriter {
+            root: root.to_owned(),
+            original,
+            identity,
+            pause_first,
+            before: 0,
+            acquired: 0,
+            file_route: None,
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_finish() -> (usize, usize) {
+    RESERVATION_WRITER.with(|writer| {
+        let writer = writer.borrow_mut().take().unwrap();
+        (writer.before, writer.acquired)
+    })
+}
+
+// Report the real branch taken by the ordinary Save dispatcher, never the
+// requested route alone. The fallback's nested direct call is one attempt.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_route(root: &Path, route: &'static str) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
+        if let Some(previous) = writer.file_route {
+            assert_eq!((previous, route), ("published-fallback", "direct-draft"));
+            return;
+        }
+        writer.file_route = Some(route);
+        println!("WRITER ROUTE {route}");
+        std::io::stdout().flush().unwrap();
+    });
+}
+
+// Pause after the real exclusive provenance directory creation, before its
+// first record, so the independent supervisor can attach a watch to it.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_directory(root: &Path) {
+    RESERVATION_WRITER.with(|writer| {
+        if writer.borrow().as_ref().is_some_and(|writer| {
+            writer.root == root && writer.file_route == Some("published-owner")
+        }) {
+            reservation_writer_pause("WRITER EVIDENCE DIRECTORY");
+        }
+    });
+}
+
+// Called only by real domain write entry points. No synthetic SQL actor can
+// issue the acquired marker on their behalf.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Option<&Connection>) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
+        if let Some(connection) = connection {
+            // The Linux native StoreFile implementation uses symlink_metadata
+            // exclusively. No additional inode descriptor can release this hold.
+            assert!(
+                writer.original.witness().unwrap() == writer.identity
+                    && crate::career_document_db::original_handle(connection)
+                    && !connection.is_autocommit()
+                    && crate::career_document_db::reserved_byte_held(writer.identity.1)
+            );
+            writer.acquired += 1;
+            // A direct file Save first acquires and releases the store's
+            // schema transaction. Hold the later claim itself for this order.
+            let chosen = match writer.file_route {
+                Some(_) => point == "draft-file-begin",
+                None => writer.acquired == 1,
+            };
+            if writer.pause_first && chosen {
+                reservation_writer_pause(&format!("WRITER HELD {point}"));
+            } else {
+                println!("WRITER HELD {point}");
+                std::io::stdout().flush().unwrap();
+            }
+        } else {
+            writer.before += 1;
+            println!("WRITER BEFORE {point}");
+            std::io::stdout().flush().unwrap();
+        }
+    });
+}

@@ -15,6 +15,71 @@ mod saved_binding_tests;
 #[cfg(unix)]
 mod long_saved_history;
 
+#[test]
+fn packet_original_requires_the_local_marker_and_exact_section_file_claim() {
+    use crate::{
+        campaign_document_packet::{Member, Role, saved_cv::Reason},
+        campaign_materials::packet_saved_cv::{FrozenScope, read},
+    };
+
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let original = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let hidden = membership_save(root, &original, omit(&original, &original.head.order[0]));
+        let input = export(&hidden);
+        present_file(&reviews, root, input.clone()).unwrap();
+        let saved = save_file(&reviews, root, input).unwrap();
+        let member = Member {
+            role: Role::Cv,
+            file_version_id: saved.document.file_version_id.clone(),
+            filename: saved.document.filename.clone(),
+            content_digest: saved.document.content_digest.clone(),
+        };
+        let Scope::Campaign(campaign_id) = adoption.scope else {
+            panic!("expected a Campaign fixture");
+        };
+        let scope = FrozenScope {
+            campaign_id,
+            assessment_id: adoption.assessment,
+            selection: &adoption.selection,
+            eligibility: &original.review.draft.eligibility,
+            source: &original.review.draft.source,
+            permits_edited_cv: false,
+        };
+        assert!(matches!(
+            read(root, scope, &member),
+            Err(Reason::UnsupportedOriginal)
+        ));
+        let marked = FrozenScope {
+            permits_edited_cv: true,
+            ..scope
+        };
+        let confirmed = read(root, marked, &member).unwrap();
+        assert!(confirmed.edited());
+        assert_eq!(confirmed.review.operation, hidden.review.operation);
+        assert_eq!(confirmed.review.document, Some(saved.document.clone()));
+        assert_eq!(confirmed.bytes, read_saved_bytes(root, &saved));
+
+        let connection = Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+        assert_eq!(
+            connection
+                .execute(
+                    "DELETE FROM cv_draft_file_claims WHERE operation=?",
+                    [saved.revision.operation_id.to_string()],
+                )
+                .unwrap(),
+            1
+        );
+        assert!(matches!(
+            read(root, marked, &member),
+            Err(Reason::ReviewUnconfirmed)
+        ));
+    });
+}
+
 fn read_saved_bytes(root: &Path, receipt: &ExportReceipt) -> Vec<u8> {
     let file = &receipt.document;
     let version = DocumentStore::new(root)

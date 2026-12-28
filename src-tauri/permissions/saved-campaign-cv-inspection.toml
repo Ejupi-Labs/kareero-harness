@@ -1,0 +1,14 @@
+[[permission]]
+identifier = "allow-check-saved-campaign-cv-inspection"
+description = "Read the local inspection record for the original saved CV version in the open goal."
+commands.allow = ["check_saved_campaign_cv_inspection"]
+
+[[permission]]
+identifier = "allow-setup-saved-campaign-cv-inspection"
+description = "Offer, withdraw or confirm one local inspection workspace for an eligible saved CV."
+commands.allow = ["setup_saved_campaign_cv_inspection"]
+
+[[permission]]
+identifier = "allow-saved-campaign-cv-passages"
+description = "Read and confirm required passages of the original saved CV version in the open goal."
+commands.allow = ["saved_campaign_cv_passages"]

@@ -11,7 +11,7 @@ use std::{
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
-            fs::{MetadataExt, OpenOptionsExt},
+            fs::{FileExt, MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
@@ -224,46 +224,133 @@ pub(super) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) struct FontOpens {
-    fd: OwnedFd,
-    ids: [libc::c_int; 2],
+const FONT_LIMIT: u64 = 4 * 1024 * 1024;
+
+struct StagedMember {
+    path: std::path::PathBuf,
+    identity: (u64, u64),
+    digest: String,
 }
 
-impl FontOpens {
-    pub(super) fn stage_and_watch(work: &Work) -> io::Result<Self> {
-        // Give each attempt its own measured font inodes. Opens on another attempt's
-        // profile, font cache or the donor package cannot be credited to this Writer.
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut ids = [-1; 2];
-        for (i, (donor, _, digest)) in FONTS.iter().enumerate() {
-            let leaf = Path::new(donor)
+pub(super) struct StagedFonts(Vec<StagedMember>);
+
+impl StagedFonts {
+    pub(super) fn stage(work: &Work, config_identity: (u64, u64)) -> io::Result<Self> {
+        let mut members = Vec::with_capacity(3);
+        for (donor, _, digest) in FONTS {
+            let donor = Path::new(donor);
+            let name = donor
                 .file_name()
                 .and_then(OsStr::to_str)
                 .expect("fixed font name");
-            let bytes = read_bounded(Path::new(donor), 4 * 1024 * 1024)?;
-            if crate::contract::sha256(&bytes) != *digest {
+            let bytes = read_bounded(donor, FONT_LIMIT)?;
+            if sha256(&bytes) != digest {
                 return Err(io::Error::other("font donor changed"));
             }
-            work.write(&format!("fonts/{leaf}"), &bytes)?;
-            let staged = work.path.join("fonts").join(leaf);
-            let path =
-                CString::new(staged.as_os_str().as_encoded_bytes()).map_err(io::Error::other)?;
+            let leaf = format!("fonts/{name}");
+            work.write(&leaf, &bytes)?;
+            let path = work.path.join(leaf);
+            members.push(StagedMember {
+                identity: super::file_identity(&path)?,
+                path,
+                digest: digest.to_owned(),
+            });
+        }
+        members.push(StagedMember {
+            path: work.path.join("fonts.conf"),
+            identity: config_identity,
+            digest: sha256(FONT_CONFIG.as_bytes()),
+        });
+        Ok(Self(members))
+    }
+
+    pub(super) fn arm(self) -> io::Result<FontOpens> {
+        let source = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if source < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(source) };
+        let mut held = Vec::with_capacity(3);
+        // Verify all members as a set before counting any opens. Keep these
+        // read-only handles rather than reopening watched names.
+        for member in &self.0 {
+            let mut file = open_bounded(&member.path, FONT_LIMIT)?;
+            let info = file.metadata()?;
+            let mut hash = Sha256::new();
+            if (info.dev(), info.ino()) != member.identity
+                || io::copy(&mut (&mut file).take(FONT_LIMIT + 1), &mut hash)? > FONT_LIMIT
+                || format!("{:x}", hash.finalize()) != member.digest
+            {
+                return Err(io::Error::other("staged font member changed"));
+            }
+            held.push(file);
+        }
+        let mut ids = [-1; 3];
+        for (i, file) in held.iter().enumerate() {
+            let path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                .map_err(io::Error::other)?;
+            let opens = if i < 2 { libc::IN_OPEN } else { 0 };
             ids[i] = unsafe {
                 libc::inotify_add_watch(
                     fd.as_raw_fd(),
                     path.as_ptr(),
-                    libc::IN_OPEN | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF,
+                    opens
+                        | libc::IN_MODIFY
+                        | libc::IN_CLOSE_WRITE
+                        | libc::IN_ATTRIB
+                        | libc::IN_DELETE_SELF
+                        | libc::IN_MOVE_SELF,
                 )
             };
             if ids[i] < 0 {
                 return Err(io::Error::last_os_error());
             }
         }
-        Ok(Self { fd, ids })
+        let watched = FontOpens {
+            fd,
+            ids,
+            members: self.0,
+            held,
+        };
+        watched.current()?;
+        for (member, file) in watched.members.iter().zip(&watched.held) {
+            let mut hash = Sha256::new();
+            let mut offset = 0;
+            let mut bytes = [0; 8192];
+            loop {
+                let read = file.read_at(&mut bytes, offset)?;
+                if read == 0 {
+                    break;
+                }
+                offset += read as u64;
+                if offset > FONT_LIMIT {
+                    return Err(io::Error::other("staged font member exceeds bound"));
+                }
+                hash.update(&bytes[..read]);
+            }
+            if format!("{:x}", hash.finalize()) != member.digest {
+                return Err(io::Error::other("staged font member changed while arming"));
+            }
+        }
+        Ok(watched)
+    }
+}
+
+pub(super) struct FontOpens {
+    fd: OwnedFd,
+    ids: [libc::c_int; 3],
+    members: Vec<StagedMember>,
+    held: Vec<File>,
+}
+
+impl FontOpens {
+    pub(super) fn current(&self) -> io::Result<()> {
+        for member in &self.members {
+            if super::file_identity(&member.path)? != member.identity {
+                return Err(io::Error::other("staged font name changed"));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn observed(&self) -> io::Result<[bool; 2]> {
@@ -296,12 +383,15 @@ impl FontOpens {
                     & (libc::IN_Q_OVERFLOW
                         | libc::IN_IGNORED
                         | libc::IN_DELETE_SELF
-                        | libc::IN_MOVE_SELF)
+                        | libc::IN_MOVE_SELF
+                        | libc::IN_MODIFY
+                        | libc::IN_CLOSE_WRITE
+                        | libc::IN_ATTRIB)
                     != 0
                 {
                     return Err(io::Error::other("font observation lost"));
                 }
-                if let Some(i) = self.ids.iter().position(|id| *id == event.wd) {
+                if let Some(i) = self.ids[..2].iter().position(|id| *id == event.wd) {
                     result[i] |= event.mask & libc::IN_OPEN != 0;
                 }
                 offset += size + event.len as usize;

@@ -1,0 +1,11 @@
+# Return to the displayed goal inside the original document
+
+This Linux verification amendment keeps [the original vacancy](choose-the-original-vacancy-inside-the-visible-shortlist.md) and its goal together. The saved renderer has an unnamed main region with a leading goal header and a separate named **Campaign shortlist**. Both ordinary and focused native observations place that named landmark directly inside an unnamed landmark owned by the web document. The previous installed visit stopped at the selected goal before opening the Word document. Neither that stop nor the caption path proves the goal heading.
+
+## Accept the current main landmark only
+
+Keep the existing layout cases. In the shortlist path only, accept a native unnamed landmark as the enclosing workspace when it directly contains that region and is itself a direct child of the single original web document. Require the exact native role, actual parent, original browser bridge and process for both edges. Require the same visible read-only structure, independent leading branch with the exact selected goal title and dedicated shortlist heading and ranked list. A row title, another branch or a nearby heading cannot establish that goal. The workspace must not come from normalizing a different role or silently crossing an extra container.
+
+Retain the complete proved ancestry and identities through positioning, focus and final reacquisition before ordinary activation. Never borrow a different window, document or listing. Keep the picker boundary separate. On refusal distinguish the workspace shape, independent leading branch and goal title with fixed labels. Emit no dynamic browser or document content.
+
+First show the native landmark path fails using the original selected goal, named region and row. Add positive acquisition and focused recheck, and negative named, nested, misowned, substituted, crossed-goal and displaced-header cases. Retain all other document and original-file controls. Repeat the installed synthetic journey and keep both Word versions unverified until they are actually reached and read.

@@ -441,8 +441,8 @@ pub(crate) struct Decision<B = AssessmentBinding> {
     pub interpretation: Option<semantic::AttributedProposal>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Eligibility {
     pub goal_id: Uuid,
     pub assessment_id: Uuid,

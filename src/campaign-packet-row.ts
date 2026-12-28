@@ -18,6 +18,7 @@ export function sameRow(view: Record<string, unknown>, row: PacketRow) {
 export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, mount?: RowPacketMount,
   restore?: (row: PacketEntryTarget, ownedFocus: boolean) => boolean) {
   let child: ReturnType<RowPacketMount> | undefined;
+  let disposed = false;
   return {
     button(row: PacketEntryTarget, label: string, accessibleName?: string) {
       const source = 'contextId' in row ? row.contextId : row.campaignId;
@@ -28,21 +29,23 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
       button.textContent = label;
       if (accessibleName) button.setAttribute('aria-label', accessibleName);
       button.addEventListener('click', () => {
-        if (child || !region.contains(button)) return;
+        if (disposed || child || !host.isConnected || !host.contains(region) || !region.contains(button) ||
+            button.disabled || button.getAttribute('aria-disabled') === 'true' || button.closest('[hidden], [inert], [aria-hidden="true"]')) return;
         const panel = host.ownerDocument.createElement('div');
         host.replaceChildren(panel);
         child = mount(panel, row, () => {
+          if (disposed || !child || !host.contains(panel) || !panel.isConnected) return;
           const doc = host.ownerDocument;
           const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
           child?.dispose();
           child = undefined;
           host.replaceChildren(region);
-          if (!restore?.(row, ownedFocus)) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+          if (!restore?.(row, ownedFocus) && ownedFocus) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
         });
       });
       return button;
     },
-    dispose() { child?.dispose(); child = undefined; },
+    dispose() { disposed = true; child?.dispose(); child = undefined; },
   };
 }
 

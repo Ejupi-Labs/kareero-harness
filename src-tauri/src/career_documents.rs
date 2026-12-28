@@ -70,14 +70,14 @@ fn conflict() -> VacancyError {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn valid_uuid(id: &str) -> bool {
+pub(crate) fn valid_uuid(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|value| {
         value.get_version_num() == 4
             && value.get_variant() == Variant::RFC4122
             && value.hyphenated().to_string() == id
     })
 }
-fn valid_filename(name: &str) -> bool {
+pub(crate) fn valid_filename(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && name != "."
@@ -86,7 +86,7 @@ fn valid_filename(name: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
-fn valid_digest(value: &str) -> bool {
+pub(crate) fn valid_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
