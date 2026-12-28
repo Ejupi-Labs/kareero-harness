@@ -24,7 +24,7 @@ driver=$(realpath "$(dirname "$0")")
 [[ $EXPECTED_REVISION == "$revision" && $(pwd -P) == "$PWD" ]]
 product=$PWD
 if [[ $paired == yes ]]; then
-    [[ $revision == e288572be44095e0e7d13a595347e2551435748d && $tree == 07534c0e87e4a2840d53002de5ad7d3f8345a736 ]]
+    [[ $revision == f45f96790dae2de4206881831499b869cd936d2f && $tree == 78a47f4415970ff959ae951b64621ca6e809074d ]]
     [[ $GITHUB_WORKFLOW_REF == "$GITHUB_REPOSITORY/.github/workflows/linux-desktop.yml@$GITHUB_REF" ]]
     [[ $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" && $GITHUB_SHA != "$revision" ]]
     verifier="$GITHUB_WORKSPACE/verifier"

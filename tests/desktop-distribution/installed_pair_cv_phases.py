@@ -21,3 +21,9 @@ FAILURES |= {f'pair-cv-preview-{phase}-{group}' for phase in ('wait', 'changed')
 FAILURES |= {'pair-cv-preview-view-' + group for group in (
     'heading', 'note', 'choice', 'photo', 'plain', 'ready', 'markers', 'words',
 )}
+COMPARISON = {'heading', 'status', 'shared', 'layout', 'photo', 'lists', 'order', 'label'} | {
+    f'{owner}-{part}' for owner in ('file', 'word') for part in ('owner', 'count', 'order', 'text', 'marker')
+}
+WORD_FAILURES = {'pair-cv-words-' + part for part in COMPARISON}
+FAILURES |= WORD_FAILURES | {'pair-cv-words-wait-' + part for part in COMPARISON}
+FAILURES |= {'pair-cv-words-wait-empty', 'pair-cv-words-viewport'}

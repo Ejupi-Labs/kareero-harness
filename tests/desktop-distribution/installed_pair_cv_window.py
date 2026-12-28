@@ -6,6 +6,7 @@ import installed_panta_cv_history as history
 import installed_panta_cv_window as panta
 import installed_sourced_cv_window as cv
 from installed_desktop_window import DISCLOSURES, SELECTS
+from installed_pair_cv_phases import WORD_FAILURES
 
 
 LAYOUT = 'Compare CV layouts'
@@ -394,19 +395,20 @@ def receipt(tree, seed, saved, amount):
     return rows, groups
 
 
-def ordered_list(tree, owner, expected):
-    reason = 'pair-cv-words'
+def ordered_list(tree, owner, expected, key):
+    prefix = f'pair-cv-words-{key}-'
     rows = cv.children(tree, owner)
     items = [row for row in rows if row['role'] == 'list item']
-    cv.require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and len(items) == len(expected)
+    cv.require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states']
                and len({row['address'] for row in rows}) == len(rows)
                and all('VISIBLE' in row['states'] and 'EDITABLE' not in row['states']
-                       and row['role'] not in (*TOGGLES, 'entry', 'list') for row in rows), reason)
+                       and row['role'] not in (*TOGGLES, 'entry', 'list') for row in rows), prefix + 'owner')
+    cv.require(len(items) == len(expected), prefix + 'count')
     cv.require([item['address'] for item in items] == sorted(item['address'] for item in items)
-               and not any(cv.descendant(a, b) for a in items for b in items), reason)
+               and not any(cv.descendant(a, b) for a in items for b in items), prefix + 'order')
     cv.require(all(row in items or any(cv.descendant(item, row) for item in items) or
                    (not cv.text_values(row) and any(cv.descendant(row, item) for item in items))
-                   for row in rows), reason)
+                   for row in rows), prefix + 'owner')
     result = []
     for index, (item, text) in enumerate(zip(items, expected), 1):
         content = cv.children(rows, item)
@@ -416,14 +418,17 @@ def ordered_list(tree, owner, expected):
             if not values:
                 continue
             if values == {text} and (row is item or row['role'] in cv.VALUES):
-                cv.require(not projections or cv.descendant(projections[-1], row), reason)
+                cv.require(not projections or cv.descendant(projections[-1], row), prefix + 'text')
                 projections.append(row)
             else:
+                marker = row['role'] in ('list marker', 'list item marker') or any(
+                    re.fullmatch(r'[0-9]+\.', value) for value in values)
                 cv.require(not markers and not projections and row['address'][:-1] == item['address']
                            and row['role'] in ('text', 'static', 'list marker', 'list item marker')
-                           and values == {f'{index}.'} and not cv.children(rows, row), reason)
+                           and values == {f'{index}.'} and not cv.children(rows, row),
+                           prefix + ('marker' if marker else 'text'))
                 markers.append(row)
-        cv.require(bool(projections), reason)
+        cv.require(bool(projections), prefix + 'text')
         result.append(projections[-1])
     return result
 
@@ -432,25 +437,64 @@ def comparison(tree, seed, saved, opener, layout, amount):
     reason = 'pair-cv-identity'
     rows, groups = receipt(tree, seed, saved, amount)
     cv.require(groups['opener'][0]['address'] == opener, reason)
-    title = value(rows, COMPARE, reason, {'heading'})
+    title = value(rows, COMPARE, 'pair-cv-words-heading', {'heading'})
     area = rows[rows.index(title) + 1:]
-    status = value(area, 'The saved wording matches in both files.', reason)
-    shared = value(area, f'Shared source revision {saved.saved_operation} · 5 paragraphs', reason)
-    heading = value(area, layout + (' · single column' if layout == 'Plain' else ' · two columns'), reason, {'heading'})
-    photo = value(area, 'No photo in this file.', reason)
+    status = value(area, 'The saved wording matches in both files.', 'pair-cv-words-status')
+    shared = value(area, f'Shared source revision {saved.saved_operation} · 5 paragraphs', 'pair-cv-words-shared')
+    heading = value(area, layout + (' · single column' if layout == 'Plain' else ' · two columns'),
+                    'pair-cv-words-layout', {'heading'})
+    photo = value(area, 'No photo in this file.', 'pair-cv-words-photo')
     lists = [row for row in area if row['role'] == 'list']
-    cv.require(len(lists) == 2 and not any(row['role'] == 'image' for row in area), reason)
+    cv.require(len(lists) == 2, 'pair-cv-words-lists')
+    cv.require(not any(row['role'] == 'image' for row in area), 'pair-cv-words-photo')
     files, paragraphs = lists
     cv.require(area.index(status) < area.index(files) < area.index(shared) < area.index(heading)
-               < area.index(photo) < area.index(paragraphs)
-               and paragraphs['name'] == f'Text in the saved {layout} file', reason)
+               < area.index(photo) < area.index(paragraphs), 'pair-cv-words-order')
+    cv.require(paragraphs['name'] == f'Text in the saved {layout} file', 'pair-cv-words-label')
     identities = [f'{name} · {history.FILENAME} · File version {version}' for name, version in
                   (('Plain', saved.file_version), ('Graphical', saved.graphical_version))]
     groups.update(status=[status], shared=[shared], layout=[heading], photo=[photo])
     for key, owner, expected in (('file', files, identities), ('word', paragraphs, words(seed))):
-        for i, row in enumerate(ordered_list(area, owner, expected)):
+        for i, row in enumerate(ordered_list(area, owner, expected, key)):
             groups[f'{key}-{i}'] = [row]
     return groups
+
+
+def read_comparison(window, details):
+    # Keep the original wait and sweep. Only comparison predicates may be
+    # unresolved during the wait. Receipt, owner and window errors are final.
+    empty = 'pair-cv-words-wait-empty'
+    last = empty
+
+    def ready(tree):
+        nonlocal last
+        try:
+            details(tree)
+            return True
+        except cv.CheckFailure as failure:
+            if str(failure) not in WORD_FAILURES:
+                raise
+            last = str(failure).replace('words-', 'words-wait-', 1)
+            return False
+
+    try:
+        initial = window.wait(ready, empty)
+    except cv.CheckFailure as failure:
+        if str(failure) == empty:
+            raise cv.CheckFailure(last) from None
+        raise
+    required = set(details(initial))
+    cv.require(required, 'pair-cv-words')
+    seen = set()
+
+    def collect(tree, viewport):
+        groups = details(tree)
+        cv.require(set(groups) == required, 'pair-cv-words')
+        seen.update(key for key, rows in groups.items() if rows and all(cv.in_view(node, viewport) for node in rows))
+
+    window.scan(collect, lambda: seen == required, 'pair-cv-words',
+                incomplete_reason=lambda: 'pair-cv-words-viewport')
+    cv.require(seen == required, 'pair-cv-words-viewport')
 
 
 def closed(tree, seed, saved, opener, viewport, amount):
@@ -486,10 +530,10 @@ def reopen(window, seed_receipt, confirmed, mark, amount):
     cv.arrived(window, lambda tree: cv.readonly(tree, COMPARE, {'heading'}), reason)
     plain = lambda tree: comparison(tree, seed, confirmed, opener, 'Plain', amount)
     graphical = lambda tree: comparison(tree, seed, confirmed, opener, 'Graphical', amount)
-    cv.read_groups(window, plain, 'pair-cv-words')
+    read_comparison(window, plain)
     mark('history-plain-read')
     press(window, 'Graphical', 'pair-cv-words', roles=TOGGLES, verify=plain)
-    cv.read_groups(window, graphical, 'pair-cv-words')
+    read_comparison(window, graphical)
     mark('history-graphical-read')
     reason = 'pair-cv-return'
     press(window, 'Close comparison', reason, reverse=True, verify=graphical)

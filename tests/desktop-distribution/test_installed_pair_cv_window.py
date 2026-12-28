@@ -432,6 +432,77 @@ class PairWindow(unittest.TestCase):
                 with self.assertRaises(CheckFailure):
                     pair.comparison(bad, SEED, SAVED, OPENER, layout, '2,345')
 
+    def test_both_lists_have_separate_closed_refusals(self):
+        for layout in ('Plain', 'Graphical'):
+            for owner, group in ((13, 'file'), (17, 'word')):
+                for fault in ('owner', 'order', 'count', 'marker', 'text'):
+                    tree = rows(layout)
+                    by_address = {row['address']: row for row in tree}
+                    item = by_address[(1, owner, 0)]
+                    if fault == 'owner':
+                        by_address[(1, owner)]['states'].discard('VISIBLE')
+                    elif fault == 'order':
+                        other = by_address[(1, owner, 1)]
+                        first, second = tree.index(item), tree.index(other)
+                        tree[first], tree[second] = tree[second], tree[first]
+                    elif fault == 'count':
+                        tree.remove(item)
+                    elif fault == 'marker':
+                        tree.insert(tree.index(item)+1, node((1, owner, 0, 3), '9.', 'static'))
+                    else:
+                        by_address[(1, owner, 0, 1)]['text'] = 'conflicting projection'
+                    reason = f'pair-cv-words-{group}-{fault}'
+                    self.assertIn(reason, FAILURES)
+                    with self.subTest(layout=layout, reason=reason), self.assertRaisesRegex(CheckFailure, '^'+reason+'$'):
+                        pair.comparison(tree, SEED, SAVED, OPENER, layout, '2,345')
+
+    def test_comparison_wait_only_reports_the_last_unresolved_predicate_at_expiry(self):
+        ready = rows('Plain')
+        missing = [row for row in ready if row['address'] != (1, 13)]
+        label = deepcopy(ready)
+        next(row for row in label if row['address'] == (1, 17))['name'] = 'another file'
+        switched = deepcopy(ready)
+        next(row for row in switched if row['address'] == OPENER)['address'] = (1, 25)
+        partial = deepcopy(ready)
+        partial[-1]['states'].discard('SHOWING')
+
+        def details(tree):
+            return pair.comparison(tree, SEED, SAVED, OPENER, 'Plain', '2,345')
+
+        for initial, sweep, expected in (
+                ([], [], 'pair-cv-words-wait-empty'),
+                ([missing], [], 'pair-cv-words-wait-lists'),
+                ([missing, label], [], 'pair-cv-words-wait-label'),
+                ([missing, switched, ready], [], 'pair-cv-identity'),
+                ([missing, ready], [ready], None),
+                ([ready], [partial], 'pair-cv-words-viewport'),
+                ([ready], [partial, label, ready], 'pair-cv-words-label')):
+            window = Mock()
+
+            def wait(predicate, reason):
+                for tree in initial:
+                    if predicate(tree):
+                        return tree
+                raise CheckFailure(reason)
+
+            def scan(collect, done, reason, incomplete_reason):
+                for tree in sweep:
+                    collect(tree, None)
+                    if done():
+                        return
+                raise CheckFailure(incomplete_reason())
+
+            window.wait.side_effect = wait
+            window.scan.side_effect = scan
+            if expected:
+                self.assertIn(expected, FAILURES)
+                with self.subTest(reason=expected), self.assertRaisesRegex(CheckFailure, '^'+expected+'$'):
+                    pair.read_comparison(window, details)
+            else:
+                pair.read_comparison(window, details)
+            self.assertEqual(window.scan.call_count, int(bool(sweep)))
+            window.wait.assert_called_once()
+
     def test_closed_requires_the_same_focused_opener(self):
         pair.closed(rows(), SEED, SAVED, OPENER, None, '2,345')
         for fault in ('changed', 'blur', 'hidden', 'open'):

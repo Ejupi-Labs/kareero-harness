@@ -236,7 +236,7 @@ def pair_dispatch(product, revision, workflow, event_data):
     }
     check(all(os.environ.get(key) == value for key, value in expected.items())
           and re.fullmatch(r"[a-f0-9]{40}", workflow) and workflow != revision
-          and revision == "e288572be44095e0e7d13a595347e2551435748d"
+          and revision == "f45f96790dae2de4206881831499b869cd936d2f"
           and event_data.get("ref") in (branch, ref)
           and event_data.get("repository", {}).get("full_name") == repository, "Wrong pair dispatch.")
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
@@ -270,7 +270,7 @@ def provenance(product, revision):
         check(event == "workflow_dispatch" and workflow == revision, "Wrong admitted dispatch source.")
     tree, blobs = source_identity(product, revision)
     if event == "workflow_dispatch" and workflow != revision:
-        check(tree == "07534c0e87e4a2840d53002de5ad7d3f8345a736", "Wrong pair source tree.")
+        check(tree == "78a47f4415970ff959ae951b64621ca6e809074d", "Wrong pair source tree.")
     return event, workflow, tree, blobs
 
 
