@@ -323,6 +323,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-cv-draft .button, .campaign-cv-sections h3 { scroll-margin-block: .5rem; }
 .campaign-cv-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin-block: .8rem; }
 .campaign-cv-placement-actions { gap: max(.75rem, 12px); }
+.campaign-cv-draft > .campaign-cv-order-flow[hidden],
 .campaign-cv-draft > .campaign-cv-actions[hidden], .campaign-cv-file[hidden] { display: none; }
 .campaign-cv-actions .button { max-width: 100%; }
 .campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
@@ -369,6 +370,14 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
+/* Review or Save can move focus after the initiating button disappears. */
+.campaign-cv-file :is([data-cv-focus="save-file"], [data-cv-focus="file-check"], [data-cv-focus="file-saved"]):focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+@media (forced-colors: active) {
+  .campaign-cv-file :is([data-cv-focus="save-file"], [data-cv-focus="file-check"], [data-cv-focus="file-saved"]):focus { outline-color: Highlight; }
+}
 .campaign-cv-draft > [data-cv-focus="back"] + [data-cv-focus="result"] { margin-block-start: max(8px, .75rem); }
 .campaign-cv-draft > [data-cv-focus="refresh"] { margin-block: max(8px, .75rem); }
 .campaign-cv-file [data-cv-focus="file-saved"] { border-radius: .2rem; }

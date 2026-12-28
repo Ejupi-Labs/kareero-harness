@@ -1,0 +1,179 @@
+import { browserAssessmentId, validBrowserListing, type BrowserListing } from './browser-listings';
+import { validEvidenceSource, validSelection, type AssessmentScope, type PostingChoice } from './local-assessments';
+import type { AgentPacket, AgentVacancy } from './local-agent-session';
+import { isGoalId } from './local-goals';
+import type { HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } from './local-packets';
+import { parseFact } from './local-profile-facts';
+
+export type CapturedPacketEntry =
+  | { origin: 'goal'; listing: BrowserListing }
+  | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null };
+
+const unavailable = () => new Error('packet_response_unavailable');
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+const fields = (value: unknown, keys: string[]) =>
+  record(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+
+function exact(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right))
+    return left.length === right.length && left.every((value, i) => exact(value, right[i]));
+  return record(left) && record(right) && fields(left, Object.keys(right)) &&
+    Object.keys(right).every((key) => exact(left[key], right[key]));
+}
+
+function capture(value: unknown): value is BrowserListing {
+  return validBrowserListing(value) &&
+    fields(value, ['commitReceiptId', 'operationId', 'payloadSha256', 'payload']) &&
+    fields(value.payload, ['schemaVersion', 'title', 'employer', 'excerpt', 'observedAt', 'source']) &&
+    fields(value.payload.source, ['origin', 'kind', 'listingId', 'originalUrl']);
+}
+
+function validatePosting(posting: PostingChoice, scope: AssessmentScope): void {
+  const { source, selection } = posting;
+  if (!validSelection(selection, scope) || selection.postingIndex !== null ||
+      !fields(selection, ['goalId', 'vacancyId', 'postingIndex', 'revision']) ||
+      !validEvidenceSource(source, scope) || source.provider !== 'Browser' || !capture(source.browserObservation) ||
+      !fields(source, ['goalId', 'vacancyId', 'goalTitle', 'listingId', 'listingTitle', 'provider', 'postingIndex',
+        'source', 'observedAt', 'lastCheckedAt', 'referenceState', 'advertisedType', 'browserObservation']))
+    throw unavailable();
+}
+
+function capturedPosting(context: PacketContext, scope: AssessmentScope): PostingChoice {
+  if (context.postings.length !== 1) throw unavailable();
+  const posting = context.postings[0];
+  validatePosting(posting, scope);
+  return posting;
+}
+
+// The evidence revision belongs to the complete native source. A title-only
+// rename may account for a distinct revision, but cannot account for changes
+// to the original capture or for a different revision of an identical source.
+function evidenceMatches(current: PostingChoice, previous: PostingChoice): boolean {
+  validatePosting(previous, current.selection);
+  if (exact(current.source, previous.source) && exact(current.selection, previous.selection)) return true;
+  if (current.source.goalTitle !== previous.source.goalTitle && current.selection.revision !== previous.selection.revision &&
+      exact(current.source, { ...previous.source, goalTitle: current.source.goalTitle })) return false;
+  throw unavailable();
+}
+
+function validOperation(value: Operation, scope: AssessmentScope): boolean {
+  return fields(value, ['goalId', 'vacancyId', 'operationId', 'digest']) &&
+    value.goalId === scope.goalId && value.vacancyId === scope.vacancyId && isGoalId(value.operationId) &&
+    typeof value.digest === 'string' && /^[a-f0-9]{64}$/u.test(value.digest);
+}
+
+const positiveVersion = (value: number) => Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
+const savedTime = (value: string) => typeof value === 'string' && value.includes('T') && Number.isFinite(Date.parse(value));
+const sameRow = (left: HistoryItem, right: HistoryItem) =>
+  left.version === right.version && left.operationId === right.operationId && left.savedAt === right.savedAt;
+
+export function validateCapturedContext(
+  scope: AssessmentScope, context: PacketContext, entry?: CapturedPacketEntry, previous?: PacketContext,
+): void {
+  const posting = capturedPosting(context, scope);
+  const listing = posting.source.browserObservation!;
+  if (entry?.origin === 'goal' && (!capture(entry.listing) || !exact(entry.listing, listing))) throw unavailable();
+  if (entry?.origin === 'agent') {
+    const vacancy = entry.vacancy;
+    if (vacancy.provider !== 'Browser' || vacancy.id !== scope.vacancyId || vacancy.id !== browserAssessmentId(listing) ||
+        vacancy.title !== listing.payload.title || vacancy.employer !== listing.payload.employer ||
+        vacancy.observedAt !== listing.payload.observedAt) throw unavailable();
+  }
+  const operations = new Set<string>();
+  for (const [index, row] of context.history.entries()) {
+    if (!fields(row, ['version', 'operationId', 'savedAt']) || !positiveVersion(row.version) ||
+        !isGoalId(row.operationId) || !savedTime(row.savedAt) || operations.has(row.operationId) ||
+        (index > 0 && context.history[index - 1].version <= row.version)) throw unavailable();
+    operations.add(row.operationId);
+  }
+  if (context.facts.some((fact) => !parseFact(fact)) || new Set(context.facts.map((fact) => fact.id)).size !== context.facts.length)
+    throw unavailable();
+  if (previous) {
+    evidenceMatches(posting, capturedPosting(previous, scope));
+    if (previous.history.some((row) => !context.history.some((next) => sameRow(row, next)))) throw unavailable();
+    for (const fact of previous.facts) {
+      const current = context.facts.find((next) => next.id === fact.id && next.revision === fact.revision);
+      if (current && !exact(current, fact)) throw unavailable();
+    }
+  }
+}
+
+// A frozen historical fact need not still exist in the profile. A repeated
+// revision must, however, describe the same confirmed fact. A current review
+// additionally requires every selected fact to be present in the context.
+function factsMatch(context: PacketContext, reviewed: Reviewed): boolean {
+  const picks = reviewed.draft.facts;
+  if (picks.length !== reviewed.facts.length || picks.length > 32 ||
+      new Set(picks.map((pick) => pick.id)).size !== picks.length) throw unavailable();
+  let allCurrent = true;
+  for (const [index, fact] of reviewed.facts.entries()) {
+    const pick = picks[index];
+    if (!parseFact(fact) || pick.id !== fact.id || pick.revision !== fact.revision) throw unavailable();
+    const current = context.facts.find((item) => item.id === fact.id && item.revision === fact.revision);
+    if (!current) allCurrent = false;
+    else if (!exact(current, fact)) throw unavailable();
+  }
+  return allCurrent;
+}
+
+export function validateCapturedPreview(context: PacketContext, preview: Preview): void {
+  const reviewed = preview.reviewed;
+  const posting = capturedPosting(context, reviewed.draft.selection);
+  if (!evidenceMatches(posting, { source: reviewed.source, selection: reviewed.draft.selection }) ||
+      !factsMatch(context, reviewed) || reviewed.draft.baseVersion !== (context.history[0]?.version ?? 0) ||
+      (preview.questions.length ? preview.operation !== null : !preview.operation || !validOperation(preview.operation, posting.selection)) ||
+      (preview.operation !== null && context.history.some((row) => row.operationId === preview.operation?.operationId)))
+    throw unavailable();
+}
+
+export function validateCapturedVersion(
+  context: PacketContext, value: Saved, options: { row?: HistoryItem; preview?: Preview | null; operation?: Operation },
+): void {
+  const posting = capturedPosting(context, value.operation);
+  if (!validOperation(value.operation, posting.selection) || !positiveVersion(value.version) ||
+      !savedTime(value.savedAt) || value.version !== value.reviewed.draft.baseVersion + 1) throw unavailable();
+  evidenceMatches(posting, { source: value.reviewed.source, selection: value.reviewed.draft.selection });
+  factsMatch(context, value.reviewed);
+  const row: HistoryItem = { version: value.version, operationId: value.operation.operationId, savedAt: value.savedAt };
+  if (context.history.some((item) =>
+    (item.version === row.version || item.operationId === row.operationId) && !sameRow(item, row))) throw unavailable();
+  const known = context.history.some((item) => sameRow(item, row));
+  if (options.row && (!known || !sameRow(options.row, row))) throw unavailable();
+  if (options.operation && !exact(options.operation, value.operation)) throw unavailable();
+  if (options.preview && (!exact(options.preview.operation, value.operation) || !exact(options.preview.reviewed, value.reviewed)))
+    throw unavailable();
+  if (!known && ((!options.operation && !options.preview) || value.version <= (context.history[0]?.version ?? 0)))
+    throw unavailable();
+}
+
+export function currentCapturedVersion(context: PacketContext, value: Saved): boolean {
+  const row = context.history[0];
+  if (!row) return false;
+  try {
+    validateCapturedVersion(context, value, { row });
+    return evidenceMatches(context.postings[0], { source: value.reviewed.source, selection: value.reviewed.draft.selection }) &&
+      factsMatch(context, value.reviewed);
+  } catch {
+    return false;
+  }
+}
+
+export function selectedPacketVersion(context: PacketContext, entry?: CapturedPacketEntry, opened?: Saved): number | null {
+  if (entry?.origin !== 'agent' || !entry.packet?.operationId || entry.packet.version === null) return null;
+  const packet = entry.packet;
+  if (packet.vacancyId !== entry.vacancy.id) return null;
+  const row = context.history.find((item) => item.operationId === packet.operationId && item.version === packet.version);
+  if (!row) return null;
+  try {
+    validateCapturedContext(context.postings[0].selection, context, entry);
+    if (opened && (opened.operation.operationId === packet.operationId || opened.version === packet.version)) {
+      validateCapturedVersion(context, opened, { row });
+      if (!exact(packet.facts, opened.reviewed.facts.map(({ id, revision }) => ({ id, revision })))) return null;
+    }
+    return row.version;
+  } catch {
+    return null;
+  }
+}

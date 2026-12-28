@@ -1,5 +1,6 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
+import type { SavedDocument } from './career-documents';
 import type { Paragraph } from './campaign-reviewed-material';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
@@ -11,6 +12,8 @@ type Options = {
   draft: DraftView;
   preview: NonNullable<CvDraftService['previewLayout']>;
   graphicalFile?: CvDraftService['graphicalFile'];
+  originalFile?: SavedDocument | null;
+  originalCurrent(): boolean;
   makeId?: () => string;
   onHistory?: (file: GraphicalFileReference) => void;
   active(): boolean;
@@ -51,7 +54,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   const visit = 'cv-appearance-' + ++nextVisit;
   let generation = 0, pending = false, disposed = false;
   let releaseDecision: ReturnType<typeof mountGraphicalFileDecision> | undefined;
-  let releasePhoto: (() => void) | undefined, photoBusy = false;
+  let releasePhoto: (() => void) | undefined, photoBusy = false, filePending = false;
   function retireDecision() {
     releaseDecision?.dispose();
     releaseDecision = undefined;
@@ -59,7 +62,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   function retireLayout() {
     releasePhoto?.();
     releasePhoto = undefined;
-    photoBusy = false;
+    photoBusy = filePending = false;
     retireDecision();
   }
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
@@ -145,11 +148,14 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   panel.append(appearance, controls, status, content);
   let selectedAppearance = plain.checked, selectedWidth = width.value, selectedPlacement = placement.value;
 
+  const locked = () => photoBusy || filePending;
   function refreshControls() {
-    if (pending || photoBusy) generate.setAttribute('aria-disabled', 'true');
+    // A native radio click changes the whole group before its click handler.
+    plain.disabled = graphical.disabled = locked();
+    if (pending || locked()) generate.setAttribute('aria-disabled', 'true');
     else generate.removeAttribute('aria-disabled');
     for (const control of [plain, graphical, width, placement]) {
-      if (photoBusy) control.setAttribute('aria-disabled', 'true');
+      if (locked()) control.setAttribute('aria-disabled', 'true');
       else control.removeAttribute('aria-disabled');
     }
     releaseDecision?.setBlocked(photoBusy);
@@ -253,12 +259,25 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     area.setAttribute('aria-label', 'Two-column Word document');
     content.prepend(area);
     const owns = () => current() && generation === request && graphical.checked && area.parentElement === content;
+    const photoArea = element('div');
     function present(effective: CvLayoutPreview, photo?: PhotoDecision) {
       const hadFocus = area.contains(doc.activeElement);
       retireDecision();
       area.replaceChildren();
       releaseDecision = mountGraphicalFileDecision(area, {
         source, preview: effective, photo, service: service!, makeId: makeId!, onHistory: options.onHistory, active: owns,
+        originalFile: options.originalFile, originalCurrent: options.originalCurrent,
+        onFilePending(value) {
+          if (!owns()) return;
+          filePending = value;
+          // Staging a photo already blocks file actions. While the file owns
+          // this choice keep the photo readable and its controls unavailable.
+          for (const control of photoArea.querySelectorAll('button')) {
+            if (value) control.setAttribute('aria-disabled', 'true');
+            else control.removeAttribute('aria-disabled');
+          }
+          refreshControls();
+        },
       });
       releaseDecision.setBlocked(photoBusy);
       if (hadFocus && (!doc.activeElement || doc.activeElement === doc.body)) {
@@ -272,7 +291,6 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       return;
     }
     fileDetails();
-    const photoArea = element('div');
     content.prepend(photoArea);
     // The native editor instance has its own identity, separate from the
     // operation IDs for deliberate photo changes and document reviews.
@@ -307,7 +325,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     refreshControls();
   }
   function changed() {
-    if (photoBusy) {
+    if (locked()) {
       plain.checked = selectedAppearance; graphical.checked = !selectedAppearance;
       width.value = selectedWidth; placement.value = selectedPlacement;
       return;
@@ -328,7 +346,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     }
   }
   async function preview() {
-    if (pending || photoBusy || !graphical.checked || !current()) return;
+    if (pending || locked() || !graphical.checked || !current()) return;
     const selected = width.value;
     if (selected !== 'equal' && selected !== 'wider_left' && selected !== 'wider_right') return;
     const index = placement.value === 'auto' ? null : Number(placement.value);
@@ -357,9 +375,9 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   }
   for (const control of [plain, graphical, width, placement]) {
     control.addEventListener('change', () => { if (current()) changed(); });
-    control.addEventListener('click', event => { if (photoBusy) event.preventDefault(); });
+    control.addEventListener('click', event => { if (locked()) event.preventDefault(); });
     control.addEventListener('keydown', event => {
-      if (photoBusy && 'key' in event && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
+      if (locked() && 'key' in event && event.key !== 'Tab' && event.key !== 'Escape') event.preventDefault();
     });
   }
   changed();
