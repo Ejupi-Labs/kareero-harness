@@ -1,5 +1,7 @@
 /** Keep the entire ring and, when it fits, the associated label or decision in view. */
-export function revealWorkspaceControl(control: HTMLElement, context?: HTMLElement | null) {
+export function revealWorkspaceControl(
+  control: HTMLElement, context?: HTMLElement | null, continuation?: HTMLElement | null,
+) {
   const view = control.ownerDocument.defaultView;
   if (!view || !control.isConnected) return;
   const target = control.getBoundingClientRect();
@@ -28,8 +30,10 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     if (control.getAttribute('aria-labelledby') === control.id + ' ' + reason.id &&
       control.ownerDocument.getElementById(reason.id) === reason) return reason;
   }
-  // A listing's title and source can fit beside one action even when its other actions cannot.
-  if (!include(context) && !include(adjacentReason()) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
+  // Keep the opened copy's identity next to the heading before adding the start of its text.
+  if (include(context)) {
+    if (continuation) include(continuation);
+  } else if (!include(adjacentReason()) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
     const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
     if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
   }
