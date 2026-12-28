@@ -940,7 +940,22 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   outline-offset: 4px;
 }
 .campaign-due-review .due-search-results [role="status"] { margin: 0; }
-.due-search-results > .button { justify-self: start; scroll-margin-block: .75rem; }
+.due-search-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem 1rem;
+  align-items: center;
+  min-inline-size: 0;
+}
+.due-search-check > p { flex: 1 1 100%; }
+.due-search-check > .button { scroll-margin-block: .75rem; }
+.due-search-check-feedback {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+  min-block-size: 1.5em;
+  line-height: 1.5;
+}
+.due-search-check-feedback > p { font-weight: 650; }
 .due-search-recorded-evidence:empty { display: none; }
 .due-search-recorded-evidence { display: grid; gap: .5rem; }
 .due-search-recorded-evidence ul { padding-inline-start: 1.5rem; }

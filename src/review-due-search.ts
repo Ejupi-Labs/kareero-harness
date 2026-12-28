@@ -11,14 +11,14 @@ type ReviewOptions = {
 };
 
 const outcomes: Record<keyof typeof attemptStates | 'idle' | 'unconfirmed' | 'not_due', string> = {
-  completed: 'Search completed. Open recorded runs in Campaign activity to see the results.',
-  partial: 'Only part of the search completed. Check recorded runs for the results Kareero saved.',
-  unavailable: 'The service was unavailable. This may have used one run even if the provider was never contacted. Check recorded runs.',
-  rejected: 'The provider declined the request. Check recorded runs before reviewing another search.',
-  invalid_response: 'Kareero could not verify the search results. Check recorded runs.',
-  uncertain: 'Search outcome unconfirmed. Check recorded runs before taking any further action.',
-  idle: 'No run was confirmed here. The schedule may have changed or another worker may have started it. Check recorded runs.',
-  unconfirmed: 'Kareero could not confirm this run. Check recorded runs before taking any further action.',
+  completed: 'The first reply confirmed the search finished.',
+  partial: 'The first reply reported a partial search.',
+  unavailable: 'The service was unavailable. This may have used one run even if the provider was never contacted.',
+  rejected: 'The provider declined the initial request.',
+  invalid_response: 'Kareero could not verify the initial results.',
+  uncertain: 'The first reply left the outcome unconfirmed.',
+  idle: 'No run was confirmed here. The schedule may have changed or another worker may have started it.',
+  unconfirmed: 'Kareero could not confirm this run at first.',
   not_due: 'This search is no longer due. Return to Campaign activity to check the schedule.',
 };
 
@@ -135,7 +135,13 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     evidence.className = 'due-search-recorded-evidence';
     section.append(title, evidence,
       el('p', 'For older or unavailable evidence, use Review recorded runs in Campaign activity.'));
-    controls.append(explanation, check, section);
+    const action = el('div');
+    action.className = 'due-search-check';
+    // Reserve room when focus enters. A delayed result must not move the reader.
+    const feedback = el('div');
+    feedback.className = 'due-search-check-feedback';
+    action.append(explanation, check, feedback);
+    controls.append(action, section);
     root.append(controls);
 
     title.onfocus = () => {
@@ -155,6 +161,8 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
             list.append(item);
           }
           evidence.append(list, el('p', 'These listings have not been checked again.'));
+        } else {
+          evidence.append(el('p', 'No listings were saved for this run.'));
         }
       }
       if ('run' in result) {
@@ -165,12 +173,18 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
       }
       switch (result.state) {
         case 'ignored':
-        case 'unavailable': return 'Saved history for this run could not be confirmed.';
-        case 'absent': return 'No matching run was found in the most recent records.';
-        case 'uncertain': return 'The saved outcome is still unconfirmed.';
-        case 'unsuccessful': return 'The saved run did not complete successfully.';
-        case 'no-results': return 'No retained results are available for this run.';
-        case 'results': return result.candidates.length ? 'Saved listings are ready to read.' : 'No listings were saved for this run.';
+        case 'unavailable': return 'History unavailable';
+        case 'absent':
+          evidence.append(el('p', 'No matching run was found in the most recent records.'));
+          return 'No recent match';
+        case 'uncertain': return 'Still unconfirmed';
+        case 'unsuccessful': return 'Run unsuccessful';
+        case 'no-results': return 'Results unavailable';
+        case 'results': {
+          const count = result.candidates.length;
+          const saved = count ? `${count} saved ${count === 1 ? 'listing' : 'listings'}` : 'No saved listings';
+          return result.run.outcome === 'partial' ? 'Partial · ' + saved : saved;
+        }
       }
     }
 
@@ -178,7 +192,7 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
     const originalReply = el('p', acknowledgement);
     originalReply.className = 'due-search-run-reply';
     check.onfocus = () => {
-      if (active() && root.contains(check) && doc.activeElement === check) revealWorkspaceControl(check, explanation);
+      if (active() && root.contains(check) && doc.activeElement === check) revealWorkspaceControl(check, action);
     };
     check.onclick = async event => {
       if (event.detail > 1 || pending || !active() || !root.contains(controls) || !controls.contains(check) || !controls.contains(section) || !review.canCheck()) return;
@@ -187,7 +201,7 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
       if (!originalReply.isConnected) {
         message.textContent = '';
         message.replaceWith(originalReply);
-        evidence.after(message);
+        feedback.append(message);
       }
       title.removeAttribute('tabindex');
       evidence.replaceChildren();
@@ -244,8 +258,10 @@ export function mountDueSearchReview(host: HTMLElement, row: ActivityRow, option
       if (!active() || !root.contains(decision) || !decision.contains(run)) return;
       const reveal = stationary() && doc.hasFocus() && doc.activeElement === run && doc.getSelection()?.isCollapsed !== false;
       const acknowledgement = outcomes[result === 'ignored' ? 'unconfirmed' : result];
-      message.textContent = acknowledgement;
-      if (review.canCheck()) showCheck(review, acknowledgement);
+      const checkable = review.canCheck();
+      message.textContent = checkable || result === 'not_due'
+        ? acknowledgement : acknowledgement + ' Check recorded runs in Campaign activity.';
+      if (checkable) showCheck(review, acknowledgement);
       if (reveal) revealWorkspaceControl(run, decision);
     };
     decision.prepend(terms, run);
