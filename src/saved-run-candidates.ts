@@ -50,8 +50,9 @@ export function offerRecordedCandidates(host: HTMLElement, owner: ActivityRow, s
   const candidates = discovery.candidates;
   let opening = false;
   return (parent, results, available) => {
-    const source = host.firstElementChild;
-    if (!candidates || !(source instanceof HTMLElement) || !source.contains(parent) || !current(owner, results)) return;
+    const original = host.firstElementChild;
+    if (!candidates || !(original instanceof HTMLElement) || !original.contains(parent) || !current(owner, results)) return;
+    const source = original;
     const saved = structuredClone(results);
     const { row, run } = saved;
     const start = when.format(run.startedAt * 1000);
