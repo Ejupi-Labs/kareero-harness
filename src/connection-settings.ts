@@ -165,7 +165,7 @@ export function createConnectionSettings(options: {
               <p id="${note}">Checks the saved server’s settings for cover letters. Sends no applicant text.</p>
               <button type="button" class="button button-secondary" data-connection-action="check-saved-model"
                 data-focus="check-saved-model-${index}" aria-describedby="${label} ${note}">Check local model</button>
-              <p role="status" aria-atomic="true"></p>
+              <div class="saved-model-reply"><p role="status" aria-atomic="true"></p></div>
             </div>
             ${buttons}
           </article>`;

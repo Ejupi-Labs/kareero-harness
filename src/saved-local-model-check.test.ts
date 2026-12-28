@@ -159,12 +159,12 @@ describe('saved local model check', () => {
     const origin = () => bottom + 300 - window.scrollY - (earlier.textContent ? 130 : 230);
     vi.spyOn(button, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, origin(), 230, 72));
     vi.spyOn(feedback, 'getBoundingClientRect').mockImplementation(() =>
-      new DOMRect(10, origin() + 80, 320, feedback.hasAttribute('data-measure-answer') ? 200 : 36));
+      new DOMRect(10, origin() + 80, 320, feedback.parentElement!.querySelectorAll('p[aria-hidden="true"]').length === 6 ? 200 : 36));
     button.click();
     expect(scroll).toHaveBeenCalledTimes(2);
     expect(earlier.textContent).toBe('');
     expect(origin()).toBe(bottom - 290);
-    expect(feedback.hasAttribute('data-measure-answer')).toBe(false);
+    expect(feedback.parentElement!.childElementCount).toBe(1);
     vi.stubGlobal('scrollY', 10);
     firstButton.focus();
     ui.pending.resolve({version:1,connectionId:second,generation,status:'evidence_missing',reason:'owner_unverified'});
@@ -205,6 +205,42 @@ describe('saved local model check', () => {
     expect(region.textContent?.match(/Open the saved model/g)).toHaveLength(1);
     expect(button.closest('.connection-entry')?.querySelectorAll('[role="status"]')).toHaveLength(1);
     selection.removeAllRanges(); ui.controller.dispose();
+  });
+
+  it.each([0, 1])('preserves a selected answer during another activation on row %i', async index => {
+    const ui = setup(); await tick();
+    const [firstButton, secondButton] = ui.buttons();
+    firstButton.click();
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'});
+    await tick();
+    const region = firstButton.closest('.connection-entry')!.querySelector<HTMLElement>('[role="status"]')!;
+    const other = secondButton.closest('.connection-entry')!.querySelector<HTMLElement>('[role="status"]')!;
+    const content = region.firstChild!;
+    expect(content.textContent).toContain('Open the saved model');
+    const chosen = ui.buttons()[index]; chosen.focus();
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    const initial = selection.toString();
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(chosen, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight, 180, 56));
+    chosen.click();
+    expect(selection.anchorNode).toBe(content);
+    expect(selection.toString()).toBe(initial);
+    if (index) expect(other.textContent).toContain('check started');
+    await tick();
+    expect(ui.checks()).toHaveLength(2);
+    expect(selection.anchorNode).toBe(content);
+    expect(selection.toString()).toBe(initial);
+    // The test peer returns the first identity again. Only the second row refuses it.
+    if (index) expect(other.textContent).toContain('unavailable');
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+    expect(region.textContent).toBe(index ? '' : initial);
+    expect(scroll).not.toHaveBeenCalled();
+    ui.controller.dispose();
   });
 
   it.each(['refresh', 'unmount', 'other model'])('drops deferred feedback on %s', async action => {

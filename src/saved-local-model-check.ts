@@ -4,16 +4,17 @@ import { revealWorkspaceControl } from './workspace-focus';
 
 type ReadModel = (connectionId: string, generation: string) => Promise<SavedLocalModelCheck>;
 
+const answers = {
+  stale: 'Connection changed. Refresh Settings and check the model again.',
+  unavailable: 'Check unavailable. Make sure the saved server is running.',
+  needs_model: 'Open the saved model on this server or choose a different connection.',
+  incompatible: 'Incompatible setup. Use the supported server with one model and an 8,192-token context.',
+  profile_incomplete: 'Incomplete profile. Check the server configuration.',
+  owner_unverified: 'Settings match. Kareero must verify this server’s identity before drafting.',
+};
+
 function describe(result: SavedLocalModelCheck): string {
-  switch (result.status) {
-    case 'stale': return 'Connection changed. Refresh Settings and check the model again.';
-    case 'unavailable': return 'Check unavailable. Make sure the saved server is running.';
-    case 'needs_model': return 'Open the saved model on this server or choose a different connection.';
-    case 'incompatible': return 'Incompatible setup. Use the supported server with one model and an 8,192-token context.';
-    case 'evidence_missing': return result.reason === 'profile_incomplete'
-      ? 'Incomplete profile. Check the server configuration.'
-      : 'Settings match. Kareero must verify this server’s identity before drafting.';
-  }
+  return answers[result.status === 'evidence_missing' ? result.reason : result.status];
 }
 
 type Choice = {
@@ -26,7 +27,7 @@ type Choice = {
 export function createSavedModelChecks(read: ReadModel) {
   let choices: Choice[] = [];
   let active: Choice | null = null;
-  let deferred: {choice: Choice; message: string} | null = null;
+  const deferred = new Map<Choice, string>();
   let lifetime: AbortController | null = null;
   const held = new Set<string>();
   const physical = (event: KeyboardEvent) =>
@@ -45,45 +46,55 @@ export function createSavedModelChecks(read: ReadModel) {
   }
 
   function publish() {
-    if (!deferred) return;
-    const {choice, message} = deferred;
-    if (current(choice)) {
-      // A selection may end inside the status or extend into a later row.
-      // Even appending text could change what gets copied.
-      const selection = choice.feedback.ownerDocument.getSelection();
-      if (selection && !selection.isCollapsed) {
-        for (let i = 0; i < selection.rangeCount; i++) {
-          if (selection.getRangeAt(i).intersectsNode(choice.feedback)) return;
-        }
+    for (const [choice, message] of deferred) {
+      if (current(choice)) {
+        // Keeping an old answer selected must not prevent a different row
+        // from receiving its answer. A selection can also span both rows.
+        const selection = choice.feedback.ownerDocument.getSelection();
+        if (selection && !selection.isCollapsed && overlaps(selection, choice.feedback)) continue;
+        if (choice.feedback.textContent !== message) choice.feedback.textContent = message;
       }
-      choice.feedback.textContent = message;
+      deferred.delete(choice);
     }
-    deferred = null;
+  }
+
+  function overlaps(selection: Selection, feedback: HTMLElement) {
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(feedback)) return true;
+    }
+    return false;
   }
 
   async function check(choice: Choice) {
     if (active || !current(choice)) return;
     const doc = choice.button.ownerDocument;
+    const reading = doc.getSelection()?.isCollapsed === false;
     const top = choice.button.getBoundingClientRect().top;
-    deferred = null;
+    deferred.clear();
     active = choice;
     enableChecks();
     for (const other of choices) {
-      if (other !== choice) other.feedback.textContent = '';
+      deferred.set(other, other === choice ? 'Local model check started.' : '');
     }
+    publish();
     const {id, generation} = choice.entry;
-    choice.feedback.textContent = 'Local model check started.';
     // Removing feedback on an earlier model may shorten the list. Compensate
     // only during the gesture, before the user can move on to something else.
     const view = doc.defaultView;
-    if (view && doc.activeElement === choice.button && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false) {
+    if (view && doc.activeElement === choice.button && doc.hasFocus() && !reading) {
       const delta = choice.button.getBoundingClientRect().top - top;
       if (delta) view.scrollTo({top: view.scrollY + delta, behavior: 'instant'});
-      // Measure the answer space during activation only. No placeholder
-      // remains on the page and the reply never has to move the viewport.
-      choice.feedback.dataset.measureAnswer = '';
+      // Lay out all bounded answers in the same grid cell, outside the live
+      // region. Measure at the actual text scale and remove before painting.
+      const samples = Object.values(answers).map(text => {
+        const sample = doc.createElement('p');
+        sample.setAttribute('aria-hidden', 'true');
+        sample.textContent = text;
+        return sample;
+      });
+      choice.feedback.after(...samples);
       try { revealWorkspaceControl(choice.button, choice.feedback); }
-      finally { delete choice.feedback.dataset.measureAnswer; }
+      finally { for (const sample of samples) sample.remove(); }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let result: SavedLocalModelCheck = { status: 'unavailable' };
@@ -100,7 +111,7 @@ export function createSavedModelChecks(read: ReadModel) {
       enableChecks();
     }
     if (!current(choice)) return;
-    deferred = {choice, message: describe(result)};
+    deferred.set(choice, describe(result));
     publish();
   }
 
@@ -121,7 +132,7 @@ export function createSavedModelChecks(read: ReadModel) {
     },
     render(root: HTMLElement, entries: NativeConnectionStatus[]) {
       // Each render replaces the bindings, even if a refresh brings the same IDs back.
-      deferred = null;
+      deferred.clear();
       choices = [];
       for (const group of root.querySelectorAll<HTMLElement>('.saved-model-check')) {
         const button = group.querySelector<HTMLButtonElement>('[data-connection-action="check-saved-model"]');
@@ -148,7 +159,7 @@ export function createSavedModelChecks(read: ReadModel) {
     unmount() {
       lifetime?.abort();
       lifetime = null;
-      deferred = null;
+      deferred.clear();
       choices = [];
       held.clear();
     },
