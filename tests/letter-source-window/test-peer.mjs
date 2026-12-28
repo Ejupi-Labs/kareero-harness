@@ -10,6 +10,35 @@ function peer(kind = 'campaign', revision = 'current') {
   runInNewContext(source, context);
   return { context, run: code => runInNewContext(code, context) };
 }
+test('first reverse keeps final cancellation and intervening focus or movement', () => {
+  const context = { window: { letterCase: { source: 'campaign', revision: 'current' } },
+    document: {}, TextEncoder, requestAnimationFrame() {}, scrollX: 0, scrollY: 0 };
+  runInNewContext(source.replace('  let returning;', '  window.watch = watchReturn; return;'), context);
+  const check = {}, review = {}, press = { defaultPrevented: false };
+  const tab = { code: 'Tab', defaultPrevented: false };
+  const direct = context.window.watch(press, check, review);
+  press.defaultPrevented = true;
+  direct.key(tab);
+  assert.deepEqual({ ...direct.result() }, { mouse: true, tab: false, focus: 'check', moved: false });
+  direct.transition('focusout', check);
+  direct.transition('focusin', review);
+  tab.defaultPrevented = true;
+  assert.deepEqual({ ...direct.result() }, { mouse: true, tab: true, focus: 'review', moved: false });
+  for (const owner of [check, {}]) {
+    const changed = context.window.watch(press, check, review);
+    changed.key(tab);
+    changed.transition('focusout', check);
+    changed.transition('focusin', owner);
+    changed.transition('focusout', owner);
+    changed.transition('focusin', review);
+    context.scrollY++;
+    changed.sample();
+    context.scrollY--;
+    changed.sample();
+    assert.deepEqual({ ...changed.result() }, { mouse: true, tab: true, focus: 'transient', moved: true });
+  }
+});
+
 const start = `
 const invoke = window.__TAURI_INTERNALS__.invoke;
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');

@@ -321,6 +321,15 @@ class ReceiptTests(unittest.TestCase):
         journey.return_from_check(state, state, state)
         journey.send.assert_called_once_with('shift+Tab', state, allow=('review',))
 
+    def test_stationary_after_direct_review_is_a_later_stop(self):
+        from unittest.mock import Mock
+        journey = visit.Journey(Mock(appearance='doubled-dark', require=window.require), 'current', 'campaign')
+        check, review = ['check', 7], ['review', 8]
+        journey.gestures = [gesture('primary', check, check), gesture('shift+Tab', check, review)]
+        with self.assertRaisesRegex(window.Refused, '^later-stationary$'):
+            journey.commit(gesture('shift+Tab', review, review), 11, [])
+        self.assertEqual(len(journey.gestures), 2)
+
     def test_rejected_reverse_keeps_the_verified_primary_and_answer_only(self):
         from unittest.mock import Mock
         for scope in visit.SOURCES:
@@ -355,7 +364,8 @@ class ReceiptTests(unittest.TestCase):
             ui.key.assert_not_called()
             with tempfile.TemporaryDirectory() as path:
                 folder = Path(path)
-                stopped = {'phase': 'correction' if panta else 'language', 'reason': 'stationary'}
+                stopped = {'phase': 'correction' if panta else 'language',
+                           'reason': 'first-stationary-mouse-cancelled-tab-uncancelled-still'}
                 (folder / 'status').write_bytes(window.json_line(stopped))
                 data = folder / 'partial.json'
                 prefix = {key: report[key] for key in ('product', 'appearance', 'scope', 'inventory', 'served', 'requests')}

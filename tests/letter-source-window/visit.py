@@ -48,6 +48,11 @@ POSITIONAL_REVERSE_FAILURES = ('changed-call', 'time', 'trust-focus', 'modifiers
                                *(reason for _, reason in REVERSE_FLAGS))
 RELEASE_CODES = {0: 'released', 81: 'keys', 82: 'mask', 83: 'unavailable'}
 RELEASE_REASONS = tuple(f'reverse-release-{reason}-4' for reason in ('unavailable', 'keys', 'mask', 'trace'))
+FIRST_REASONS = ('first-replaced', 'first-owner-change', 'first-evidence', *(
+    f'first-{outcome}-mouse-{mouse}-tab-{tab}-{motion}'
+    for outcome in ('stationary', 'transient', 'different')
+    for mouse in ('cancelled', 'uncancelled') for tab in ('cancelled', 'uncancelled')
+    for motion in ('moved', 'still')))
 REVERSE_REASONS = tuple('reverse-' + reason for reason in REVERSE_FAILURES) + tuple(
     f'reverse-{reason}-{position}' for reason in POSITIONAL_REVERSE_FAILURES for position in range(1, 5)
 ) + RELEASE_REASONS
@@ -432,6 +437,35 @@ def shifted_state(before, fresh, key, position):
     return all(fresh['controls'][name] == before['controls'][name] for name in CONTROLS if name != 'check')
 
 
+def original_pair(before, after):
+    return all(after['controls'][name] and after['controls'][name]['id'] == before['controls'][name]['id']
+               for name in ('check', 'review'))
+
+
+def first_return_issue(before, after, step, moved):
+    if not original_pair(before, after):
+        return 'first-replaced'
+    if (type(step) is not dict or step.keys() != {'mouse', 'tab', 'focus', 'moved'}
+            or any(type(step[k]) is not bool for k in ('mouse', 'tab', 'moved'))
+            or step['focus'] not in ('check', 'between', 'review', 'transient')):
+        return 'first-evidence'
+    if after['focus'] not in ('check', 'review'):
+        outcome = 'different'
+    elif after['focused'] != before['controls'][after['focus']]['id']:
+        return 'first-replaced'
+    elif after['focus'] == 'review' and step['focus'] in ('check', 'between'):
+        return 'first-evidence'
+    elif step['focus'] != after['focus']:
+        outcome = 'transient'
+    elif after['focus'] == 'review':
+        return None
+    else:
+        outcome = 'stationary'
+    mouse, tab = ('cancelled' if step[k] else 'uncancelled' for k in ('mouse', 'tab'))
+    motion = 'moved' if step['moved'] or moved else 'still'
+    return f'first-{outcome}-mouse-{mouse}-tab-{tab}-{motion}'
+
+
 class Journey:
     def __init__(self, ui, product, source):
         self.ui, self.product, self.source = ui, product, source
@@ -441,8 +475,8 @@ class Journey:
         self.calls = []
         self.main = None
 
-    def state(self, failure='document', *, staged=False):
-        value = self.ui.read('window.letterVisit?.inspect()')
+    def state(self, failure='document', *, staged=False, first=False):
+        value = self.ui.read('window.letterVisit?.inspect(true)' if first else 'window.letterVisit?.inspect()')
         self.ui.require(type(value) is dict and value.get('document') is True and value.get('failed') is False,
                         failure)
         calls = value['calls']
@@ -506,7 +540,8 @@ class Journey:
         candidate = [*self.gestures, row]
         self.ui.require(not self.gestures or row['before'] == self.gestures[-1]['after'], 'continuity')
         if row['key'] in ('Tab', 'shift+Tab'):
-            self.ui.require(row['before'] != row['after'], 'stationary')
+            later = any(step['key'] == 'primary' for step in self.gestures[:-1])
+            self.ui.require(row['before'] != row['after'], 'later-stationary' if later else 'stationary')
         if row['key'] == 'primary':
             left, top, right, bottom = row['fromBox']
             self.ui.require(row['point'] == [(left + right) // 128, (top + bottom) // 128], 'pointer-center')
@@ -545,6 +580,8 @@ class Journey:
         last_prefix = []
         release_proved = False
         settled = None
+        first = bool(self.gestures and self.gestures[-1]['key'] == 'primary')
+        moved = False
 
         def preflight():
             nonlocal start
@@ -555,9 +592,12 @@ class Journey:
             return True
 
         def edge(position):
-            nonlocal settled, release_proved, last_prefix
+            nonlocal settled, release_proved, last_prefix, moved
             fresh = self.state(staged=True)
             self.ui.require(fresh['calls'] == before['calls'], 'call')
+            if first:
+                self.ui.require(original_pair(before, fresh), 'first-replaced')
+                moved |= self.owner(fresh) == initial and fresh['bounds'] != before['bounds']
             self.ui.require(shifted_state(before, fresh, key, position), traversal or 'event-owner')
             trace = self.trace()
             result = trace['events']
@@ -569,7 +609,7 @@ class Journey:
             expected = initial if position == 1 else settled
             if key != 'shift+Tab':
                 expected = initial
-            self.ui.require(after == expected, traversal or 'target')
+            self.ui.require(after == expected, 'first-owner-change' if first else traversal or 'target')
             if key == 'shift+Tab':
                 reason = reverse_issue(result, tuple(initial), tuple(after), start=start,
                                        end=trace['observedAt'], through=position)
@@ -593,9 +633,11 @@ class Journey:
         point = self.ui.primary_check(preflight) if key == 'primary' else None
         if key != 'primary':
             self.ui.key(key, preflight, edge)
-        after = self.state('fact-events' if fact else 'document', staged=True)
-        if self.gestures and self.gestures[-1]['key'] == 'primary':
-            self.ui.require(initial != self.owner(after), 'stationary')
+        after = self.state('fact-events' if fact else 'document', staged=True, first=first)
+        if first:
+            moved |= self.owner(after) == initial and after['bounds'] != before['bounds']
+            issue = first_return_issue(before, after, after.pop('step', None), moved)
+            self.ui.require(issue is None, issue or 'first-evidence')
         self.ui.require(allow is None or after['focus'] in allow, 'fact-restoration' if fact else 'target')
         trace = self.trace()
         self.ui.require(trace['events'][:len(last_prefix)] == last_prefix, 'trace')
@@ -614,7 +656,7 @@ class Journey:
                             'target')
             if key == 'End':
                 self.ui.require(after == {**before, 'caret': after['caret']}, 'target')
-        if self.gestures and self.gestures[-1]['key'] == 'primary':
+        if first:
             self.ui.require(key == 'shift+Tab' and self.focuses(after, 'review')
                             and after['controls']['review'] == before['controls']['review'], 'event-owner')
         self.commit({'key': key, 'before': initial, 'after': self.owner(after), 'start': start,

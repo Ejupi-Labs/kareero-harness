@@ -16,6 +16,20 @@ def digest(value):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_only_the_eight_reviewed_scope_selectors(self):
+        lines = (compare.HERE / 'scope.sh').read_text().splitlines()
+        start = lines.index('[[ $files == /* && $app == /* && $case_root == /* ]]') + 1
+        selector = lines[start:start + 3]
+        # Exercise only these literal predicates, never the privileged runner.
+        self.assertEqual(selector, ['[[ $1 == before || $1 == current ]]',
+                                    '[[ $2 == light || $2 == doubled-dark ]]',
+                                    '[[ $3 == campaign || $3 == panta ]]'])
+        matrix = set(combinations(('before', 'current'), ('light', 'doubled-dark'), ('campaign', 'panta')))
+        for case in combinations(('before', 'current', 'other'), ('light', 'doubled-dark', 'dark'),
+                                 ('campaign', 'panta', '')):
+            result = subprocess.run(['/bin/bash', '-euc', '\n'.join(selector), '--', *case], env={})
+            self.assertEqual(result.returncode, 0 if case in matrix else 1, case)
+
     def test_reads_viewer_failure_only_after_retirement_with_exact_case(self):
         for mounted, expected in ((False, 'load-first-asset-viewer-trap'), (True, 'retirement')):
             with self.subTest(mounted=mounted), tempfile.TemporaryDirectory() as temporary:

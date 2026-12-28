@@ -249,12 +249,41 @@
     }
     return names.get(event.key) ?? 'other';
   }
+  // Capture precedes the product handlers. Read cancellation only after
+  // dispatch, from the existing final inspection, never in the callback.
+  function watchReturn(press, check, review) {
+    let tab, viewport, moved = false, focus = 'check';
+    return {
+      key(event) {
+        viewport ??= [scrollX, scrollY];
+        if (event.code === 'Tab') tab ??= event;
+      },
+      transition(kind, node) {
+        if (tab && kind === 'focusout' && focus === 'check' && node === check) focus = 'between';
+        else if (tab && kind === 'focusin' && focus === 'between' && node === review) focus = 'review';
+        else focus = 'transient';
+      },
+      sample() {
+        if (viewport && (scrollX !== viewport[0] || scrollY !== viewport[1])) moved = true;
+      },
+      result() {
+        return { mouse:press.defaultPrevented, tab:tab?.defaultPrevented, focus, moved };
+      },
+    };
+  }
+  let returning;
+  for (const kind of ['focusout','focusin']) {
+    window.addEventListener(kind, event => returning?.transition(kind, event.target), true);
+  }
   for (const kind of ['keydown','keyup','mousedown','mouseup','click']) {
     window.addEventListener(kind,event => {
       const mouse = !kind.startsWith('key'), view = targets();
       const node = event.target instanceof Element
         ? (mouse ? (event.target.closest('button,input,select,a,textarea') ?? event.target) : event.target) : null;
       if (events.length === 360) { spill = true; return; }
+      if (kind === 'mousedown' && node && node === view.controls.check)
+        returning = watchReturn(event, node, view.controls.review);
+      if (kind === 'keydown') returning?.key(event);
       if (kind === 'click') {
         activation = owner(node, view.controls);
         if (!event.isTrusted || !focused() || node !== document.activeElement ||
@@ -274,10 +303,13 @@
           clientX:event.clientX, clientY:event.clientY } : {}) });
     },true);
   }
-  function inspect() {
+  function inspect(first = false) {
+    returning?.sample();
+    const step = first ? returning?.result() : undefined;
+    if (first) returning = undefined;
     const v = targets(), snapshot = window.letterProof.snapshot(), active = document.activeElement;
     const { controls, statusNode } = v;
-    return { ...snapshot, document:focused(), failed:snapshot.failed || spill,
+    return { ...snapshot, ...(first ? {step} : {}), document:focused(), failed:snapshot.failed || spill,
       main:id(v.main), form:id(v.form), focus:owner(active,controls), focused:id(active),
       bounds:active ? box(active.getBoundingClientRect()) : null,
       controls:Object.fromEntries(Object.entries(controls).map(([name,node]) => [name,node && {

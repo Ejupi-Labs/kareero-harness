@@ -91,6 +91,29 @@ def edges_for(row):
 
 
 class VisitTests(unittest.TestCase):
+    def test_first_reverse_observes_final_flags_motion_and_same_review(self):
+        before = {'controls': {'review': {'id': 11}, 'check': {'id': 10}}, 'focus': 'check', 'focused': 10}
+        arrived = dict(before, focus='review', focused=11)
+        for mouse, tab, moved in cases((False, True), repeat=3):
+            step = dict(mouse=mouse, tab=tab, focus='check', moved=moved)
+            suffix = (f"mouse-{'cancelled' if mouse else 'uncancelled'}-tab-{'cancelled' if tab else 'uncancelled'}"
+                      f"-{'moved' if moved else 'still'}")
+            for after, path, outcome in ((before, 'check', 'stationary'), (before, 'transient', 'transient'),
+                                         (arrived, 'transient', 'transient'),
+                                         (dict(before, focus='other', focused=13), 'transient', 'different')):
+                issue = visit.first_return_issue(before, after, dict(step, focus=path), False)
+                self.assertEqual(issue, f'first-{outcome}-{suffix}')
+                self.assertIn(issue, visit.FIRST_REASONS)
+            self.assertIsNone(visit.first_return_issue(before, arrived, dict(step, focus='review'), False))
+        self.assertTrue(visit.first_return_issue(before, before, dict(step, moved=False), True).endswith('-moved'))
+        for broken in (None, step, dict(step, mouse=1), dict(step, tab=None), dict(step, raw='')):
+            self.assertEqual(visit.first_return_issue(before, arrived, broken, False), 'first-evidence')
+        for name in ('review', 'check'):
+            changed = deepcopy(arrived)
+            changed['controls'][name]['id'] += 10
+            self.assertEqual(visit.first_return_issue(before, changed, dict(step, focus='review'), False),
+                             'first-replaced')
+
     def test_exact_actions_and_route_for_all_eight_cases(self):
         for product, source, appearance in cases(visit.PRODUCTS, visit.SOURCES, visit.FONTS):
             with self.subTest(product=product, source=source, appearance=appearance):
