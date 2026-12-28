@@ -985,7 +985,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   overflow-wrap: anywhere;
 }
 .recorded-candidate-review > h1 {
-  margin-block: .3rem .6rem;
+  margin-block: max(.3rem, 8px) .6rem;
   line-height: 1.22;
   scroll-margin-block: 1rem;
 }
