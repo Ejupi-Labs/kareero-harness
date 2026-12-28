@@ -82,13 +82,19 @@ it('keeps the later page and exact expanded run until hide, refresh or Back', as
   expect(entries[1].available()).toBe(true);
   await press('Refresh');
   expect(entries[1].dispose).toHaveBeenCalledOnce();
-  expect(call.mock.calls[5][1]?.input).toMatchObject({ action: 'runs', cursor: { direction: 'next', operationId: id(3) } });
+  const owner = { version: 1, goalId: row.goal.id, campaignId: row.campaignId, revision: row.revision };
+  const initial = { ...owner, action: 'runs', group: 'all', cursor: null };
+  const later = { ...initial, cursor: { direction: 'next', operationId: id(3) } };
+  const read = (n: number) => ({ ...owner, action: 'run_results', operationId: id(n), recordKey: run(n).recordKey });
+  const calls = (inputs: object[]) => inputs.map(input => ['read_campaign_activity', { input }]);
+  const throughRefresh = [initial, later, read(4), read(4), later];
+  expect(call.mock.calls).toEqual(calls(throughRefresh));
   button('Show saved results', 1).click();
   await flush();
   expect(entries[2].results).toEqual(saved(5));
   await press('Back to activity');
   expect(entries[2].dispose).toHaveBeenCalledOnce();
-  expect(call).toHaveBeenCalledTimes(7);
+  expect(call.mock.calls).toEqual(calls([...throughRefresh, read(5)]));
 });
 
 it('isolates identical visible results during another read and a sibling review check', async () => {
