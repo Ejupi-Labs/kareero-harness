@@ -42,7 +42,66 @@ def rows():
     ]
 
 
+def numbered_rows():
+    return [
+        node((0,), 'frame'), node((0,0), 'list'),
+        node((0,0,0), 'list item', 'Latest · '+SECOND+' '+MARKER,
+             text='\ufffc\ufffc\nLatest · '+SECOND+'\n\n'+MARKER+'\n\n'),
+        node((0,0,0,0), 'text', text='1. '),
+        node((0,0,0,1), 'button', 'Open saved version 2', states=ENABLED),
+        node((0,0,0,2), 'paragraph', text='Latest · '+SECOND),
+        node((0,0,0,2,0), 'static', text=SECOND, tags=('tag:time',)),
+        node((0,0,0,3), 'paragraph', text=MARKER),
+        node((0,0,1), 'list item', 'Saved · '+FIRST, text='\ufffc\ufffc\nSaved · '+FIRST+'\n\n'),
+        node((0,0,1,0), 'text', text='2. '),
+        node((0,0,1,1), 'button', 'Open saved version 1', states=ENABLED),
+        node((0,0,1,2), 'paragraph', text='Saved · '+FIRST),
+        node((0,0,1,2,0), 'static', text=FIRST, tags=('tag:time',)),
+    ]
+
+
 class IndexedHistoryOwners(unittest.TestCase):
+    def test_exact_numbered_aggregate_requires_both_complete_rows(self):
+        sample=numbered_rows()
+        first=subject.prove_owners(sample, TIMES)
+        self.assertEqual(first,subject.prove_owners(deepcopy(sample),TIMES))
+        subject.verify_samples(Mock(side_effect=[sample,deepcopy(sample)]), TIMES, lambda: True)
+        for fault, reason in (
+            ('ordinal', subject.OWNER_LIST), ('one-object', subject.OWNER_AGGREGATE),
+            ('three-objects', subject.OWNER_AGGREGATE), ('wrong-time', subject.OWNER_AGGREGATE),
+            ('wrong-name', subject.OWNER_AGGREGATE), ('extra-marker', subject.OWNER_LIST),
+            ('displaced-marker', subject.OWNER_LIST), ('hidden-marker', subject.OWNER_MARKER),
+            ('disabled-button', subject.OWNER_BUTTON), ('missing-geometry', subject.OWNER_GEOMETRY),
+            ('one-row-legacy', subject.OWNER_AGGREGATE)):
+            with self.subTest(fault=fault):
+                rows=numbered_rows()
+                if fault=='ordinal': rows[3]['text']='2. '
+                elif fault=='one-object': rows[8]['text']=rows[8]['text'].replace('\ufffc\ufffc','\ufffc')
+                elif fault=='three-objects': rows[2]['text']=rows[2]['text'].replace('\ufffc\ufffc','\ufffc\ufffc\ufffc')
+                elif fault=='wrong-time': rows[6]['text']=FIRST
+                elif fault=='wrong-name': rows[2]['name']='other'
+                elif fault=='extra-marker': rows.append(node((0,0,1,3),'paragraph',text=MARKER))
+                elif fault=='displaced-marker':
+                    rows.pop(7); rows.append(node((0,0,1,3),'paragraph',text=MARKER))
+                elif fault=='hidden-marker': rows[7]['states'].discard('VISIBLE')
+                elif fault=='disabled-button': rows[4]['states'].discard('ENABLED')
+                elif fault=='missing-geometry': rows[4]['rect']=None
+                elif fault=='one-row-legacy': rows[8]['text']='Saved · '+FIRST
+                with self.assertRaises(subject.OwnerFailure) as refused:
+                    subject.prove_owners(rows,TIMES,geometry_reason=subject.OWNER_GEOMETRY)
+                self.assertEqual(refused.exception.reason,reason)
+        changed=numbered_rows(); changed[7]['identity']='different-owner'
+        with self.assertRaises(subject.OwnerFailure) as refused:
+            subject.verify_samples(Mock(side_effect=[sample,changed]),TIMES,lambda:True)
+        self.assertEqual(refused.exception.reason,subject.OWNER_CHANGED)
+
+    def test_another_numbered_list_cannot_reclassify_the_history(self):
+        original = rows()
+        unrelated = [node((0, 1), 'list'),
+                     node((0, 1, 0), 'list item', 'Another item', text='\ufffc\ufffc Another item')]
+        self.assertEqual(subject.prove_owners(original, TIMES),
+                         subject.prove_owners(original + unrelated, TIMES))
+
     def test_exact_two_rows_have_a_stable_private_binding(self):
         original = rows()
         first = subject.prove_owners(original, TIMES)

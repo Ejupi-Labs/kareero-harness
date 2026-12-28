@@ -13,6 +13,10 @@ import time
 
 OWNER_READ = 'choice-packet-history-owner-read'
 OWNER_BINDING = 'choice-packet-history-owner-binding'
+OWNER_BUTTON = 'choice-packet-history-owner-button'
+OWNER_LIST = 'choice-packet-history-owner-list'
+OWNER_AGGREGATE = 'choice-packet-history-owner-aggregate'
+OWNER_MARKER = 'choice-packet-history-owner-marker'
 OWNER_CHANGED = 'choice-packet-history-owner-changed'
 OWNER_WINDOW = 'choice-packet-history-owner-window'
 OWNER_START = 'choice-packet-history-owner-start'
@@ -43,7 +47,7 @@ BRIDGE_FAILURES = frozenset({
     BRIDGE_SENDER, BRIDGE_INITIAL, BRIDGE_IDENTITY_CHANGED, BRIDGE_FINAL,
 })
 OWNER_FAILURES = frozenset({
-    OWNER_READ, OWNER_BINDING, OWNER_CHANGED, OWNER_WINDOW, OWNER_START, OWNER_DEADLINE, OWNER_ENVELOPE,
+    OWNER_READ, OWNER_BINDING, OWNER_BUTTON, OWNER_LIST, OWNER_AGGREGATE, OWNER_MARKER, OWNER_CHANGED, OWNER_WINDOW, OWNER_START, OWNER_DEADLINE, OWNER_ENVELOPE,
     OWNER_IMPORT, OWNER_ROOTS, OWNER_DESCENDANT, OWNER_IDENTITY, OWNER_TRAVERSAL, OWNER_CHILD,
     OWNER_TEXT, OWNER_STATE, OWNER_GEOMETRY, OWNER_FINAL, OWNER_BRIDGE,
 }) | BRIDGE_FAILURES
@@ -149,91 +153,137 @@ def agreeing_labels(carriers, geometry_reason=OWNER_BINDING):
         require(rectangle(carrier, geometry_reason) == rect and carrier['role'] != first['role'])
 
 
+def numbered_history(indexed, items, buttons, times, geometry_reason):
+    """Accept only the complete independently measured two-object representation."""
+    selected=[]
+    for index,(item,button,when) in enumerate(zip(items,buttons,times)):
+        prefix=('Latest' if index==0 else 'Saved') + ' · '
+        date=prefix+when
+        caption=date + (' ' + MARKER if index==0 else '')
+        item_row=indexed[item]
+        require(normalized(item_row['name'])==caption and
+                normalized(item_row['text'])=='\ufffc\ufffc '+caption, OWNER_AGGREGATE)
+        rectangle(item_row,geometry_reason)
+        expected=[item+(0,),item+(1,),item+(2,)]+([item+(3,)] if index==0 else [])
+        require([path for path in indexed if path[:-1]==item]==expected and button==item+(1,), OWNER_LIST)
+        ordinal=indexed[expected[0]]
+        require(ordinal['role']=='text' and normalized(ordinal['name'])=='' and
+                normalized(ordinal['text'])==str(index+1)+'.' and 'VISIBLE' in ordinal['states'], OWNER_LIST)
+        require(not any(path[:-1] in (expected[0],button) for path in indexed), OWNER_LIST)
+        rectangle(ordinal,geometry_reason)
+        rectangle(indexed[button],geometry_reason)
+        date_path=item+(2,); date_row=indexed[date_path]
+        require(date_row['role']=='paragraph' and normalized(date_row['name'])=='' and
+                normalized(date_row['text'])==date and 'VISIBLE' in date_row['states'], OWNER_AGGREGATE)
+        rectangle(date_row,geometry_reason)
+        time_path=date_path+(0,)
+        require([path for path in indexed if path[:-1]==date_path]==[time_path], OWNER_LIST)
+        time_row=indexed[time_path]
+        require(time_row['role'] in {'static','time'} and normalized(time_row['name'])=='' and
+                normalized(time_row['text'])==when and time_row.get('tags') == ('tag:time',) and
+                'VISIBLE' in time_row['states'], OWNER_AGGREGATE)
+        require(not any(path[:-1]==time_path for path in indexed), OWNER_LIST)
+        rectangle(time_row,geometry_reason)
+        selected.extend((date_path,time_path))
+        if index==0:
+            marker_path=item+(3,); marker=indexed[marker_path]
+            require(marker['role']=='paragraph' and normalized(marker['name'])=='' and
+                    normalized(marker['text'])==MARKER and 'VISIBLE' in marker['states'] and
+                    not any(path[:-1]==marker_path for path in indexed), OWNER_MARKER)
+            rectangle(marker,geometry_reason); selected.append(marker_path)
+    return selected
+
+
 def prove_owners(rows, times, *, geometry_reason=OWNER_BINDING):
     """Return a private identity and projection pin for both exact saved rows."""
     check_times(times)
     indexed = indexed_rows(rows)
+    numbered = any(row['role']=='list item' and '\ufffc\ufffc' in row['text'] for row in indexed.values())
     buttons = []
     items = []
     for name in ACTIONS:
         matched = [path for path, row in indexed.items() if row['name'] == name]
-        require(len(matched) == 1)
+        require(len(matched) == 1, OWNER_BUTTON if numbered else OWNER_BINDING)
         button = matched[0]
         row = indexed[button]
         require(row['role'] in BUTTONS and {'VISIBLE', 'ENABLED', 'SENSITIVE'} <= row['states'] and
-                not {'EDITABLE', 'BUSY'} & row['states'])
+                not {'EDITABLE', 'BUSY'} & row['states'], OWNER_BUTTON if numbered else OWNER_BINDING)
         ancestors = [button[:depth] for depth in range(1, len(button))
                      if indexed[button[:depth]]['role'] == 'list item']
-        require(len(ancestors) == 1)
+        require(len(ancestors) == 1, OWNER_LIST if numbered else OWNER_BINDING)
         buttons.append(button)
         items.append(ancestors[0])
     latest, earlier = items
-    require(latest < earlier and latest[:-1] == earlier[:-1] and bool(latest[:-1]))
+    require(latest < earlier and latest[:-1] == earlier[:-1] and bool(latest[:-1]), OWNER_LIST if numbered else OWNER_BINDING)
     common = latest[:-1]
     require(indexed[common]['role'] == 'list' and 'VISIBLE' in indexed[common]['states'] and
-            tuple(path for path in indexed if path[:-1] == common) == (latest, earlier))
+            tuple(path for path in indexed if path[:-1] == common) == (latest, earlier), OWNER_LIST if numbered else OWNER_BINDING)
     require(all('VISIBLE' in indexed[item]['states'] and not {'EDITABLE', 'BUSY'} & indexed[item]['states']
                 for item in (*items, common)))
 
-    selected_paths = []
-    for index, (item, button, when) in enumerate(zip(items, buttons, times)):
-        prefix = ('Latest' if index == 0 else 'Saved') + ' ·'
-        date = prefix + ' ' + when
-        dates, bare_times, prefixes, markers = [], [], [], []
-        for path, row in indexed.items():
-            if path != item and not inside(path, item):
-                continue
-            if path == button:
-                continue
-            values = projections(row)
-            if not values:
-                continue
-            marker_text = any('Selected in' in value or value == 'Selected' for value in values)
-            if marker_text:
-                require(index == 0 and 'VISIBLE' in row['states'])
-                # An exact aggregate may repeat its own caption. The independent
-                # paragraph below is still mandatory and must occur after the date.
-                caption = {date + gap + MARKER for gap in ('', ' ')}
-                if path == item:
-                    allowed = caption | {lead + gap + value for value in caption for gap in ('', ' ')
-                                         for lead in (ACTIONS[index], '\ufffc')}
-                    require(values <= allowed | {date, when, ACTIONS[index], '\ufffc'})
+    # Other lists on the same page can also have counters and buttons.
+    if any('\ufffc\ufffc' in indexed[path]['text'] for path in items):
+        selected_paths = numbered_history(indexed, items, buttons, times, geometry_reason)
+    else:
+        selected_paths = []
+        for index, (item, button, when) in enumerate(zip(items, buttons, times)):
+            prefix = ('Latest' if index == 0 else 'Saved') + ' ·'
+            date = prefix + ' ' + when
+            dates, bare_times, prefixes, markers = [], [], [], []
+            for path, row in indexed.items():
+                if path != item and not inside(path, item):
                     continue
-                if row['role'] in {'section', 'panel', 'grouping', 'filler'} and values & caption:
-                    require(values <= caption | {date, when})
+                if path == button:
                     continue
-                require(values == {MARKER} and row['role'] in LABEL_ROLES and path > button)
-                markers.append(row)
-                continue
-            if row['role'] not in LABEL_ROLES or path <= button:
-                continue
-            if values & {date, when, prefix, prefix + ' \ufffc', prefix + '\ufffc'}:
-                require(values <= {date, when, prefix, prefix + ' \ufffc', prefix + '\ufffc'} and
-                        'VISIBLE' in row['states'])
-                if date in values:
-                    dates.append(row)
-                elif when in values:
-                    bare_times.append(row)
-                else:
-                    prefixes.append(path)
-            elif any(TIME.search(value) or value.startswith(('Latest ·', 'Saved ·')) for value in values):
-                raise OwnerFailure()
-        if dates:
-            agreeing_labels(dates, geometry_reason)
-            require(all(any(inside(row['path'], date_row['path']) for date_row in dates)
-                        for row in bare_times) or not bare_times)
-            dated = dates + bare_times
-        else:
-            agreeing_labels(bare_times, geometry_reason)
-            require(all(any(inside(row['path'], prefix_path) for prefix_path in prefixes) for row in bare_times))
-            dated = bare_times
-        if index == 0:
-            agreeing_labels(markers, geometry_reason)
-            require(any(row['role'] == 'paragraph' or row.get('tags') == ('tag:p',) for row in markers))
-            require(all(max(date_row['path'] for date_row in dated) < marker['path'] for marker in markers))
-        else:
-            require(not markers)
-        selected_paths.extend(row['path'] for row in dated + markers)
+                values = projections(row)
+                if not values:
+                    continue
+                marker_text = any('Selected in' in value or value == 'Selected' for value in values)
+                if marker_text:
+                    require(index == 0 and 'VISIBLE' in row['states'])
+                    # An exact aggregate may repeat its own caption. The independent
+                    # paragraph below is still mandatory and must occur after the date.
+                    caption = {date + gap + MARKER for gap in ('', ' ')}
+                    if path == item:
+                        allowed = caption | {lead + gap + value for value in caption for gap in ('', ' ')
+                                             for lead in (ACTIONS[index], '\ufffc')}
+                        require(values <= allowed | {date, when, ACTIONS[index], '\ufffc'})
+                        continue
+                    if row['role'] in {'section', 'panel', 'grouping', 'filler'} and values & caption:
+                        require(values <= caption | {date, when})
+                        continue
+                    require(values == {MARKER} and row['role'] in LABEL_ROLES and path > button)
+                    markers.append(row)
+                    continue
+                if row['role'] not in LABEL_ROLES or path <= button:
+                    continue
+                if values & {date, when, prefix, prefix + ' \ufffc', prefix + '\ufffc'}:
+                    require(values <= {date, when, prefix, prefix + ' \ufffc', prefix + '\ufffc'} and
+                            'VISIBLE' in row['states'])
+                    if date in values:
+                        dates.append(row)
+                    elif when in values:
+                        bare_times.append(row)
+                    else:
+                        prefixes.append(path)
+                elif any(TIME.search(value) or value.startswith(('Latest ·', 'Saved ·')) for value in values):
+                    raise OwnerFailure()
+            if dates:
+                agreeing_labels(dates, geometry_reason)
+                require(all(any(inside(row['path'], date_row['path']) for date_row in dates)
+                            for row in bare_times) or not bare_times)
+                dated = dates + bare_times
+            else:
+                agreeing_labels(bare_times, geometry_reason)
+                require(all(any(inside(row['path'], prefix_path) for prefix_path in prefixes) for row in bare_times))
+                dated = bare_times
+            if index == 0:
+                agreeing_labels(markers, geometry_reason)
+                require(any(row['role'] == 'paragraph' or row.get('tags') == ('tag:p',) for row in markers))
+                require(all(max(date_row['path'] for date_row in dated) < marker['path'] for marker in markers))
+            else:
+                require(not markers)
+            selected_paths.extend(row['path'] for row in dated + markers)
 
     require(not any(
         any('Selected in' in value or value == 'Selected' for value in projections(row))
@@ -241,7 +291,7 @@ def prove_owners(rows, times, *, geometry_reason=OWNER_BINDING):
         if not any(path == item or inside(path, item) for item in items) and row['role'] in LABEL_ROLES
     ))
     ownership = tuple((path, row['identity'], row['role'], tuple(sorted(row['states'])), row['name'],
-                       row.get('bridge'), row.get('bus_binding'))
+                       row.get('bridge'), row.get('bus_binding'), row.get('tags'))
                       for path, row in indexed.items()
                       if path == common or inside(path, common) or inside(common, path))
     facts = tuple((path, tuple(sorted(projections(indexed[path]))), rectangle(indexed[path], geometry_reason))
@@ -657,13 +707,13 @@ def capture_native(pid, generation, owners):
                     value = text.getText(0, length) if length else ''
                     require(type(value) is str and len(value) == length, OWNER_TEXT)
                     row['text'] = normalized(value, OWNER_TEXT)
-            if role in LABEL_ROLES and 'VISIBLE' in row['states'] and projections(row):
+            if role in LABEL_ROLES | BUTTONS | {'list item'} and 'VISIBLE' in row['states'] and projections(row):
                 with operation(OWNER_GEOMETRY):
                     box = node.queryComponent().getExtents(at.DESKTOP_COORDS)
                     row['rect'] = (box.x, box.y, box.width, box.height)
                     require(all(type(value) is int and -100000 <= value <= 100000 for value in row['rect']),
                             OWNER_GEOMETRY)
-                if role != 'paragraph' and MARKER in projections(row):
+                if (role != 'paragraph' and MARKER in projections(row)) or (role in {'static', 'time'} and TIME.fullmatch(row['text'])):
                     with operation(OWNER_TEXT):
                         attributes = node.getAttributes()
                         require(isinstance(attributes, (tuple, list)) and len(attributes) <= 80 and
