@@ -395,6 +395,34 @@ def receipt(tree, seed, saved, amount):
     return rows, groups
 
 
+def numbered_paragraph(item, content, index, text):
+    reason = 'pair-cv-words-word-text'
+    marker_reason = 'pair-cv-words-word-marker'
+    cv.require(all(not row['states'].intersection({'FOCUSABLE', 'FOCUSED'})
+                   for row in [item, *content]), 'pair-cv-words-word-owner')
+    markers = [row for row in content if row['role'] in ('list marker', 'list item marker')
+               or any(re.fullmatch(r'[0-9]+\.', value) for value in cv.text_values(row))]
+    if markers:
+        marker = markers[0]
+        cv.require(len(markers) == 1 and content[0] is marker and len(content) > 1
+                   and marker['address'][:-1] == item['address'] and marker['address'] < content[1]['address']
+                   and marker['role'] in ('text', 'static', 'list marker', 'list item marker')
+                   and cv.text_values(marker) == {f'{index}.'} and not cv.children(content, marker), marker_reason)
+        content = content[1:]
+
+    # A child object in the parent's text is structural only. Every step
+    # must own the next directly and the final text must stand on its own.
+    cv.require(bool(content) and content[0]['role'] == 'paragraph', reason)
+    parent = item
+    for child in content:
+        cv.require(child['address'][:-1] == parent['address']
+                   and (parent is item or child['role'] in ('text', 'static'))
+                   and parent['name'] in ('', text) and parent['text'] in ('', text, '\ufffc'), reason)
+        parent = child
+    cv.require(cv.text_values(parent) == {text}, reason)
+    return parent
+
+
 def ordered_list(tree, owner, expected, key):
     prefix = f'pair-cv-words-{key}-'
     rows = cv.children(tree, owner)
@@ -412,6 +440,12 @@ def ordered_list(tree, owner, expected, key):
     result = []
     for index, (item, text) in enumerate(zip(items, expected), 1):
         content = cv.children(rows, item)
+        if key == 'word':
+            paragraph = numbered_paragraph(item, content, index, text)
+            start = rows.index(item) + 1
+            cv.require(rows[start:start + len(content)] == content, prefix + 'order')
+            result.append(paragraph)
+            continue
         projections, markers = [], []
         for row in [item, *content]:
             values = cv.text_values(row)

@@ -44,7 +44,7 @@ def rows(layout=None):
             tree.append(node(item, '', 'list item'))
             if name:
                 tree.append(node((*item, 0), str(i+1) + '.', 'static'))
-            tree.append(node((*item, 1), entry, 'text'))
+            tree.append(node((*item, 1), entry, 'paragraph' if name else 'text'))
 
     listing(13, '', ['Plain · CV variant.docx · File version ' + SAVED.file_version,
                      'Graphical · CV variant.docx · File version ' + SAVED.graphical_version])
@@ -431,6 +431,77 @@ class PairWindow(unittest.TestCase):
                         tree + [node((1, 18), 'photo', 'image')]):
                 with self.assertRaises(CheckFailure):
                     pair.comparison(bad, SEED, SAVED, OPENER, layout, '2,345')
+
+    def test_one_real_paragraph_per_number_with_or_without_a_separate_marker(self):
+        for layout in ('Plain', 'Graphical'):
+            tree = rows(layout)
+            item, marker, paragraph = tree[-3:]
+            item['text'] = '\ufffc'
+            paragraph['name'] = ''
+            paragraph['text'] = '\ufffc'
+            leaf = node((*paragraph['address'], 0), base.REVISED, 'static')
+            tree.append(leaf)
+            for marked in (True, False):
+                if not marked:
+                    tree.remove(marker)
+                    item['name'] = base.REVISED
+                groups = pair.comparison(tree, SEED, SAVED, OPENER, layout, '2,345')
+                self.assertIs(groups['word-4'][0], leaf)
+                self.assertEqual(len({groups[f'word-{i}'][0]['address'] for i in (1, 2, 3)}), 3)
+
+    def test_refuse_substituted_or_ambiguous_numbered_paragraphs(self):
+        for fault in ('item alone', 'prefixed', 'item name', 'item text', 'orphan', 'double placeholder',
+                      'placeholder name', 'displaced', 'wrong role', 'two paragraphs', 'nested paragraph',
+                      'two leaves', 'empty sibling', 'late marker', 'combined marker', 'wrong position',
+                      'hidden', 'focusable', 'leaf conflict', 'wrong words'):
+            tree = rows('Plain')
+            item, marker, paragraph = tree[-3:]
+            item['text'] = '\ufffc'
+            leaf = node((*paragraph['address'], 0), base.REVISED, 'text')
+            if fault == 'item alone':
+                item['text'] = base.REVISED
+                tree.pop()
+            elif fault == 'prefixed':
+                paragraph['name'] = paragraph['text'] = '5. ' + base.REVISED
+            elif fault == 'item name':
+                item['name'] = base.ORIGINAL
+            elif fault == 'item text':
+                item['text'] = base.ORIGINAL
+            elif fault == 'orphan':
+                paragraph['text'] = '\ufffc'
+            elif fault == 'double placeholder':
+                item['text'] *= 2
+            elif fault == 'placeholder name':
+                item['name'] = '\ufffc'
+            elif fault == 'displaced':
+                paragraph['address'] = (1, 17, 3, 2)
+            elif fault == 'wrong role':
+                paragraph['role'] = 'text'
+            elif fault == 'two paragraphs':
+                tree.append(node((*item['address'], 2), base.REVISED))
+            elif fault == 'nested paragraph':
+                tree.append(node(leaf['address'], base.REVISED))
+            elif fault == 'two leaves':
+                tree.extend([leaf, node((*paragraph['address'], 1), base.REVISED, 'static')])
+            elif fault == 'empty sibling':
+                tree.append(node((*item['address'], 2), '', 'text'))
+            elif fault == 'late marker':
+                tree[-1], tree[-2] = marker, paragraph
+            elif fault == 'combined marker':
+                item['text'] = '5. \ufffc'
+            elif fault == 'wrong position':
+                marker['address'] = (*item['address'], 2)
+            elif fault == 'hidden':
+                paragraph['states'].discard('VISIBLE')
+            elif fault == 'focusable':
+                paragraph['states'].add('FOCUSABLE')
+            elif fault == 'leaf conflict':
+                leaf['text'] = base.ORIGINAL
+                tree.append(leaf)
+            else:
+                paragraph['name'] = paragraph['text'] = base.ORIGINAL
+            with self.subTest(fault=fault), self.assertRaises(CheckFailure):
+                pair.comparison(tree, SEED, SAVED, OPENER, 'Plain', '2,345')
 
     def test_both_lists_have_separate_closed_refusals(self):
         for layout in ('Plain', 'Graphical'):

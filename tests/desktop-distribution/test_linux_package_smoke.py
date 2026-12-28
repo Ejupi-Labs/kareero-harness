@@ -256,7 +256,7 @@ class ReceiptControls(unittest.TestCase):
 
 
 class PairDispatchTests(unittest.TestCase):
-    revision = "f45f96790dae2de4206881831499b869cd936d2f"
+    revision = "92df36ba277b0d6f1ac13ddfd77d4f17a0bacda2"
     workflow = "a" * 40
     branch = "check-the-saved-graphical-receipt-after-reopening"
     repository = "Ejupi-Labs/kareero-harness"
