@@ -255,6 +255,104 @@ class ReceiptControls(unittest.TestCase):
         self.assertLess(len(json.dumps(receipt)),512)
 
 
+class OriginalFilesDispatchTests(unittest.TestCase):
+    revision = "c2b54c9896f0c54acd1b73a31bb1d56d8251614b"
+    workflow = "a" * 40
+    branch = "check-my-saved-documents-in-the-installed-application"
+    repository = "Ejupi-Labs/kareero-harness"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        self.product = root / "product"
+        self.product.mkdir()
+        self.verifier = root / "verifier"
+        self.script = self.verifier / "tests/desktop-distribution/linux_package_smoke.py"
+        self.script.parent.mkdir(parents=True)
+        self.script.touch()
+        ref = "refs/heads/" + self.branch
+        self.env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_REPOSITORY=self.repository, GITHUB_SHA=self.workflow,
+                        GITHUB_WORKFLOW_SHA=self.workflow, GITHUB_REF=ref, GITHUB_WORKSPACE=str(root),
+                        GITHUB_WORKFLOW_REF=self.repository + "/.github/workflows/linux-desktop.yml@" + ref,
+                        RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", RUNNER_ARCH="X64")
+        self.event = {"ref": self.branch, "repository": {"full_name": self.repository}}
+
+    def dispatch(self, *, product=None, script=None, revision=None, event=None, env=None, fault=None):
+        import linux_package_smoke as smoke
+
+        def git(root, *args):
+            self.assertEqual(root, self.verifier)
+            if args == ("rev-parse", "HEAD"):
+                return (self.revision if fault == "head" else self.workflow).encode() + b"\n"
+            if args == ("status", "--porcelain", "--untracked-files=all"):
+                return b"?? extra\n" if fault == "dirty" else b""
+            self.assertEqual(args, ("merge-base", "--is-ancestor", self.revision, "HEAD"))
+            if fault == "ancestry":
+                raise RuntimeError("Unrelated checkout")
+            return b""
+
+        with patch.dict("os.environ", self.env | (env or {}), clear=True), \
+                patch.object(smoke, "__file__", str(script or self.script)), patch.object(smoke, "git", git):
+            return smoke.original_files_dispatch(product or self.product, revision or self.revision, self.workflow,
+                                                 self.event if event is None else event)
+
+    def test_exact_dispatch(self):
+        self.assertIsNone(self.dispatch())
+
+    def test_only_the_reviewed_product_tree_can_be_packaged(self):
+        import linux_package_smoke as smoke
+
+        tree = "da41d20e7e05a46dc55e1141277802600283e4c5"
+        event = self.product.parent / "event.json"
+        event.write_text(json.dumps(self.event))
+
+        def tool(args):
+            return {("rustc", "-vV"): b"rustc 1.96.0 (test)\nhost: x86_64-unknown-linux-gnu\n",
+                    ("node", "--version"): b"v24.18.1\n"}[tuple(args)]
+
+        with patch.dict("os.environ", self.env | {"GITHUB_EVENT_PATH": str(event)}, clear=True), \
+                patch.object(smoke.sys, "platform", "linux"), patch.object(smoke.platform, "machine", return_value="x86_64"), \
+                patch.object(smoke, "run", tool), patch.object(smoke, "source_identity", return_value=(tree, {})) as source:
+            with self.assertRaises(RuntimeError):
+                smoke.provenance(self.product, self.workflow)
+            source.assert_not_called()
+            with patch.object(smoke, "original_files_dispatch") as admit:
+                self.assertEqual(smoke.provenance(self.product, self.revision),
+                                 ("workflow_dispatch", self.workflow, tree, {}))
+                admit.assert_called_once_with(self.product, self.revision, self.workflow, self.event)
+                source.return_value = ("f" * 40, {})
+                with self.assertRaises(RuntimeError):
+                    smoke.provenance(self.product, self.revision)
+                with patch.dict("os.environ", {"GITHUB_REF": "refs/heads/main"}):
+                    with self.assertRaises(RuntimeError):
+                        smoke.provenance(self.product, self.revision)
+                    self.assertEqual(smoke.provenance(self.product, self.workflow)[1], self.workflow)
+                self.assertEqual(admit.call_count, 2)
+
+    def test_dispatch_authority(self):
+        for key, value in dict(GITHUB_EVENT_NAME="push", GITHUB_RUN_ATTEMPT="2",
+                               GITHUB_REPOSITORY="other/repo", GITHUB_SHA=self.revision,
+                               GITHUB_WORKFLOW_SHA=self.revision, GITHUB_REF="refs/heads/main",
+                               GITHUB_WORKFLOW_REF=self.env["GITHUB_WORKFLOW_REF"].replace("linux-desktop", "check"),
+                               RUNNER_ENVIRONMENT="self-hosted", RUNNER_OS="Windows", RUNNER_ARCH="ARM64").items():
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                self.dispatch(env={key: value})
+        for change in ({"ref": "main"}, {"repository": {"full_name": "other/repo"}}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.dispatch(event=self.event | change)
+
+    def test_checkout_identity(self):
+        other = self.product / self.script.relative_to(self.verifier)
+        other.parent.mkdir(parents=True)
+        other.touch()
+        for change in ({"product": self.verifier}, {"script": other},
+                       {"revision": "b" * 40}, {"fault": "head"}, {"fault": "dirty"}, {"fault": "ancestry"}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.dispatch(**change)
+
+
 def control_report():
     SmokeControls.observed = {}
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SmokeControls)

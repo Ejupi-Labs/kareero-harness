@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux-desktop:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref != 'refs/heads/check-my-saved-documents-in-the-installed-application' && github.head_ref != 'check-my-saved-documents-in-the-installed-application'
     name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
@@ -111,7 +111,7 @@ jobs:
           PY
 
   current-linux-release:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref != 'refs/heads/check-my-saved-documents-in-the-installed-application' && github.head_ref != 'check-my-saved-documents-in-the-installed-application'
     name: Current candidate Linux x86-64 release build
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -157,7 +157,7 @@ jobs:
           PY
 
   current-linux-package:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref != 'refs/heads/check-my-saved-documents-in-the-installed-application' && github.head_ref != 'check-my-saved-documents-in-the-installed-application'
     name: Current candidate Linux x86-64 package verification
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -207,3 +207,108 @@ jobs:
           if [ "$CHECK_CV_INSTALLATION" = true ]; then
             bash tests/desktop-distribution/run_installed_cv_workspace.sh "$1" "$EXPECTED_REVISION" "$WORKSPACE_VISIT"
           fi
+
+  installed-original-files:
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/check-my-saved-documents-in-the-installed-application'
+    name: Find the saved CV and letter in the installed application
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      EXPECTED_REVISION: 'c2b54c9896f0c54acd1b73a31bb1d56d8251614b'
+      EXPECTED_TREE: 'da41d20e7e05a46dc55e1141277802600283e4c5'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: product
+    steps:
+      - name: Check out the selected verifier
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: verifier
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the reviewed product separately
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.EXPECTED_REVISION }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm both sources before running either
+        env:
+          CHECK_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$CHECK_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$(id -u)" != 0
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/linux-desktop.yml@$GITHUB_REF"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$(pwd -P)" = "$GITHUB_WORKSPACE/product"
+          test "$(git log -1 --format='%H %T')" = "$EXPECTED_REVISION $EXPECTED_TREE"
+          test "$(git -C ../verifier rev-parse HEAD)" = "$GITHUB_SHA"
+          for root in product verifier; do
+            cd "$GITHUB_WORKSPACE/$root"
+            test "$(git rev-parse --show-toplevel)" = "$GITHUB_WORKSPACE/$root"
+            test -z "$(git status --porcelain --untracked-files=all)"
+          done
+          git merge-base --is-ancestor "$EXPECTED_REVISION" HEAD
+          git diff --check "$EXPECTED_REVISION" HEAD
+          git diff --no-renames --name-status "$EXPECTED_REVISION" HEAD | diff -u <(cat <<'PATHS'
+          M	.github/workflows/linux-desktop.yml
+          M	specs/career-campaign-documents/contracts/find-a-saved-file-in-the-packet.md
+          A	tests/desktop-distribution/installed_original_files_check.py
+          A	tests/desktop-distribution/installed_original_files_records.py
+          A	tests/desktop-distribution/installed_original_files_visit.py
+          A	tests/desktop-distribution/installed_original_files_window.py
+          M	tests/desktop-distribution/linux_package_smoke.py
+          A	tests/desktop-distribution/run_installed_original_files.sh
+          A	tests/desktop-distribution/test_installed_original_files_check.py
+          A	tests/desktop-distribution/test_installed_original_files_records.py
+          A	tests/desktop-distribution/test_installed_original_files_visit.py
+          A	tests/desktop-distribution/test_installed_original_files_window.py
+          M	tests/desktop-distribution/test_linux_package_smoke.py
+          PATHS
+          ) -
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Check the package and both Word observers in isolation
+        run: |
+          set -euo pipefail
+          python3 -B tests/linux-desktop/historical-launch.seam.py
+          cd "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution"
+          python3 -B -m unittest -q test_linux_package_smoke.OriginalFilesDispatchTests
+          python3 -B -m unittest discover -q -p 'test_installed_original_files*.py'
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
+      - name: Build the unchanged default package and verify both installed visits
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/linux_package_smoke.py" --product "$PWD" --revision "$EXPECTED_REVISION"
+          output=$(mktemp -d "$RUNNER_TEMP/kareero-linux-package.XXXXXXXX")
+          trap 'rm -rf "$output"' EXIT
+          python3 -B tools/distribution/package_unix.py --product "$PWD" --output "$output"
+          set -- "$output"/*.tar.gz
+          test "$#" -eq 1
+          archive=$1
+          package_receipt="$output/package.json"
+          test -f "$archive"
+          test ! -L "$archive"
+          python3 -B "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/linux_package_smoke.py" --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$archive" >"$package_receipt"
+          cat "$package_receipt"
+          test "$(git log -1 --format='%H %T')" = "$EXPECTED_REVISION $EXPECTED_TREE"
+          test "$(git -C ../verifier rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git -C ../verifier status --porcelain --untracked-files=all)"
+          bash "$GITHUB_WORKSPACE/verifier/tests/desktop-distribution/run_installed_original_files.sh" "$archive" "$package_receipt" "$EXPECTED_REVISION" "$EXPECTED_TREE"

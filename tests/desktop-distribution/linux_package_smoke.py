@@ -222,6 +222,37 @@ def fresh_install(directory, home, revision, raw, version):
             "metadata": {name: identity(raw[name]) for name in ("LICENSE", "SOURCE.json", "INSTALL.txt")}}
 
 
+ORIGINAL_FILES_BRANCH = "check-my-saved-documents-in-the-installed-application"
+
+
+def original_files_dispatch(product, revision, workflow, event_data):
+    """Bind the one manual comparison to separate verifier and package sources."""
+    repository = "Ejupi-Labs/kareero-harness"
+    branch = ORIGINAL_FILES_BRANCH
+    ref = "refs/heads/" + branch
+    expected = {
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_REPOSITORY": repository, "GITHUB_REF": ref, "GITHUB_SHA": workflow,
+        "GITHUB_WORKFLOW_REF": repository + "/.github/workflows/linux-desktop.yml@" + ref,
+        "GITHUB_WORKFLOW_SHA": workflow, "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
+    }
+    check(all(os.environ.get(key) == value for key, value in expected.items())
+          and re.fullmatch(r"[a-f0-9]{40}", workflow) and workflow != revision
+          and revision == "c2b54c9896f0c54acd1b73a31bb1d56d8251614b"
+          and event_data.get("ref") in (branch, ref)
+          and event_data.get("repository", {}).get("full_name") == repository, "Wrong original files dispatch.")
+    workspace = Path(os.environ["GITHUB_WORKSPACE"])
+    verifier = workspace / "verifier"
+    check(workspace.is_absolute() and workspace.resolve() == workspace and product == workspace / "product"
+          and product.resolve() == product and verifier.resolve() == verifier
+          and Path(__file__).resolve() == verifier / "tests/desktop-distribution/linux_package_smoke.py"
+          and git(verifier, "rev-parse", "HEAD").decode().strip() == workflow
+          and not git(verifier, "status", "--porcelain", "--untracked-files=all"),
+          "Wrong original files checkouts.")
+    git(verifier, "merge-base", "--is-ancestor", revision, "HEAD")
+
+
 def provenance(product, revision):
     check(re.fullmatch(r"[a-f0-9]{40}", revision), "Invalid admitted revision.")
     check(sys.platform == "linux" and platform.machine() == "x86_64", "Expected native Linux x86_64.")
@@ -233,13 +264,18 @@ def provenance(product, revision):
     event_data = read_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     workflow = os.environ["GITHUB_SHA"]
     check(re.fullmatch(r"[a-f0-9]{40}", workflow), "Invalid workflow revision.")
+    separate = event == "workflow_dispatch" and os.environ.get("GITHUB_REF") == "refs/heads/" + ORIGINAL_FILES_BRANCH
     if event == "pull_request":
         head = event_data["pull_request"]["head"]
         check(head["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"] and head["sha"] == revision,
               "Wrong admitted pull request source.")
+    elif separate:
+        original_files_dispatch(product, revision, workflow, event_data)
     else:
         check(event == "workflow_dispatch" and workflow == revision, "Wrong admitted dispatch source.")
     tree, blobs = source_identity(product, revision)
+    if separate:
+        check(tree == "da41d20e7e05a46dc55e1141277802600283e4c5", "Wrong original files source tree.")
     return event, workflow, tree, blobs
 
 
