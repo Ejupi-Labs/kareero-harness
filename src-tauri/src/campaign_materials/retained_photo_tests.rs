@@ -660,3 +660,50 @@ fn saved_file_read_uses_embedded_fit_and_noncentral_crop_after_the_editable_phot
         assert_eq!(profile_contents(root), after_damage);
     });
 }
+
+#[test]
+fn history_opens_saved_files_reviewed_with_a_photo_and_after_removing_it() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let empty = editor.open();
+        let stage = editor.choose(&empty).unwrap();
+        let included = editor
+            .change(&empty, Uuid::new_v4(), use_stage(&stage, "fit"))
+            .unwrap();
+        let with_photo = editor.review(&included).unwrap();
+        let with_photo = apply(&reviews, root, &save_request(goal_id, &with_photo.operation)).unwrap();
+        let removed = editor
+            .change(&included, Uuid::new_v4(), json!({"kind":"remove"}))
+            .unwrap();
+        let without = editor.review(&removed).unwrap();
+        let without = apply(&reviews, root, &save_request(goal_id, &without.operation)).unwrap();
+        let page = serde_json::to_value(
+            Reviews::default()
+                .mixed_catalogue(root, goal_id, None)
+                .unwrap(),
+        )
+        .unwrap();
+        for saved in [&with_photo, &without] {
+            let row = page["reviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["review"]["operation"] == json!(saved.operation))
+                .unwrap_or_else(|| panic!("saved review is not readable in History: {page}"));
+            assert_eq!(row["state"], "graphical_cv");
+            assert_eq!(row["review"], json!(saved));
+        }
+    });
+}

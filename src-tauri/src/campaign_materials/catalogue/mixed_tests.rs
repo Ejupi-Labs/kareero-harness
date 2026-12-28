@@ -150,7 +150,7 @@ fn mixed_history_names_future_versions_and_holds_damaged_graphical_metadata() {
     let goal = Uuid::new_v4();
     {
         let bound = graphical_store(root);
-        graphical_row(&bound.db, goal, position(1), r#"{"version":2}"#);
+        graphical_row(&bound.db, goal, position(1), r#"{"version":3}"#);
         graphical_row(&bound.db, goal, position(2), r#"{"version":0}"#);
         graphical_row(&bound.db, goal, position(3), r#"{"version":"2"}"#);
         graphical_row(&bound.db, goal, position(4), "{");
