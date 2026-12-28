@@ -25,3 +25,9 @@ Under that hold use the existing typed draft source authority and current public
 ## Verification
 
 Require independent review before implementation and verify the integrated tree with the current main and protected owner. Exercise the ordinary typed command, malformed envelopes, two similar goals, both source types, owner replacement and loss during a read, equal-looking publication changes, quotation boundaries, duplicate facts and multibyte limits. Prove missing stores remain missing and existing records stay unchanged. Exercise actual mounted controls with delayed and crossed answers, repeated inputs, correction, missing setup, dismissal and normal letter work. Inspect ordinary and compact enlarged keyboard and pointer visits. Controlled evidence does not authorize or demonstrate a real model run.
+
+## Exercise a retained decision lock separately
+
+The integrated Linux checks must still reject an oversized personal assessment and must not disclose a result if the owner expires during a passive check. Run that existing case in a fresh process with one test thread. Require a successful exit, exactly one selected and executed case and a unique completion marker after the assertions. Keep the rest of the workspace parallel.
+
+Keep a duplicate of the original independent writer description across writer drop. The reader must refuse while the duplicate holds the lock. After the final close, require a successful independent open and the unchanged malformed-history and late-owner checks. No waiting, retry, production unlock or permission change can substitute for this evidence. A failure to open by itself cannot establish a particular cause. The ordinary main-window test must independently prove entry into its protected applicant fixture.
