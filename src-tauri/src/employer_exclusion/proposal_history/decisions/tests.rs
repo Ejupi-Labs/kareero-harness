@@ -691,10 +691,8 @@ fn compatible_unrelated_state_survives_and_damaged_or_unsupported_policy_never_c
 }
 
 #[test]
-fn complete_combined_history_bound_refuses_overflow_without_truncating() {
+fn combined_history_retains_exact_coverage_at_and_beyond_the_interval_limit() {
     let f = Fixture::new();
-    // Batch the setup on a real single transaction so the full ledger is not
-    // repeatedly reread from disk. Every interval uses the same append routine.
     let mut writer = f.open();
     let transaction = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -702,7 +700,7 @@ fn complete_combined_history_bound_refuses_overflow_without_truncating() {
     let initial = f.custody.get();
     initialize(&transaction, initial).unwrap();
     let mut ledger = Ledger::default();
-    for number in 0..MAX_INTERVALS {
+    for number in 0..MAX_INTERVALS - 1 {
         let scope = if number % 2 == 0 {
             Scope::ApplicantWide
         } else {
@@ -717,26 +715,139 @@ fn complete_combined_history_bound_refuses_overflow_without_truncating() {
     transaction.commit().unwrap();
     drop(writer);
     f.establish();
-    let (a, g, revision) = f
-        .policy(41, 31, |evidence| {
+
+    let coverage = || {
+        f.policy(41, 31, |evidence| {
             let history = evidence.history.unwrap();
-            let policy = evidence.policy.unwrap();
-            let lengths = [&history.applicant, &history.goal].map(|coverage| match coverage {
-                Coverage::Complete { intervals, .. } => intervals.len(),
-                Coverage::Unavailable => panic!("expected coverage"),
-            });
-            (lengths[0], lengths[1], policy.current)
+            let policy = *evidence.policy.unwrap();
+            let scope = DecisionScope {
+                owner: policy.entry.goal.owner,
+                employer: EmployerId(id(31)),
+                scope: Scope::ApplicantWide,
+            };
+            let applicant = covered(&history.applicant, &policy, scope).unwrap();
+            let goal = covered(
+                &history.goal,
+                &policy,
+                DecisionScope {
+                    scope: f.goal(),
+                    ..scope
+                },
+            )
+            .unwrap();
+            (applicant.to_vec(), goal.to_vec(), policy)
         })
-        .unwrap();
-    assert_eq!((a, g, revision), (128, 128, Revision(512)));
+        .unwrap()
+    };
+    let (a, g, policy) = coverage();
+    assert_eq!((a.len(), g.len()), (128, 127));
+    assert_eq!((policy.floor, policy.current), (Revision(0), Revision(510)));
+    let first = a[0];
+    assert_eq!(
+        (first.opened, first.closed()),
+        (Revision(1), Some(Revision(2)))
+    );
+
+    let next = f.request(20_000, f.goal(), Action::Open);
+    let next_id = decision(&f.submit(&next, 4_000));
+    f.submit(&f.request(20_001, f.goal(), Action::Close(next_id)), 4_001);
+    let (a, g, policy) = coverage();
+    assert_eq!((a.len(), g.len()), (128, 128));
+    assert_eq!((policy.floor, policy.current), (Revision(0), Revision(512)));
     assert_eq!(f.policy(41, 31, discovery).unwrap(), DiscoveryPolicy::Clear);
-    let overflow = f.request(20_000, f.goal(), Action::Open);
-    let result = f.submit(&overflow, 4_000);
+
+    let opening = f.request(20_002, f.goal(), Action::Open);
+    let result = f.submit(&opening, 4_002);
     assert_eq!(result.original.revision, Revision(513));
-    assert!(f.policy(41, 31, discovery).is_err());
-    assert!(recorded(f.check(&overflow).unwrap()).currently_excluded);
+    let active = decision(&result);
+    let (applicant, goal, policy) = coverage();
+    assert_eq!((policy.floor, policy.current), (Revision(2), Revision(513)));
+    assert_eq!(applicant, a[1..]);
+    assert_eq!(goal[..g.len()], g);
+    assert_eq!(
+        goal.last().unwrap(),
+        &Interval {
+            decision: active,
+            scope: opening.decision_scope(),
+            opened: Revision(513),
+            closure: None,
+        }
+    );
+    assert_eq!(
+        f.policy(41, 31, discovery).unwrap(),
+        DiscoveryPolicy::Excluded
+    );
+    assert!(recorded(f.check(&opening).unwrap()).currently_excluded);
+    let original_request = f.request(10_000, Scope::ApplicantWide, Action::Open);
+    assert_eq!(
+        recorded(f.check(&original_request).unwrap())
+            .decision
+            .interval(),
+        first
+    );
     assert_eq!(f.policy(42, 32, discovery).unwrap(), DiscoveryPolicy::Clear);
+
+    f.submit(&f.request(20_003, f.goal(), Action::Close(active)), 4_003);
+    let (applicant, goal, policy) = coverage();
+    assert_eq!((policy.floor, policy.current), (Revision(2), Revision(514)));
+    assert_eq!(applicant, a[1..]);
+    assert_eq!(goal.last().unwrap().closed(), Some(Revision(514)));
+    assert_eq!(f.policy(41, 31, discovery).unwrap(), DiscoveryPolicy::Clear);
+    let original = OriginalProposal {
+        proposal: ProposalId(id(501)),
+        authorization: AuthorizationId(id(502)),
+        target: Target {
+            goal: f.custody.get().entry.goal,
+            employer: EmployerId(id(31)),
+            source: SourceId(id(41)),
+        },
+    };
+    let lineage = f.custody.get().lineage;
+    for (revision, expected) in [
+        (Revision(1), ProposalPolicy::Held),
+        (Revision(2), ProposalPolicy::FreshProposalRequired),
+        (Revision(3), ProposalPolicy::Held),
+        (Revision(4), ProposalPolicy::FreshProposalRequired),
+    ] {
+        let previous = ProposalStamp {
+            original,
+            lineage,
+            revision,
+        };
+        assert_eq!(
+            f.policy(41, 31, |evidence| queued(
+                &original,
+                Some(&previous),
+                evidence
+            ))
+            .unwrap(),
+            expected
+        );
+    }
+    f.policy(41, 31, |evidence| {
+        let new_original = OriginalProposal {
+            proposal: ProposalId(id(503)),
+            authorization: AuthorizationId(id(504)),
+            ..original
+        };
+        let fresh = stamp(
+            FreshAuthorization {
+                original: new_original,
+                entry: f.custody.get().entry,
+            },
+            evidence,
+        )
+        .unwrap();
+        assert_eq!(fresh.revision, Revision(514));
+        assert_eq!(
+            queued(&new_original, Some(&fresh), evidence),
+            ProposalPolicy::Clear
+        );
+    })
+    .unwrap();
 }
+
+mod capacity;
 
 const CHILD_MODE: &str = "EMPLOYER_DECISION_CHILD_MODE";
 const CHILD_PATH: &str = "EMPLOYER_DECISION_CHILD_PATH";
