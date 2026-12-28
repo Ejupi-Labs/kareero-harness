@@ -49,11 +49,29 @@ pub mod goal_search_store;
 pub mod goal_search_types;
 pub mod goal_store;
 pub mod goals;
+#[cfg(all(target_os = "linux", any(kareero_letter_model, test)))]
+mod letter_model_test;
+
+// Keep the inert protocol tests on Linux builders of any architecture.
+// No command is registered for the unsupported desktop.
+#[cfg(all(target_os = "linux", test, not(kareero_letter_model)))]
+#[test]
+fn the_foreground_test_rejects_raw_data_before_any_work() {
+    let body = tauri::ipc::InvokeBody::Raw(Vec::new());
+    assert_eq!(
+        letter_model_test::request(std::path::PathBuf::new(), &body),
+        Err("invalid_input")
+    );
+    letter_model_test::retire_view();
+    let _: fn() -> Option<u8> = letter_model_test::model_test_helper;
+}
 pub mod listing_fixture;
 mod listing_review;
 mod local_search_sources;
 mod manual_listing_commands;
 mod manual_listings;
+#[cfg(kareero_letter_model)]
+pub use letter_model_test::model_test_helper;
 mod model_commands;
 #[cfg(test)]
 mod model_proposal_tests;
@@ -334,12 +352,20 @@ pub fn run() {
         .manage(Arc::new(saved_goal_entries::Entries::default()))
         .on_page_load(|view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                #[cfg(kareero_letter_model)]
+                if view.label() == "main" {
+                    letter_model_test::retire_view();
+                }
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
             }
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(kareero_letter_model)]
+                if window.label() == "main" {
+                    letter_model_test::retire_view();
+                }
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
@@ -384,13 +410,19 @@ pub fn run() {
                     if (window === window.top
                         && ((window.location.protocol === "tauri:" && window.location.host === "localhost")
                             || ({development} && window.location.origin === "http://127.0.0.1:1420"))) {{
+                        if ({arm} && window.location.protocol === "tauri:" && window.location.host === "localhost") {{
+                            Object.defineProperty(window, "__KAREERO_LETTER_MODEL_TEST__", {{
+                                value: 1, writable: false, configurable: false
+                            }});
+                        }}
                         Object.defineProperty(window, "__KAREERO_SAVED_MODEL_CHECK__", {{
                             value: 1,
                             writable: false,
                             configurable: false
                         }});
                     }}
-                    "#
+                    "#,
+                    arm = cfg!(kareero_letter_model)
                 ))
             };
             main
@@ -496,6 +528,8 @@ pub fn run() {
             provider_connection_actions::acknowledge_provider_connection_action,
             provider_connection_actions::list_provider_models,
             provider_connection_actions::check_saved_local_model,
+            #[cfg(kareero_letter_model)]
+            provider_connection_actions::test_local_letter_model,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,

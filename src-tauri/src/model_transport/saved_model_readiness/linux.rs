@@ -21,14 +21,14 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-mod profile;
-mod unique_json;
+pub(crate) mod profile;
+pub(crate) mod unique_json;
 
 type Result<T> = std::result::Result<T, Status>;
 static CHECK: Mutex<()> = Mutex::const_new(());
-const CHECK_TIME: Duration = Duration::from_secs(10);
-const CONNECT_TIME: Duration = Duration::from_secs(2);
-const READ_TIME: Duration = Duration::from_secs(4);
+pub(crate) const CHECK_TIME: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIME: Duration = Duration::from_secs(2);
+pub(crate) const READ_TIME: Duration = Duration::from_secs(4);
 
 struct Catalog {
     root: PathBuf,
@@ -93,13 +93,13 @@ impl Catalog {
     }
 }
 
-enum Read {
+pub(crate) enum Read {
     Properties,
     Inventory,
 }
 
 impl Read {
-    fn request(&self) -> (&'static str, usize) {
+    pub(crate) fn request(&self) -> (&'static str, usize) {
         match self {
             Self::Properties => ("/props?autoload=false", 512 * 1024),
             Self::Inventory => ("/v1/models?autoload=false", 64 * 1024),

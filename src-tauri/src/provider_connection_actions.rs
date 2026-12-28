@@ -83,6 +83,34 @@ pub(crate) async fn list_provider_models(input: Option<Value>) -> Result<ModelLi
     actions::list_models(decode(input)?).await
 }
 
+/// Only an installed main view can request a user-initiated test. This entry
+/// never accepts a worker path, endpoint, credential or applicant selection.
+#[cfg(kareero_letter_model)]
+#[tauri::command]
+pub(crate) fn test_local_letter_model<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, &'static str> {
+    use tauri::Manager;
+    if !cfg!(target_arch = "aarch64")
+        || window.label() != "main"
+        || !window.url().is_ok_and(|url| {
+            url.scheme() == "tauri"
+                && url.host_str() == Some("localhost")
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+    {
+        return Err("unsupported");
+    }
+    let root = window
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "unavailable")?;
+    crate::letter_model_test::request(root, request.body())
+}
+
 #[tauri::command]
 pub(crate) async fn check_saved_local_model<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,

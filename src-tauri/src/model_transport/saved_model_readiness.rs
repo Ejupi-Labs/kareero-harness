@@ -99,7 +99,7 @@ impl Reply {
 }
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::check;
 

@@ -47,8 +47,39 @@ fn registered_main_commands() -> BTreeSet<&'static str> {
     body.split(',')
         .map(str::trim)
         .filter(|handler| !handler.is_empty())
+        .filter(|handler| {
+            cfg!(kareero_letter_model) || !handler.starts_with("#[cfg(kareero_letter_model)]")
+        })
         .map(|handler| handler.rsplit("::").next().unwrap())
         .collect()
+}
+
+#[test]
+fn the_foreground_model_command_is_granted_only_on_linux_arm64() {
+    let permission = "allow-test-local-letter-model";
+    let command = "test_local_letter_model";
+    let supported = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    assert_eq!(cfg!(kareero_letter_model), supported);
+    let (capabilities, manifests) = compiled_acl();
+    assert_eq!(registered_main_commands().contains(command), supported);
+    assert_eq!(
+        permission_ids(&capabilities).contains(permission),
+        supported
+    );
+    if supported {
+        assert_local_presentation_command(permission, command);
+    } else {
+        for cap in capabilities.as_object().unwrap().values() {
+            for entry in cap["permissions"].as_array().unwrap() {
+                let id = entry
+                    .as_str()
+                    .or_else(|| entry["identifier"].as_str())
+                    .unwrap();
+                assert_ne!(id, permission);
+                assert!(!allow(&manifests, id).any(|name| name == command));
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,11 +1,44 @@
 mod local_letter_counter_build;
 
+// Use Cargo's target, including when cross-compiling. The checked-in main
+// capability contains no permission to start an installed model. Derive a
+// target-local copy only for the desktop that can own the bounded runtime.
+fn desktop_capabilities(attributes: tauri_build::Attributes) -> tauri_build::Attributes {
+    println!("cargo::rustc-check-cfg=cfg(kareero_letter_model)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+        || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64")
+    {
+        return attributes;
+    }
+    println!("cargo::rerun-if-changed=capabilities");
+    let mut main: serde_json::Value = serde_json::from_str(include_str!("capabilities/main.json"))
+        .expect("invalid main capability");
+    assert_eq!(main["identifier"], "main-window");
+    assert_eq!(main["windows"], serde_json::json!(["main"]));
+    assert!(main.get("remote").is_none());
+    let permissions = main["permissions"]
+        .as_array_mut()
+        .expect("main permissions");
+    permissions.push("allow-test-local-letter-model".into());
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("build output"))
+        .join("main-with-letter-test.json");
+    std::fs::write(
+        &out,
+        serde_json::to_vec(&main).expect("serializable permissions"),
+    )
+    .expect("write the target-specific capability");
+    println!("cargo::rustc-cfg=kareero_letter_model");
+    // Tauri requires a static glob. Keep this single path until build.rs exits.
+    let pattern = glob::Pattern::escape(out.to_str().expect("UTF-8 build output"));
+    attributes.capabilities_path_pattern(pattern.leak())
+}
+
 fn main() {
     local_letter_counter_build::configure();
     println!("cargo::rerun-if-env-changed=KAREERO_LINUX_PACKAGE_REVISION");
-    tauri_build::try_build(
+    tauri_build::try_build(desktop_capabilities(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new()),
-    )
+    ))
     .expect("failed to configure the Tauri build");
 
     // Both programs belong to the same installation. Resolve the identifier
