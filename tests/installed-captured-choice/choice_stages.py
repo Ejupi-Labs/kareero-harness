@@ -6,6 +6,9 @@ from choice_owners import OWNER_FAILURES
 
 
 HEADING_FAILURES = {'choice-cv-heading', 'choice-letter-heading'}
+HEADING_FAILURES.update(prefix + '-' + suffix for prefix in tuple(HEADING_FAILURES)
+                        for suffix in ('action-focus', 'activation', 'identity', 'description',
+                                       'caption', 'viewport', 'placement'))
 ORIGINAL_STEPS = ('original-packet-opened', 'original-packet-reviewed', 'original-packet-saved',
                   'original-packet-returned')
 REVISION_STEPS = ('agent-original-packet-reopened', 'agent-motivation-revised', 'agent-revision-reviewed',
