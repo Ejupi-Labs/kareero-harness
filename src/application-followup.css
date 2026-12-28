@@ -8,10 +8,10 @@
 .application-evidence {
   display: grid;
   gap: 0.35rem 1rem;
-  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   margin-block: 1.25rem;
 }
-.application-evidence dt { font-weight: 650; }
+.application-evidence dt { font-weight: 650; overflow-wrap: anywhere; }
 .application-evidence dd { margin: 0; overflow-wrap: anywhere; }
 .application-followup-local section { margin-block: 1.5rem; }
 .application-followup-local form { max-inline-size: 40rem; }
@@ -23,3 +23,39 @@
   .application-evidence { grid-template-columns: minmax(0, 1fr); }
   .application-evidence dd { margin-block-end: 0.45rem; }
 }
+.application-original {
+  max-inline-size: 46rem;
+  padding: clamp(0.9rem, 3vw, 1.5rem);
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.application-original-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .9rem;
+}
+.application-original [role="status"] { margin-block: .85rem .25rem; }
+.application-original-date,
+.application-original-digest { color: var(--muted); font-size: .92rem; }
+.application-original h3 { margin-block: 1.35rem .45rem; font-size: 1.06rem; }
+.application-original-text {
+  min-block-size: 1.5em;
+  max-inline-size: 68ch;
+  white-space: pre-wrap;
+  line-height: 1.6;
+  unicode-bidi: plaintext;
+}
+.application-original details { border-block-start: 1px solid var(--border); }
+.application-original summary {
+  padding-block: .8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.application-original details p { margin-block: .7rem; }
+.application-original-digest code { display: block; font-size: .95em; }
+.application-original .actions { margin-block-start: .9rem; }

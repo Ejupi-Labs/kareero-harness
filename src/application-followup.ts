@@ -108,6 +108,84 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       }
     }
 
+    function originalApplication(attempt: ApplicationSummary, owner: number) {
+      const area = make('div');
+      const opener = button('View original application', openReview);
+      area.append(opener);
+      let reading: HTMLElement | null = null;
+
+      function openReview() {
+        if (!current(owner) || reading) return;
+        const panel = make('section');
+        panel.className = 'application-original';
+        const title = make('h2', 'Original application');
+        title.id = 'original-application-title';
+        title.tabIndex = -1;
+        panel.setAttribute('aria-labelledby', title.id);
+        const feedback = make('p');
+        feedback.setAttribute('role', 'status');
+        const contents = make('div');
+        // A reopened attempt can have the same IDs but a different reader.
+        const ownsPanel = () => current(owner) && reading === panel;
+        const close = button('Close original application', () => {
+          if (!ownsPanel()) return;
+          reading = null;
+          area.replaceChildren(opener);
+          opener.focus();
+        });
+        const header = make('div');
+        header.className = 'application-original-header';
+        header.append(title, close);
+        panel.append(header, feedback, contents);
+        reading = panel;
+        area.replaceChildren(panel);
+        title.focus();
+        void read();
+
+        async function read() {
+          feedback.textContent = 'Reading the approved application on this device…';
+          try {
+            const review = await api.readOriginal(attempt);
+            if (!ownsPanel()) return;
+            const approved = make('p', 'Approved ');
+            approved.className = 'application-original-date';
+            approved.append(time(attempt.approvedAt));
+            if (review.versionNumber != null) approved.append(' · Version ' + review.versionNumber);
+            const message = make('p', review.form.message || 'No message was included.');
+            message.className = 'application-original-text';
+            contents.append(approved, make('h3', 'Message'), message, make('h3', 'Document text'));
+            for (const file of review.documents) {
+              const details = make('details');
+              details.append(make('summary', file.filename));
+              if (!file.paragraphs.length) details.append(make('p', 'No text was recorded.'));
+              for (const text of file.paragraphs) {
+                const paragraph = make('p', text);
+                paragraph.className = 'application-original-text';
+                details.append(paragraph);
+              }
+              const digest = make('p', 'File SHA-256 ');
+              digest.className = 'application-original-digest';
+              digest.append(make('code', file.sha256));
+              details.append(digest);
+              contents.append(details);
+            }
+            feedback.textContent = 'Showing the text saved at approval.';
+          } catch {
+            if (!ownsPanel()) return;
+            feedback.textContent = 'The approved application is unavailable.';
+            const retry = button('Try reading the original again', () => {
+              if (!ownsPanel() || !contents.contains(retry)) return;
+              contents.replaceChildren();
+              title.focus();
+              void read();
+            });
+            contents.replaceChildren(actions(retry));
+          }
+        }
+      }
+      return area;
+    }
+
     async function open(attempt: ApplicationSummary) {
       const owner = ++generation;
       heading.textContent = attempt.role;
@@ -132,7 +210,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       }
       const local = make('div');
       local.className = 'application-followup-local';
-      body.replaceChildren(facts, local, actions(button('Back to applications', () => void list(attempt.attemptId))));
+      body.replaceChildren(facts, originalApplication(attempt, owner), local, actions(button('Back to applications', () => void list(attempt.attemptId))));
 
       observing = {attemptId: attempt.attemptId, refresh: () => { if (current(owner)) void refresh(); }};
       async function refresh(message = '') {

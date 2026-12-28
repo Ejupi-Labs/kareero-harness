@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isApplicationPreview, type ApprovedApplicationReview as Preview } from './approved-application-review';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import { mountPortalCheckpoint } from './portal-checkpoint';
 
@@ -7,30 +8,10 @@ interface Version {
   vacancyId: string;
   operationId: string;
 }
-interface Form {
-  name: string;
-  replyAddress: string;
-  message: string;
-}
+type Form = Preview['form'];
 interface Identity {
   attemptId: string;
   previewId: string;
-}
-interface Preview extends Identity {
-  goalTitle?: string;
-  versionNumber?: number | null;
-  goalId: string;
-  vacancyId: string;
-  packetVersion: string;
-  role: string;
-  source: string;
-  observedAt: string;
-  destination: string;
-  destinationId: string;
-  payloadSha256: string;
-  requiresCheckpoint: boolean;
-  form: Form;
-  documents: { filename: string; sha256: string; paragraphs: string[] }[];
 }
 interface Summary extends Identity {
   goalId: string;
@@ -79,36 +60,6 @@ function summary(v: unknown): v is Summary {
         Number.isFinite(Date.parse(r.receivedAt)) &&
         ['attemptId', 'previewId', 'destinationId', 'payloadSha256'].every((k) => r[k] === v[k])
     : r === null;
-}
-function isPreview(v: unknown): v is Preview {
-  return (
-    hasIdentity(v) &&
-    isGoalId(v.goalId) &&
-    isGoalId(v.packetVersion) &&
-    isGoalId(v.destinationId) &&
-    typeof v.vacancyId === 'string' &&
-    digest(v.payloadSha256) &&
-    (v.goalTitle === undefined || typeof v.goalTitle === 'string') &&
-    (v.versionNumber == null || (Number.isSafeInteger(v.versionNumber) && Number(v.versionNumber) > 0)) &&
-    typeof v.requiresCheckpoint === 'boolean' &&
-    typeof v.destination === 'string' &&
-    /^https:\/\/127\.0\.0\.1:[0-9]+\/applications$/.test(v.destination) &&
-    ['role', 'source', 'observedAt'].every((k) => typeof v[k] === 'string') &&
-    object(v.form) &&
-    typeof v.form.name === 'string' &&
-    typeof v.form.replyAddress === 'string' &&
-    typeof v.form.message === 'string' &&
-    Array.isArray(v.documents) &&
-    v.documents.length === 2 &&
-    v.documents.every(
-      (d, i) =>
-        object(d) &&
-        d.filename === ['CV.docx', 'Cover letter.docx'][i] &&
-        digest(d.sha256) &&
-        Array.isArray(d.paragraphs) &&
-        d.paragraphs.every((t) => typeof t === 'string'),
-    )
-  );
 }
 const identity = (v: Identity) => ({ attemptId: v.attemptId, previewId: v.previewId });
 const same = (a: Identity, b: Identity) => a.attemptId === b.attemptId && a.previewId === b.previewId;
@@ -171,7 +122,7 @@ export function mountApplicationSend(
   }
   function validReview(v: unknown, expected: Version) {
     if (
-      !isPreview(v) ||
+      !isApplicationPreview(v) ||
       v.goalId !== expected.goalId ||
       v.vacancyId !== expected.vacancyId ||
       v.packetVersion !== expected.operationId
