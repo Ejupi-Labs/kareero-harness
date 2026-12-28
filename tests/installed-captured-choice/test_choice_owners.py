@@ -246,16 +246,22 @@ class Native:
         return SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=10, y=20, width=100, height=20))
 
 
-def native_fixture(*, embedded=False):
+def native_fixture(*, embedded=False, rendered=None):
     from installed_webkit_bridge import WebKitBridge
 
     indexed = {}
     desktop = Native('/desktop', 'desktop', flags=set())
-    rendered = rows()
+    rendered = rows() if rendered is None else rendered
     for slot, row in enumerate(rendered):
         path = row['path']
         indexed[path] = Native('/object_' + str(slot), row['role'], row['name'],
                                pid=101 if embedded and slot else 100, flags=row['states'])
+        if row.get('text'):
+            text = row['text']
+            indexed[path].get_interfaces = lambda: ['Text']
+            indexed[path].queryText = lambda value=text: SimpleNamespace(characterCount=len(value), getText=lambda start, end: value[start:end])
+        if 'tags' in row:
+            indexed[path].getAttributes = lambda tags=row['tags']: list(tags)
         if slot and not (embedded and slot == 1):
             indexed[path[:-1]].append(indexed[path])
     frame = indexed[(0,)]
@@ -368,6 +374,21 @@ class NativeFailureAttribution(unittest.TestCase):
         with patch.object(subject.subprocess, 'run') as launch:
             self.assert_refusal(subject.OWNER_WINDOW, lambda: subject.verify_indexed_history(owned, TIMES))
             launch.assert_not_called()
+
+    def test_capture_native_collects_both_numbered_button_rectangles(self):
+        dependencies, nodes, _ = native_fixture(rendered=numbered_rows())
+        with patch.object(subject, 'native_dependencies', return_value=dependencies), \
+                patch.object(os, 'geteuid', return_value=1000):
+            captured = subject.capture_native(100, '10', PrivateReads().owners())
+            actions = [row for row in captured if row['name'] in subject.ACTIONS]
+            self.assertEqual(len(actions), 2)
+            self.assertEqual([row['rect'] for row in actions], [(10,20,100,20)] * 2)
+            self.assertIsNotNone(subject.prove_owners(captured, TIMES, geometry_reason=subject.OWNER_GEOMETRY))
+            nodes[(0,0,1,1)].queryComponent = lambda: SimpleNamespace(
+                getExtents=lambda _: SimpleNamespace(x=10,y=20,width=0,height=20))
+            invalid = subject.capture_native(100, '10', PrivateReads().owners())
+            self.assert_refusal(subject.OWNER_GEOMETRY,
+                lambda: subject.prove_owners(invalid, TIMES, geometry_reason=subject.OWNER_GEOMETRY))
 
     def test_owned_reciprocal_projection_uses_both_frozen_checks_in_order(self):
         dependencies, _, _ = native_fixture(embedded=True)

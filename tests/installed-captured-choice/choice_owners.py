@@ -707,18 +707,18 @@ def capture_native(pid, generation, owners):
                     value = text.getText(0, length) if length else ''
                     require(type(value) is str and len(value) == length, OWNER_TEXT)
                     row['text'] = normalized(value, OWNER_TEXT)
-            if role in LABEL_ROLES | BUTTONS | {'list item'} and 'VISIBLE' in row['states'] and projections(row):
-                with operation(OWNER_GEOMETRY):
-                    box = node.queryComponent().getExtents(at.DESKTOP_COORDS)
-                    row['rect'] = (box.x, box.y, box.width, box.height)
-                    require(all(type(value) is int and -100000 <= value <= 100000 for value in row['rect']),
-                            OWNER_GEOMETRY)
-                if (role != 'paragraph' and MARKER in projections(row)) or (role in {'static', 'time'} and TIME.fullmatch(row['text'])):
-                    with operation(OWNER_TEXT):
-                        attributes = node.getAttributes()
-                        require(isinstance(attributes, (tuple, list)) and len(attributes) <= 80 and
-                                all(type(item) is str for item in attributes), OWNER_TEXT)
-                        row['tags'] = tuple(item for item in attributes if item.startswith('tag:'))
+        if role in LABEL_ROLES | BUTTONS | {'list item'} and 'VISIBLE' in row['states'] and projections(row):
+            with operation(OWNER_GEOMETRY):
+                box = node.queryComponent().getExtents(at.DESKTOP_COORDS)
+                row['rect'] = (box.x, box.y, box.width, box.height)
+                require(all(type(value) is int and -100000 <= value <= 100000 for value in row['rect']),
+                        OWNER_GEOMETRY)
+            if (role != 'paragraph' and MARKER in projections(row)) or (role in {'static', 'time'} and TIME.fullmatch(row['text'])):
+                with operation(OWNER_TEXT):
+                    attributes = node.getAttributes()
+                    require(isinstance(attributes, (tuple, list)) and len(attributes) <= 80 and
+                            all(type(item) is str for item in attributes), OWNER_TEXT)
+                    row['tags'] = tuple(item for item in attributes if item.startswith('tag:'))
     require(len(frames) == 1 and inside(history, frames[0]) and
             nodes[frames[0]][1]['name'] == 'Kareero', OWNER_BINDING)
     if bridge_pin is not None:
