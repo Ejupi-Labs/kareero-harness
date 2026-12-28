@@ -155,19 +155,28 @@
     return box.width > 0 && box.height > 0 && style.visibility === 'visible' && style.display !== 'none';
   }
 
-  function identified(group, packet, heading) {
+  function packetLabels(origin, version, packet) {
     const source = packet.binding.source.officialSource;
     const prefix = packet.binding.campaignId ? 'Campaign' : 'Panta';
     const label = prefix + ' · Source ' + source.authority + ' · Tenant ' + source.tenant + ' · Posting ' + source.postingId;
-    return group?.children.length === 3 && group.firstElementChild.tagName === heading &&
-      named(group.children[0], title) && named(group.children[1], label) &&
-      named(group.children[2], 'Packet version ' + packet.operation.packetVersionId) &&
-      [...group.children].every(visible);
+    return origin?.tagName === 'P' && version?.tagName === 'P' && named(origin, label) &&
+      named(version, 'Packet version ' + packet.operation.packetVersionId) && visible(origin) && visible(version);
+  }
+  function identified(group, packet) {
+    return group?.tagName === 'DIV' && visible(group) && group.children.length === 3 &&
+      group.firstElementChild.tagName === 'H2' && named(group.firstElementChild, title) &&
+      visible(group.firstElementChild) && packetLabels(group.children[1], group.children[2], packet);
+  }
+  function detailIdentity(root, heading, group, packet) {
+    return heading?.tagName === 'H1' && heading.parentElement === root && named(heading, title) &&
+      visible(heading) && group?.tagName === 'DIV' && group.parentElement === root &&
+      heading.nextElementSibling === group && visible(group) && group.children.length === 2 &&
+      packetLabels(group.children[0], group.children[1], packet);
   }
   function rowOwner(row, packet, group, action) {
     const name = 'packet-history-' + packet.operation.packetVersionId;
     return row?.tagName === 'LI' && row.children.length === 2 && group === row.firstElementChild &&
-      identified(group, packet, 'H2') && group.id === name && one(document, '#' + name) === group &&
+      identified(group, packet) && group.id === name && one(document, '#' + name) === group &&
       action === row.lastElementChild && named(action, 'View packet') && action.getAttribute('aria-describedby') === name;
   }
   function checkedMember(row, member) {
@@ -202,8 +211,10 @@
     content.letter = second?.children[2];
     controls.listBack = namedControl(root, 'Back to saved packets');
     controls.read = one(first, ':scope > button[data-packet-focus="read-cv-0"]');
-    let valid = identified(content.origin, campaign, 'H1') && heading === content.origin.firstElementChild &&
-      named(one(root, ':scope > p[role="status"]'), '2 saved documents') &&
+    const identity = detailIdentity(root, heading, content.origin, campaign);
+    const messageNode = one(root, ':scope > p[role="status"]');
+    const status = named(messageNode, '2 saved documents') && visible(messageNode);
+    let valid = identity && status &&
       named(files?.previousElementSibling, 'Packet review SHA-256 ' + campaign.operation.reviewDigest) &&
       files.children.length === 2 && checkedMember(first, cv) && checkedMember(second, letter) &&
       first.children.length === (reader ? 6 : 5) && second.children.length === 4 &&
@@ -229,7 +240,7 @@
           operation.operationId + ' · Review SHA-256 ' + operation.reviewDigest + ' · Packet review SHA-256 ' + campaign.operation.reviewDigest) &&
         named(controls.status, message) && (!compared || comparison(content.words));
     }
-    return { valid, phase };
+    return { valid, phase, issue: !identity ? 'identity' : !status ? 'status' : !valid ? 'files' : null };
   }
   function listView(root, heading, controls, content) {
     const list = one(root, ':scope > ul.packet-history-list');
@@ -248,9 +259,11 @@
     content.pantaIdentity = one(rows?.[1], ':scope > .packet-history-identity');
     controls.campaign = one(rows?.[0], ':scope > button[data-view-packet]');
     controls.pantaPacket = one(rows?.[1], ':scope > button[data-view-packet]');
-    return { phase: 'older', valid: valid && rows?.length === 2 && named(content.result, '2 saved packets added.') &&
+    const identity = valid && rows?.length === 2 &&
       rowOwner(rows[0], campaign, content.campaignIdentity, controls.campaign) &&
-      rowOwner(rows[1], panta, content.pantaIdentity, controls.pantaPacket) };
+      rowOwner(rows[1], panta, content.pantaIdentity, controls.pantaPacket);
+    const status = named(content.result, '2 saved packets added.') && visible(content.result);
+    return { phase: 'older', valid: identity && status, issue: !identity ? 'identity' : !status ? 'status' : null };
   }
   function historyView(root, heading, controls, content) {
     controls.goalBack = namedControl(root, 'Back to goal');
@@ -285,7 +298,7 @@
     const main = one(document, 'main#main-content');
     const root = one(main, '.today-summary, .goal-workspace, .document-history:not([hidden]), .saved-application-packets:not([hidden])');
     const heading = one(root, 'h1'), controls = { heading }, content = {};
-    let route = 'other', phase = 'other', valid = false;
+    let route = 'other', phase = 'other', valid = false, issue = null;
     if (root?.matches('.today-summary')) {
       route = phase = 'today';
       controls.navToday = one(document, '.workspace-nav [data-action="today"]');
@@ -302,7 +315,7 @@
       valid = historyView(root, heading, controls, content);
     } else if (root?.matches('.saved-application-packets')) {
       route = one(root, ':scope > ol.packet-history-files') ? 'detail' : 'list';
-      ({ valid, phase } = (route === 'detail' ? detailView : listView)(root, heading, controls, content));
+      ({ valid, phase, issue = null } = (route === 'detail' ? detailView : listView)(root, heading, controls, content));
     }
     if (valid && ['history', 'list', 'detail'].includes(route)) {
       const actions = [...root.querySelectorAll('button,input,summary,select,textarea,a,[contenteditable]')].filter(visible);
@@ -310,16 +323,17 @@
       valid = actions.length === expected.length && actions.every((item, index) => item === expected[index][1]);
     }
     const expectedPhase = steps[step]?.[1] ?? (changed ? 'goal' : 'history');
-    const qualified = !!valid && phase === expectedPhase && calls.length === (steps[step]?.[2] ?? commands.length) &&
+    if (phase !== expectedPhase || calls.length !== (steps[step]?.[2] ?? commands.length)) issue = 'phase';
+    const qualified = !!valid && issue === null &&
       Object.values(content).every(visible) && Object.values(controls).every(node =>
         visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-    return { main, root, heading, active: document.activeElement, controls, content, phase, route, qualified };
+    return { main, root, heading, active: document.activeElement, controls, content, phase, route, qualified, issue };
   }
   function inspect() {
     const view = targets();
     return {
       document: document.hasFocus() && document.visibilityState === 'visible' && window === top,
-      route: view.route, phase: view.phase, qualified: view.qualified,
+      route: view.route, phase: view.phase, qualified: view.qualified, issue: view.issue,
       focus: owner(view.active, view.controls), focused: id(view.active),
       controls: Object.fromEntries(Object.entries(view.controls).map(([name, node]) => [name,
         node ? { id: id(node), visible: visible(node),

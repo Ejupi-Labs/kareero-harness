@@ -357,6 +357,29 @@ def check_edges(edges, key, before, after, *, start, end):
     return True
 
 
+CONTENT_FRAMES = ('campaign', 'packet')
+CONTENT_PHASES = {
+    'content-phase': CONTENT_FRAMES, 'content-owner': CONTENT_FRAMES,
+    'content-identity': CONTENT_FRAMES, 'content-status': CONTENT_FRAMES,
+    'content-files': ('packet',), 'content-capture': CONTENT_FRAMES,
+}
+
+
+def content_reason(frame, state, phase):
+    if frame not in CONTENT_FRAMES:
+        return 'content'
+    issue = state.get('issue')
+    if state.get('phase') != phase or state.get('route') != ROUTE[phase] or issue == 'phase':
+        return 'content-phase'
+    if issue == 'identity':
+        return 'content-identity'
+    if issue == 'status':
+        return 'content-status'
+    if frame == 'packet' and issue == 'files':
+        return 'content-files'
+    return 'content-owner'
+
+
 def matches(state, scope, phase, focus, owners, remounted):
     route = ROUTE[phase]
     names = {'heading', *CONTROLS[phase]}
@@ -364,7 +387,8 @@ def matches(state, scope, phase, focus, owners, remounted):
         names.add('packets')
     controls = state.get('controls')
     identity = state.get('identity')
-    if (state.get('qualified') is not True or state.get('phase') != phase or state.get('route') != route
+    if (state.get('qualified') is not True or state.get('issue') is not None
+            or state.get('phase') != phase or state.get('route') != route
             or state.get('focus') != focus or not integer(state.get('focused')) or not position(state.get('scroll'))
             or type(identity) is not list or len(identity) != 3 or not all(integer(value) for value in identity)
             or type(controls) is not dict or set(controls) != names):
@@ -502,7 +526,8 @@ class Journey:
         preflight()
         self.ui.key(key, preflight, reverse_edge if reverse else None)
         after = self.state()
-        self.ui.require(matches(after, self.scope, phase, expect, self.owners, count == 23), 'content')
+        self.ui.require(matches(after, self.scope, phase, expect, self.owners, count == 23),
+                        content_reason(self.ui.step, after, phase))
         if key != 'Return':
             self.ui.require(after['identity'] == before['identity'] and after['controls'] == before['controls']
                             and after['focused'] == before['controls'][expect]['id'], 'focus-order')
@@ -559,7 +584,7 @@ class Journey:
             self.ui.require(state['scroll'] == self.positions[FRAMES.index(origin)], 'geometry')
 
         def snapshot(*, after_capture=False):
-            self.ui.require(self.state() == state, 'content')
+            self.ui.require(self.state() == state, 'content-capture' if name in CONTENT_FRAMES else 'content')
             self.frozen()
             return self.ui.paint_geometry()
         self.ui.frame(name, focus, snapshot)

@@ -32,7 +32,7 @@ function load(changed = true) {
   const window = { compareSavedPackets: changed, addEventListener(name, callback) { handlers.set(name, callback); } };
   const script = readFileSync(new URL('./peer.js', import.meta.url), 'utf8')
     .replace('  function targets() {', '  function targets() { if (window.view) return window.view;')
-    .replace('  function inspect() {', '  window.checks = { identified, rowOwner, checkedMember, comparison, exact, measure }; function inspect() {');
+    .replace('  function inspect() {', '  window.checks = { identified, rowOwner, checkedMember, comparison, exact, measure, detailView, one }; function inspect() {');
   runInNewContext(script, { window, top: window, structuredClone, performance, document, Element,
     scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
   function focus(name, phase, qualified = true) {
@@ -242,13 +242,75 @@ test('the accessible name must describe the original row and unambiguous owner',
   const row = node('LI', '', group, action);
   peer.document.querySelectorAll = query => query === '#' + group.id ? [group] : [];
   assert.equal(peer.checks.rowOwner(row, packet, group, action), true);
+  title.tagName = 'H1';
+  assert.equal(peer.checks.rowOwner(row, packet, group, action), false);
+  title.tagName = 'H2';
+  assert.equal(peer.checks.identified(node('DIV', '', origin, group.lastElementChild), packet), false);
+  assert.equal(peer.checks.identified(node('DIV', '', title, group.lastElementChild, origin), packet), false);
   assert.equal(peer.checks.rowOwner(row, different, group, action), false);
   assert.equal(peer.checks.rowOwner(row, packet, group, { ...action }), false);
   peer.document.querySelectorAll = () => [group, group];
   assert.equal(peer.checks.rowOwner(row, packet, group, action), false);
   origin.isConnected = false;
-  assert.equal(peer.checks.identified(group, packet, 'H2'), false);
+  assert.equal(peer.checks.identified(group, packet), false);
   assert.equal(peer.checks.measure(origin), null);
+});
+
+test('the checked packet owns a separate title immediately followed by its two labels', async () => {
+  const peer = load();
+  const [packet, different] = await older(peer);
+  const [cv, letter] = packet.binding.members;
+  const title = node('H1', packet.binding.source.listingTitle);
+  const source = node('P', 'Campaign · Source greenhouse · Tenant east · Posting 41');
+  const version = node('P', 'Packet version ' + packet.operation.packetVersionId);
+  const group = node('DIV', '', source, version);
+  const status = node('P', '2 saved documents');
+  const read = node('BUTTON', 'Read saved CV');
+  const name = 'packet-document-' + cv.fileVersionId;
+  read.getAttribute = key => key === 'aria-describedby' ? name + ' ' + name + '-version' : null;
+  const ids = new Map();
+  function member(item, label, ...actions) {
+    const id = '#packet-document-' + item.fileVersionId;
+    const filename = node('P', item.filename), value = node('P', 'File version ' + item.fileVersionId);
+    ids.set(id, filename);
+    ids.set(id + '-version', value);
+    return node('LI', '', node('H2', label), filename, value, node('P', 'SHA-256 ' + item.contentDigest), ...actions);
+  }
+  const first = member(cv, 'CV', read), second = member(letter, 'Cover letter');
+  first.querySelectorAll = query => query === ':scope > button[data-packet-focus="read-cv-0"]' ? [read] : [];
+  peer.document.querySelectorAll = query => ids.has(query) ? [ids.get(query)] : [];
+  const files = node('OL', '', first, second);
+  files.previousElementSibling = node('P', 'Packet review SHA-256 ' + packet.operation.reviewDigest);
+  const root = node('SECTION', '', title, group, status, files);
+  title.parentElement = group.parentElement = root;
+  title.nextElementSibling = group;
+  const selectors = { h1: [title], ':scope > .packet-history-identity': [group],
+    ':scope > ol.packet-history-files': [files], ':scope > p[role="status"]': [status],
+    button: [node('BUTTON', 'Back to saved packets'), read] };
+  root.querySelectorAll = key => selectors[key] ?? [];
+  function checkView(issue) {
+    const content = {};
+    const result = peer.checks.detailView(root, peer.checks.one(root, 'h1'), {}, content);
+    assert.equal(result.valid, issue === null);
+    assert.equal(result.issue, issue);
+    if (!issue) assert.equal(content.origin, group);
+  }
+  checkView(null);
+  for (const [target, field, value, issue = 'identity'] of [
+    [selectors, 'h1', [title, title]], [selectors, ':scope > .packet-history-identity', [group, group]],
+    [title, 'parentElement', group], [group, 'parentElement', title], [title, 'nextElementSibling', status],
+    [title, 'tagName', 'H2'], [title, 'isConnected', false], [title, 'textContent', 'Other role'],
+    [group, 'children', [title, source, version]], [group, 'children', [source]], [group, 'children', [version, source]],
+    [source, 'tagName', 'SPAN'], [source, 'textContent', source.textContent.replace('east', 'west')],
+    [version, 'isConnected', false], [version, 'textContent', 'Packet version ' + different.operation.packetVersionId],
+    [status, 'textContent', '1 saved document', 'status'], [files, 'children', [first], 'files'],
+  ]) {
+    const prior = target[field];
+    target[field] = value;
+    checkView(issue);
+    target[field] = prior;
+  }
+  checkView(null);
 });
 
 test('rejects switched versions and missing or substituted compared paragraphs', async () => {

@@ -32,11 +32,12 @@ PHASES = ('startup', 'load-renderer', *LOAD_PHASES, *journey.PHASES, 'finished')
 REASONS = ('pending', 'success', 'environment', 'sandbox', 'settings', 'gtk', 'assets', 'load',
            'web-process-terminated', 'ownership', 'javascript', 'input', 'export', 'document', 'route',
            'content', 'release', 'target', 'ledger', 'focus-order', 'geometry', 'snapshot-image',
-           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS)
+           'snapshot-viewport-changed', 'unexpected', *journey.REVERSE_REASONS, *journey.CONTENT_PHASES)
 REASON_PHASES = {
     'success': ('finished',), 'gtk': ('load-renderer',), 'route': journey.PHASES,
     'focus-order': journey.PHASES, 'snapshot-image': journey.FRAMES,
     'snapshot-viewport-changed': journey.FRAMES,
+    **journey.CONTENT_PHASES,
     **{reason: journey.RETURN_PHASES for reason in journey.REVERSE_REASONS},
 }
 

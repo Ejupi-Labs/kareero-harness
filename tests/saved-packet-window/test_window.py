@@ -34,6 +34,21 @@ def geometry(appearance='light', focus='heading'):
 
 
 class PacketWindowTests(unittest.TestCase):
+    def test_campaign_and_packet_refuse_capture_drift_before_paint(self):
+        for frame, focus in (('campaign', 'campaign'), ('packet', 'heading')):
+            ui = Mock(require=window.require, appearance='light')
+            ui.frame.side_effect = lambda name, role, observe: observe()
+            visit = window.journey.Journey(ui, 'changed')
+            state = {'focus': focus, 'focused': 4,
+                     'controls': {focus: {'id': 4, 'visible': True, 'disabled': False}}}
+            visit.state = Mock(return_value={**state, 'focused': 5})
+            with self.assertRaisesRegex(window.Refused, '^content-capture$'):
+                visit.capture(frame, state)
+            ui.paint_geometry.assert_not_called()
+            self.assertIn(frame, window.REASON_PHASES['content-capture'])
+        self.assertEqual(window.REASON_PHASES['content-files'], ('packet',))
+        self.assertTrue(set(window.journey.CONTENT_PHASES).issubset(window.REASONS))
+
     def test_only_the_empty_history_input_has_no_text_rectangles(self):
         for appearance in window.SIZES:
             data = geometry(appearance, 'refresh')

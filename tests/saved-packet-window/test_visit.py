@@ -141,6 +141,24 @@ class PacketVisitTests(unittest.TestCase):
             stale['controls']['historyBack'].update(changed)
             self.assertFalse(visit.matches(stale, 'changed', 'older', 'campaign', owners, False))
 
+    def test_campaign_and_packet_refuse_lost_focus_and_report_only_closed_reasons(self):
+        for frame, phase, focus in (('campaign', 'older', 'campaign'), ('packet', 'checked', 'heading')):
+            controls = {name: {'id': i, 'visible': True, 'disabled': False}
+                        for i, name in enumerate(('heading', *visit.CONTROLS[phase]), 3)}
+            state = {'qualified': True, 'phase': phase, 'route': visit.ROUTE[phase], 'identity': [1, 2, 3],
+                     'focus': focus, 'focused': controls[focus]['id'], 'controls': controls, 'scroll': [0, 64]}
+            self.assertTrue(visit.matches(state, 'changed', phase, focus, {}, False))
+            for change, reason in (({'focus': 'older', 'focused': 22}, 'owner'), ({'focused': 15}, 'owner'),
+                                   ({'phase': 'reviewed'}, 'phase'), ({'issue': 'phase'}, 'phase'),
+                                   ({'issue': 'identity'}, 'identity'), ({'issue': 'status'}, 'status'),
+                                   ({'issue': 'files'}, 'files' if frame == 'packet' else 'owner'),
+                                   ({'issue': 'untrusted text'}, 'owner')):
+                failed = {**state, **change}
+                self.assertFalse(visit.matches(failed, 'changed', phase, focus, {}, False))
+                self.assertEqual(visit.content_reason(frame, failed, phase), 'content-' + reason)
+                self.assertIn(frame, visit.CONTENT_PHASES['content-' + reason])
+                self.assertEqual(visit.content_reason('history', failed, phase), 'content')
+
     def test_trusted_return_requires_the_original_activation_target(self):
         owner = ('read', 41)
         edges = [edge('keydown', 'return', 'Enter', owner), edge('click', None, '', owner),
