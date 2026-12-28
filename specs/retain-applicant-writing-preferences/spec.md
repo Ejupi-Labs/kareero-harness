@@ -71,7 +71,7 @@ In **Writing preferences**, show the current applicant context, what the directi
 
 Verify a direction independently of goals. A person reopening the same verified enrollment can read the original source and the current state or check a specific change. A second applicant with the same name must not receive the first person's data. A later selection of the original applicant cannot revive an earlier visit. The first implementation supports the active original enrollment on Linux. An unsupported or unconfirmed owner cannot list, save, change, withdraw or check personal writing.
 
-A confirmed first-use state requires positive proof of completed initialization. Loss of a file, an unresolved first creation or a replaced owner leaves writing unavailable. Opening, reading a source and checking an operation create nothing. A conflicting proposal cannot overwrite a more recent change. Revisiting a confirmed operation recovers its own source even if the current version has since been withdrawn.
+A confirmed empty state requires positive proof of completed initialization. Loss of part of a store or a replaced owner leaves writing unavailable. A creation that never completed can only be finished through the [explicit setup](#set-up-writing-storage-for-a-confirmed-applicant). Opening, reading a source and checking an operation create nothing. A conflicting proposal cannot overwrite a more recent change. Revisiting a confirmed operation recovers its own source even if the current version has since been withdrawn.
 
 ## Visit writing preferences without losing the letter
 
@@ -95,7 +95,7 @@ At this stage say **Saved for this applicant across goals. Kareero does not appl
 
 ## Prove the direction under the original applicant
 
-The person who saves a direction must be able to read and check the same change after the application has closed. Verify the first applicant's real named proposal and confirmation, with a specific disclosure before confirmation. A review of an applicant alone cannot authorize empty writing storage. Neither mismatched confirmation can consume the original proposal. Replaying a successful confirmation or opening an older profile cannot initialize writing again.
+The person who saves a direction must be able to read and check the same change after the application has closed. Verify the first applicant's real named proposal and confirmation, with a specific disclosure before confirmation. A review of an applicant alone cannot authorize empty writing storage. Neither mismatched confirmation can consume the original proposal. Replaying a successful confirmation or opening an older profile cannot initialize writing. Only the separate [setup action](#set-up-writing-storage-for-a-confirmed-applicant) can create storage afterwards.
 
 Prove the local applicant, storage and versioned command together before enabling any new window permission. A passing default suite without actual account entry is insufficient. A successful internal command check alone gives no installed application or letter-generation credit.
 
@@ -103,9 +103,36 @@ Prove the local applicant, storage and versioned command together before enablin
 
 A person opening Settings or preparing a Campaign cover letter in the local Linux main window can use the same writing preferences without a test adapter. Opening Kareero must not check or change writing storage. Opening preferences is an explicit read. A new named applicant can review the existing disclosure, cancel or confirm and come back to the same entry. Preserve the unfinished letter, chosen source, language, selection, reading position and original opener.
 
-A confirmed profile can exist without writing storage. If setup failed or the person had already enrolled without storage, keep the profile usable. Explain unavailability without offering another enrollment as a repair, promising saved words or creating anything on Check. The local direction still has no effect on a generated letter.
+A confirmed profile can exist without writing storage. If setup failed or the person had already enrolled without storage, keep the profile usable. Explain the state without offering another enrollment as a repair, promising saved words or creating anything on opening or Check. Offer the [explicit setup](#set-up-writing-storage-for-a-confirmed-applicant). The local direction still has no effect on a generated letter.
 
 Only the Linux main document can receive the new command. A browser page, a different window, an unsupported platform and a replaced document cannot acquire authority through a presentation signal. Preserve the existing applicant and assessment permissions.
+
+## Set up writing storage for a confirmed applicant
+
+An applicant who was confirmed before writing storage existed, or whose first preparation did not finish, opens **Writing preferences** from Settings or from Cover letter preparation and chooses to set it up. No second enrollment is involved. The action runs under the same confirmed applicant, account and file checks that protect a saved direction, with exclusive custody of the writing directory.
+
+Opening preferences or reading them from a letter creates and changes nothing. It reports one of these states:
+
+| What the fixed storage names hold | State on screen | Setup |
+| --- | --- | --- |
+| A verified completed store | The saved direction or the verified empty view | Not offered. A repeated request opens the same store unchanged. |
+| Nothing | Not set up. Kareero found no saved directions here. | Creates an empty store. |
+| Only what an interrupted creation leaves for this applicant, before any direction could be saved | Not set up | Removes those leftovers and creates an empty store. |
+| Anything else | Kareero found storage that it cannot use and left it unchanged. | Refused, with no change. |
+| The applicant or the custody cannot be confirmed now | Unavailable | A failed setup offers the same action again. |
+
+Leftovers qualify only when all of these hold. The owner record is a private file that contains a leading part of, or exactly, the reservation this applicant and these files would produce. A completion line, if present, is cut short. The storage directory holds nothing but the two database names. Every file is private, owned by the current account and has one link. The independent history is empty, cut short or holds only its first entry for this store. The database is empty, holds only the unfinished first transaction, or reads as the exact empty genesis of this applicant. A store of another applicant, a symbolic or hard link, a newer or older version, unreadable content, a missing part of a completed store, or a history or directory without its owner record is refused.
+
+Kareero cannot tell a profile that never had storage from one whose record, history and directory were all removed. The screen therefore says what it found and never states that nothing was ever saved.
+
+The first enrollment keeps its own one-use preparation. Its authority and checks stay as they are.
+
+- **SU-1** An applicant confirmed without storage sees **not set up**, and opening or checking leaves every file unchanged. Setup produces a verified empty store that survives a new process. Verified with a real enrolled synthetic applicant.
+- **SU-2** After an interruption at each creation point, opening changes nothing and the same setup action produces a verified empty store.
+- **SU-3** Of two setups at once, one creates the store. The other changes nothing and a later attempt opens that store.
+- **SU-4** Another applicant's record, a linked file, a newer version, unreadable content and a damaged completed store are refused and stay byte for byte unchanged.
+- **SU-5** The existing first-enrollment tests pass unchanged.
+- **SU-6** The view states each outcome, offers setup only for **not set up** and after a failed attempt, and never on a letter reference view, which points to Writing preferences instead. Verified with renderer tests of the real view and command adapter.
 
 ## Enroll from the installed application
 

@@ -101,3 +101,9 @@
 - [ ] T005B Bind the expected state to the active native applicant, exact review and immutable source. Exercise both withdrawal orders, cold replay and stale rejection under the stable material claim. Preserve historical serialization and verify all current and historical projections.
 - [ ] T005C Carry the admitted body and provenance through the original review and Word save, the existing standalone editor and a later edited Word file. Reopen exact historical bytes and source after withdrawal. Verify no corresponding change to source-only, CV or Panta.
 - [ ] T005D Connect deliberate local review in the normal form and the protected historical source view. Verify both actual matched language pairs independently, native negative controls, keyboard and visible results, installed reopening and the separation from model preparation.
+
+## Set up storage after enrollment
+
+- [ ] T006A Add failing native checks for [setup](spec.md#set-up-writing-storage-for-a-confirmed-applicant) with an applicant confirmed without storage, each interruption point, two attempts, foreign, linked, newer and unreadable storage, and the unchanged first enrollment.
+- [ ] T006B Add the explicit command and the view action, then verify both entrances with the real adapter and renderer.
+

@@ -89,7 +89,7 @@ The signal and simulated admission traces qualify the mounted lifetime only. Rep
 
 1. Inspect Linux and Windows builds. Verify registration and a local Linux main-only capability for exactly the writing command. Check that the ordinary baseline grants are unchanged. Test a different window, a retired document and absent, malformed and unsupported availability. Confirm no new working route there.
 2. Start the regular renderer without passing test options. Confirm startup and opening Settings issue zero writing commands. With synthetic native replies, use each real parent, check the exact first read and lifetime, then repeat with the installed command. Preserve the [letter and applicant walkthrough](#carry-my-own-words-between-settings-and-an-open-letter).
-3. Reopen an older confirmed account without writing storage and a confirmed account whose first setup failed. Verify the profile remains usable, the explanation gives no false saved state, Check initializes nothing and neither entry asks for a duplicate enrollment.
+3. Reopen an older confirmed account without writing storage and a confirmed account whose first setup failed. Verify the profile remains usable, the explanation gives no false saved state, Check initializes nothing and neither entry asks for a duplicate enrollment. Both entries show **not set up** until the person chooses **Set up writing preferences**, which creates one empty store under [the setup rules](spec.md#set-up-writing-storage-for-a-confirmed-applicant).
 4. Count no model, employer, search or document writes. Verify Windows continues to start with its existing applicant experience. Record controlled and installed evidence separately.
 
 ## Consult a direction during a personal edit
