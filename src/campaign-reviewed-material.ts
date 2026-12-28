@@ -23,6 +23,7 @@ import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-word
 import { authoredParagraphs, type AuthoredWording } from './campaign-cv-wording';
 import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, materialFocusFits, visibleMaterialFocus, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
+import { createLetterInputCheck, type CheckLetterInputs } from './campaign-letter-input-check';
 import { samePublication, type PacketPublication } from './campaign-packet-row';
 import { mountWritingPreferences } from './writing-preferences';
 import type { WritingPreferenceAccess } from './writing-preference-view-contract';
@@ -61,6 +62,7 @@ export type MaterialService = {
   list(goalId: string, before: string | null, operationId?: string): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
   catalogue?(goalId: string, before: string | null): Promise<HistoryPage>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
+  checkLetterInputs?: CheckLetterInputs;
   checkLocalLetter?(request: MaterialRequest): Promise<Available<LocalLetterExpected>>;
   prepareLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<Available<MaterialReview> | { outcome: 'stale' }>;
   recoverLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<LocalLetterRecovery | { status: 'unavailable' }>;
@@ -72,7 +74,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; earlierLetters?: (target: MaterialReview) => EarlierLetterReader; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
+type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; earlierLetters?: (target: MaterialReview) => EarlierLetterReader; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -437,6 +439,12 @@ export function createCampaignReviewedMaterial(options: Options) {
   let sourceFeedback: { text: string; history: boolean } | undefined;
   let draftReadUnavailable = false, draftSourceUnverified = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const expectedPublication = structuredClone(options.publication);
+  const letterPublication = structuredClone(options.letterPublication);
+  let inputCheck: (ReturnType<typeof createLetterInputCheck> & { renew(): void }) | undefined;
+  function retireInputCheck() {
+    inputCheck?.dispose();
+    inputCheck = undefined;
+  }
   const draftEntryFeedbackId = 'campaign-saved-cv-entry-feedback';
   const validCurrentReview = (value: MaterialReview, facts: Fact[] | null, input?: MaterialRequest, exactLetter = false) =>
     validReview(value, context, facts, input, exactLetter) &&
@@ -971,6 +979,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : undefined;
     const visit: WritingVisit = { root, preparation, opener, panel: doc.createElement('div'), fields: writingFields(preparation), selection: range,
       position: captureDocumentScroll(doc), redraw: false };
+    // Retire pending source reads without replacing the live preparation or its selection.
+    inputCheck?.renew();
     writingVisit = visit;
     withdrawLocalRetry();
     if (presentingLocal) {
@@ -993,6 +1003,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal' | 'page', initial = false) {
     if (writingVisit) { writingVisit.redraw = true; return; }
     if (!host || disposed || draftEditor || letterEditor) return; const root = host, doc = root.ownerDocument;
+    retireInputCheck();
     const renderVersion = ++preparationVersion;
     retainedSaveDisplay?.abort();
     const page = recoveryFocus === 'page';
@@ -1030,7 +1041,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       const intro = doc.createElement('p');
       intro.className = 'intro';
       intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.';
-      const back: HTMLButtonElement = materialButton(doc, 'Back to packet', 'back', options.onBack,
+      const back: HTMLButtonElement = materialButton(doc, 'Back to packet', 'back', () => { retireInputCheck(); options.onBack(); },
         backHeld(), () => preparationHeader?.back === back && section.parentElement === host && !backHeld());
       const lifetime = new AbortController();
       preparationHeader = { section, back, lifetime };
@@ -1137,6 +1148,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       area.addEventListener('compositionstart', () => {
         composingExcerpt = true;
         if (currentField() && sourceRead?.ticket === epoch) sourceRead.composing = area;
+        if (currentField()) inputCheck?.refresh(true);
       });
       const edited = (event: Event) => {
         if (!currentField() || !narrative) return;
@@ -1155,6 +1167,7 @@ export function createCampaignReviewedMaterial(options: Options) {
           selectedPassage = null;
           editedExcerpt = true;
           narrative.excerpt = area.value;
+          inputCheck?.refresh(event instanceof InputEvent && event.isComposing);
           review = null;
         }
         // The pending read will redraw once all presses, selections and
@@ -1260,6 +1273,30 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     const reviewDraft = button('Review draft text', 'review', () => void create(), !ready());
     form.append(reviewDraft);
+    const readInputs = service.checkLetterInputs;
+    function makeInputCheck() {
+      if (kind !== 'letter' || !readInputs || !letterPublication || loading || pending || awaitingReview ||
+          (context.pantaContextId ? !expectedPublication || !samePublication(letterPublication, expectedPublication)
+            : !context.campaignId)) return;
+      const control = createLetterInputCheck(doc, {
+        publication: letterPublication,
+        request,
+        describeId: choicesId + '-model-inputs',
+        eligible: () => !awaitingLocal && ready(),
+        current: choice => renderVersion === preparationVersion && !disposed && !writingVisit && !draftEditor &&
+          !letterEditor && host === root && root.contains(form) && sameLocalChoice(choice),
+        read: (choice, publication) => bounded(readInputs(choice, publication), options.deadlineMs ?? 10_000),
+      });
+      return { ...control, renew() {
+        if (inputCheck?.panel !== control.panel) return;
+        retireInputCheck();
+        inputCheck = makeInputCheck();
+        if (inputCheck) control.panel.replaceWith(inputCheck.panel);
+        else control.panel.remove();
+      } };
+    }
+    inputCheck = makeInputCheck();
+    if (inputCheck) form.append(inputCheck.panel);
     let localSection: HTMLElement | undefined;
     function refreshLocalControls() {
       if (!localSection) return;
@@ -1307,6 +1344,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     lang.addEventListener('compositionstart', () => {
       if (!ownsPreparationControl(lang) || lang.disabled) return;
       composingLanguage = true;
+      inputCheck?.refresh(true);
       reviewDraft.setAttribute('aria-disabled', 'true');
     });
     function editPreparation() {
@@ -1317,6 +1355,15 @@ export function createCampaignReviewedMaterial(options: Options) {
       // A local letter choice belongs to the exact language, kind and sources.
       localChoice();
       refreshLocalControls();
+      // The source check belongs to letters only. Add or remove it in place.
+      if (kind !== 'letter') {
+        inputCheck?.panel.remove();
+        retireInputCheck();
+      } else if (!inputCheck) {
+        inputCheck = makeInputCheck();
+        if (inputCheck) reviewDraft.after(inputCheck.panel);
+      }
+      inputCheck?.refresh(composingLanguage);
       root.querySelector('[data-material-source-announcement]')?.remove();
       if (review && !pending) {
         retainedSaveDisplay?.abort();
@@ -1336,7 +1383,10 @@ export function createCampaignReviewedMaterial(options: Options) {
       else if (event instanceof InputEvent && event.isComposing) composingLanguage = true;
       const previousLanguage = language;
       language = lang.value.trim();
-      if (previousLanguage !== language) invalidateLocalChoice();
+      if (previousLanguage !== language) {
+        inputCheck?.renew();
+        invalidateLocalChoice();
+      }
       editPreparation();
     }
     lang.addEventListener('input', changeLanguage);
@@ -2895,6 +2945,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     mount(target: HTMLElement) {
       if (disposed) return;
       if (host) retireLocalPreparation();
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
@@ -2908,6 +2959,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     },
     unmount() {
       retireLocalPreparation();
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);
@@ -2919,6 +2971,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null;
     },
     dispose() {
+      retireInputCheck();
       writingVisitGeneration++;
       invalidateLocalChoice();
       if (writingVisit) closeWritingVisit(writingVisit, false);

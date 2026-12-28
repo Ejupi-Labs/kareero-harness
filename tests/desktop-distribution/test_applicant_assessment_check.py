@@ -109,8 +109,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 27)
-        self.assertEqual(len(set(CASES.values())), 27)
+        self.assertEqual(len(CASES), 28)
+        self.assertEqual(len(set(CASES.values())), 28)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -133,11 +133,13 @@ class AssessmentChecks(unittest.TestCase):
         custody = ("applicant_enrollment_review::owner::consent::tests::settlement::"
                    "writing_current_person::local_letter_preparation::")
         material = "campaign_materials::prepared_letter::tests::"
+        inputs = "campaign_materials::letter_input_check::tests::ordinary::"
         cases = {
             "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects": custody,
             "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body": custody,
             "the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session": material,
             "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result": material,
+            "exact_command_returns_only_counts_or_refusal_under_an_original_applicant": inputs,
         }
         base = ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED", "STORE_WRITING_FIXTURE_ENTERED",
                 "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED"]
@@ -164,7 +166,7 @@ class AssessmentChecks(unittest.TestCase):
                            report(entries).replace("1 passed", "0 passed"),
                            report(entries).replace("0 ignored", "1 ignored")]
                 invalid.extend(report(entries[:i] + entries[i+1:]) for i in range(len(entries)))
-                if prefix == material:
+                if prefix in (material, inputs):
                     invalid.append(report(entries + [custody_entry]))
                 for output in invalid:
                     with self.assertRaises(CheckFailed):

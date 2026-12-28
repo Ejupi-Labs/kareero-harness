@@ -1,0 +1,41 @@
+.letter-input-check {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .55rem;
+  margin-block-start: 1.15rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: .75rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.letter-input-check p {
+  margin: 0;
+  max-inline-size: 60ch;
+  line-height: 1.375;
+}
+.letter-input-check p:first-child { color: var(--muted); }
+.letter-input-check .button {
+  justify-self: start;
+  line-height: 1.35;
+  padding-inline: .75rem;
+  max-inline-size: 100%;
+  white-space: normal;
+  scroll-margin-block: .75rem;
+}
+.letter-input-check .button:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.letter-input-check [role="status"]:empty { margin-block-start: -.55rem; }
+/* Only the real reply is exposed. Temporary samples share its exact grid cell. */
+.letter-input-check > p:not(:first-child) {
+  grid-area: 3 / 1;
+  min-inline-size: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.letter-input-check > p[aria-hidden] { visibility: hidden; }
+@media (forced-colors: active) {
+  .letter-input-check .button:focus { outline-color: Highlight; }
+}
