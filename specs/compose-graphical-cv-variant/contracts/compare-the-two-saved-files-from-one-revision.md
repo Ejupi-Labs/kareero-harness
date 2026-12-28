@@ -38,3 +38,9 @@ After **Preview layout**, someone navigating by headings can find the start of e
 Keep the full-width opening first. In reading order each heading immediately precedes its own paragraphs, including repeated words, or **No text starts here in this estimate.** for an empty column. Preserve this order when the columns stack. Leave the opening-only fallback, **Reading order**, Plain preview and saved wording unchanged. The headings belong only to the preview. For identical inputs both Word files must remain byte-for-byte unchanged.
 
 Check the mounted preview and independently verify the installed window. Require both exact accessible headings, their visible text and the ordered paragraphs before **Reading order**. Check keyboard traversal, enlarged text and narrow and wide layouts. A previous installed observation could not verify both labels. It does not establish how the platform exposed them. Require fresh evidence before crediting this preview or the subsequent save and cold comparison.
+
+## Read the saved file name and size separately from its version
+
+After saving the two-column document, show the original file name and exact displayed byte count in a distinct passive paragraph before the saved version paragraph. Preserve the existing wording, local-save announcement, emphasis, spacing, focus and History route. Keep the two lines readable when text wraps. Never substitute the earlier Plain file, add a new action or present uncertain work as saved.
+
+Verify the ordered paragraphs, their exact values, the absence of editing controls and their separation from the earlier copy in the mounted workflow. The installed visit of 52233031984 reached the saved notice and stopped while identifying the file. The cause remains open. Keep the installed file name, measured size token, version, viewport, document contents and cold History checks unchanged.
