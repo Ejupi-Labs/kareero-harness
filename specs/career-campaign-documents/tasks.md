@@ -83,3 +83,9 @@
 - [x] Specify [saving a Word copy](contracts/save-a-word-copy-for-the-employer-website.md) from the reviewed Campaign packet with a separate user-selected letter, private folder choice and read-only Check.
 - [ ] Verify the actual CV and letter after changing the working draft and restarting. Check complete original bytes, intentionally omitted sections, cancellation, outstanding choices, existing folders, interruption and recovery on the supported Linux desktop.
 - [ ] Confirm Direct and Agent with keyboard and pointer in compact and enlarged layouts. Confirm the application never sends files, updates delivery status or treats a matching local copy as evidence of contact.
+
+## Locate a file after preparing it
+
+- [ ] Bind confirmed original CV and letter receipts to the current opportunity and prove refusal for stale or held work.
+- [ ] Return to the same packet and find only the exact current row. Verify continuation across pages without changing earlier choices or roles.
+- [ ] Exercise the combined native entry, user movement, failure recovery and keyboard return. Verify the [running and installed journeys](contracts/find-a-saved-file-in-the-packet.md#acceptance) separately.
