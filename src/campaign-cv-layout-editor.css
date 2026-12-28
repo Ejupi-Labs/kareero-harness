@@ -82,7 +82,7 @@
   cursor: default;
 }
 .cv-graphical-receipt { padding-inline-start: .9rem; border-inline-start: .2rem solid var(--action); }
-.cv-graphical-receipt strong { display: block; margin-block: .5rem .3rem; }
+.cv-graphical-receipt > .cv-graphical-filename { margin-block: .5rem .3rem; font-weight: bolder; line-height: inherit; }
 .cv-layout-result h3 { margin: 1.35rem 0 .45rem; }
 .cv-layout-sheet {
   border-block-start: .22rem solid var(--action);

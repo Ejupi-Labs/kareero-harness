@@ -767,9 +767,25 @@ it.each(entries)('saves and reopens separate Plain and two-column versions of th
       expect(find('Check saved file')).toBeTruthy();
       expect(find('Save this document')).toBeUndefined();
       expect(comparison()!.textContent).not.toContain('Two-column CV saved locally');
+      expect(comparison()!.querySelector('.cv-graphical-filename')).toBeNull();
       f.graphicalFile.mockResolvedValueOnce(graphicalSaved);
       await press('Check saved file');
-      expect(comparison()!.textContent).toContain(graphicalSaved.document.fileVersionId);
+      const savedReceipt = comparison()!.querySelector('.cv-graphical-receipt')!;
+      expect(savedReceipt.previousElementSibling?.textContent).toBe(
+        'Two-column CV saved locally. Find this version in Document review history.');
+      expect(savedReceipt.childNodes).toHaveLength(2);
+      const [filename, version] = savedReceipt.children;
+      expect(filename.matches('p.cv-graphical-filename')).toBe(true);
+      expect(filename.textContent).toBe('CV variant.docx · ' + (4157).toLocaleString() + ' bytes');
+      expect(version.tagName).toBe('P');
+      expect(version.textContent).toBe('Saved file version ' + fixtureId(855));
+      for (const line of [filename, version]) {
+        expect(line.childNodes).toHaveLength(1);
+        expect(line.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+        expect(line.matches('[role], [tabindex], [contenteditable]')).toBe(false);
+      }
+      expect(savedReceipt.textContent).not.toContain(receipt.document.fileVersionId);
+      expect(comparison()!.textContent).toContain('Existing Plain file: CV variant.docx · Version ' + receipt.document.fileVersionId);
       expect(find('Save this document')).toBeUndefined();
       expect(find('Check saved file')).toBeUndefined();
       const goalId = next.binding.scope.context.selection.goalId;

@@ -137,7 +137,8 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     if (value.state === 'saved') {
       available(null);
       const file = value.document;
-      const name = doc.createElement('strong');
+      const name = doc.createElement('p');
+      name.className = 'cv-graphical-filename';
       name.textContent = file.filename + ' · ' + file.byteLength.toLocaleString() + ' bytes';
       const version = doc.createElement('p');
       version.textContent = 'Saved file version ' + file.fileVersionId;
