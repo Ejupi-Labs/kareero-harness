@@ -41,7 +41,7 @@ function fixture() {
     holdSave?: Promise<void>; holdLookup?: Promise<void>; refuseLink?: string;
   } =
     { saveLost: false, linkLost: false, corruptLookup: false };
-  const browser = vi.fn(async () => browserListing);
+  const browser = vi.fn(async (): Promise<unknown> => browserListing);
   const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'list_unassigned_manual_listings' || command === 'list_goal_manual_listings') {
       expect(args?.afterListingId).toBeNull();
@@ -450,6 +450,82 @@ describe('linked manual listing pages', () => {
     release(head);
     await settle();
     expect(host.textContent).toBe('Different goal');
+  });
+});
+
+describe('the empty manual instruction on a saved goal', () => {
+  const guidance = 'Add a listing manually, then choose this goal to link it.';
+
+  it.each(['initial', 'retry'] as const)('renders one direct instruction after the %s empty read', async route => {
+    const f = fixture(); f.browser.mockResolvedValueOnce([browserListing]);
+    const app = f.mount(); await settle();
+    if (route === 'retry') f.native.mockRejectedValueOnce('synthetic unavailable');
+    let complete!: (result: ManualListingPage) => void;
+    f.native.mockImplementationOnce(() => new Promise<ManualListingPage>(resolve => { complete = resolve; }));
+    await app.click('Open goal');
+    const manual = app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    const browser = app.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
+    const summary = manual.querySelector<HTMLElement>(':scope > summary')!;
+    const browserSummary = browser.querySelector<HTMLElement>(':scope > summary')!;
+    const browserBefore = { node: browser, summary: browserSummary, open: browser.open, text: browser.textContent };
+    expect(browser.textContent).toContain(browserListing.payload.title);
+    expect(f.browser.mock.calls).toEqual([['get_goal_browser_listings', { goalId: recent.id }]]);
+    const body = manual.querySelector<HTMLElement>(':scope > .saved-rows')!;
+    const status = summary.querySelector<HTMLElement>('[role="status"]')!;
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    if (route === 'retry') {
+      expect(summary.textContent).toMatch(/unavailable/i);
+      expect(body.getAttribute('aria-busy')).toBe('false');
+      expect(body.textContent).not.toContain(guidance);
+      summary.focus(); summary.click(); await settle();
+      const retry = [...manual.querySelectorAll('button')].find(button => button.textContent === 'Try reading linked listings again')!;
+      expect(retry).toBeTruthy(); retry.focus(); retry.click(); await settle();
+    }
+    expect(body.getAttribute('aria-busy')).toBe('true');
+    expect(status.textContent).toContain('Checking linked listings');
+    expect(body.textContent).not.toContain(guidance);
+    complete({ listings: [], nextAfterListingId: null }); await settle();
+    if (route === 'retry') expect(document.activeElement).toBe(summary);
+    expect(summary.querySelector('[role="status"]')).toBe(status);
+    expect(status.textContent).toBe('No manually entered listings linked to this goal.');
+    expect(manual.querySelector(':scope > .saved-rows')).toBe(body);
+    expect(body.hasAttribute('aria-busy')).toBe(false);
+    const reads = f.calls('list_goal_manual_listings').length;
+    expect(reads).toBe(route === 'retry' ? 2 : 1);
+    if (manual.open) { summary.focus(); summary.click(); }
+    expect(manual.open).toBe(false);
+    summary.focus(); summary.click(); await settle();
+    expect(manual.open).toBe(true);
+    expect(document.activeElement).toBe(summary);
+    const direct = [...body.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && node.textContent === guidance);
+    expect(direct).toHaveLength(1);
+    expect(body.textContent?.split(guidance)).toHaveLength(2);
+    expect(body.querySelector('div, ul, ol, article, button, .saved-pagination')).toBeNull();
+    expect(app.root.querySelector('h1')?.textContent).toBe(recent.title);
+    expect(app.root.querySelector('.browser-shelf details')).toBe(browserBefore.node);
+    expect(browser.querySelector(':scope > summary')).toBe(browserBefore.summary);
+    expect(browser.open).toBe(browserBefore.open);
+    expect(browser.textContent).toBe(browserBefore.text);
+    summary.click(); expect(manual.open).toBe(false);
+    summary.click(); expect(manual.open).toBe(true);
+    await settle();
+    expect(f.calls('list_goal_manual_listings')).toHaveLength(reads);
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+    expect(f.browser.mock.calls).toEqual([['get_goal_browser_listings', { goalId: recent.id }]]);
+  });
+
+  it('continues to reject an empty first page with a continuation', async () => {
+    const f = fixture(); const app = f.mount(); await settle();
+    f.native.mockResolvedValueOnce({ listings: [], nextAfterListingId: uuid(30) });
+    await app.click('Open goal');
+    const manual = app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    expect(manual.querySelector('summary')?.textContent).toMatch(/unavailable/i);
+    manual.open = true;
+    expect(manual.textContent).not.toContain(guidance);
+    expect([...manual.querySelectorAll('button')].some(button => button.textContent === 'Try reading linked listings again')).toBe(true);
+    expect(f.calls('list_goal_manual_listings')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 });
 

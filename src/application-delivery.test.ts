@@ -27,7 +27,12 @@ const form: DeliveryState = { kind: 'form', sessionId: id(8), revision: 1, origi
   { id: 'field-1', label: 'Contact email', required: true, kind: 'email', acceptedMediaTypes: [] },
   { id: 'field-2', label: 'Résumé', required: true, kind: 'file', acceptedMediaTypes: ['application/pdf'] },
 ] };
-const review = { sessionId: id(8), revision: 2, digest, origin, disclosures };
+const browserDigest = 'b'.repeat(64);
+const review = { attemptId: id(20), sessionId: id(8), revision: 2, digest: browserDigest, origin, disclosures };
+const selected = [{ ...packet.binding.members[0], controlId: 'field-2' }];
+const attempt = { id: review.attemptId, browserDigest, revision: 4, origin, requestId: null, documents: selected };
+const uncertain = { ...attempt, kind: 'uncertain', phase: 'uncertain' } as const;
+const confirmed = { ...attempt, revision: 5, kind: 'confirmed', phase: 'confirmed', providerReceipt: 'synthetic-reference' } as const;
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 let root: HTMLElement;
 let close: (() => void) | undefined;
@@ -39,10 +44,12 @@ const click = (name: string) => key(name)!.click();
 function delivery(respond: (command: DeliveryCommand) => DeliveryState | Promise<DeliveryState>) {
   const deliver = vi.fn<ApplicationDelivery>(async (context, command) => ({ context, state: await respond(command) }));
   const onReviewEmail = vi.fn();
+  const onBack = vi.fn();
+  const announce = vi.fn();
   let requests = 30;
-  close = mountApplicationDelivery(root, { packet, deliver, onReviewEmail, onBack: vi.fn(),
-    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(requests++), deadlineMs: 100 }).dispose;
-  return { deliver, onReviewEmail };
+  close = mountApplicationDelivery(root, { packet, deliver, onReviewEmail, onBack,
+    onSetup: vi.fn(), announce, makeId: () => id(requests++), deadlineMs: 100 }).dispose;
+  return { deliver, onReviewEmail, onBack, announce };
 }
 
 async function reachReview() {
@@ -68,7 +75,7 @@ it('opens an exact packet by a passive read and makes placement and submission s
       case 'open': return form;
       case 'review': return { ...review, kind: 'review' };
       case 'place': return { ...review, revision: 3, kind: 'placed' };
-      case 'submit': return { kind: 'confirmed', id: id(20), requestId: command.requestId, origin, providerReceipt: 'synthetic-reference' };
+      case 'submit': return { ...confirmed, requestId: command.requestId };
     }
   });
   await reachReview();
@@ -87,7 +94,7 @@ it('opens an exact packet by a passive read and makes placement and submission s
   expect(deliver.mock.calls[2][1]).toMatchObject({ answers: [
     { controlId: 'field-1', value: disclosures[0].value }, { controlId: 'field-2', fileVersionId: id(7) },
   ] });
-  expect(deliver.mock.calls[4][1]).toMatchObject({ reviewDigest: digest, revision: 3 });
+  expect(deliver.mock.calls[4][1]).toMatchObject({ reviewDigest: browserDigest, revision: 3 });
   expect(deliver.mock.calls.every(([context]) => context.packet === packet.operation)).toBe(true);
 });
 
@@ -115,14 +122,62 @@ it('handles a lost placement response with passive readback only, including afte
   expect(key('email')?.disabled).toBe(true);
   expect(deliver.mock.calls.filter(([, command]) => command.action === 'place')).toHaveLength(1);
   close?.();
-  const reopened = delivery(() => ({ kind: 'uncertain', id: id(20), requestId: id(32), origin,
-    documents: [{ ...packet.binding.members[0], controlId: 'field-2' }] }));
+  const reopened = delivery(() => ({ ...uncertain, requestId: id(32) }));
   await flush();
   expect(root.textContent).toContain('Attempt: ' + id(20));
   expect(root.textContent).toContain('Documents selected for this attempt');
   expect(root.textContent).toContain('original.pdf · CV · SHA-256 ' + digest);
   expect(key('submit')).toBeNull();
   expect(reopened.deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status']);
+});
+
+it('restores both channels once a refused placement has expired without a recorded attempt', async () => {
+  const campaignId = packet.binding.campaignId!;
+  const { assessmentId } = packet.binding;
+  const reference = { goalId: id(3), campaignId, operationId: id(15), verificationId: id(5) };
+  const channelReview = { reference, assessmentId, version: 1, status: 'channel_review',
+    reason: 'form_observation_required', authorizesSend: false, destination: origin + '/synthetic/apply', reviewDigest: digest };
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+  const call = vi.fn<Invoke>(async (name, args) => {
+    switch (name) {
+      case 'get_companion_application_context':
+        return { revision: 1, reference, inspectionId: id(16), channelReview, attempt: null };
+      case 'manage_companion_connection':
+        return { status: 'paired', extensionId: 'ecmebohahpppjkdmbelpjhgjajogncjk' };
+      case 'get_companion_application_status':
+        return { revision: 1, attempt: null };
+    }
+    const { action } = (args as { input: { action: string } }).input;
+    if (action === 'open') return { sessionId: id(8), destination: origin + '/synthetic/apply', expiresAt, controls: [
+      ...(form as Extract<DeliveryState, { kind: 'form' }>).controls,
+      { id: 'apply', label: 'Apply', kind: 'activate', required: false, acceptedMediaTypes: [] } ] };
+    if (action === 'review') return { attemptId: id(20), reviewDigest: browserDigest, expectedRevision: 1,
+      destination: origin + '/synthetic/apply', disclosures: [{ kind: 'document', label: 'Résumé', fileVersionId: id(7),
+        filename: 'original.pdf', mediaType: 'application/pdf', size: 18, sha256: digest, controlId: 'field-2', role: 'cv' }] };
+    throw new Error('The tab was closed');
+  });
+  const native = createNativeApplicationDelivery(createNativeApplicationReadiness(call), call);
+  let requests = 30;
+  const onReviewEmail = vi.fn();
+  close = mountApplicationDelivery(root, { packet, deliver: native, onReviewEmail, onBack: vi.fn(),
+    onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(requests++) }).dispose;
+  await reachReview();
+  click('place');
+  await flush();
+  click('check');
+  await flush();
+  expect(root.textContent).toContain('outcome is still unconfirmed');
+  expect(key('open')).toBeNull();
+  expect(key('email')?.disabled).toBe(true);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt + 1) * 1000);
+  click('check');
+  await flush();
+  expect(root.textContent).not.toContain('unconfirmed');
+  expect(key('open')).not.toBeNull();
+  expect(key('email')?.disabled).toBe(false);
+  click('email');
+  expect(onReviewEmail).toHaveBeenCalledTimes(1);
+  clock.mockRestore();
 });
 
 it('keeps Gmail available when the browser form is unsupported without starting a browser effect', async () => {
@@ -132,6 +187,159 @@ it('keeps Gmail available when the browser form is unsupported without starting 
   expect(onReviewEmail).toHaveBeenCalledOnce();
   expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status']);
   expect(key('open')).toBeNull();
+});
+
+it.each([uncertain, confirmed])('retains the $kind proof, selection and focus on a failed check', async receipt => {
+  let checks = 0;
+  let reject!: () => void;
+  const { deliver, onReviewEmail, announce } = delivery(() => {
+    checks++;
+    if (checks === 2) return new Promise<DeliveryState>((_, fail) => { reject = () => fail(new Error('private data')); });
+    return checks === 1 ? receipt : confirmed;
+  });
+  await flush();
+  const proof = root.querySelector('.delivery-evidence')!;
+  const selectedFile = proof.querySelector('li')!;
+  const range = document.createRange();
+  range.selectNodeContents(selectedFile);
+  const check = key('check')!;
+  check.focus();
+  document.getSelection()!.removeAllRanges();
+  document.getSelection()!.addRange(range);
+  check.click();
+  check.click();
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(check);
+  expect(checks).toBe(2);
+  expect(key('email')!.disabled).toBe(true);
+  reject();
+  await flush();
+  expect(document.activeElement).toBe(check);
+  expect(document.getSelection()!.toString()).toContain('original.pdf');
+  expect(proof.querySelector('li')).toBe(selectedFile);
+  expect(proof.textContent).toContain(receipt.id);
+  expect(proof.textContent).toContain(origin);
+  expect(proof.textContent).toContain(receipt.kind === 'confirmed' ? confirmed.providerReceipt : 'Unconfirmed');
+  expect(root.textContent).toContain('last saved status');
+  expect(root.textContent).not.toContain('private data');
+  expect(announce).toHaveBeenCalledTimes(4);
+  expect(check.getAttribute('aria-disabled')).toBe('false');
+  click('email');
+  expect(onReviewEmail).not.toHaveBeenCalled();
+  check.click();
+  key('back')!.focus();
+  await flush();
+  expect(document.activeElement).toBe(key('back'));
+  expect(proof.textContent).toContain(confirmed.providerReceipt);
+  expect(root.textContent).toContain('The portal confirmed this application.');
+  expect(key('email')!.disabled).toBe(true);
+  expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'status', 'status']);
+});
+
+it('treats a cold timeout as unknown until a valid unsupported-form read and ignores the late reply', async () => {
+  vi.useFakeTimers();
+  let resolve!: (value: DeliveryState) => void;
+  let first = true;
+  const { onReviewEmail, onBack, announce } = delivery(() => {
+    if (!first) return { kind: 'not_available' };
+    first = false;
+    return new Promise<DeliveryState>(done => { resolve = done; });
+  });
+  expect(key('email')!.disabled).toBe(true);
+  expect(key('back')!.disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(root.textContent).toContain('before choosing a channel');
+  expect(key('email')!.disabled).toBe(true);
+  click('email');
+  expect(onReviewEmail).not.toHaveBeenCalled();
+  click('check');
+  await flush();
+  resolve(confirmed);
+  await flush();
+  expect(root.textContent).not.toContain(confirmed.providerReceipt);
+  expect(announce).toHaveBeenCalledTimes(4);
+  click('email');
+  expect(onReviewEmail).toHaveBeenCalledOnce();
+  click('back');
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
+it('refuses another packet, switched evidence and regressions without losing a confirmed receipt', async () => {
+  const { deliver, onReviewEmail } = delivery(() => confirmed);
+  await flush();
+  const context = deliver.mock.calls[0][0];
+  const receipt = root.querySelector('.delivery-evidence')!;
+  const originalProof = receipt.textContent;
+  const other = { ...context, packet: { ...context.packet, packetVersionId: id(90) } };
+  for (const result of [
+    { context: other, state: confirmed },
+    { context, state: { kind: 'not_available' } as const },
+    { context, state: { ...confirmed, id: id(91) } },
+    { context, state: { ...confirmed, browserDigest: digest } },
+    { context, state: { ...confirmed, documents: [] } },
+    { context, state: { ...confirmed, providerReceipt: 'another-reference' } },
+    { context, state: { ...uncertain, revision: 6 } },
+    { context, state: { ...confirmed, revision: 4 } },
+  ]) {
+    deliver.mockResolvedValueOnce(result);
+    click('check');
+    await flush();
+    expect(receipt.textContent).toBe(originalProof);
+    expect(root.textContent).toContain('could not refresh');
+    expect(key('email')!.disabled).toBe(true);
+    click('email');
+  }
+  expect(onReviewEmail).not.toHaveBeenCalled();
+  expect(deliver.mock.calls.every(([, command]) => command.action === 'status')).toBe(true);
+});
+
+it('blocks cached approval controls when checking an already placed form fails', async () => {
+  let checks = 0;
+  const { deliver, onReviewEmail } = delivery(command => {
+    switch (command.action) {
+      case 'status':
+        if (++checks === 1) return { kind: 'ready' };
+        if (checks === 2) throw new Error();
+        return { kind: 'not_available' };
+      case 'open': return form;
+      case 'review': return { ...review, kind: 'review' };
+      case 'place': return { ...review, revision: 3, kind: 'placed' };
+      default: throw new Error('Second effect');
+    }
+  });
+  await reachReview();
+  click('place');
+  await flush();
+  const submit = key('submit')!;
+  expect(submit.disabled).toBe(false);
+  for (let i = 0; i < 2; i++) {
+    click('check');
+    await flush();
+    expect(key('submit')).toBeNull();
+    expect(key('email')!.disabled).toBe(true);
+    submit.click();
+    click('email');
+  }
+  expect(onReviewEmail).not.toHaveBeenCalled();
+  expect(deliver.mock.calls.map(([, command]) => command.action)).toEqual(['status', 'open', 'review', 'place', 'status', 'status']);
+});
+
+it('leaves a replacement view untouched when Back retires a pending read', async () => {
+  let resolve!: (value: DeliveryState) => void;
+  const { announce } = delivery(() => new Promise<DeliveryState>(done => { resolve = done; }));
+  const oldCheck = key('check')!;
+  close!();
+  const newer = delivery(() => ({ kind: 'not_available' }));
+  await flush();
+  const back = key('back')!;
+  back.focus();
+  resolve(confirmed);
+  oldCheck.click();
+  await flush();
+  expect(document.activeElement).toBe(back);
+  expect(announce).toHaveBeenCalledOnce();
+  expect(newer.deliver).toHaveBeenCalledOnce();
+  expect(root.textContent).not.toContain(confirmed.providerReceipt);
 });
 
 it('pairs only after the second explicit action and shows ownership conflicts without an overwrite action', async () => {
@@ -162,14 +370,16 @@ it('uses the read-only native packet context before separate inspection and reop
   const { assessmentId } = packet.binding;
   const context = { goalId: id(3), campaignId, assessmentId, packet: packet.operation };
   const reference = { goalId: context.goalId, campaignId, operationId: id(15), verificationId: id(5) };
-  const channelReview = { reference, assessmentId, authorizesSend: false, destination: origin + '/synthetic/apply', reviewDigest: digest };
+  const channelReview = { reference, assessmentId, version: 1, status: 'channel_review',
+    reason: 'form_observation_required', authorizesSend: false, destination: origin + '/synthetic/apply', reviewDigest: digest };
   let inspectionId: string | null = null;
   let attemptId: string | null = null;
   const call = vi.fn<Invoke>(async (name, args) => {
     switch (name) {
       case 'get_companion_application_context':
         expect(args).toEqual({ input: context });
-        return { revision: 1, reference, inspectionId, channelReview, attempt: attemptId ? { attemptId } : null };
+        return { revision: 1, reference, inspectionId, channelReview, attempt: attemptId ? {
+          attemptId, reviewDigest: browserDigest, state: 'uncertain', providerReference: null, documents: selected } : null };
       case 'manage_companion_connection':
         expect(args).toEqual({ input: { action: 'status' } });
         return { status: 'paired', extensionId: 'ecmebohahpppjkdmbelpjhgjajogncjk' };
@@ -179,7 +389,7 @@ it('uses the read-only native packet context before separate inspection and reop
         return { requestId: inspectionId, reference, assessmentId, authorizesSend: false, status: 'observed' };
       case 'get_companion_application_status':
         expect(args).toEqual({ input: { goalId: context.goalId, attemptId } });
-        return { revision: 2, attempt: { attemptId, reviewDigest: digest, state: 'uncertain', providerReference: null,
+        return { revision: 2, attempt: { attemptId, reviewDigest: browserDigest, state: 'uncertain', providerReference: null,
           documents: [{ ...packet.binding.members[0], controlId: 'field-2' }] } };
       default:
         throw new Error('Unexpected native call');
@@ -191,7 +401,6 @@ it('uses the read-only native packet context before separate inspection and reop
   expect((await delivery(context, { action: 'inspect', requestId: id(16) })).state).toEqual({ kind: 'ready' });
   attemptId = id(20);
   const reopened = createNativeApplicationDelivery(createNativeApplicationReadiness(call), call);
-  expect((await reopened(context, { action: 'status' })).state).toEqual({ kind: 'uncertain', id: attemptId, requestId: null, origin,
-    documents: [{ ...packet.binding.members[0], controlId: 'field-2' }] });
+  expect((await reopened(context, { action: 'status' })).state).toEqual({ ...uncertain, origin: null, revision: 2 });
   expect(call.mock.calls.filter(([name]) => name === 'manage_companion_application')).toHaveLength(1);
 });

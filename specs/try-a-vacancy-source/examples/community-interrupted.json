@@ -1,0 +1,34 @@
+{
+  "pages": [
+    {
+      "state": "more",
+      "items": [
+        {
+          "jobKey": "MT-101",
+          "position": "Technicien·ne de maintenance",
+          "organization": "Atelier des Cèdres SA",
+          "workplace": "Lausanne, VD",
+          "state": "open"
+        },
+        {
+          "jobKey": "MT-102",
+          "position": "Technicien·ne de maintenance",
+          "organization": "Atelier des Cèdres SA",
+          "workplace": "Renens, VD",
+          "state": "open"
+        },
+        {
+          "jobKey": "MT-103",
+          "position": "Mécanicien·ne d’entretien — nuit",
+          "organization": "Les Ateliers du Rhône SA",
+          "workplace": "Sion, VS",
+          "state": "closed"
+        }
+      ]
+    },
+    {
+      "state": "unavailable",
+      "items": []
+    }
+  ]
+}

@@ -23,6 +23,8 @@ afterEach(() => {
   disposal?.();
   disposal = null;
   document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function button(label: string) {
@@ -130,4 +132,332 @@ test('an original receipt with a foreign payload or version cannot be shown as s
   await vi.waitFor(() => expect(output()).toContain('The application history is unavailable.'));
   expect(output()).not.toContain('No applications recorded');
   expect(output()).not.toContain(id(6));
+});
+
+const destination = 'https://127.0.0.1:18761/applications';
+const earlierAttempt = {...uncertainty, destination};
+const laterAttempt = {...approved, destination, goalId: earlierAttempt.goalId};
+const earlierLabel = 'Data intern · Campus internship · attempt 2';
+const openOriginal = 'View original application';
+const closeOriginal = 'Close original application';
+const original = {
+  attemptId: earlierAttempt.attemptId, previewId: earlierAttempt.previewId,
+  packetVersion: earlierAttempt.packetVersion, goalId: earlierAttempt.goalId, goalTitle: 'Before renaming',
+  role: earlierAttempt.role, vacancyId: earlierAttempt.vacancyId, source: earlierAttempt.source, observedAt: timestamp,
+  destination, destinationId: earlierAttempt.destinationId, payloadSha256: earlierAttempt.payloadSha256,
+  versionNumber: 2, requiresCheckpoint: false,
+  form: { name: 'Private contact', replyAddress: 'unshown@example.invalid', message: 'Please see my work.\n<em>Original</em>' },
+  documents: [
+    {filename: 'CV.docx', sha256: 'b'.repeat(64), paragraphs: ['Earlier profile', '', 'A'.repeat(600)]},
+    {filename: 'Cover letter.docx', sha256: 'c'.repeat(64), paragraphs: ['Earlier letter', 'End of letter']},
+  ],
+};
+
+function readerCommands(review: () => Promise<unknown>, followupAvailable = true) {
+  return vi.fn(async (command: string, args?: unknown) => {
+    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}};
+    if (command === 'get_application_followup' && followupAvailable) {
+      return {...(args as {input: object}).input, followup: blank};
+    }
+    if (command === 'read_approved_application') return review();
+    throw new Error('Private error detail');
+  });
+}
+
+async function selectEarlier() {
+  await vi.waitFor(() => button(earlierLabel));
+  button(earlierLabel).click();
+  await vi.waitFor(() => expect(output()).toContain('Delivery is unconfirmed.'));
+}
+
+function compactViewport() {
+  vi.stubGlobal('innerHeight', 480);
+  vi.stubGlobal('scrollY', 700);
+  return vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+}
+
+test('returning to the second attempt reveals its row, falling back to the button for a tall row', async () => {
+  mount(readerCommands(async () => original));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const back = button('Back to applications');
+  back.focus();
+  let tall = false;
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.matches('.application-list > li') && this.textContent?.startsWith(earlierLabel)) {
+      return new DOMRect(10, 410, 500, tall ? 620 : 130);
+    }
+    return this.textContent === earlierLabel ? new DOMRect(10, 420, 400, 60) : new DOMRect();
+  });
+  back.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button(earlierLabel)));
+  expect(scroll.mock.calls).toEqual([[{ top: 770, behavior: 'instant' }]]);
+  const attempt = button(earlierLabel);
+  attempt.blur();
+  tall = true;
+  scroll.mockClear();
+  attempt.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 710, behavior: 'instant' }]]);
+});
+
+test('entering the response note reveals its own label and preserves the draft and selection', async () => {
+  mount(readerCommands(async () => original));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const note = document.querySelector<HTMLTextAreaElement>('#followup-response-note')!;
+  vi.spyOn(note, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 30, 500, 224));
+  vi.spyOn(note.labels[0], 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -26, 500, 48));
+  note.value = 'ask';
+  note.setSelectionRange(1, 3, 'backward');
+  note.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 664, behavior: 'instant' }]]);
+  button(openOriginal).click();
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  button(closeOriginal).click();
+  scroll.mockClear();
+  note.focus();
+  expect(document.activeElement).toBe(note);
+  expect([note.value, note.selectionStart, note.selectionEnd, note.selectionDirection]).toEqual(['ask', 1, 3, 'backward']);
+  note.dispatchEvent(new Event('input', { bubbles: true }));
+  window.dispatchEvent(new Event('scroll'));
+  await Promise.resolve();
+  expect(scroll.mock.calls).toEqual([[{ top: 664, behavior: 'instant' }]]);
+});
+
+test('a late read and manual scrolling leave focus alone until the next document summary', async () => {
+  let answer!: (value: unknown) => void;
+  mount(readerCommands(() => new Promise(resolve => { answer = resolve; })));
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const scroll = compactViewport();
+  const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.id === 'original-application-title') return new DOMRect(10, 300, 400, 80);
+    if (this.matches('.application-original > [role="status"]') && this.textContent?.startsWith('Reading')) {
+      return new DOMRect(10, 405, 400, 100);
+    }
+    return new DOMRect();
+  });
+  button(openOriginal).click();
+  expect(scroll.mock.calls).toEqual([[{ top: 735, behavior: 'instant' }]]);
+  bounds.mockRestore();
+  scroll.mockClear();
+  const close = button(closeOriginal);
+  const position = vi.spyOn(close, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 300, 90));
+  close.focus();
+  position.mockReturnValue(new DOMRect(10, -120, 300, 90));
+  window.dispatchEvent(new Event('scroll'));
+  answer(original);
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  expect(document.activeElement).toBe(close);
+  const [cv, letter] = document.querySelectorAll<HTMLElement>('.application-original summary');
+  cv.focus();
+  cv.click();
+  vi.spyOn(cv, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -180, 400, 72));
+  window.dispatchEvent(new Event('scroll'));
+  await Promise.resolve();
+  expect(scroll).not.toHaveBeenCalled();
+  vi.spyOn(letter, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 450, 400, 72));
+  letter.focus();
+  expect(scroll.mock.calls).toEqual([[{ top: 752, behavior: 'instant' }]]);
+  scroll.mockClear();
+  const body = letter.closest('.application-followup')!;
+  disposal?.();
+  disposal = null;
+  document.body.append(body);
+  letter.blur();
+  letter.focus();
+  expect(scroll).not.toHaveBeenCalled();
+});
+
+test('returning to the older application reads exactly its approval and preserves the follow-up draft', async () => {
+  const call = readerCommands(async () => original);
+  mount(call);
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  const note = document.querySelector<HTMLTextAreaElement>('#followup-response-note')!;
+  const step = document.querySelector<HTMLInputElement>('#followup-next-step')!;
+  const date = document.querySelector<HTMLInputElement>('#followup-due-on')!;
+  note.value = 'Ask about availability';
+  step.value = 'Prepare the reply';
+  date.value = '2027-01-08';
+  const opener = button(openOriginal);
+  expect(call.mock.calls.map(([name]) => name)).toEqual(['list_application_followup_history', 'get_application_followup']);
+  opener.click();
+  opener.click();
+  expect(document.activeElement?.textContent).toBe('Original application');
+  await vi.waitFor(() => expect(output()).toContain('Showing the text saved at approval.'));
+  expect(call.mock.calls.slice(2)).toEqual([['read_approved_application', {
+    input: {attemptId: id(8), previewId: id(9)},
+  }]]);
+  const panel = document.querySelector('.application-original')!;
+  expect(panel.textContent).toContain(original.form.message);
+  expect(panel.querySelector('em')).toBeNull();
+  expect(panel.textContent).not.toContain(original.form.name);
+  expect(panel.textContent).not.toContain(original.form.replyAddress);
+  expect(panel.textContent).toContain('Version 2');
+  const files = [...panel.querySelectorAll('details')];
+  expect(files.map(node => node.querySelector('summary')?.textContent)).toEqual(['CV.docx', 'Cover letter.docx']);
+  files.forEach((file, i) => {
+    file.querySelector('summary')!.click();
+    expect(file.open).toBe(true);
+    expect([...file.querySelectorAll('.application-original-text')].map(p => p.textContent)).toEqual(original.documents[i].paragraphs);
+    expect(file.querySelector('code')?.textContent).toBe(original.documents[i].sha256);
+  });
+  expect(output()).toContain('Delivery is unconfirmed.');
+  expect(output()).not.toContain('The destination confirmed');
+  button(closeOriginal).click();
+  expect(document.activeElement).toBe(opener);
+  expect(output()).not.toContain('Earlier profile');
+  expect([note, step, date].every(control => control.isConnected)).toBe(true);
+  expect([note.value, step.value, date.value]).toEqual(['Ask about availability', 'Prepare the reply', '2027-01-08']);
+  expect(call).toHaveBeenCalledTimes(3);
+
+  disposal?.();
+  document.body.replaceChildren();
+  mount(call);
+  await selectEarlier();
+  expect(output()).not.toContain('Earlier profile');
+  button(openOriginal).click();
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  expect(call.mock.calls.slice(3)).toEqual(call.mock.calls.slice(0, 3));
+});
+
+test('a crossed review allows another local read and does not replace a private note or steal focus', async () => {
+  let answer!: (value: unknown) => void;
+  let reads = 0;
+  const call = readerCommands(async () => ++reads === 1 ? {...original, packetVersion: id(4)}
+    : new Promise(resolve => { answer = resolve; }));
+  mount(call);
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  button(openOriginal).click();
+  await vi.waitFor(() => expect(output()).toContain('The approved application is unavailable.'));
+  expect(output()).not.toContain('Earlier profile');
+  const retry = button('Try reading the original again');
+  retry.click();
+  retry.click();
+  const note = document.querySelector<HTMLTextAreaElement>('#followup-response-note')!;
+  note.value = 'Still editing';
+  note.focus();
+  answer({...original, versionNumber: null, form: {...original.form, message: ''},
+    documents: original.documents.map(file => ({...file, paragraphs: []}))});
+  await vi.waitFor(() => expect(output()).toContain('No message was included.'));
+  expect(output()).toContain('No text was recorded.');
+  expect(output()).not.toContain('Version null');
+  expect(document.activeElement).toBe(note);
+  expect(note.value).toBe('Still editing');
+  expect(reads).toBe(2);
+  expect(call).toHaveBeenCalledTimes(4);
+});
+
+test('a follow-up failure leaves the approval readable and its status independent', async () => {
+  const call = readerCommands(async () => original, false);
+  mount(call);
+  await selectEarlier();
+  await vi.waitFor(() => expect(output()).toContain('Follow-up is unavailable.'));
+  button(openOriginal).click();
+  await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  button('Try reading follow-up again').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(4));
+  expect(output()).toContain('Earlier profile');
+  expect(output()).toContain('Follow-up is unavailable.');
+  expect(output()).not.toContain('Private error detail');
+  expect(call.mock.calls.filter(([name]) => name === 'read_approved_application')).toHaveLength(1);
+});
+
+test('the original and follow-up failures have independent retries and make no promises about editing', async () => {
+  const call = readerCommands(async () => { throw new Error('Private review failure'); }, false);
+  mount(call);
+  await selectEarlier();
+  button(openOriginal).click();
+  await vi.waitFor(() => button('Try reading the original again'));
+  expect(button('Try reading follow-up again')).toBeTruthy();
+  expect(output()).toContain('The approved application is unavailable.');
+  expect(output()).not.toContain('still update');
+  expect(output()).not.toContain('Private');
+  button(closeOriginal).click();
+  expect(button('Try reading follow-up again')).toBeTruthy();
+  expect(call).toHaveBeenCalledTimes(3);
+});
+
+test('one pending response can settle without retiring an open review or causing another save', async () => {
+  let complete!: () => void;
+  let saved = false;
+  const note = 'I can attend the interview.';
+  const recorded = {operationId: id(30), response: 'reply', note, recordedAt: timestamp};
+  const call = vi.fn(async (command: string, args?: unknown) => {
+    const selection = {attemptId: id(8), previewId: id(9)};
+    if (command === 'list_application_followup_history') return {applications: [laterAttempt, earlierAttempt], reminders: {}};
+    if (command === 'get_application_followup') {
+      return {...selection, followup: {...blank, responses: saved ? [recorded] : []}};
+    }
+    if (command === 'read_approved_application') return original;
+    if (command === 'save_application_followup') {
+      return new Promise(resolve => {
+        complete = () => {
+          saved = true;
+          resolve({...selection, operationId: id(30), recordedAt: timestamp});
+        };
+      });
+    }
+    throw new Error(command);
+  });
+  mount(call);
+  await selectEarlier();
+  await vi.waitFor(() => button('Save response'));
+  document.querySelector<HTMLTextAreaElement>('#followup-response-note')!.value = note;
+  button('Save response').click();
+  const pending = button('Check save');
+  for (const first of [true, false]) {
+    button(openOriginal).click();
+    await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+    expect(pending.disabled).toBe(true);
+    expect(button('Check save')).toBe(pending);
+    expect(output()).toContain(note);
+    if (first) button(closeOriginal).click();
+  }
+  const disclosure = document.querySelector('.application-original summary') as HTMLElement;
+  disclosure.focus();
+  disclosure.click();
+  complete();
+  await vi.waitFor(() => expect(output()).toContain('Saved on this device.'));
+  expect(document.activeElement).toBe(disclosure);
+  expect(disclosure.closest('details')?.open).toBe(true);
+  expect(output()).toContain('Earlier profile');
+  expect(output()).toContain(note);
+  expect(call.mock.calls.filter(([name]) => name === 'save_application_followup')).toEqual([
+    ['save_application_followup', {input: {attemptId: id(8), previewId: id(9),
+      request: {attemptId: id(8), operationId: id(30), change: {kind: 'record_response', response: 'reply', note}}}}],
+  ]);
+  expect(call.mock.calls.map(([name]) => name)).toEqual([
+    'list_application_followup_history', 'get_application_followup', 'save_application_followup',
+    'read_approved_application', 'read_approved_application', 'get_application_followup',
+  ]);
+});
+
+test.each(['close', 'back', 'dispose'])('a late approval cannot cross a %s boundary', async action => {
+  let answer!: (value: unknown) => void;
+  const call = readerCommands(async () => new Promise(resolve => { answer = resolve; }));
+  mount(call);
+  await selectEarlier();
+  button(openOriginal).click();
+  expect(output()).toContain('Reading the approved application');
+  if (action === 'back') {
+    button('Back to applications').click();
+    await vi.waitFor(() => button('Data intern · Campus internship · attempt 1'));
+    button('Data intern · Campus internship · attempt 1').click();
+    await vi.waitFor(() => expect(output()).toContain('The destination confirmed this application.'));
+  } else if (action === 'close') {
+    button(closeOriginal).click();
+    const previous = answer;
+    button(openOriginal).click();
+    answer = previous;
+  } else disposal?.();
+  answer(original);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(output()).not.toContain('Earlier profile');
+  expect(output()).not.toContain('The approved application is unavailable.');
+  if (action === 'close') expect(output()).toContain('Reading the approved application');
 });

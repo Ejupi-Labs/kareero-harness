@@ -6,6 +6,7 @@ import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateG
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
+import { mountVacancySourceTrial } from './vacancy-source-trial';
 import { createNativeConnectionStatusReader } from './local-connection-status';
 import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
@@ -75,11 +76,11 @@ type FollowedCompaniesRoute = {
   status: string;
 };
 type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
-type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' })
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
 const isSettingsRoute = (route: Route): route is SettingsRoute =>
-  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion';
+  route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords' || route.kind === 'career-documents' || route.kind === 'browser-companion' || route.kind === 'vacancy-sources';
 type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<RetainedSearchEntry['list']> };
 type Options = {
   adapter?: GoalAdapter;
@@ -101,6 +102,7 @@ type Options = {
   readAgentChoices?: ReadAgentChoices;
   connectionInvoke?: Invoke;
   careerDocumentsInvoke?: Invoke;
+  vacancySourceInvoke?: Invoke;
   applicationDelivery?: ApplicationDelivery;
   companionInvoke?: Invoke;
   companionSetup?: CompanionSetup;
@@ -144,6 +146,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let focusVersion = 0;
   let openingKey: string | null = null;
   let inboxOpeningPress: ListingEnterPress | undefined;
+  let inboxExitPress: ListingEnterPress | undefined;
+  let returnedInboxPress: { key: string; modifierChanged: boolean; control: HTMLButtonElement } | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
@@ -213,6 +217,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   });
   let connectionsMounted = false;
   let companionSettings: Mounted | null = null;
+  let vacancySourceTrial: Mounted | null = null;
   const companionSetup = options.companionSetup ?? createNativeCompanionSetup(options.companionInvoke);
   const applicationDelivery = options.applicationDelivery
     ?? createNativeApplicationDelivery(createNativeApplicationReadiness(options.companionInvoke), options.companionInvoke);
@@ -322,6 +327,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string } = {}) {
+    if (route.kind !== 'inbox' || route.from) inboxExitPress = undefined;
+    if (route.kind !== 'today') returnedInboxPress = undefined;
     if (disposed) return;
     stopCaretCorrection?.();
     stopCaretCorrection = undefined;
@@ -389,6 +396,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
     if (agentTool && route.kind !== 'agent-tool') { agentTool.dispose(); agentTool = null; }
     if (companionSettings && route.kind !== 'browser-companion') { companionSettings.dispose(); companionSettings = null; }
+    if (vacancySourceTrial && route.kind !== 'vacancy-sources') { vacancySourceTrial.dispose(); vacancySourceTrial = null; }
     if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
     if (portalMounted && route.kind !== 'portal-passwords') { portalScreen.unmount(); portalMounted = false; }
     if (careerDocumentsMounted && route.kind !== 'career-documents') { careerDocumentsScreen.unmount(); careerDocumentsMounted = false; }
@@ -530,11 +538,24 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
       return;
     }
+    if (route.kind === 'vacancy-sources') {
+      const trial = route;
+      vacancySourceTrial ??= mountVacancySourceTrial(content, {
+        call: options.vacancySourceInvoke,
+        back: () => {
+          if (route !== trial) return;
+          route = { ...trial, kind: 'settings' };
+          render('open-vacancy-sources');
+        },
+      });
+      return;
+    }
     if (route.kind === 'settings') {
       content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
         + button('Connections', 'open-connections') + button('Portal passwords', 'open-portal-passwords')
         + button('Career documents', 'open-career-documents')
         + button('Kareero Companion', 'open-browser-companion')
+        + button('Vacancy sources', 'open-vacancy-sources')
         + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
       restoreFocus(focus ?? 'settings-heading');
       return;
@@ -682,12 +703,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     });
   }
 
-  function leaveListingRoute() {
+  function leaveListingRoute(exit?: HTMLButtonElement) {
     if (route.kind !== 'inbox' && route.kind !== 'listings') return;
+    const press = route.kind === 'inbox' && !route.from && exit && exit === doc.activeElement && inboxExitPress
+      && inboxExitPress.start.target === exit && !inboxExitPress.start.defaultPrevented ? inboxExitPress : undefined;
+    inboxExitPress = undefined;
     if (route.from) {
       const control = route.kind === 'inbox' ? 'review-inbox' : 'add-listing';
       void openGoal(route.from.id, route.from.origin, control, route.from.expandedSources);
-    } else showToday(route.kind);
+    } else {
+      showToday(route.kind);
+      const restored = content.querySelector<HTMLButtonElement>('[data-action="browser-inbox"]');
+      if (press && restored && restored === doc.activeElement) {
+        returnedInboxPress = { key: listingEnterKey(press.start), modifierChanged: press.modifierChanged, control: restored };
+      }
+    }
   }
 
   function openFollowedCompanies() {
@@ -1174,6 +1204,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'open-browser-companion':
         if (route.kind === 'settings') { route = { ...route, kind: 'browser-companion' }; render(); }
         break;
+      case 'open-vacancy-sources':
+        if (route.kind === 'settings') { route = { ...route, kind: 'vacancy-sources' }; render(); }
+        break;
       case 'back-settings': leaveSettings(); break;
       case 'browser-inbox': openInbox(); break;
       case 'listings': openListingRoute('listings'); break;
@@ -1223,7 +1256,31 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     inboxOpeningPress = undefined;
     return press?.start.target === active ? press : undefined;
   }
+  function onInboxExitKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) { inboxExitPress = undefined; return; }
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (returnedInboxPress) {
+      const press = returnedInboxPress;
+      if (route.kind !== 'today' || target !== press.control || target !== doc.activeElement || !press.control.isConnected) {
+        returnedInboxPress = undefined;
+      } else if (isListingEnterModifier(event)) press.modifierChanged = true;
+      else if (event.key === 'Enter' && listingEnterKey(event) === press.key) {
+        if (event.repeat || press.modifierChanged) { event.preventDefault(); return; }
+        returnedInboxPress = undefined;
+      }
+    }
+    if (route.kind !== 'inbox' || route.from) return;
+    if (isListingEnterModifier(event)) {
+      if (inboxExitPress && target === inboxExitPress.start.target) inboxExitPress.modifierChanged = true;
+    } else if (event.key === 'Enter' && !event.repeat && target instanceof HTMLButtonElement && target === doc.activeElement
+      && target.hasAttribute('data-inbox-exit') && content.contains(target)
+      && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+      inboxExitPress = { start: event, modifierChanged: false };
+    } else if (event.key !== 'Enter') inboxExitPress = undefined;
+  }
   function onOpeningKeyDown(event: KeyboardEvent) {
+    onInboxExitKeyDown(event);
     onEditorKeyDown(event);
     if (event.defaultPrevented || event.isComposing) return;
     if (inboxOpeningPress && isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
@@ -1235,18 +1292,33 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
+    if (event.key === 'Enter') {
+      if (inboxExitPress && listingEnterKey(event) === listingEnterKey(inboxExitPress.start)) inboxExitPress = undefined;
+      if (returnedInboxPress && listingEnterKey(event) === returnedInboxPress.key) returnedInboxPress = undefined;
+    } else if (!event.isComposing && isListingEnterModifier(event)) {
+      if (inboxExitPress && event.target === inboxExitPress.start.target) inboxExitPress.modifierChanged = true;
+      if (returnedInboxPress && event.target === returnedInboxPress.control) returnedInboxPress.modifierChanged = true;
+    }
     if (!inboxOpeningPress) return;
     if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(inboxOpeningPress.start)) inboxOpeningPress = undefined;
     else if (isListingEnterModifier(event)) inboxOpeningPress.modifierChanged = true;
   }
+  function releaseInboxExit() { inboxExitPress = undefined; returnedInboxPress = undefined; }
+  function onInboxExitFocusOut(event: FocusEvent) {
+    if (event.target === inboxExitPress?.start.target) inboxExitPress = undefined;
+    if (event.target === returnedInboxPress?.control) returnedInboxPress = undefined;
+  }
   function releaseOpeningKeys() {
     releaseOpeningKey();
     inboxOpeningPress = undefined;
+    releaseInboxExit();
   }
-  function onOpeningVisibility() { if (doc.hidden) inboxOpeningPress = undefined; }
+  function onOpeningVisibility() { if (doc.hidden) { inboxOpeningPress = undefined; releaseInboxExit(); } }
   root.addEventListener('keydown', onOpeningKeyDown, true);
   doc.addEventListener('keyup', onOpeningKeyUp, true);
   doc.addEventListener('visibilitychange', onOpeningVisibility, true);
+  doc.addEventListener('pointerdown', releaseInboxExit, true);
+  doc.addEventListener('focusout', onInboxExitFocusOut, true);
   doc.defaultView?.addEventListener('blur', releaseOpeningKeys);
   root.addEventListener('input', onInput);
   root.addEventListener('submit', onSubmit);
@@ -1302,6 +1374,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     verifiedOpenings?.dispose();
     agentTool?.dispose();
     companionSettings?.dispose();
+    vacancySourceTrial?.dispose();
     connectionScreen.dispose();
     portalScreen.dispose();
     careerDocumentsScreen.dispose();
@@ -1317,6 +1390,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     root.removeEventListener('keydown', onOpeningKeyDown, true);
     doc.removeEventListener('keyup', onOpeningKeyUp, true);
     doc.removeEventListener('visibilitychange', onOpeningVisibility, true);
+    doc.removeEventListener('pointerdown', releaseInboxExit, true);
+    doc.removeEventListener('focusout', onInboxExitFocusOut, true);
     doc.defaultView?.removeEventListener('blur', releaseOpeningKeys);
     root.removeEventListener('input', onInput);
     root.removeEventListener('submit', onSubmit);

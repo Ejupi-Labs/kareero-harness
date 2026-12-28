@@ -16,6 +16,8 @@
 - [ ] T003b [US1] [Preserve the boundaries of the reviewed vacancy](contracts/local-letter-preparation.md#preserve-the-boundaries-of-the-reviewed-vacancy) in the native display projection and isolated renderer. Compare [actual serialized delimiter controls](quickstart.md#check-structured-attribution-against-the-measured-words), including individually crossed fields and a joined-display collision. Keep the request, budget, native guards and authority unchanged.
 - [ ] T004 [US1] Add the distinct Cover letter action and its named missing-proof status, setup/Check/reselection and deterministic return in `src/campaign-reviewed-material.ts` and its native adapter. Verify keyboard reachability of the full disclosed text and instructions and visible and programmatic context at approval. Exercise later eligibility, change, decline and refusal with zero letter-text requests.
 
+- [ ] T004a [US1] [Choose the exact passage](contracts/select-a-narrative-passage.md) in the shared deterministic editor and verify the corresponding local literal independently. Keep the ordinary worker and approval disabled. This source selection can proceed independently of the connection and applicant work.
+
 ## Phase 3: User Story 2 - Admit one draft and passively recover it
 
 - [ ] T005 [US2] Implement single-use native reviewed confirmation, atomic one-operation admission and exclusive durable dispatch claim under `src-tauri/src/`. Add an independent sender barrier after final revalidation and before the first possible enqueue. Exercise both orders with consent, root/source, A → B → A and same-listener loaded-model and effective-settings changes. Race both same-ID and cross-ID activation of the same confirmation, and refuse changed intent.
