@@ -439,7 +439,8 @@ export function mountApplicationPacket(
         confirmation = departureFrom = null;
         return;
       }
-      if (!closeFact && !b.disabled && here() && host.contains(b) && b.getAttribute('aria-disabled') !== 'true'
+      // The fact visit suspends application actions, not the choice to leave the goal.
+      if ((!closeFact || b.hasAttribute('data-packet-departure')) && !b.disabled && here() && host.contains(b) && b.getAttribute('aria-disabled') !== 'true'
         && !b.closest('[hidden], [inert]') && (!busy || duringRead)) run();
     };
     return b;
@@ -782,6 +783,7 @@ export function mountApplicationPacket(
 
     function openProfile() {
       if (closeFact || !host.isConnected || !host.contains(prompt)) return;
+      goalStateChanged();
       const step = el('section');
       step.className = 'application-fact-visit';
       const origin = el('p', evidence.goalTitle + ' · ' + evidence.listingTitle);
@@ -823,6 +825,7 @@ export function mountApplicationPacket(
           // confirmation remains before Back, check the actual packet facts
           // before offering another new project.
           checkBeforeNew = profile.factVisitState() === 'new';
+          goalStateChanged();
           endVisit();
           closeFact = null;
           restore();
@@ -1555,7 +1558,7 @@ export function mountApplicationPacket(
     return retainedManualDraft !== null || (changed && (!pending || (manual && pendingDraftRevision !== draftRevision)));
   }
   function approveGoalDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<PacketDepartureRequest> {
-    if (signal.aborted || !alive || closeFact || !host.isConnected) return false;
+    if (signal.aborted || !alive || !host.isConnected) return false;
     if (!safeGoalDeparture()) {
       goalOwner?.reveal?.();
       announce(settlingSave ? 'Stay on this application while the save is in progress.'
@@ -1564,7 +1567,7 @@ export function mountApplicationPacket(
       return false;
     }
     const version = goalVersion;
-    const currentVisit = () => !signal.aborted && alive && !closeFact && host.isConnected && goalVersion === version && safeGoalDeparture();
+    const currentVisit = () => !signal.aborted && alive && host.isConnected && goalVersion === version && safeGoalDeparture();
     if (application) {
       const owned = application;
       const panel = owned.visit.departurePanel();

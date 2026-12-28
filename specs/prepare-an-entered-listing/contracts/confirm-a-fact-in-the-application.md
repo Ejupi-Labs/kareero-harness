@@ -68,6 +68,9 @@ While the profile owns the visit, suspend the application controls,
 remove them from keyboard interaction and reject stale edits, changes of
 posting, exports and other application actions, including from held keys.
 Keep the profile actions, Back and the normal escape to Today usable.
+Every goal exit follows the ordinary unsaved-edits decision during this
+visit, with the section open or folded. Unedited answers leave directly.
+The unfinished fact stays in Career profile.
 Close and retire the profile controls before restoring the application.
 Opening errors return to the same answers with a new, usable prompt.
 Replaced controls, late callbacks and held Enter must never open a

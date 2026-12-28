@@ -1545,6 +1545,55 @@ it('holds real application and first-fact answers through attempted Search and w
   expect(peer.requestsBy('save_application_packet')).toHaveLength(1);
 });
 
+it.each([
+  ['Back to Today', false], ['Today', false], ['Settings', false], ['Open agent session', false],
+  ['Document review history', false], ['Review browser inbox', false],
+  ['Back to Today', true], ['Settings', true], ['Open agent session', true],
+] as const)('leaves an unedited application through %s while a career fact is open, section folded %s', async (exit, folded) => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const view = mount(peer);
+  await view.openGoal();
+  await press(button(view.directRow(publicOriginal), resume));
+  const editor = view.panel();
+  await press(button(editor, 'Add a career fact'));
+  if (folded) await press(view.browserShelf().toggle);
+  await press(button(view.root, exit));
+  expect(editor.isConnected).toBe(false);
+  expect(view.root.querySelector('.application-fact-visit')).toBeNull();
+});
+
+it.each([false, true])('asks before leaving edited answers while a career fact is open, section folded %s', async folded => {
+  const peer = publicApplicationPeer(true, true);
+  installPeer(peer);
+  const view = mount(peer);
+  await view.openGoal();
+  await press(button(view.directRow(publicOriginal), resume));
+  const editor = view.panel();
+  setText(editor, 'Name (optional)', draft1.name);
+  await press(button(editor, 'Add a career fact'));
+  const profileVisit = editor.querySelector<HTMLElement>('.application-fact-visit')!;
+  setText(profileVisit, 'What did you do?', facts[0].contribution);
+  if (folded) await press(view.browserShelf().toggle);
+  const settings = button(view.root, 'Settings');
+  await press(settings);
+  expect(view.browserShelf().body.hidden).toBe(false);
+  await press(button(editor, 'Keep editing'));
+  expect(document.activeElement).toBe(settings);
+  expect(editor.querySelector('.application-fact-visit')).toBe(profileVisit);
+  expect(field(profileVisit, 'What did you do?').value).toBe(facts[0].contribution);
+
+  await press(settings);
+  await press(button(editor, 'Discard edits and continue'));
+  expect(editor.isConnected).toBe(false);
+  await press(button(view.root, 'Today'));
+  await view.openGoal();
+  await press(button(view.directRow(publicOriginal), resume));
+  expect(field(view.panel(), 'Name (optional)').value).toBe('');
+  await press(button(view.panel(), 'Resume career fact'));
+  expect(field(view.panel(), 'What did you do?').value).toBe(facts[0].contribution);
+});
+
 it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Browser application and reopens the exact saved pair elsewhere', async entry => {
   const peer = publicApplicationPeer(true);
   const external = installPeer(peer);
