@@ -136,7 +136,85 @@ class IndexedHistoryOwners(unittest.TestCase):
                 elif fault == 'disabled-button': sample[3]['states'].discard('ENABLED')
                 with self.assertRaises(subject.OwnerFailure) as refused:
                     subject.prove_owners(sample, TIMES)
-                self.assertEqual(refused.exception.reason, subject.OWNER_BINDING)
+                expected = {
+                    'wrong-date': subject.OWNER_DATE,
+                    'missing-marker': subject.OWNER_SELECTION,
+                    'hidden-marker': subject.OWNER_SELECTION,
+                    'wrong-version': subject.OWNER_SELECTION,
+                    'truncated-marker': subject.OWNER_SELECTION,
+                    'description-only': subject.OWNER_SELECTION,
+                    'duplicate-marker': subject.OWNER_SELECTION,
+                    'other-item-marker': subject.OWNER_FOREIGN_MARKER,
+                    'wrong-role': subject.OWNER_SELECTION,
+                    'hidden-button': subject.OWNER_ACTION_STATE,
+                    'disabled-button': subject.OWNER_ACTION_STATE,
+                }
+                self.assertEqual(refused.exception.reason, expected.get(fault, subject.OWNER_INDEX))
+
+    def test_first_indexed_list_boundary_stops_before_a_second_observation(self):
+        for fault, reason in (
+            ('count', subject.OWNER_ACTION_COUNT), ('state', subject.OWNER_ACTION_STATE),
+            ('missing ancestor', subject.OWNER_MEMBERSHIP), ('third item', subject.OWNER_MEMBERSHIP),
+            ('swapped actions', subject.OWNER_ITEM_ORDER), ('common hidden', subject.OWNER_VISIBILITY),
+            ('item busy', subject.OWNER_VISIBILITY), ('numbered item busy', subject.OWNER_NUMBERED_VISIBILITY),
+            ('numbered common hidden', subject.OWNER_LIST), ('caption', subject.OWNER_CAPTION),
+            ('marker order', subject.OWNER_SELECTION_ORDER), ('marker role', subject.OWNER_SELECTION),
+            ('outside', subject.OWNER_FOREIGN_MARKER), ('numbered outside', subject.OWNER_FOREIGN_MARKER),
+        ):
+            with self.subTest(fault=fault):
+                sample = numbered_rows() if fault.startswith('numbered') else rows()
+                if fault == 'count':
+                    sample[3]['name'] = 'another action'
+                    sample[8]['states'].clear()
+                elif fault == 'state':
+                    sample[3]['states'].add('BUSY')
+                    sample[8]['name'] = 'another action'
+                elif fault == 'missing ancestor': sample[2]['role'] = 'section'
+                elif fault == 'third item': sample.append(node((0, 0, 2), 'list item'))
+                elif fault == 'swapped actions':
+                    sample[3]['name'], sample[8]['name'] = sample[8]['name'], sample[3]['name']
+                elif fault.endswith('common hidden'): sample[1]['states'].clear()
+                elif fault.endswith('item busy'): sample[2]['states'].add('BUSY')
+                elif fault == 'caption': sample[2]['name'] = 'Selected in Agent · Version 1'
+                elif fault == 'marker order':
+                    sample[5]['name'], sample[6]['name'] = sample[6]['name'], sample[5]['name']
+                elif fault == 'marker role': sample[6]['role'] = 'static'
+                elif fault.endswith('outside'): sample.append(node((0, 1), 'paragraph', MARKER))
+                capture = Mock(side_effect=[sample, rows()])
+                with self.assertRaises(subject.OwnerFailure) as refused:
+                    subject.verify_samples(capture, TIMES, lambda: True)
+                self.assertEqual(refused.exception.reason, reason)
+                capture.assert_called_once()
+
+    def test_both_fallback_dates_distinguish_terminal_objects_without_admitting_them(self):
+        for index, when, other in ((5, SECOND, FIRST), (10, FIRST, SECOND)):
+            date = rows()[index]['name']
+            for role, value, reason in (
+                ('section-text', date + '\ufffc', subject.OWNER_DATE_PLACEHOLDER),
+                ('section-text', date + ' \ufffc', subject.OWNER_DATE_PLACEHOLDER),
+                ('paragraph', date + '\ufffc', subject.OWNER_DATE),
+                ('section-text', date + '\ufffc\ufffc', subject.OWNER_DATE),
+                ('section-text', date.replace(when, other) + '\ufffc', subject.OWNER_DATE),
+                ('time', other, subject.OWNER_TIME), ('time', when, subject.OWNER_TIME_ORDER),
+            ):
+                with self.subTest(row=index, role=role, reason=reason):
+                    sample = rows()
+                    sample[index].update(role=role, name='', text=value)
+                    with self.assertRaises(subject.OwnerFailure) as refused:
+                        subject.prove_owners(sample, TIMES)
+                    self.assertEqual(refused.exception.reason, reason)
+
+    def test_existing_aggregates_remain_independent_of_the_visible_selection(self):
+        for gap in ('', ' '):
+            sample = rows()
+            caption = sample[5]['name'] + gap + MARKER
+            sample[2].update(name=caption, text='\ufffc ' + caption)
+            sample[4]['name'] = caption
+            subject.verify_samples(Mock(side_effect=[sample, deepcopy(sample)]), TIMES, lambda: True)
+            sample.pop(6)
+            with self.assertRaises(subject.OwnerFailure) as refused:
+                subject.prove_owners(sample, TIMES)
+            self.assertEqual(refused.exception.reason, subject.OWNER_SELECTION)
 
     def test_only_confirmed_same_label_projection_can_repeat(self):
         original = rows()
@@ -159,7 +237,7 @@ class IndexedHistoryOwners(unittest.TestCase):
         for invalid in (None, {}, [None], [*rows(), None]):
             with self.subTest(invalid_type=type(invalid)), self.assertRaises(subject.OwnerFailure) as refused:
                 subject.prove_owners(invalid, TIMES)
-            self.assertEqual(refused.exception.reason, subject.OWNER_BINDING)
+            self.assertEqual(refused.exception.reason, subject.OWNER_INDEX)
         for invalid in ((SECOND, SECOND), (SECOND,), (SECOND, 'not a timestamp')):
             with self.subTest(times=invalid), self.assertRaises(subject.OwnerFailure) as refused:
                 subject.prove_owners(rows(), invalid)
@@ -192,7 +270,7 @@ class IndexedHistoryOwners(unittest.TestCase):
         capture = Mock(return_value=rows()[:-1])
         with self.assertRaises(subject.OwnerFailure) as refused:
             subject.verify_indexed_history(window, TIMES, capture=capture)
-        self.assertEqual(refused.exception.reason, subject.OWNER_BINDING)
+        self.assertEqual(refused.exception.reason, subject.OWNER_TIME)
         capture.assert_called_once()
 
 class Native:
@@ -374,6 +452,51 @@ class NativeFailureAttribution(unittest.TestCase):
         with patch.object(subject.subprocess, 'run') as launch:
             self.assert_refusal(subject.OWNER_WINDOW, lambda: subject.verify_indexed_history(owned, TIMES))
             launch.assert_not_called()
+
+    def test_history_owner_and_frame_rejections_stay_in_original_order(self):
+        for fault, reason in (
+            ('no list', subject.OWNER_HISTORY_LIST), ('no frame', subject.OWNER_FRAME_COUNT),
+            ('two frames', subject.OWNER_FRAME_COUNT), ('outside', subject.OWNER_FRAME_CONTAINMENT),
+            ('name', subject.OWNER_FRAME_NAME),
+        ):
+            dependencies, nodes, _ = native_fixture()
+            frame = nodes[(0,)]
+            frame.name = 'private'
+            if fault == 'no list':
+                nodes[(0, 0)].role = 'section'
+                frame.flags.clear()
+            elif fault == 'no frame':
+                frame.flags.clear()
+            elif fault in ('two frames', 'outside'):
+                if fault == 'outside':
+                    frame.role = 'application'
+                frame.append(Native('/other', 'frame', 'private', flags=set(VISIBLE)))
+            with self.subTest(fault=fault), patch.object(subject, 'native_dependencies', return_value=dependencies), \
+                    patch.object(os, 'geteuid', return_value=1000):
+                self.assert_refusal(reason, lambda: subject.capture_native(100, '10', PrivateReads().owners()))
+
+    def test_binding_refusals_cross_only_as_fixed_incomplete_labels(self):
+        import choice_check as check
+        pins = {name: 'a' * size for name, size in check.PINS.items()}
+        pins.update(sourceRevision=check.SOURCE, tree=check.TREE)
+        report = check.new_receipt(pins)
+        for phase in check.STEPS[:check.STEPS.index('same-agent-choice-restored') + 1]:
+            viewport = {'width': 960, 'height': 700} if phase in check.WINDOWS else None
+            digest = ('b' if phase == 'original-records' else 'c') * 64 if phase in check.DIGESTS else None
+            check.record(report, phase, viewport=viewport, digest=digest)
+        for reason in subject.BINDING_FAILURES | {subject.OWNER_BINDING}:
+            response = SimpleNamespace(returncode=0, stdout=(reason + '\n').encode('ascii'))
+            window = SimpleNamespace(active=Mock(return_value=None), process=SimpleNamespace(pid=100),
+                                     generation='10', window='0x20')
+            with self.subTest(reason=reason), patch.object(subject.subprocess, 'run', return_value=response) as launch:
+                self.assertLess(len(reason), 64)
+                self.assert_refusal(reason, lambda: subject.verify_indexed_history(window, TIMES))
+                launch.assert_called_once()
+                window.active.assert_called_once()
+                refused = report | {'outcome': 'INCOMPLETE', 'reason': reason}
+                self.assertEqual(check.checked_result(refused, pins, 0), refused)
+                self.assertIsNone(check.checked_result(refused | {'reason': reason + '-private'}, pins, 0))
+                self.assertIsNone(check.checked_result(refused | {'outcome': 'PASS'}, pins, 0))
 
     def test_capture_native_collects_both_numbered_button_rectangles(self):
         dependencies, nodes, _ = native_fixture(rendered=numbered_rows())
