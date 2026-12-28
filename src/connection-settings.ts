@@ -1,4 +1,5 @@
 import './connection-settings.css';
+import type { createLocalLetterModelTest } from './local-letter-model-test';
 import { createSavedModelChecks } from './saved-local-model-check';
 import { connectionStateLabel, parseConnectionStatuses, type NativeConnectionRead, type NativeConnectionStatus } from './local-connection-status';
 import { createNativeConnectionActions, validGoogleClientId, validModel, validPort, type ConnectionAction, type ActionResult } from './native-connection-actions';
@@ -99,12 +100,42 @@ function snapshot(value: unknown): ConnectionSnapshot | null {
   })) as ConnectionInfo[]};
 }
 
+// A catalog response may arrive while Stop has focus or the user is copying
+// progress. Replace only siblings along the path to the live test panel.
+function renderConnections(host: HTMLElement, markup: string, keepTest: boolean) {
+  const panel = keepTest && host.querySelector<HTMLElement>(
+    ':scope > .connection-settings > .connection-list > [aria-labelledby="connection-local-model"] > .letter-model-test');
+  if (!panel) {
+    host.innerHTML = markup;
+    return;
+  }
+  const template = host.ownerDocument.createElement('template');
+  template.innerHTML = markup;
+  const incoming = template.content.querySelector<HTMLElement>('[aria-labelledby="connection-local-model"]')!;
+  const card = panel.parentElement!;
+  const list = card.parentElement!;
+  const incomingList = incoming.parentElement!;
+  function replaceSiblings(anchor: HTMLElement, placeholder: HTMLElement) {
+    const siblings = Array.from(placeholder.parentElement!.childNodes);
+    const index = siblings.indexOf(placeholder);
+    while (anchor.previousSibling) anchor.previousSibling.remove();
+    while (anchor.nextSibling) anchor.nextSibling.remove();
+    anchor.before(...siblings.slice(0, index));
+    anchor.after(...siblings.slice(index + 1));
+  }
+  replaceSiblings(list, incomingList);
+  replaceSiblings(card, incoming);
+  while (panel.previousSibling) panel.previousSibling.remove();
+  panel.before(...incoming.childNodes);
+}
+
 export function createConnectionSettings(options: {
   service: ConnectionSettingsService;
   onBack: () => void;
   announce: (message: string) => void;
   deadlineMs?: number;
   savedModelChecks?: boolean;
+  letterModelTest?: ReturnType<typeof createLocalLetterModelTest>;
   makeRequestId?: () => string;
 }) {
   let host: HTMLElement | null = null, disposed = false, epoch = 0, readSerial = 0;
@@ -147,7 +178,9 @@ export function createConnectionSettings(options: {
         catalogState === 'currentOrAbsent' && !controlsBlocked && !nativePending && !nativeConfirm &&
         !recoveryId && !editor && !confirmation;
       const description = showModels && !entries.length
-        ? 'Set up a local model first. You can then check the saved model for cover letter drafting.'
+        ? options.letterModelTest
+          ? 'Set up a connection to check a saved server, or test Qwen3 without one.'
+          : 'Set up a local model first. You can then check the saved model for cover letter drafting.'
         : descriptions[kind];
       const summary = showModels && entries.some(entry => entry.state === 'ready')
         ? '' : `<p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>`;
@@ -187,8 +220,11 @@ export function createConnectionSettings(options: {
     const recover = options.service.native && (!nativePending || resolvedNative) && !markerReady ? button(markerReading ? 'Checking previous action…' : 'Check previous action', 'native-recover', undefined, markerReading) : '';
     const acknowledge = ((nativePending && resolvedNative) || recoveryId) && inventoryReviewed && recoveryState !== 'pending' ? button(acknowledging ? 'Saving review…' : 'I reviewed the connections', 'native-ack', undefined, acknowledging) : '';
     const legacy = catalogState === 'legacyReconnectionRequired' ? `<section class="feedback" aria-labelledby="connection-legacy-heading"><h2 id="connection-legacy-heading">Older connections need a new setup</h2><p>The old connection records and vault entries will be kept. Preparing reconnection disables old connections and requires new setup; it does not reuse credentials or revoke provider access.</p>${!legacyConfirmation ? button('Review reconnection', 'legacy-review', undefined, controlsBlocked) : `<div class="actions form-actions">${button('Prepare reconnection', 'legacy-confirm', undefined, controlsBlocked)}${button('Keep older connections', 'legacy-cancel', undefined, controlsBlocked)}</div>`}</section>` : '';
-    host.innerHTML = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
+    const markup = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
+    renderConnections(host, markup, !!options.letterModelTest);
     savedModels?.render(host, data?.entries ?? []);
+    options.letterModelTest?.render(host);
+    if (owned && active?.closest('.letter-model-test') && host.contains(active)) return;
     if (targetFocus && owned) host.querySelector<HTMLElement>(`[data-focus="${targetFocus}"]`)?.focus();
     else if (focus === 'heading') host.querySelector<HTMLElement>('[data-focus="heading"]')?.focus();
   };
@@ -449,11 +485,12 @@ export function createConnectionSettings(options: {
     mount(root: HTMLElement) {
       if (disposed || host) return;
       savedModels?.mount(root);
+      options.letterModelTest?.mount(root);
       host = root; ++epoch; host.addEventListener('click', click); host.addEventListener('input', input); host.addEventListener('change', input); render('heading');
       if (options.service.native && !nativePending) { markerReady = false; void recoverMarker(); }
       else if (!busy || uncertain) void refresh();
     },
-    unmount() { if (!host) return; savedModels?.unmount(); host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; markerReading = false; },
+    unmount() { if (!host) return; savedModels?.unmount(); options.letterModelTest?.unmount(); host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; markerReading = false; },
     dispose() { this.unmount(); disposed = true; ++readSerial; if (timer) clearTimeout(timer); },
   };
 }

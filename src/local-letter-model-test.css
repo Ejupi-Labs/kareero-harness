@@ -1,0 +1,50 @@
+.letter-model-test {
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+  min-inline-size: 0;
+}
+.letter-model-test > p, .letter-model-test details p { margin-block-start: .5rem; }
+.letter-model-test details { margin-block: .75rem 1rem; }
+.letter-model-test summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--action);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.letter-model-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(33%, 6.5rem);
+  gap: .65rem;
+  max-inline-size: 34rem;
+  align-items: center;
+}
+.letter-model-controls .button {
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: .5rem .65rem;
+  line-height: 1.25;
+  scroll-margin-block: .8rem;
+}
+.letter-model-controls .button { justify-self: start; }
+.letter-model-controls .button:hover { text-decoration: underline; }
+.letter-model-controls .button:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.letter-model-controls .button[aria-disabled="true"] { color: var(--muted); background: var(--soft); }
+.letter-model-answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+}
+.letter-model-test .letter-model-answer > p {
+  grid-area: 1 / 1;
+  min-inline-size: 0;
+  margin: 0;
+  line-height: 1.3;
+  font-weight: 600;
+}
+.letter-model-answer > [aria-hidden] { visibility: hidden; }
+@media (forced-colors: active) {
+  .letter-model-controls .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+}
