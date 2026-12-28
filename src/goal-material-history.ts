@@ -26,7 +26,7 @@ import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { validDocument } from './campaign-material-document';
 import { createProfileAdapter } from './local-profile-facts';
 import { object } from './campaign-packet-row';
-import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { AppStatusPublication, OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { StatusPublication } from './workspace-controls';
 
 let historyNumber = 0;
@@ -34,7 +34,8 @@ let historyNumber = 0;
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
 export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
-  announce?: (text: string) => StatusPublication | void; correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
+  announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
   initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {}) {
   const doc = host.ownerDocument;
@@ -561,6 +562,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     try {
       draftEditor = mountCampaignCvDraft(editorHost, {
         initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
+        appStatus: draftOptions.appStatus, appStatusPublication: draftOptions.appStatusPublication,
         workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
         reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
         async readEarlierSection(operation) {

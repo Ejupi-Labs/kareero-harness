@@ -473,7 +473,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         route = { ...from, entry: page.entry?.moveMaterials('return_to_goal') };
         render('open-material-history');
       }, options.careerDocumentsInvoke, page.letter, page.graphical, {
-        workspace: cvDraftWorkspace, makeId, announce,
+        workspace: cvDraftWorkspace, makeId, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
         correctSource(panel, onReturn) {
           const source = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: onReturn, returnTo: 'cv-wording', announce });
           source.mount(panel);
@@ -569,7 +569,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           if (route.kind !== 'campaign-activity' || !content.contains(host) ||
               !('campaignId' in target) || target.goalId !== goal.id) throw new Error('Review unavailable');
           return mountCampaignPacketPicker(host, {
-            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live,
+            goalId: goal.id, goalTitle: goal.title, target, onBack, announce, appStatus: live, appStatusPublication: () => lastAppStatusPublication,
             call: options.careerDocumentsInvoke, cvDraftWorkspace,
           });
         },

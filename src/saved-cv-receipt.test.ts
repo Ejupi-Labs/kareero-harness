@@ -7,6 +7,7 @@ import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from 
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountApp } from './main';
+import { occurrence, type WordingRequest } from './campaign-cv-wording';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
 import { activateCv, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
@@ -6252,3 +6253,43 @@ it('cancels a late required-passage offer after closing its comparison without m
   expect(entry.host.querySelector('[data-saved-cv-required-passages]')).toBeNull();
   expect(document.activeElement).toBe(compare);
 });
+
+it.each(['source correction', 'refused save'] as const)(
+  'announces the final %s answer for CV wording opened from the History route', async step => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const view = historyDraftJourney('Campaign', true);
+    const native = view.call.getMockImplementation()!;
+    view.call.mockImplementation(async (name, args) => {
+      if (name !== 'campaign_cv_wording') return native(name, args);
+      const input = args!.input as { action: string; request: WordingRequest };
+      // The saved CV changed elsewhere before this Save reached it.
+      if (input.action !== 'review') {
+        const later = draftFixture(view.context, view.publication.identity, 4, view.current.head.order, view.current.head);
+        later.binding.scope.publication = structuredClone(view.publication);
+        later.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+        view.state.view = later;
+        throw 'stale_parent';
+      }
+      const source = occurrence(view.current, input.request.target)!;
+      return structuredClone({ reviewDigest: 'f'.repeat(64), wording: { request: input.request, root: view.current.root,
+        actor: 'Local editor', candidate: { operationId: input.request.requestId, reviewDigest: 'e'.repeat(64) },
+        contentDigest: 'c'.repeat(64), source: { fact: source.fact, originalSourceLine: source.original.sourceLine,
+          originalText: source.original.text, effectiveText: source.effective } } });
+    });
+    await view.inspectEarlier();
+    await click(button(view.host, openCurrentDraft)); await flush();
+    const status = view.host.querySelector<HTMLElement>(':scope > [role="status"]')!;
+    await click([...view.host.querySelectorAll('button')].find(node => node.textContent!.startsWith('Edit paragraph')));
+    const field = view.host.querySelector<HTMLTextAreaElement>('textarea')!;
+    field.value = 'Recorded the spring count.'; field.dispatchEvent(new Event('input', { bubbles: true }));
+    if (step === 'source correction') {
+      await click(button(view.host, 'Correct source in Career profile'));
+      await click(button(view.host, 'Back to CV wording')); await flush();
+      expect(status.textContent).toBe('The confirmed source could not be verified. Your wording is retained.');
+    } else {
+      await click(button(view.host, 'Review wording')); await flush();
+      view.host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      await click(button(view.host, 'Save CV wording')); await flush(); await flush();
+      expect(status.textContent).toContain('Compare the current saved wording');
+    }
+  });
