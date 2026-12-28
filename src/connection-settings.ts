@@ -1,4 +1,5 @@
 import './connection-settings.css';
+import { createSavedModelChecks } from './saved-local-model-check';
 import { connectionStateLabel, parseConnectionStatuses, type NativeConnectionRead, type NativeConnectionStatus } from './local-connection-status';
 import { createNativeConnectionActions, validGoogleClientId, validModel, validPort, type ConnectionAction, type ActionResult } from './native-connection-actions';
 
@@ -103,6 +104,7 @@ export function createConnectionSettings(options: {
   onBack: () => void;
   announce: (message: string) => void;
   deadlineMs?: number;
+  savedModelChecks?: boolean;
   makeRequestId?: () => string;
 }) {
   let host: HTMLElement | null = null, disposed = false, epoch = 0, readSerial = 0;
@@ -122,6 +124,8 @@ export function createConnectionSettings(options: {
   let reported: {id: string; label: string}[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   const deadline = options.deadlineMs ?? 10_000;
+  const savedModels = options.savedModelChecks && options.service.native
+    ? createSavedModelChecks(options.service.native.checkSavedLocalModel) : null;
   const button = (label: string, action: string, kind?: ConnectionKind, blocked = false) =>
     `<button type="button" class="button button-secondary" data-connection-action="${action}"${kind ? ` data-kind="${kind}" aria-label="${label} ${names[kind]}"` : ''} data-focus="${action}${kind ? `-${kind}` : ''}"${blocked ? ' aria-disabled="true"' : ''}>${label}</button>`;
   const announce = (text: string) => { if (host && !disposed) options.announce(text); };
@@ -139,9 +143,33 @@ export function createConnectionSettings(options: {
       const gmail = kind === 'gmail' && item ? scopes('Requested permissions', item.requestedScopes) + scopes('Granted permissions', item.grantedScopes) : '';
       const entries = data?.entries.filter(entry => entry.kind === nativeKinds[kind]) ?? [];
       const savedGmailScopes = kind === 'gmail' && entries.length ? '<p>Granted permissions are not available in the saved connection status.</p>' : '';
+      const showModels = kind === 'local-model' && savedModels && item &&
+        catalogState === 'currentOrAbsent' && !controlsBlocked && !nativePending && !nativeConfirm &&
+        !recoveryId && !editor && !confirmation;
+      const description = showModels && !entries.length
+        ? 'Set up a local model first. You can then check the saved model for cover letter drafting.'
+        : descriptions[kind];
+      const summary = showModels && entries.some(entry => entry.state === 'ready')
+        ? '' : `<p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>`;
       const configured = entries.length ? `<div class="connection-entries"><h3>Configured connections</h3>${entries.map(entry => {
         const index = data!.entries.indexOf(entry);
         const buttons = options.service.native && catalogState === 'currentOrAbsent' ? `<div class="actions form-actions"><button type="button" class="button button-secondary" data-connection-action="native-disconnect" data-index="${index}" data-focus="native-disconnect-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Disconnect ${escape(entry.accountLabel ?? entry.model ?? names[kind])}</button>${kind === 'gmail' ? `<button type="button" class="button button-secondary" data-connection-action="native-revoke" data-index="${index}" data-focus="native-revoke-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Revoke Google access for ${escape(entry.accountLabel ?? 'Gmail')}</button>` : ''}</div>` : '';
+        if (showModels && entry.state === 'ready' && entry.model && entry.endpoint) {
+          const label = 'saved-model-label-' + index;
+          const note = 'saved-model-use-' + index;
+          return `<article class="connection-entry connection-local-model" aria-labelledby="${label}">
+            <header id="${label}"><strong>${escape(entry.model)}</strong>
+              <span>Port ${escape(entry.endpoint.slice(entry.endpoint.lastIndexOf(':') + 1))}</span></header>
+            <p class="supporting">Saved on this device · ${escape(entry.endpoint)}</p>
+            <div class="saved-model-check" data-model-index="${index}">
+              <p id="${note}">Checks the saved server’s settings for cover letters. Sends no applicant text.</p>
+              <button type="button" class="button button-secondary" data-connection-action="check-saved-model"
+                data-focus="check-saved-model-${index}" aria-describedby="${label} ${note}">Check local model</button>
+              <p role="status" aria-atomic="true"></p>
+            </div>
+            ${buttons}
+          </article>`;
+        }
         return `<article class="connection-entry"><p><strong>${escape(entry.accountLabel ?? entry.model ?? names[kind])}</strong></p><p>${connectionStateLabel(entry.state)}</p>${entry.endpoint ? `<p>Destination: ${escape(entry.endpoint)}</p>` : ''}${buttons}</article>`;
       }).join('')}</div>` : '';
       const primary = item?.canConnect ? button(status === 'connected' ? 'Change connection' : 'Connect', 'connect', kind, controlsBlocked) : '';
@@ -153,13 +181,14 @@ export function createConnectionSettings(options: {
       const portField = `<div class="field"><label for="connection-port">Local server port</label><input id="connection-port" data-focus="native-port" data-connection-field="port" inputmode="numeric" value="${escape(port)}" maxlength="5"${modelChecking ? ' readonly' : ''}${invalidField === 'port' ? ' aria-invalid="true" aria-describedby="connection-port-error"' : ''}>${invalidField === 'port' ? '<p id="connection-port-error">Enter a port between 1 and 65535.</p>' : ''}</div>`;
       const setup = editor === kind ? `<div class="connection-editor" role="group" aria-label="Set up ${names[kind]}">${kind === 'gmail' ? `<p>Google will request identity, email address and permission to send Gmail. Kareero will not read your email.</p><div class="field"><label for="connection-client">Google OAuth client ID</label><input id="connection-client" data-focus="native-client" data-connection-field="clientId" value="${escape(clientId)}" maxlength="256" autocomplete="off"${invalidField === 'clientId' ? ' aria-invalid="true" aria-describedby="connection-client-error"' : ''}>${invalidField === 'clientId' ? '<p id="connection-client-error">Enter a valid Google OAuth client ID ending in .apps.googleusercontent.com.</p>' : ''}</div><label><input type="checkbox" data-connection-field="nativeSecret"${useNativeClientSecret ? ' checked' : ''}> Enter a client secret in the native protected prompt</label>` : `${kind === 'local-model' ? portField : ''}${modelField}${kind === 'local-model' || kind === 'provider-account' ? `<div class="actions form-actions">${button(modelChecking ? 'Checking models…' : 'Find available models', 'native-models', kind, controlsBlocked || modelChecking)}</div>${modelMessage ? `<p>${escape(modelMessage)}</p>` : ''}${choices}` : ''}${kind === 'api-key' ? '<p>Your key is entered in a protected native prompt, not on this page.</p>' : ''}` }<div class="actions form-actions">${button(kind === 'gmail' ? 'Continue to Google consent' : 'Continue', 'native-submit', kind, controlsBlocked)}${button('Cancel setup', 'native-cancel', kind, controlsBlocked)}</div></div>` : '';
       const entryConfirm = nativeConfirm && nativeKinds[kind] === nativeConfirm.entry.kind ? `<div class="feedback" role="group" aria-label="Confirm ${nativeConfirm.action}"><p>${nativeConfirm.action === 'revoke' ? 'Revoke Google access and disable this local connection? Google may also revoke access for other clients of the same OAuth project.' : `Disconnect ${escape(nativeConfirm.entry.accountLabel ?? nativeConfirm.entry.model ?? names[kind])} on this device? This does not revoke access at the provider.`}</p><div class="actions form-actions">${button(nativeConfirm.action === 'revoke' ? 'Confirm Google revocation' : 'Confirm local disconnect', 'native-confirm', kind, controlsBlocked)}${button('Keep connection', 'native-keep', kind, controlsBlocked)}</div></div>` : '';
-      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${descriptions[kind]}</p><p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>${gmail}${savedGmailScopes}${configured}${!options.service.native && !item?.canConnect && !item?.canDisconnect ? '<p class="supporting">Changes are unavailable here right now.</p>' : ''}${openEditor ? `<div class="actions form-actions">${openEditor}</div>` : ''}${primary || remove ? `<div class="actions form-actions">${primary}${remove}</div>` : ''}${setup}${confirm}${entryConfirm}</section>`;
+      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${description}</p>${summary}${gmail}${savedGmailScopes}${configured}${!options.service.native && !item?.canConnect && !item?.canDisconnect ? '<p class="supporting">Changes are unavailable here right now.</p>' : ''}${openEditor ? `<div class="actions form-actions">${openEditor}</div>` : ''}${primary || remove ? `<div class="actions form-actions">${primary}${remove}</div>` : ''}${setup}${confirm}${entryConfirm}</section>`;
     }).join('');
     const check = nativePending && uncertain && !resolvedNative ? button(checking ? 'Checking action…' : 'Check previous action', 'native-check', undefined, checking) : '';
     const recover = options.service.native && (!nativePending || resolvedNative) && !markerReady ? button(markerReading ? 'Checking previous action…' : 'Check previous action', 'native-recover', undefined, markerReading) : '';
     const acknowledge = ((nativePending && resolvedNative) || recoveryId) && inventoryReviewed && recoveryState !== 'pending' ? button(acknowledging ? 'Saving review…' : 'I reviewed the connections', 'native-ack', undefined, acknowledging) : '';
     const legacy = catalogState === 'legacyReconnectionRequired' ? `<section class="feedback" aria-labelledby="connection-legacy-heading"><h2 id="connection-legacy-heading">Older connections need a new setup</h2><p>The old connection records and vault entries will be kept. Preparing reconnection disables old connections and requires new setup; it does not reuse credentials or revoke provider access.</p>${!legacyConfirmation ? button('Review reconnection', 'legacy-review', undefined, controlsBlocked) : `<div class="actions form-actions">${button('Prepare reconnection', 'legacy-confirm', undefined, controlsBlocked)}${button('Keep older connections', 'legacy-cancel', undefined, controlsBlocked)}</div>`}</section>` : '';
     host.innerHTML = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
+    savedModels?.render(host, data?.entries ?? []);
     if (targetFocus && owned) host.querySelector<HTMLElement>(`[data-focus="${targetFocus}"]`)?.focus();
     else if (focus === 'heading') host.querySelector<HTMLElement>('[data-focus="heading"]')?.focus();
   };
@@ -419,11 +448,12 @@ export function createConnectionSettings(options: {
   return {
     mount(root: HTMLElement) {
       if (disposed || host) return;
+      savedModels?.mount(root);
       host = root; ++epoch; host.addEventListener('click', click); host.addEventListener('input', input); host.addEventListener('change', input); render('heading');
       if (options.service.native && !nativePending) { markerReady = false; void recoverMarker(); }
       else if (!busy || uncertain) void refresh();
     },
-    unmount() { if (!host) return; host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; markerReading = false; },
+    unmount() { if (!host) return; savedModels?.unmount(); host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; markerReading = false; },
     dispose() { this.unmount(); disposed = true; ++readSerial; if (timer) clearTimeout(timer); },
   };
 }

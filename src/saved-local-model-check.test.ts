@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
+import { createConnectionStatusReader } from './local-connection-status';
+import { createNativeConnectionActions } from './native-connection-actions';
+
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return {promise, resolve}; };
+const first = '11111111-1111-4111-8111-111111111111', second = '22222222-2222-4222-8222-222222222222';
+const generation = '33333333-3333-4333-8333-333333333333', replacement = '44444444-4444-4444-8444-444444444444';
+const entry = (id: string, port: number, gen = generation) => ({id, generation: gen, kind:'localServer', state:'ready', model:'sample-model', endpoint:`http://127.0.0.1:${port}`, credentialPresent:null, accountLabel:null});
+function setup(enabled = true) {
+  let rows = [entry(first,11434), entry(second,11435)];
+  const pending = deferred<unknown>();
+  const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name) => {
+    if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+    if (name === 'read_provider_connection_action') return {requestId:null,state:'none',result:null};
+    if (name === 'check_saved_local_model') return pending.promise;
+    throw Error('unexpected command');
+  });
+  const service = createNativeConnectionSettingsService(createConnectionStatusReader(async () => rows), createNativeConnectionActions(call));
+  const host = document.createElement('main'); document.body.append(host);
+  const onBack = vi.fn(), announce = vi.fn();
+  const controller = createConnectionSettings({service, onBack, announce, savedModelChecks:enabled});
+  controller.mount(host);
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-connection-action="check-saved-model"]')];
+  const checks = () => call.mock.calls.filter(([name]) => name === 'check_saved_local_model');
+  const setRows = (value: typeof rows) => { rows = value; };
+  return {host, controller, buttons, checks, pending, call, onBack, setRows};
+}
+function description(button: HTMLElement) {
+  return (button.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+}
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+
+describe('saved local model check', () => {
+  it('is opt-in, passive and distinguishes identical model labels by port', async () => {
+    const off = setup(false); await tick(); expect(off.buttons()).toHaveLength(0); expect(off.checks()).toHaveLength(0); off.controller.dispose();
+    const ui = setup(); await tick();
+    expect(ui.buttons()).toHaveLength(2); expect(ui.checks()).toHaveLength(0);
+    expect(ui.host.textContent).toMatch(/no applicant text/i);
+    for (const [index, port] of ['11434','11435'].entries()) {
+      const button = ui.buttons()[index];
+      expect(button.textContent).toBe('Check local model');
+      expect(button.closest('.connection-entry')?.textContent).toContain(port);
+      expect(description(button)).toContain('sample-model'); expect(description(button)).toContain(port);
+    }
+    expect(ui.host.querySelector('[data-connection-action="native-edit"][data-kind="local-model"]')).not.toBeNull();
+    ui.controller.dispose();
+  });
+
+  it('keeps unsaved setup separate and removes an old answer even when setup is cancelled', async () => {
+    const ui = setup(); await tick();
+    const saved = ui.buttons()[0]; saved.click();
+    ui.pending.resolve({ version: 1, connectionId: first, generation, status: 'needs_model' });
+    await tick();
+    expect(ui.host.textContent).toContain('Open the saved model');
+    const action = (name: string) => ui.host.querySelector<HTMLButtonElement>(
+      `[data-connection-action="${name}"][data-kind="local-model"]`)!;
+    action('native-edit').click();
+    expect(ui.buttons()).toHaveLength(0);
+    expect(ui.host.textContent).not.toContain('Open the saved model');
+    expect(action('native-models')).toBeTruthy();
+    action('native-cancel').click();
+    expect(ui.buttons()).toHaveLength(2);
+    expect(ui.host.textContent).not.toContain('Open the saved model');
+    saved.click();
+    expect(ui.checks()).toHaveLength(1);
+    ui.setRows([]);
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')!.click();
+    await tick();
+    expect(ui.buttons()).toHaveLength(0);
+    expect(ui.host.textContent).toContain('Set up a local model first');
+    expect(action('native-edit')).toBeTruthy();
+    expect(ui.checks()).toHaveLength(1);
+    ui.controller.dispose();
+  });
+
+  it('uses the exact selected saved row, keeps focus and limits repeated activation', async () => {
+    const ui = setup(); await tick(); const button = ui.buttons()[1]; button.focus(); button.click(); button.click(); await tick();
+    expect(ui.checks()).toEqual([['check_saved_local_model',{input:{version:1,connectionId:second,generation}}]]);
+    expect(document.activeElement).toBe(button);
+    expect(button.closest('.connection-entry')?.querySelector('[role="status"]')?.textContent).toMatch(/check/i);
+    ui.pending.resolve({version:1,connectionId:second,generation,status:'evidence_missing',reason:'owner_unverified'}); await tick();
+    expect(button.closest('.connection-entry')?.textContent).toMatch(/identity|owner|verify/i);
+    expect(document.activeElement).toBe(button);
+    expect(ui.buttons()[0].closest('.connection-entry')?.textContent).not.toMatch(/owner.*verif/i);
+    ui.controller.dispose();
+  });
+
+  it('presents every closed result without implying model authorization', async () => {
+    const outcomes = [
+      [{status:'stale'}, /refresh|changed/i],
+      [{status:'unavailable'}, /unavailable|could not/i],
+      [{status:'needs_model'}, /model/i],
+      [{status:'incompatible'}, /supported|incompatible/i],
+      [{status:'evidence_missing',reason:'profile_incomplete'}, /configuration|profile/i],
+      [{status:'evidence_missing',reason:'owner_unverified'}, /identity|owner|verify/i],
+    ] as const;
+    for (const [result, words] of outcomes) {
+      const ui = setup(); await tick(); ui.buttons()[0].click();
+      ui.pending.resolve({version:1,connectionId:first,generation,...result}); await tick();
+      const row = ui.buttons()[0].closest('.connection-entry')!;
+      expect(row.querySelector('[role="status"]')?.textContent).toMatch(words);
+      expect(row.textContent).not.toMatch(/ready to (?:draft|generate)|authorized to/i);
+      ui.controller.dispose(); ui.host.remove();
+    }
+  });
+
+  it('rejects crossed and malformed responses and never renders raw data', async () => {
+    const ui = setup(); await tick(); ui.buttons()[0].click();
+    ui.pending.resolve({version:1,connectionId:second,generation,status:'needs_model',secret:'PRIVATE_SENTINEL'}); await tick();
+    expect(ui.host.textContent).not.toContain('PRIVATE_SENTINEL');
+    expect(ui.buttons()[0].closest('.connection-entry')?.textContent).toMatch(/unavailable|could not/i);
+    ui.controller.dispose();
+  });
+
+  it('retires a delayed result after refresh replaces the generation, including an ABA return', async () => {
+    const ui = setup(); await tick(); const old = ui.buttons()[0]; old.click();
+    ui.setRows([entry(first,11434,replacement),entry(second,11435)]);
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')!.click(); await tick();
+    ui.setRows([entry(first,11434),entry(second,11435)]);
+    ui.host.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')!.click(); await tick();
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'}); await tick();
+    expect(ui.host.textContent).not.toMatch(/Open the saved model|choose a different connection/i);
+    expect(ui.checks()).toHaveLength(1); old.click(); expect(ui.checks()).toHaveLength(1);
+    ui.controller.dispose();
+  });
+
+  it('does not move the user’s focus or selection when a reply arrives or after leaving', async () => {
+    const ui = setup(); await tick(); ui.buttons()[0].click();
+    const selection = document.createElement('input'); selection.value = 'keep this'; ui.host.append(selection); selection.focus(); selection.setSelectionRange(1,5);
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'stale'}); await tick();
+    expect(document.activeElement).toBe(selection); expect([selection.selectionStart,selection.selectionEnd]).toEqual([1,5]);
+    ui.controller.unmount(); ui.controller.mount(ui.host); await tick();
+    expect(ui.host.textContent).not.toMatch(/Refresh Settings and check the model/i); expect(ui.checks()).toHaveLength(1);
+    ui.controller.dispose();
+    const late = setup(); await tick(); late.buttons()[0].click(); late.controller.unmount();
+    late.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'}); await tick();
+    expect(late.host.textContent).not.toMatch(/Open the saved model/i);
+    late.controller.dispose();
+  });
+
+  it.each(['Enter', 'NumpadEnter'])('waits for the matching %s release after a fast result', async code => {
+    const ui = setup(); await tick(); const button = ui.buttons()[0]; button.focus();
+    const down = (shiftKey: boolean, repeat = false) => {
+      const key = new KeyboardEvent('keydown', {key:'Enter', code, shiftKey, repeat, bubbles:true, cancelable:true});
+      if (button.dispatchEvent(key)) button.click();
+      return key.defaultPrevented;
+    };
+    expect(down(false)).toBe(false);
+    ui.pending.resolve({version:1,connectionId:first,generation,status:'needs_model'});
+    await tick();
+    const release = (code: string) => window.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code}));
+    release(code === 'Enter' ? 'NumpadEnter' : 'Enter');
+    expect(down(false, true)).toBe(true);
+    expect(down(true)).toBe(true);
+    expect(ui.checks()).toHaveLength(1);
+    release(code);
+    expect(down(false)).toBe(false);
+    expect(ui.checks()).toHaveLength(2);
+    ui.controller.dispose();
+  });
+});

@@ -1,5 +1,6 @@
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
+import { isTauri } from '@tauri-apps/api/core';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
@@ -202,7 +203,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let applications: Mounted | null = null;
   let agentSession: Mounted | null = null;
   let agentTool: Mounted | null = null;
+  const settingsWindow = doc.defaultView as (Window & { __KAREERO_SAVED_MODEL_CHECK__?: unknown }) | null;
   const connectionScreen = createConnectionSettings({
+    savedModelChecks: settingsWindow?.__KAREERO_SAVED_MODEL_CHECK__ === 1 && isTauri(),
     service: createNativeConnectionSettingsService(
       createNativeConnectionStatusReader(options.connectionInvoke),
       createNativeConnectionActions(options.connectionInvoke),

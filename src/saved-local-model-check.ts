@@ -1,0 +1,116 @@
+import type { NativeConnectionStatus } from './local-connection-status';
+import type { SavedLocalModelCheck } from './native-connection-actions';
+import { revealWorkspaceControl } from './workspace-focus';
+
+type ReadModel = (connectionId: string, generation: string) => Promise<SavedLocalModelCheck>;
+
+function describe(result: SavedLocalModelCheck): string {
+  switch (result.status) {
+    case 'stale': return 'This saved connection changed. Refresh Settings and check the model again.';
+    case 'unavailable': return 'The local check is unavailable. Make sure the saved server is running.';
+    case 'needs_model': return 'Open the saved model on this server or choose a different connection.';
+    case 'incompatible': return 'This setup is incompatible. Use the supported single-model server with an 8,192-token context.';
+    case 'evidence_missing': return result.reason === 'profile_incomplete'
+      ? 'The server reported an incomplete profile. Check the local model configuration.'
+      : 'The model settings match. Kareero still needs to verify the server’s identity before it can draft a letter.';
+  }
+}
+
+type Choice = {
+  entry: NativeConnectionStatus;
+  button: HTMLButtonElement;
+  group: HTMLElement;
+  feedback: HTMLElement;
+};
+
+export function createSavedModelChecks(read: ReadModel) {
+  let choices: Choice[] = [];
+  let active: Choice | null = null;
+  let lifetime: AbortController | null = null;
+  const held = new Set<string>();
+  const physical = (event: KeyboardEvent) =>
+    event.code === 'NumpadEnter' || event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
+
+  function current(choice: Choice) {
+    return choices.includes(choice) && choice.group.isConnected &&
+      choice.group.contains(choice.button) && choice.group.contains(choice.feedback);
+  }
+
+  function enableChecks() {
+    for (const {button} of choices) {
+      if (active) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+    }
+  }
+
+  async function check(choice: Choice) {
+    if (active || !current(choice)) return;
+    active = choice;
+    enableChecks();
+    for (const other of choices) {
+      if (other !== choice) other.feedback.textContent = '';
+    }
+    const {id, generation} = choice.entry;
+    choice.feedback.textContent = 'Checking the saved model…';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let result: SavedLocalModelCheck = { status: 'unavailable' };
+    try {
+      // The native read has its own ten-second deadline. Also bound a missing IPC reply.
+      const missingReply = new Promise<SavedLocalModelCheck>(resolve => {
+        timer = setTimeout(() => resolve({status: 'unavailable'}), 11_000);
+      });
+      result = await Promise.race([read(id, generation), missingReply]);
+    } catch { /* Do not display transport errors or server text. */ }
+    finally {
+      clearTimeout(timer);
+      active = null;
+      enableChecks();
+    }
+    if (current(choice)) choice.feedback.textContent = describe(result);
+  }
+
+  return {
+    mount(root: HTMLElement) {
+      lifetime = new AbortController();
+      const {signal} = lifetime;
+      const doc = root.ownerDocument;
+      // Keep Return and keypad Enter independent when a modifier changes during a read.
+      doc.defaultView?.addEventListener('keyup', event => {
+        if (event.key === 'Enter') held.delete(physical(event));
+      }, {capture: true, signal});
+      doc.defaultView?.addEventListener('blur', () => held.clear(), {signal});
+      doc.addEventListener('visibilitychange', () => { if (doc.hidden) held.clear(); }, {signal});
+    },
+    render(root: HTMLElement, entries: NativeConnectionStatus[]) {
+      // Each render replaces the bindings, even if a refresh brings the same IDs back.
+      choices = [];
+      for (const group of root.querySelectorAll<HTMLElement>('.saved-model-check')) {
+        const button = group.querySelector<HTMLButtonElement>('[data-connection-action="check-saved-model"]');
+        const feedback = group.querySelector<HTMLElement>('[role="status"]');
+        const entry = entries[Number(group.dataset.modelIndex)];
+        if (!button || !feedback || !entry || entry.kind !== 'localServer' || entry.state !== 'ready') continue;
+        const choice = {button, feedback, group, entry};
+        choices.push(choice);
+        button.onfocus = () => {
+          if (current(choice) && root.ownerDocument.activeElement === button) revealWorkspaceControl(button, group);
+        };
+        button.onkeydown = event => {
+          if (event.key !== 'Enter') return;
+          const key = physical(event);
+          if (event.repeat || held.has(key)) event.preventDefault();
+          held.add(key);
+        };
+        button.onclick = event => {
+          if (event.detail <= 1 && root.contains(group)) void check(choice);
+        };
+      }
+      enableChecks();
+    },
+    unmount() {
+      lifetime?.abort();
+      lifetime = null;
+      choices = [];
+      held.clear();
+    },
+  };
+}
