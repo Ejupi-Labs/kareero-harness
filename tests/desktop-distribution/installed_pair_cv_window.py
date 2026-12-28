@@ -145,11 +145,15 @@ def preview(tree, seed, plain, phase='changed', *, locked=False):
     rows = tree[tree.index(note) + 1:tree.index(order)]
     matches = [row for row in rows if row['role'] in cv.VALUES and cv.text_values(row)
                and not cv.descendant(note, row) and 'VISIBLE' in row['states']]
+    # Text children can prove paint, but only the two named headings own
+    # the column boundaries. A paragraph with the same words cannot do so.
+    headings = [row for row in matches if row['role'] == 'heading']
+    cv.require(tuple(row['name'] for row in headings) == markers, prefix + 'markers')
     lines = [row for row in matches if not any(cv.descendant(parent, row) for parent in matches)]
     positions = [i for i, row in enumerate(lines) if cv.text_values(row).intersection(markers)]
     cv.require(len(positions) == 2, prefix + 'markers')
     cv.require(len(lines) == len(expected), prefix + 'count')
-    cv.require(positions == [1, 4], prefix + 'markers')
+    cv.require(positions == [1, 4] and lines[1] is headings[0] and lines[4] is headings[1], prefix + 'markers')
     for i, (row, text) in enumerate(zip(lines, expected)):
         reason = prefix + ('markers' if i in positions else 'words')
         groups[f'line-{i}'] = [projection(tree, row, text, reason, painted=True)]

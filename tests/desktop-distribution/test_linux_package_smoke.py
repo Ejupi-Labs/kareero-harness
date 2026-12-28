@@ -256,7 +256,7 @@ class ReceiptControls(unittest.TestCase):
 
 
 class PairDispatchTests(unittest.TestCase):
-    revision = "739df2334dc1fdc50d6095880544a6907c78118e"
+    revision = "6329b38d80c5be5d8c4d2dbde88db968d4b59ab2"
     workflow = "a" * 40
     branch = "verify-both-saved-cv-versions-after-a-restart"
     repository = "Ejupi-Labs/kareero-harness"

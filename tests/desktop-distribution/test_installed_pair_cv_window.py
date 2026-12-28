@@ -64,7 +64,7 @@ def estimate():
               base.TITLE, 'Left column', base.ORIGINAL, base.ORIGINAL, 'Right column', base.ORIGINAL, base.REVISED,
               'Reading order', 'Generated file details · DOCX', '2,345 bytes · Editable Word document.',
               'SHA-256', SAVED.graphical_digest]
-    tree = [node((i,), label, {0: 'radio button', 1: 'radio button', 7: 'heading',
+    tree = [node((i,), label, {0: 'radio button', 1: 'radio button', 7: 'heading', 10: 'heading', 13: 'heading',
                                16: 'push button', 17: 'push button'}.get(i, 'paragraph'))
             for i, label in enumerate(labels)]
     tree[1]['states'].add('CHECKED')
@@ -74,6 +74,44 @@ def estimate():
 
 
 class PairWindow(unittest.TestCase):
+    def test_column_names_belong_to_visible_headings_with_one_painted_projection(self):
+        for index, name, key in ((10, 'Left column', 'line-1'), (13, 'Right column', 'line-4')):
+            tree = estimate()
+            tree[index]['text'] = ''
+            child = node((index, 0), name, 'static')
+            tree.insert(index + 1, child)
+            self.assertEqual(pair.preview(tree, SEED, base.VERSION)[key], [child])
+            child['rect'] = None
+            self.assertEqual(pair.preview(tree, SEED, base.VERSION)[key], [tree[index]])
+            for role in ('paragraph', 'label', 'static', 'text', 'section', 'section-text'):
+                bad = deepcopy(tree)
+                bad[index]['role'] = role
+                with self.subTest(name=name, role=role), self.assertRaisesRegex(
+                        CheckFailure, '^pair-cv-preview-changed-markers$'):
+                    pair.preview(bad, SEED, base.VERSION)
+
+    def test_column_headings_cannot_be_missing_unnamed_reordered_or_duplicated(self):
+        for index in (10, 13):
+            for fault in ('missing', 'unnamed', 'switched', 'duplicate', 'editable', 'hidden'):
+                tree = estimate()
+                if fault == 'missing':
+                    tree.pop(index)
+                elif fault == 'unnamed':
+                    tree[index]['name'] = ''
+                elif fault == 'switched':
+                    tree[10], tree[13] = tree[13], tree[10]
+                elif fault == 'duplicate':
+                    tree.insert(index + 1, node((index, 0), tree[index]['name'], 'heading'))
+                elif fault == 'editable':
+                    tree[index]['states'].add('EDITABLE')
+                else:
+                    tree[index]['states'].discard('VISIBLE')
+                    tree.insert(index + 1, node((index, 0), tree[index]['name'], 'static'))
+                for phase in ('wait', 'changed'):
+                    with self.subTest(index=index, fault=fault, phase=phase), self.assertRaisesRegex(
+                            CheckFailure, f'^pair-cv-preview-{phase}-markers$'):
+                        pair.preview(tree, SEED, base.VERSION, phase)
+
     def test_exact_choice_columns_and_expanded_details(self):
         tree = estimate()
         self.assertEqual(pair.preview(tree, SEED, base.VERSION)['line-6'], [tree[15]])
