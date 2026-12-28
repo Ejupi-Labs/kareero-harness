@@ -47,6 +47,7 @@ pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) 
     campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE, None).await
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) async fn campaign_with_letter_employer(
     root: &Path,
     goal: Uuid,
@@ -652,6 +653,7 @@ pub(crate) async fn retained_panta_with_content(
     retained_panta_with_employer(root, goal, content, None).await
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) async fn panta_with_letter_employer(
     root: &Path,
     goal: Uuid,
